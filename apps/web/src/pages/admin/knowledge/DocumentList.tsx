@@ -50,7 +50,7 @@ export function DocumentList({ rows, selectAll }: { rows: DocumentRow[]; selectA
         {row.select}
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           {row.name}
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">{row.status}{row.tags}</div>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">{row.status}{row.tags}</div>
         </div>
         {row.actions}
       </li>)}

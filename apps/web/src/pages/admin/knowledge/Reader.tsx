@@ -217,7 +217,7 @@ export function Reader({
       return !before || !needsAttention(before) || before.status !== d.status ||
         (d.updated !== before.updated && d.rebuildRevision !== before.rebuildRevision)
     })
-    const completed = docs.filter(d => d.status === 'completed' && ['pending', 'processing', 'finalizing'].includes(byId.get(d.id)?.status ?? ''))
+    const available = docs.filter(d => d.searchable && !byId.get(d.id)?.searchable && ['pending', 'processing'].includes(byId.get(d.id)?.status ?? ''))
     const settled = docs.filter(d => d.status === 'completed' && !d.summaryBusy && byId.get(d.id)?.summaryBusy && byId.get(d.id)?.status === 'completed')
     if (failed.length) {
       const first = failed[0]!
@@ -229,7 +229,7 @@ export function Reader({
     } else {
       if (!docs.some(needsAttention)) toast.dismiss(notice)
       if (settled.length) toast.success('摘要已更新')
-      if (completed.length) toast.success(completed.length === 1 ? '「' + completed[0]!.name + '」已完成解析' : completed.length + ' 份文档已完成解析')
+      if (available.length) toast.success(available.length === 1 ? '「' + available[0]!.name + '」已可用' : available.length + ' 份文档已可用')
     }
   }, [docs, notice])
   const doc = docs?.find((d) => d.id === choice?.id && d.status !== 'deleting')

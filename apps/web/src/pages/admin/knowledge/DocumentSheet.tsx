@@ -7,7 +7,8 @@ import { IconTile } from '@/components/reui/icon-tile'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
-import { documentStatusView, formatBytes } from './memberFlow'
+import { DocumentStatus } from './DocumentStatus'
+import { formatBytes } from './memberFlow'
 import { formatName, parseHint, sourceName, interrupted } from './detailFlow'
 import { DocumentContent, type Article } from './DocumentContent'
 import type { KnowledgeDocument } from './memberApi'
@@ -38,7 +39,6 @@ export function DocumentSheet({ doc, article, path, part, anchor, error, close, 
       try { localStorage.setItem(widthKey, String(next)) } catch { /* private browsing */ }
     }
   }
-  const state = documentStatusView(doc.status)
   const hint = parseHint(doc)
   const waiting = doc.status === 'processing' || doc.status === 'pending'
   return <Sheet open onOpenChange={v => { if (!v) close() }}>
@@ -64,7 +64,7 @@ export function DocumentSheet({ doc, article, path, part, anchor, error, close, 
           {!doc.web && <Button variant="ghost" size="icon-sm" aria-label="下载原文" title="下载原文" onClick={download}><Download /></Button>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={state.variant}>{state.label}</Badge>
+          <DocumentStatus item={doc} />
           {layout && <Button size="sm" variant="outline" onClick={() => setOverlay('preview')}><Scan />原版预览</Button>}
           <Button size="sm" variant="ghost" onClick={() => setOverlay('timeline')}><History />处理时间线</Button>
         </div>

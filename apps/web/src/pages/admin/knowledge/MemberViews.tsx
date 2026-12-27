@@ -1,3 +1,4 @@
+import { DocumentStatus } from './DocumentStatus'
 /**
  * 成员知识库页的展示部件（无状态）：
  * - LibrariesFrame：知识库列表（Frame stack 的第一层），私人库在首位，建好后可直接选中使用。
@@ -445,11 +446,6 @@ function DocumentsBody({ outcome, onUpload, onRetry, ...actions }: DocumentsPane
       </li>)}
     </ul>
   </div>
-}
-
-function DocumentStatus({ item }: { item: KnowledgeDocument }) {
-  const view = documentStatusView(item.status)
-  return <Badge variant={view.variant}>{item.searchable && item.status === 'finalizing' ? '可检索 · 收尾中' : view.label}</Badge>
 }
 
 /** 两种布局共用一套限制，窄屏不会多出读者无权使用的按钮。 */

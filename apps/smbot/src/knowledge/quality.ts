@@ -33,6 +33,7 @@ const count = (v: unknown): v is number => typeof v === "number" && Number.isSaf
 const time = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : undefined
 
 function label(name: unknown) {
+  if (name === "postprocess.wiki.summary") return "Wiki 摘要"
   if (typeof name === "string" && name.startsWith("postprocess.wiki.page[")) return "Wiki 页面"
   const part = typeof name === "string" ? name.split(".").pop() ?? "" : ""
   const match = /^([a-z]+)(?:\[(\d{1,6})\])?$/.exec(part)
@@ -57,13 +58,19 @@ export function projectTimeline(data: unknown, id: string, attempt?: number) {
   if (!record(data) || data.knowledge_id !== id || !count(data.attempt) || !count(data.latest_attempt)
     || data.attempt > data.latest_attempt || (attempt !== undefined && attempt !== data.attempt)) return
   const current = data.attempt
+  const latest = data.latest_attempt
   const now = Date.now()
+  let wikiProgress: "pending" | "running" | undefined
   let remaining = 5000
   function stage(raw: unknown, depth: number): Stage {
     if (!record(raw) || --remaining < 0 || depth > 12 || (raw.knowledge_id && raw.knowledge_id !== id)
       || (raw.attempt && raw.attempt !== current) || !Array.isArray(raw.children ?? [])) throw Error("invalid trace")
     const state = typeof raw.status === "string" && ["pending", "running", "done", "skipped", "cancelled", "failed"].includes(raw.status)
       ? raw.status : "unknown"
+    // Only the Wiki job itself is authoritative. Its nested summary is separate from the document summary.
+    if (current === latest && raw.name === "postprocess.wiki" && (state === "pending" || state === "running")) {
+      wikiProgress = state
+    }
     const detail: string[] = []
     for (const source of [raw.output, raw.metadata, raw.input]) {
       if (record(source)) for (const [key, name] of metrics) {
@@ -79,7 +86,8 @@ export function projectTimeline(data: unknown, id: string, attempt?: number) {
       children: Array.isArray(raw.children) ? raw.children.map(v => stage(v, depth + 1)) : [] }
   }
   try {
-    return { attempt: current, latest: data.latest_attempt, trace: stage(data.trace, 0),
+    const trace = stage(data.trace, 0)
+    return { attempt: current, latest, trace, wikiProgress,
       lastActivity: time(data.last_activity_at),
       stall: data.stall_state === "stalled" || data.stall_state === "queued" ? data.stall_state : undefined,
       issue: record(data.last_error) ? label(data.last_error.stage) + " · " + diagnosis(data.last_error) : undefined }

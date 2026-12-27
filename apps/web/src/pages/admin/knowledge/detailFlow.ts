@@ -60,7 +60,8 @@ export function visibleDocs(
       d.name.toLowerCase().includes(query.trim().toLowerCase()) &&
       (!source || sourceName(d) === source) &&
       (!format || formatName(d) === format) &&
-      (status === 'attention' ? needsAttention(d) : status === 'interrupted' ? interrupted(d) : !status || d.status === status),
+      (status === 'available' ? d.searchable : status === 'wiki' ? d.status === 'finalizing' && d.searchable && d.wikiProgress :
+        status === 'attention' ? needsAttention(d) : status === 'interrupted' ? interrupted(d) : !status || d.status === status),
   )
   if (sort === 'name') result.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
   else if (sort === 'size') result.sort((a, b) => (b.size ?? 0) - (a.size ?? 0))
@@ -128,7 +129,11 @@ export function parseHint(d: KnowledgeDocument) {
   }
   if (d.status === 'pending') return '已进入解析队列。可以关闭此窗口，稍后在文档列表查看进度。'
   if (d.status === 'processing') return '正在解析内容并建立索引，关闭此窗口不会中断处理。'
-  if (d.status === 'finalizing') return (d.searchable ? '正文已可检索。' : '') + '后台任务仍在进行，请稍后查看。'
+  if (d.status === 'finalizing') {
+    if (!d.searchable) return '后台任务仍在进行，请稍后查看。'
+    if (d.wikiProgress) return '正文已可检索，无需等待 Wiki 生成。'
+    return '正文已可检索。可在处理时间线查看后台进度。'
+  }
   if (d.status === 'completed' && d.summaryBusy) return '正在生成摘要，正文仍可阅读。'
   if (d.status === 'completed') return d.issue === 'summary' ? '摘要生成失败，正文仍可阅读。编辑者可单独重试或手动修订摘要。' : ''
   return '暂时无法确认解析状态，请刷新文档列表。'

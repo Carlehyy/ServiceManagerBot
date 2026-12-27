@@ -1081,7 +1081,7 @@ export function createWeKnoraUpstream(
   if (!personal.apiKey || !personal.embeddingModelId || !scopes.shared.embeddingModelId) return null
   const vision = unified ? parseModelId(source.SMBOT_WEKNORA_VLM_MODEL_ID) : ""
   const level = source.SMBOT_WEKNORA_WIKI_GRANULARITY
-  const granularity = level === "standard" || level === "focused" ? level : "exhaustive"
+  const granularity = level === "exhaustive" || level === "focused" ? level : "standard"
   return new WeKnoraClient(unified, vision, source.SMBOT_WEKNORA_GENERATE_QUESTIONS === "1", granularity, origin, scopes, {
     requestMs: timeoutFrom(settings.requestTimeoutMs, REQUEST_TIMEOUT_MS),
     downloadMs: timeoutFrom(settings.downloadTimeoutMs, DOWNLOAD_TIMEOUT_MS),

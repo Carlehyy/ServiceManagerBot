@@ -70,7 +70,20 @@ it('合并相邻分块的重叠行，不把 OCR 文本错插到下一张图，�
   expect(readableImages(content)).toBe('首段\n第9组\n[图片]\n第10组\n[图片]')
 })
 
-it('从根目录查找失败和取消的任务，收尾中的文档不要求重建', () => {
+it('按正文可用性筛选，Wiki 处理状态只匹配已确认的任务', () => {
+  const rows: KnowledgeDocument[] = [
+    { ...docs[0]!, folder: '', status: 'finalizing', searchable: true, wikiProgress: 'running' },
+    { ...docs[1]!, folder: '', status: 'completed', searchable: true },
+    { ...docs[2]!, folder: '', status: 'finalizing', searchable: false },
+  ]
+  const filter = (status: string) => visibleDocs(rows, '', '', '', '', status, 'new').map(d => d.id)
+  expect(filter('available')).toEqual(['a', 'b'])
+  expect(filter('wiki')).toEqual(['a'])
+  expect(parseHint(rows[0]!)).toContain('无需等待 Wiki')
+  expect(parseHint(rows[2]!)).not.toContain('可检索')
+})
+
+it('从根目录查找失败和取消的任务，后台处理中的文档不要求重建', () => {
   const list = [...docs, { ...docs[0]!, id: 'e', status: 'cancelled' as const }]
   expect(browseFolder(list, '', '', '', '', 'interrupted', 'name').visible.map(d => d.id)).toEqual(['b', 'e'])
   expect(parseHint({ ...docs[1]!, issue: 'limit' })).toContain('额度')

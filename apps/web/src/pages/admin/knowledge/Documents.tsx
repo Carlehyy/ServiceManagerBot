@@ -1,3 +1,4 @@
+import { DocumentStatus } from './DocumentStatus'
 import { Label } from '@/components/ui/label'
 import { Fragment, useEffect, useState, useRef, type ReactNode } from 'react'
 import {
@@ -231,20 +232,13 @@ export function Documents({
     )
   }
   function badge(d: Doc) {
-    const state = documentStatusView(d.status)
-    if (d.status === 'completed' && d.summaryBusy) return <Badge variant="info-light">摘要生成中</Badge>
-    if (d.issue === 'summary' && d.status === 'completed') return <Badge variant="warning-light">{d.searchable ? '可检索 · 摘要失败' : '摘要失败'}</Badge>
     if (interrupted(d) && writable && d.rebuildRevision) return (
       <div className="flex flex-wrap items-center gap-1">
-        <Badge variant={state.variant}>{state.label}</Badge>
+        <DocumentStatus item={d} />
         <Button size="xs" variant="ghost" disabled={busy} onClick={() => rebuild(d)}>重建知识</Button>
       </div>
     )
-    return (
-      <Badge variant={state.variant}>
-        {d.searchable && d.status === 'finalizing' ? '可检索 · 收尾中' : state.label}
-      </Badge>
-    )
+    return <DocumentStatus item={d} />
   }
   function actions(d: Doc) {
     return (
@@ -367,6 +361,8 @@ export function Documents({
                   label="解析状态"
                   options={[
                     ['all', '全部状态'],
+                    ['available', '已可用'],
+                    ['wiki', 'Wiki 处理中'],
                     ['attention', '待处理'],
                     ['interrupted', '未完成解析'],
                     ...Array.from(new Set(all.map((d) => d.status))).map((v) => [v, documentStatusView(v).label]),

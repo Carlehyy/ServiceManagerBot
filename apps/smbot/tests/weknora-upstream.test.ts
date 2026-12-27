@@ -445,7 +445,7 @@ describe("作用域与请求头", () => {
     }
   })
 
-  it("统一工作区显式开启向量、关键词和详尽 Wiki，新建与共享共用工作区", async () => {
+  it("统一工作区显式开启向量、关键词和标准 Wiki，新建与共享共用工作区", async () => {
     const fake = await startFake()
     const upstream = createWeKnoraUpstream({
       SMBOT_WEKNORA_BASE_URL: fake.baseUrl, SMBOT_WEKNORA_API_KEY: PRIVATE_KEY,
@@ -459,25 +459,45 @@ describe("作用域与请求头", () => {
       expect(JSON.parse(request.body.toString())).toMatchObject({
         type: "document", embedding_model_id: PRIVATE_MODEL, summary_model_id: "synthetic-generation",
         indexing_strategy: { vector_enabled: true, keyword_enabled: true, wiki_enabled: true, graph_enabled: false },
-        wiki_config: { auto_generate: true, extraction_granularity: "exhaustive" },
+        wiki_config: { auto_generate: true, extraction_granularity: "standard" },
       })
     }
   })
 
   it("enables the BM25 compatibility option and focused extraction only when requested", async () => {
     const fake = await startFake()
-    for (const enabled of [true, false]) {
+    for (const level of ["focused", "exhaustive", "standard", "unexpected"]) {
+      const enabled = level === "focused"
       const up = createWeKnoraUpstream({
         SMBOT_WEKNORA_BASE_URL: fake.baseUrl, SMBOT_WEKNORA_API_KEY: PRIVATE_KEY,
         SMBOT_WEKNORA_EMBEDDING_MODEL_ID: PRIVATE_MODEL, SMBOT_WEKNORA_SUMMARY_MODEL_ID: "synthetic-generation",
         SMBOT_WEKNORA_GENERATE_QUESTIONS: enabled ? "1" : "0",
-        SMBOT_WEKNORA_WIKI_GRANULARITY: enabled ? "focused" : "unexpected",
+        SMBOT_WEKNORA_WIKI_GRANULARITY: level,
       }, "isolated")!
       await up.createLibrary("private", "Synthetic")
       const payload = JSON.parse(fake.seen.at(-1)!.body.toString())
       expect(payload.question_generation_config).toEqual(enabled ? { enabled: true, question_count: 1 } : undefined)
-      expect(payload.wiki_config.extraction_granularity).toBe(enabled ? "focused" : "exhaustive")
+      expect(payload.wiki_config.extraction_granularity).toBe(level === "unexpected" ? "standard" : level)
     }
+  })
+
+  it("reports only the current Wiki job, not its summary or an older attempt", async () => {
+    const wiki = { name: "postprocess.wiki", status: "running" }
+    const data = { attempt: 1, latest_attempt: 1, knowledge_id: uid(2),
+      trace: { status: "done", children: [{ name: "postprocess", status: "done", children: [wiki] }] } }
+    const fake = await startFake(undefined, (_req, res) => sendJson(res, 200, { success: true, data }))
+    const read = () => client(fake).timeline!("private", uid(1), uid(2))
+    expect((await read()).wikiProgress).toBe("running")
+    wiki.status = "pending"
+    expect((await read()).wikiProgress).toBe("pending")
+    wiki.status = "done"
+    expect((await read()).wikiProgress).toBeUndefined()
+    wiki.status = "running"
+    wiki.name = "postprocess.wiki.summary"
+    expect((await read()).wikiProgress).toBeUndefined()
+    wiki.name = "postprocess.wiki"
+    data.latest_attempt = 2
+    expect((await read()).wikiProgress).toBeUndefined()
   })
 
   it("projects nested processing history without names, model inputs or provider diagnostics", async () => {

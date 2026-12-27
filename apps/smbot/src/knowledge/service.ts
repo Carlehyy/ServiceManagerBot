@@ -78,6 +78,9 @@ export class KnowledgeService {
   // Reading a long article must not re-download 100 chunks per visible image.
   // Only store selectors for versioned pages, never bytes, raw text or access decisions.
   private readonly figurePages = new Map<string, { until: number; refs: Map<string, string> }>()
+  // Optional per-document Wiki hints. Never cache access decisions, traces or document content.
+  private readonly wikiHints = new Map<string, { checked: number; progress?: "pending" | "running" }>()
+  private wikiReads = 0
   private readonly busyLibraries = new Set<string>()
   private readonly deleting = new Map<string, number>()
   private probing?: Promise<void>
@@ -410,11 +413,46 @@ export class KnowledgeService {
       && this.upstream.imageModelAvailable?.(access.row.kind) === true
   }
 
+  // A library may have 50 active uploads. Sample the oldest hints first, without delaying
+  // the authorized document list. Its next regular poll picks up the results.
+  private refreshWikiHints(row: ReadyLibrary, docs: UpstreamDocument[]) {
+    const upstream = this.upstream
+    if (!upstream.timeline) return
+    const now = this.now()
+    const due = []
+    for (const doc of docs) {
+      const key = localDocumentId(row.id, doc.id)
+      if (doc.status !== "finalizing" || !this.searchable(row.id, doc)) {
+        this.wikiHints.delete(key)
+        continue
+      }
+      const hint = this.wikiHints.get(key)
+      if (!hint || now - hint.checked >= (hint.progress ? 30_000 : 12_000)) due.push({ doc, key, hint })
+    }
+    due.sort((a, b) => (a.hint?.checked ?? -1) - (b.hint?.checked ?? -1))
+    for (const { doc, key, hint } of due) {
+      if (this.wikiReads >= 3) break
+      // While in flight, a second reader must not schedule a duplicate request.
+      const entry = { checked: Infinity, progress: hint?.progress }
+      this.wikiHints.delete(key)
+      if (this.wikiHints.size >= 512) this.wikiHints.delete(this.wikiHints.keys().next().value!)
+      this.wikiHints.set(key, entry)
+      this.wikiReads++
+      void upstream.timeline(row.kind, row.upstreamId, doc.id)
+        .then(result => { entry.progress = result.wikiProgress })
+        .catch(() => { entry.progress = undefined })
+        .finally(() => { entry.checked = this.now(); this.wikiReads-- })
+    }
+  }
+
   async documents(actor: KnowledgeActor, id: string) {
     const access = this.authorize(actor, id)
     return await this.operate(async () => {
       const docs = await this.scopedDocuments(actor, access)
-      return docs.map((doc) => ({ id: localDocumentId(id, doc.id), name: doc.name, size: doc.size, updated: doc.updated, summary: doc.summary, web: doc.web, searchable: this.searchable(id, doc), manual: doc.manual, folder: doc.folder,
+      this.refreshWikiHints(access.row, docs)
+      return docs.map((doc) => ({ id: localDocumentId(id, doc.id),
+        wikiProgress: doc.status === "finalizing" ? this.wikiHints.get(localDocumentId(id, doc.id))?.progress : undefined,
+        name: doc.name, size: doc.size, updated: doc.updated, summary: doc.summary, web: doc.web, searchable: this.searchable(id, doc), manual: doc.manual, folder: doc.folder,
         tags: doc.tags?.map(t => ({ id: tagKey(id, t.id), name: t.name })), tagRevision: tagRevision(id, doc),
         ...(doc.meta ? { meta: doc.meta } : {}), ...(doc.invalidMeta ? { invalidMeta: true } : {}),
         ...(doc.summaryBusy ? { summaryBusy: true } : {}),

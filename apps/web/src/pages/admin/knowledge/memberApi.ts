@@ -67,6 +67,7 @@ export interface KnowledgeDocument {
   meta?: Record<string, string | number | boolean | null>
   invalidMeta?: boolean
   summaryBusy?: boolean
+  wikiProgress?: 'pending' | 'running'
   rebuildRevision?: string
   issue?: 'file' | 'limit' | 'timeout' | 'summary' | 'empty'
   canAnalyzeImages?: boolean
@@ -255,6 +256,7 @@ export function readKnowledgeDocuments(raw: unknown): KnowledgeDocument[] {
       ...(isRecord(item.meta) && Object.values(item.meta).every(v => v === null || ['string', 'number', 'boolean'].includes(typeof v))
         ? { meta: item.meta as NonNullable<KnowledgeDocument['meta']> } : {}),
       ...(item.invalidMeta === true ? { invalidMeta: true } : {}),
+      ...(item.wikiProgress === 'pending' || item.wikiProgress === 'running' ? { wikiProgress: item.wikiProgress } : {}),
       ...(item.summaryBusy === true ? { summaryBusy: true } : {}),
       ...(typeof item.rebuildRevision === 'string' && /^[a-f0-9]{64}$/.test(item.rebuildRevision) ? { rebuildRevision: item.rebuildRevision } : {}),
       ...(item.issue === 'empty' || item.issue === 'file' || item.issue === 'limit' || item.issue === 'timeout' || item.issue === 'summary' ? { issue: item.issue } : {}),

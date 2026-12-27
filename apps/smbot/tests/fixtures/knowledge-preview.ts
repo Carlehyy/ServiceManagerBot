@@ -166,7 +166,7 @@ interface StubDocument {
   name: string
   content: Buffer
   hash: string
-  status: "processing" | "completed" | "deleting" | "failed" | "cancelled"
+  status: "processing" | "finalizing" | "completed" | "deleting" | "failed" | "cancelled"
   createdAt: string
 }
 
@@ -517,10 +517,11 @@ class WeKnoraStub {
       const doc = this.docOf(parts[4], tenantId)
       if (doc && method === "GET" && parts[5] === "spans") {
         const attempt = Number(url.searchParams.get("attempt")) || doc.attempt || 1
-        const status = attempt < (doc.attempt ?? 1) ? "cancelled" : doc.status === "processing" ? "running" : doc.status === "completed" ? "done" : doc.status
+        const status = attempt < (doc.attempt ?? 1) ? "cancelled" : doc.status === "processing" ? "running" : ["completed", "finalizing"].includes(doc.status) ? "done" : doc.status
         const children = ["docreader", "chunking", "embedding", "multimodal", "postprocess"].map((name, i) => ({
           name, status: i && status !== "done" ? "pending" : status, duration_ms: i * 310 + 12, started_at: doc.createdAt,
-          children: i === 4 ? [{ name: "postprocess.summary", status }] : [],
+          children: i === 4 ? [{ name: "postprocess.summary", status },
+            ...(doc.status === "finalizing" ? [{ name: "postprocess.wiki", status: "running" }] : [])] : [],
         }))
         sendJson(res, 200, { success: true, data: { knowledge_id: doc.id, attempt, latest_attempt: doc.attempt ?? 1,
           trace: { status, children, started_at: doc.createdAt } } })
@@ -664,7 +665,13 @@ class WeKnoraStub {
       this.docs.set(doc.id, doc)
       // 异步解析口径：先 processing，稍后 completed；期间检索与下载按未完成处理。
       // 文件名含「长解析」的演示文档永不完成，用于在界面上稳定观察「解析中」状态。
-      if (!name.includes("长解析")) setTimeout(() => { if (doc.status === "processing") doc.status = name.includes("首次失败") ? "failed" : "completed" }, PARSE_DONE_MS).unref()
+      if (name.includes("后台整理")) setTimeout(() => {
+        if (doc.status !== "processing") return
+        doc.status = "finalizing"
+        doc.summary = "合成摘要，正文已可检索。"
+        setTimeout(() => { if (doc.status === "finalizing") doc.status = "completed" }, 60_000).unref()
+      }, PARSE_DONE_MS).unref()
+      else if (!name.includes("长解析")) setTimeout(() => { if (doc.status === "processing") doc.status = name.includes("首次失败") ? "failed" : "completed" }, PARSE_DONE_MS).unref()
       sendJson(res, 200, { success: true, data: documentView(doc, kb.name) })
       return 200
     }
@@ -698,7 +705,7 @@ class WeKnoraStub {
         const kb = this.kbOf(id, tenantId)
         if (!kb) continue
         for (const doc of this.listDocs(kb.id)) {
-          if (doc.status !== "completed") continue
+          if (doc.status !== "completed" && doc.status !== "finalizing") continue
           if (results.length >= hitLimit) break
           const content = doc.content.toString("utf8")
           if (!content.toLowerCase().includes(query.toLowerCase())) continue

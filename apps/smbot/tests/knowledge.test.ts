@@ -517,6 +517,57 @@ describe("knowledge governance on the platform session boundary", () => {
     }
   })
 
+  it("keeps Wiki progress optional, scoped and independent from document availability", async () => {
+    const { alice, bob, req, upstream, privateLibrary, tick } = await setup()
+    const id = await privateLibrary()
+    const docs = upstream.docs.values().next().value!
+    for (const enabled of [true, false]) docs.push({ id: "doc-" + docs.length, name: "资料", size: 4,
+      content: Buffer.from("test"), enabled, status: "finalizing" })
+    const timeline = vi.fn(async () => ({ wikiProgress: "running" }))
+    Object.assign(upstream, { timeline })
+    const url = K + "/libraries/" + id + "/documents"
+    const list = async () => (await req("GET", url, alice.cookie)).json().documents
+    expect((await req("GET", url, bob.cookie)).statusCode).not.toBe(200)
+    expect(timeline).not.toHaveBeenCalled()
+    await list()
+    const result = await list()
+    expect(result[0]).toMatchObject({ searchable: true, status: "finalizing", wikiProgress: "running" })
+    expect(result[1].searchable).toBe(false)
+    expect(result[1].wikiProgress).toBeUndefined()
+    expect(timeline).toHaveBeenCalledTimes(1)
+    timeline.mockRejectedValue(new Error("offline"))
+    tick(70_000)
+    await list()
+    expect((await list())[0].wikiProgress).toBeUndefined()
+    docs[0]!.status = "completed"
+    expect((await list())[0]).toMatchObject({ searchable: true, status: "completed" })
+    expect(timeline).toHaveBeenCalledTimes(2)
+  })
+
+  it("does not wait for slow Wiki traces or let them overwrite completed documents", async () => {
+    const { alice, req, upstream, privateLibrary } = await setup()
+    const id = await privateLibrary()
+    const docs = upstream.docs.values().next().value!
+    for (let i = 0; i < 5; i++) docs.push({ id: "doc-" + i, name: "资料", size: 4,
+      content: Buffer.from("test"), enabled: true, status: "finalizing" })
+    let finish!: () => void
+    const wait = new Promise<void>(resolve => { finish = resolve })
+    const timeline = vi.fn(async () => { await wait; return { wikiProgress: "running" } })
+    Object.assign(upstream, { timeline })
+    const list = async () => (await req("GET", K + "/libraries/" + id + "/documents", alice.cookie)).json().documents
+    expect(await list()).toHaveLength(5)
+    expect(await list()).toHaveLength(5)
+    expect(timeline).toHaveBeenCalledTimes(3)
+    docs[0]!.status = "completed"
+    await list()
+    finish()
+    await new Promise(resolve => setImmediate(resolve))
+    const updated = await list()
+    expect(updated[0].wikiProgress).toBeUndefined()
+    expect(updated[1].wikiProgress).toBe("running")
+    expect(timeline).toHaveBeenCalledTimes(5)
+  })
+
   it("returns enabled hits during Wiki enrichment and prioritizes literal matches within the authorized results", async () => {
     const { alice, req, upstream, privateLibrary } = await setup()
     const id = await privateLibrary()

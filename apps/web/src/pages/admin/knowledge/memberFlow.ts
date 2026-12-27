@@ -125,7 +125,7 @@ const UNKNOWN_STATUS: DocumentStatusView = { label: '状态未知', variant: 'wa
 const DOCUMENT_STATUS = new Map<string, DocumentStatusView>([
   ['pending', { label: '待解析', variant: 'warning-light', settling: true, downloadable: true }],
   ['processing', { label: '解析中', variant: 'outline', settling: true, downloadable: true }],
-  ['finalizing', { label: '收尾中', variant: 'outline', settling: true, downloadable: true }],
+  ['finalizing', { label: '后台处理中', variant: 'outline', settling: true, downloadable: true }],
   // 已完成是逐行重复的正常状态：中性徽章，颜色只留给待解析、失败、取消和未知。
   ['completed', { label: '已完成', variant: 'outline', settling: false, downloadable: true }],
   ['failed', { label: '解析失败', variant: 'destructive-light', settling: false, downloadable: true }],
@@ -139,13 +139,31 @@ export function documentStatusView(status: string): DocumentStatusView {
   return DOCUMENT_STATUS.get(status) ?? UNKNOWN_STATUS
 }
 
+type ProgressDoc = Pick<KnowledgeDocument, 'status' | 'searchable' | 'wikiProgress' | 'summaryBusy' | 'issue'>
+type ProgressBadge = { label: string; variant: StatusBadgeVariant | 'success-light' | 'info-light' }
+
+export function documentBadges(doc: ProgressDoc): ProgressBadge[] {
+  const active = doc.status === 'finalizing'
+  const state = documentStatusView(doc.status)
+  const normal = { label: state.label, variant: state.variant }
+  if (!active && doc.status !== 'completed') return [normal]
+  const badges: ProgressBadge[] = []
+  if (doc.summaryBusy) badges.push({ label: '摘要生成中', variant: 'info-light' })
+  else if (doc.issue === 'summary') badges.push({ label: '摘要失败', variant: 'warning-light' })
+  if (active && doc.searchable && doc.wikiProgress) {
+    badges.push({ label: doc.wikiProgress === 'pending' ? 'Wiki 排队中' : 'Wiki 生成中', variant: 'info-light' })
+  }
+  if (doc.searchable && (active || badges.length)) badges.unshift({ label: '已可用', variant: 'success-light' })
+  return badges.length ? badges : [normal]
+}
+
 export function hasSettlingDocuments(documents: readonly Pick<KnowledgeDocument, 'status' | 'summaryBusy'>[]): boolean {
   return documents.some(item => item.summaryBusy || documentStatusView(item.status).settling)
 }
 
 /** 进度轮询用来判断「刷新了但没有变化」的指纹。 */
-export function documentsSignature(documents: readonly Pick<KnowledgeDocument, 'id' | 'status' | 'summaryBusy'>[]): string {
-  return documents.map(item => `${item.id}:${item.status}` + (item.summaryBusy ? '+summary' : '')).join('|')
+export function documentsSignature(documents: readonly Pick<KnowledgeDocument, 'id' | 'status' | 'summaryBusy' | 'wikiProgress'>[]): string {
+  return documents.map(item => `${item.id}:${item.status}` + (item.summaryBusy ? '+summary' : '') + (item.wikiProgress ?? '')).join('|')
 }
 
 // ---------- 知识库 ----------

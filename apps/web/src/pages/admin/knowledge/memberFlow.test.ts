@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { KnowledgeApiError, type KnowledgeLibrariesResult } from './memberApi'
 import {
-  createRequestLane, dialogFocusTarget, documentsSignature, documentStatusView, documentRemoveEntry, findKnowledgeLibrary,
+  documentBadges, createRequestLane, dialogFocusTarget, documentsSignature, documentStatusView, documentRemoveEntry, findKnowledgeLibrary,
   formatBytes, hasSettlingDocuments, isAccessLostError, keepKnowledgeSelection, knowledgeErrorMessage, knowledgeFileProblem,
   knowledgeFileExtension, KNOWLEDGE_DOCUMENT_LIMIT, KNOWLEDGE_ENTRY_ATTR, KNOWLEDGE_FILE_MAX_BYTES,
   KNOWLEDGE_FILE_MAX_LABEL, KNOWLEDGE_SEARCH_MAX, libraryAccessLabel, libraryRows, libraryScopeText,
@@ -66,7 +66,7 @@ describe('资料状态与知识库文案', () => {
   it('八种已知状态各有徽章，认识之外的状态一律按状态未知显示', () => {
     expect(documentStatusView('pending')).toMatchObject({ label: '待解析', variant: 'warning-light', settling: true })
     expect(documentStatusView('processing')).toMatchObject({ label: '解析中', variant: 'outline', settling: true })
-    expect(documentStatusView('finalizing')).toMatchObject({ label: '收尾中', settling: true })
+    expect(documentStatusView('finalizing')).toMatchObject({ label: '后台处理中', settling: true })
     expect(documentStatusView('completed')).toMatchObject({ label: '已完成', variant: 'outline', settling: false })
     expect(documentStatusView('failed')).toMatchObject({ label: '解析失败', variant: 'destructive-light', settling: false })
     expect(documentStatusView('cancelled')).toMatchObject({ label: '已取消', variant: 'warning-light', settling: false })
@@ -248,4 +248,15 @@ describe('弹窗关闭后的焦点去处', () => {
     expect(KNOWLEDGE_ENTRY_ATTR).toBe('data-knowledge-entry')
     expect(documentRemoveEntry('d1')).toBe('document-remove:d1')
   })
+})
+
+it('只给可检索的正文标记已可用，独立展示已核实的后台任务', () => {
+  const d = { status: 'finalizing' as const, searchable: true, wikiProgress: 'running' as const }
+  expect(documentBadges(d).map(b => b.label)).toEqual(['已可用', 'Wiki 生成中'])
+  expect(documentBadges({ ...d, wikiProgress: 'pending' }).map(b => b.label)).toEqual(['已可用', 'Wiki 排队中'])
+  expect(documentBadges({ ...d, wikiProgress: undefined, summaryBusy: true }).map(b => b.label)).toEqual(['已可用', '摘要生成中'])
+  expect(documentBadges({ ...d, searchable: false }).map(b => b.label)).toEqual(['后台处理中'])
+  expect(documentBadges({ ...d, status: 'completed' }).map(b => b.label)).toEqual(['已完成'])
+  expect(documentBadges({ ...d, status: 'failed' }).map(b => b.label)).toEqual(['解析失败'])
+  expect(documentBadges({ ...d, status: 'completed', issue: 'summary' }).map(b => b.label)).toEqual(['已可用', '摘要失败'])
 })
