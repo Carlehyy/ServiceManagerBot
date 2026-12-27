@@ -50,6 +50,7 @@ export type List = {
   username: string
 }
 const root = '/api/admin/integrations/plugins'
+const pluginLayout = 'mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-4'
 const typeLabels = {
   http: 'HTTP 工具',
   'http-skill': 'HTTP 工具与技能',
@@ -339,7 +340,7 @@ export function PluginList({ username }: { username: string }) {
   )
   if (!list)
     return (
-      <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-4">
+      <div className={pluginLayout}>
         {problem || <Skeleton className="min-h-32" role="status" aria-label="正在加载插件" />}
       </div>
     )
@@ -374,13 +375,7 @@ export function PluginList({ username }: { username: string }) {
           credential: clear ? 'clear' : secret ? { replace: secret } : 'keep',
         }
   return (
-    <div
-      className={
-        entries
-          ? 'mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-4'
-          : 'mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-4'
-      }
-    >
+    <div className={pluginLayout}>
       {settings && <XiaolubanSettings returnFocusTo={() => trigger.current} onClose={closeSettings} />}
       {!modal && problem}
       {entries ? (
@@ -457,7 +452,7 @@ export function PluginList({ username }: { username: string }) {
               </div>
             </div>
           )}
-          <ul aria-label="我的插件" className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
+          <ul aria-label="我的插件" className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-4">
             {shown.map((i) => {
               const m = i.manifest
               return (
