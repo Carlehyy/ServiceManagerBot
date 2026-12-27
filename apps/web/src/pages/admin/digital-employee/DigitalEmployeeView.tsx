@@ -512,19 +512,9 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
   const anchorMessageId = windowed.browsing || windowed.hit ? undefined : selectVisibleReadCandidate(messages, unreadMessageId ? [unreadMessageId] : [], readPositionId, consumedAnchorId)
   const positioningVisibility = anchorMessageId ? '[content-visibility:visible]' : undefined
   if (initialScrollPositionRef.current === undefined && !loading && !error) initialScrollPositionRef.current = anchorMessageId ? 'start' : 'end'
-  // 顶栏只放一个彩色徽章：助手停用或离线时只报这一件事，否则报会话状态；都正常时「在线」用中性徽章。
-  // 没有选中助手时不挂徽章：空名册不是「已停用」。
-  const status = !agent
-    ? null
-    : agentBlock === 'disabled'
-    ? { label: '已停用', variant: 'destructive-light' as const }
-    : agentBlock === 'host_offline'
-      ? { label: '离线', variant: 'destructive-light' as const }
-      : conversation && conversation.status !== 'idle'
-        ? { label: CONVERSATION_STATUS_LABELS[conversation.status], variant: conversationStatusVariant(conversation.status) }
-        : agent ? { label: '在线', variant: 'outline' as const } : null
-  // 窄屏拆分标题和操作，停用、离线、运行中、待答时提前换行。
-  const stacked = Boolean(agent) && (Boolean(onModel) || agentBlock !== null || Boolean(conversation && conversation.status !== 'idle'))
+  // 连接状态由头像表示，顶栏只标注需要关注的会话状态。
+  const status = !agentBlock && conversation && conversation.status !== 'idle' ? conversation.status : null
+  const stacked = Boolean(agent && (onModel || status))
 
   // 输入框随内容增高；清空后回到一行的高度。
   useLayoutEffect(() => {
@@ -589,16 +579,15 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
   const retryPrompt = onRetryReply && !windowed.hasNewer ? retryablePrompt(messages) : ''
   const retry = retryPrompt && onRetryReply ? () => onRetryReply(retryPrompt) : undefined
   const showStarters = !uploading && !parts.paths.length && !readOnly && Boolean(agent && agentBlock === null) && messages.length === 0 && asks.length === 0 && !active && !loading && !error
-  const composerHint = canQueue ? 'Enter 排到本轮结束后发送，Shift + Enter 换行' : active ? '回复完成后才能发送下一条' : 'Enter 发送，Shift + Enter 换行'
+  const offlineHint = agentBlock === 'host_offline' ? '助手所在电脑未连接，恢复后可继续对话' : null
+  const composerHint = offlineHint ?? (canQueue ? 'Enter 排到本轮结束后发送，Shift + Enter 换行' : active ? '回复完成后才能发送下一条' : 'Enter 发送，Shift + Enter 换行')
   const placeholder = !agent
     ? '先选择一位助手'
-    : agentBlock === 'host_offline'
-      ? '助手所在电脑未连接，恢复后可继续对话'
-      : waiting
-        ? '请先回答上面的提问'
-        : active
-          ? '助手正在回复，你可以先写好下一条'
-          : `给 ${agent.name} 发送消息`
+    : offlineHint ?? (waiting
+      ? '请先回答上面的提问'
+      : active
+        ? '助手正在回复，你可以先写好下一条'
+        : `给 ${agent.name} 发送消息`)
 
   // Let the dropdown release its focus trap before a modal takes keyboard focus.
   const afterMenu = useRef<(() => void) | null>(null)
@@ -659,7 +648,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
         <div className="flex min-w-0 flex-col gap-0.5">
           <div className="flex min-w-0 items-center gap-2">
             <h2 ref={headingRef} tabIndex={-1} title={agent?.name} className="truncate text-sm font-semibold">{welcome ? conversation?.title || '新对话' : agent?.name ?? '数字员工'}</h2>
-            {status && <Badge variant={status.variant}>{status.label}</Badge>}
+            {status && <Badge variant={conversationStatusVariant(status)}>{CONVERSATION_STATUS_LABELS[status]}</Badge>}
             {agent?.shared && <Badge variant="outline">共享</Badge>}
           </div>
           {!welcome && <p title={conversation?.title} className="truncate text-sm text-muted-foreground">{conversation?.title || (agent ? '新对话' : '从名册选择一位助手')}</p>}
@@ -816,6 +805,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
         </Button>)}
       </div>}
       <QuotedMessage value={quoted} locate={onLocate && quoted.id ? () => onLocate(quoted.id!) : undefined} remove={() => onDraftChange(withAttachments(quoted.body, parts.paths))} />
+      <span id="employee-message-hint" className={offlineHint && quoted.body ? 'text-xs text-muted-foreground' : 'sr-only'}>{composerHint}</span>
       <InputGroup>
         <InputGroupTextarea
           ref={composerRef}
@@ -831,7 +821,6 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
           onChange={event => onDraftChange(withAttachments(quoted.prefix + event.target.value, parts.paths))}
           onKeyDown={onComposerKeyDown}
         />
-        <span id="employee-message-hint" className="sr-only">{composerHint}</span>
         <InputGroupAddon align="block-end">
           {agent && !agent.shared && agent.description !== 'OpenBot' && onAttach && <AttachFiles receive={receive} conversation={conversation?.id} onCompact={() => onSuggestion('/compact')}
             compactDisabled={!conversation || !liveMessages.length || active || !!queue.length} agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />}

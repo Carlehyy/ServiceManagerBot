@@ -17,7 +17,7 @@ import { cn } from '@/lib/utils'
 import type { DigitalEmployeeAgent, DigitalEmployeeConversation } from './digitalEmployeeApi'
 import { isConversationActive } from './digitalEmployeeFlow'
 import { contactPreviewText, contactTime, hasUnread, type ReadPositions } from './employeeInbox'
-import { employeeAgentBlock, employeeRoster, matchEmployeeRosterItem, type EmployeeAgentBlock, type EmployeeRosterItem } from './employeeRoster'
+import { employeeAgentBlock, employeeRoster, matchEmployeeRosterItem, type EmployeeRosterItem } from './employeeRoster'
 import { employeeSetupGuide, employeeSetupStatusText, type EmployeeSetupGuide, type EmployeeSetupWorkspace } from './employeeSetup'
 import type { AcpWorkspaceView } from '../users/acpWorkspace'
 import { botApi } from '@/lib/botApi'
@@ -89,8 +89,7 @@ function RosterSkeleton() {
 }
 
 /** 同一助手的多个会话共用一个输入提示。另有会话待答时优先突出待答。 */
-function RosterStatus({ item, block }: { item: EmployeeRosterItem; block: EmployeeAgentBlock | null }) {
-  if (block) return <Badge variant="destructive-light">{block === 'disabled' ? '已停用' : '离线'}</Badge>
+function RosterStatus({ item }: { item: EmployeeRosterItem }) {
   return <>
     {item.waiting && <Badge variant="warning-light">待答</Badge>}
     {item.running && <Badge role="status" variant={item.waiting ? 'outline' : 'info-light'}>
@@ -147,7 +146,7 @@ function RosterAgentRow({ groups, reload, create, edit, item, target, selectedAg
             </span>
             <span className="flex min-w-0 items-center gap-2 empty:hidden">
               <span className="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground">{summary}</span>
-              <RosterStatus item={item} block={block} />
+              {!block && <RosterStatus item={item} />}
             </span>
           </span>
         </Button>

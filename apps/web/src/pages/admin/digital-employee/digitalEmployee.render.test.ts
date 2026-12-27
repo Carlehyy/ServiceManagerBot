@@ -114,7 +114,8 @@ describe('数字员工页面静态结构', () => {
     const order = ['复核助手', '写作助手', '共享助手', '离线助手'].map(name => roster.indexOf(name))
     expect(order.every(index => index >= 0)).toBe(true)
     expect([...order].sort((left, right) => left - right)).toEqual(order)
-    expect(html).toContain('>离线</span>')
+    expect(roster).not.toMatch(/>(在线|离线|已停用)<\/span>/)
+    expect(roster).toContain('aria-label="助手所在电脑离线"')
     expect(html).toContain('>共享</span>')
     expect(html).toContain('>待答</span>')
     // 运行状态在名册保留一处。
@@ -544,7 +545,8 @@ describe('对话区', () => {
 
     // 电脑没连上：记录照常显示，输入框暂不可用，恢复后接着聊。
     const offline = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: null, agent: { ...agents[0], online: false }, messages: [], asks: [], notice: null, askHistory: [], draft: '' }))
-    expect(offline).toContain('>离线</span>')
+    expect(offline).not.toContain('>离线</span>')
+    expect(offline).toContain('placeholder="助手所在电脑未连接，恢复后可继续对话"')
     expect(offline.match(/data-slot="avatar-badge"/g)).toHaveLength(1)
     expect(online.match(/data-slot="avatar-badge"/g)).toHaveLength(1)
     expect(offline).toContain('恢复连接后即可对话')
@@ -553,7 +555,7 @@ describe('对话区', () => {
 
   it('助手停用后会话只能查看：没有输入框，改为说明与去向；共享的助手说明是所有者停用的', () => {
     const own = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], agent: { ...agents[0], enabled: false }, messages, asks: [], notice: null, askHistory: [], draft: '还没发出的草稿' }))
-    expect(own).toContain('>已停用</span>')
+    expect(own).not.toContain('>已停用</span>')
     expect(own).toContain('这个会话只能查看')
     expect(own).toContain('助手已停用，重新启用后可以继续对话')
     expect(own).toContain('href="/assistants"')
@@ -569,12 +571,13 @@ describe('对话区', () => {
     expect(shared).not.toContain('href="/assistants"')
   })
 
-  it('顶栏标出在线与共享；电脑在线、会话空闲时只有中性徽章，窄屏也不分成两行', () => {
+  it('空闲共享助手的顶栏只留共享徽章，连接状态由头像表示', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], agent: { ...agents[0], shared: true, enabled: true, online: true }, messages, asks: [], notice: null, askHistory: [], draft: '' }))
     const header = html.slice(html.indexOf('<header'), html.indexOf('</header>'))
-    expect(header).toContain('>在线</span>')
+    expect(header).not.toContain('>在线</span>')
+    expect(header).toContain('aria-label="可用"')
     expect(header).toContain('>共享</span>')
-    expect(header.match(/data-slot="badge"/g)).toHaveLength(2)
+    expect(header.match(/data-slot="badge"/g)).toHaveLength(1)
     expect(header).not.toContain('整理材料')
     expect(header).not.toContain('@max-[560px]:flex-col')
   })
@@ -770,8 +773,6 @@ describe('对话区', () => {
       { label: '运行中', conversation: { ...conversations[0], status: 'running' as const }, agent: agents[0] },
       { label: '等待回答', conversation: { ...conversations[0], status: 'waiting_input' as const }, agent: agents[0] },
       { label: '已中断', conversation: { ...conversations[0], status: 'interrupted' as const }, agent: agents[0] },
-      { label: '离线', conversation: { ...conversations[0], status: 'waiting_input' as const }, agent: { ...agents[0], online: false } },
-      { label: '已停用', conversation: { ...conversations[0], status: 'waiting_input' as const }, agent: { ...agents[0], enabled: false } },
     ]
     for (const item of cases) {
       const html = renderToStaticMarkup(createElement(ConversationView, {
@@ -785,8 +786,22 @@ describe('对话区', () => {
       expect(header).toContain('@max-[560px]:flex-none')
       expect(header).toContain('@max-[560px]:self-end')
       for (const label of ['返回助手列表', '会话操作', '新建会话']) expect(header).toContain(`aria-label="${label}"`)
-      // 助手自己有问题（离线、停用）时顶栏只报这一件事，不再叠加会话状态。
-      if (item.label === '离线' || item.label === '已停用') expect(header).not.toContain('等待回答')
+    }
+  })
+
+  it('不可用的助手不显示重复徽章，已有草稿也能看到离线原因', () => {
+    for (const agent of [{ ...agents[0], online: false }, { ...agents[0], enabled: false }]) {
+      const html = renderToStaticMarkup(createElement(ConversationView, {
+        ...base, agent, conversation: { ...conversations[0], status: 'waiting_input' },
+        messages, asks: [], notice: null, askHistory: [], draft: '保留离线草稿',
+      }))
+      const header = html.slice(html.indexOf('<header'), html.indexOf('</header>'))
+      expect(header).not.toContain('data-slot="badge"')
+      expect(header).toContain('data-slot="avatar-badge"')
+      if ('online' in agent) {
+        expect(html).toContain('>保留离线草稿</textarea>')
+        expect(html).toMatch(/id="employee-message-hint"(?![^>]*sr-only)[^>]*>助手所在电脑未连接，恢复后可继续对话</)
+      } else expect(html).toContain('这个会话只能查看')
     }
   })
 
