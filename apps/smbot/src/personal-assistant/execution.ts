@@ -21,10 +21,9 @@ export async function executeTurn(
 ) {
   const ordinary = !turn.file && !turn.explicit && !turn.simulateRateLimit
   const started = performance.now()
-  const phrase = turn.text.split(/[：:\n]/u, 1)[0]!.trim()
   const recall =
-    ordinary && index && phrase && !/口令|密码|密钥|令牌|token|password|secret|https?:|@/iu.test(phrase)
-      ? await index.recall(state, phrase, turn.signal)
+    ordinary && index
+      ? await index.recall(state, turn.text, turn.signal, task?.text)
       : { source: "local" as const, hits: [] }
   turn.check()
   const elapsed = Math.round(performance.now() - started)

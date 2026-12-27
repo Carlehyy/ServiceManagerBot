@@ -75,7 +75,9 @@ export function canConfirm(doc: QualityStore, room: string, request: string) {
   return !!row && eligible(rows, row)
 }
 
-export function summarize(rows: Sample[]) {
+type Lookup = Pick<Sample, "route" | "elapsed" | "matched" | "ranked">
+
+export function summarize(rows: Sample[], otherQueries: Lookup[] = []) {
   const count = (list: Sample[]) => ({
     total: list.length,
     direct: list.filter((r) => r.feedback === "direct").length,
@@ -84,7 +86,7 @@ export function summarize(rows: Sample[]) {
     unknown: list.filter((r) => !r.feedback).length,
   })
   const repeat = rows.filter((r) => eligible(rows, r))
-  const remote = rows.filter((r) => r.route !== "local")
+  const remote = [...rows, ...otherQueries].filter((r) => r.route !== "local")
   const times = remote.flatMap((r) => (r.elapsed === undefined ? [] : [r.elapsed])).sort((a, b) => a - b)
   const revisions = rows.filter((r) => r.revisionOfDraft)
   return {
@@ -118,8 +120,19 @@ export function versionReport(doc: Workspace, id: string, version: number) {
 export function report(doc: Workspace) {
   const rows = doc.samples ?? []
   const outcomes = doc.rooms.flatMap((r) => r.messages.flatMap((m) => (m.outcome ? [m.outcome] : [])))
+  // Drafts may also be in the live transcript. Do not count a request
+  // twice or let ordinary Q&A consume slots in the draft feedback window.
+  const seen = new Set(rows.map(row => row.request))
+  const otherQueries: Lookup[] = []
+  for (const room of doc.rooms) {
+    for (const { role, requestId, outcome } of room.messages) {
+      if (role !== "assistant" || !requestId || seen.has(requestId) || !outcome?.retrieval || outcome.retrieval === "local") continue
+      seen.add(requestId)
+      otherQueries.push({ route: outcome.retrieval, elapsed: outcome.recallMs, matched: outcome.matched, ranked: outcome.ranked })
+    }
+  }
   return {
-    ...summarize(rows),
+    ...summarize(rows, otherQueries),
     work: {
       fulfilled: outcomes.filter((o) => o.goal === "fulfilled" && o.evidence !== "member").length,
       uncertain: outcomes.filter((o) => o.effect === "uncertain").length,

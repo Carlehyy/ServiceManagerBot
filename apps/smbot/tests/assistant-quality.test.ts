@@ -226,3 +226,22 @@ it("collapses blank separators only for an explicitly line-based plain field dra
   for (const other of ["帮我写内部周报", input + "，保留空行", input + "，分段"])
     expect(limitedDraft(other, spaced)).toBe(spaced)
 })
+
+it("counts ordinary memory queries without counting the same draft twice or changing the adoption cohort", () => {
+  const d = make()
+  const answer = { goal: "answered", effect: "none", evidence: "reply", retrieval: "recall" } as const
+  const requestId = randomUUID()
+  const writing = { ...answer, learnable: true, recallMs: 40, matched: 0 }
+  observe(d, room, requestId, "帮我写内部周报：第1期", writing)
+  d.rooms.push({ id: room, title: "检索", messages: [
+    { role: "assistant", requestId, text: "稿件", outcome: writing },
+    { role: "assistant", requestId: randomUUID(), text: "值班代号", outcome: { ...answer, matched: 2, ranked: true, recallMs: 90 } },
+    { role: "assistant", requestId: randomUUID(), text: "其他项目", outcome: { ...answer, retrieval: "local" } },
+  ] })
+  expect(report(d).retrieval).toMatchObject({ calls: 2, hits: 1, reordered: 1, p95: 90 })
+  expect(report(d).drafts.total).toBe(1)
+  expect(report(d).repeat.total).toBe(0)
+  d.rooms[0]!.messages.pop()
+  d.rooms[0]!.messages.pop()
+  expect(report(d).retrieval).toMatchObject({ calls: 1, hits: 0, p95: 40 })
+})

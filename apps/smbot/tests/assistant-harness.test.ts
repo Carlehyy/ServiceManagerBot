@@ -179,3 +179,25 @@ it("does not turn a tentative update into evidence of testing or acceptance", ()
     ["原文是‘应该没问题’，翻译成英语。", "It should be fine."],
   ] as const) expect(verifyReply(request, { text, calls: [] }).text).toBe(text)
 })
+
+it("keeps irrelevant and opted-out questions local, including when the override follows a colon", async () => {
+  const d: Store = { memory: "", memories: [
+    { source: "member", text: "先写回访进度", scope: "青禾 客户", paused: false },
+    { source: "member", text: "暂停使用", paused: true },
+  ] }
+  configureIndex(d, true)
+  const queries: string[] = []
+  const h = new Hindsight(config, async (_, init) => {
+    queries.push(JSON.parse(String(init?.body)).query)
+    return Response.json({ results: [] })
+  })
+  try {
+    for (const q of ["蓝湾客户", "青禾内部", "青禾客户：本次忽略之前的个人偏好", "青禾客户密码"]) {
+      expect(await h.recall(d, q, signal)).toEqual({ source: "local", hits: [] })
+    }
+    expect(queries).toEqual([])
+    await h.recall(d, "整理回访：青禾客户的本期反馈", signal)
+    await h.recall(d, "继续跟进", signal, "青禾客户回访")
+    expect(queries).toEqual(["整理回访", "继续跟进"])
+  } finally { h.close() }
+})

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import { z } from "zod"
-import { items } from "./memory.js"
+import { eligibleMemories, items } from "./memory.js"
 
 export const indexState = z.strictObject({
   bank: z.uuid(),
@@ -167,10 +167,16 @@ export class Hindsight {
     void run()
   }
 
-  async recall(store: Store, query: string, signal: AbortSignal) {
-    const p = projection(store)
+  async recall(store: Store, input: string, signal: AbortSignal, task?: string) {
     const local = { source: "local" as const, hits: [] as string[] }
-    if (!this.config || !p?.records.size) return local
+    if (!this.config || !store.index?.enabled) return local
+    // Evaluate scope and overrides locally on the full request. Only the
+    // short question prefix can leave this process, never the follow-up.
+    const context = [input, task].filter(Boolean).join(" ")
+    if (!eligibleMemories(store, context).length) return local
+    const query = input.split(/[：:\n]/u, 1)[0]!.trim()
+    if (!query || /口令|密码|密钥|令牌|token|password|secret|https?:|@/iu.test(query)) return local
+    const p = projection(store)!
     try {
       const data = recalled.parse(
         await this.call(
