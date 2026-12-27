@@ -3,6 +3,7 @@ import { scopeFromKey } from './portfolio'
 import { dueOn } from './agenda'
 import { timelineData } from './timeline'
 import { useProjectColor } from './useProjectColor'
+import { DayItems, monthClasses, MoreLabel, ProjectMonth } from './ProjectMonth'
 import { projectRequest } from './request'
 import { addDays, parseISO } from 'date-fns'
 import { useMemo, useState } from 'react'
@@ -21,6 +22,7 @@ import {
 import { GanttView } from '@/components/reui/gantt/gantt-view'
 import { EventCalendar } from '@/components/reui/event-calendar/event-calendar'
 import { EventCalendarContent } from '@/components/reui/event-calendar/event-calendar-content'
+import type { CalendarEvent } from '@/components/reui/event-calendar/event-calendar-types'
 import {
   EventCalendarNav,
   EventCalendarNavNext,
@@ -554,12 +556,19 @@ export function ProjectCalendar({
   const create = (date?: Date) => {
     if (owned) edit({ type: 'task', project: owned, day: date && dateKey(date), milestone: only })
   }
+  const openEvent = (event: CalendarEvent<Row>) => {
+    if (event.data) edit({ type: 'detail', task: event.data })
+    else if (event.id.startsWith('target-')) go(event.id.slice(7))
+  }
   return (
     <Frame spacing="sm" dense className="min-w-0 flex-1">
       <EventCalendar<Row>
         events={[...events, ...targets]}
         locale={zhCN}
         i18n={calendarText}
+        classNames={monthClasses}
+        renderMoreIndicator={({ count }) => <MoreLabel count={count} />}
+        renderMoreContent={({ day, close }) => <DayItems day={day} close={close} open={openEvent} />}
         scrollbars={mobile ? 'native' : 'custom'}
         renderAgendaEvent={({ occurrence: { event }, segment }) => {
           const row = event.data
@@ -592,10 +601,7 @@ export function ProjectCalendar({
         showDayAddButton={!!owned}
         interactions={{ drag: true, resize: true, selectSlot: false }}
         onEventUpdate={update}
-        onEventClick={({ event }) => {
-          if (event.data) edit({ type: 'detail', task: event.data })
-          else if (String(event.id).startsWith('target-')) go(String(event.id).slice(7))
-        }}
+        onEventClick={({ event }) => openEvent(event)}
         onSlotClick={owned ? ({ date }) => create(date) : undefined}
       >
         <EventCalendarNav className="@container shrink-0 gap-2">
@@ -752,7 +758,7 @@ export function ProjectCalendar({
         )}
         {/* 六周月历至少给每周留出一条任务和日期的位置。 */}
         <FramePanel className="flex shrink-0 basis-104 flex-col p-0">
-          <EventCalendarContent />
+          <EventCalendarContent components={{ month: ProjectMonth }} />
         </FramePanel>
       </EventCalendar>
     </Frame>
