@@ -4,6 +4,8 @@ import { homedir, userInfo } from "node:os"
 import { basename, dirname, isAbsolute, join } from "node:path"
 import { macTempAlias, removeMacTempAlias, temporaryHome, zcodeSource } from "./background.js"
 import { bundledCli, resources } from "./codex-bridge.js"
+import { codexShellConfig, startCodexShell } from "./mac-codex.js"
+import { packageInstaller } from "./mac-install.js"
 import { startHarnessRunner } from "./mac-harness.js"
 import { macProxyEnv, systemProxy } from "./mac-proxy.js"
 import type { StreamLaunch } from "./streams.js"
@@ -13,6 +15,7 @@ interface Background {
   home: string
   cwd: string
   probe: boolean
+  codexActive?: () => boolean
 }
 
 function canonical(file: string) {
@@ -26,7 +29,7 @@ function contains(root: string, path: string) {
 // Apply the restrictions to the adapter and its descendants only. The daemon
 // still has to read the original login inputs and manage other sessions.
 // Pass paths as SBPL parameters, never interpolate workspace names into code.
-function sandbox(launch: StreamLaunch, options: Background, scratch: string, command?: "read" | "write") {
+function sandbox(launch: StreamLaunch, options: Background, scratch: string, command?: "read" | "write" | { deps: Record<string, string> } | { port: number }) {
   const daemon = realpathSync(options.daemon)
   const cwd = realpathSync(options.cwd)
   const home = realpathSync(options.home)
@@ -97,11 +100,30 @@ function sandbox(launch: StreamLaunch, options: Background, scratch: string, com
   for (const root of profiles) {
     if (root && isAbsolute(root)) rules.push("(deny file-read-data (subpath " + param(canonical(root)) + "))")
   }
+  if (typeof command === "object" && "port" in command) {
+    // This process never reads the workspace or model credentials. Only its
+    // own staging directory is writable. No remote sockets or git helpers.
+    const dir = param(realpathSync(scratch))
+    rules.push("(deny network*)", '(allow network-outbound (remote ip "localhost:' + command.port + '"))',
+      "(deny process-info* (target others))", "(deny file-read-data (subpath " + param(cwd) + "))",
+      "(deny file-read-data (subpath " + param(daemon) + "))",
+      "(allow file-read-data file-write* (subpath " + dir + "))",
+      "(deny process-exec (subpath " + dir + ') (literal "/usr/bin/git") (literal "/usr/bin/ssh"))')
+    return [...args, "-p", rules.join("\n")]
+  }
   if (command) {
     rules.push("(allow file-read-data (subpath " + param(cwd) + "))")
-    if (command === "write") {
+    if (command !== "read") {
       for (const path of [cwd, realpathSync(scratch)])
         rules.push("(allow file-read-data file-write* (subpath " + param(path) + "))")
+    }
+    if (typeof command === "object") {
+      rules.push("(deny network*)", "(deny process-info* (target others))",
+        '(deny file-write* (regex #"/[.]([gG][iI][tT]|[cC][oO][dD][eE][xX]|[aA][gG][eE][nN][tT][sS])(/|$)"))',
+        "(deny file-read-data (subpath " + param(daemon) + "))",
+        "(allow file-read-data (subpath " + param(realpathSync(scratch)) + "))")
+      for (const path of Object.values(command.deps))
+        rules.push("(allow file-read-data (subpath " + param(path) + "))")
     }
     return [...args, "-p", rules.join("\n")]
   }
@@ -127,15 +149,18 @@ export async function macBackground(launch: StreamLaunch, options: Background): 
   const scratch = temporaryHome("acp", options.daemon)
   // macOS sockaddr_un has 104 bytes including the terminator. ZCode alone
   // adds 46 bytes to TMPDIR for its per-process local socket.
-  const tmp = macTempAlias(scratch)
+  const alias = macTempAlias(scratch)
+  const tmp = launch.env.CODEX_HOME ? realpathSync(scratch) : alias
+  let packages: string | undefined
   let closeRunner: (() => void) | undefined
   const release = () => {
     closeRunner?.()
+    if (packages) void rm(packages, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
     removeMacTempAlias(scratch)
     void rm(scratch, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
   }
   try {
-    symlinkSync(scratch, tmp)
+    if (tmp === alias || launch.codexShell) symlinkSync(scratch, alias)
     const env: Record<string, string> = {}
     for (const [key, value] of Object.entries(process.env)) {
       // Do not inherit the launching terminal's active threads or GUI endpoints.
@@ -144,7 +169,26 @@ export async function macBackground(launch: StreamLaunch, options: Background): 
     }
     const home = options.home
     const args = sandbox(launch, options, scratch)
-    if (launch.harnessRunner) {
+    const child = { ...launch.env }
+    if (launch.codexShell && !options.probe && options.codexActive) {
+      const dir = join(tmp, "work")
+      mkdirSync(dir, { mode: 0o700 })
+      packages = temporaryHome("acp", options.daemon)
+      const { install, deps } = packageInstaller(realpathSync(packages), options.cwd, proxy,
+        (dir, port) => sandbox(launch, options, dir, { port }))
+      const file = join(tmp, "workspace.cjs")
+      child.CODEX_CONFIG = codexShellConfig(file, child.CODEX_CONFIG ?? "")
+      closeRunner = await startCodexShell(file, join(alias, "runner.sock"), options.cwd, options.codexActive, {
+        file: "/usr/sbin/taskpolicy",
+        args: ["-b", "/usr/bin/sandbox-exec", ...sandbox(launch, options, dir, { deps })],
+        env: {
+          ...deps, PATH: (env.PATH ?? "/usr/bin:/bin") + ":" + join(deps.NODE_PATH, ".bin"),
+          LANG: env.LANG ?? "en_US.UTF-8",
+          HOME: dir, TMPDIR: dir, TMP: dir, TEMP: dir, TMPPREFIX: join(dir, "zsh"),
+          NO_BROWSER: "1", BROWSER: "/usr/bin/false", OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1",
+        },
+      }, install)
+    } else if (launch.harnessRunner) {
       const dir = join(tmp, "work")
       mkdirSync(dir, {mode:0o700})
       const profile = (mode:"read"|"write"): StreamLaunch => ({
@@ -163,7 +207,7 @@ export async function macBackground(launch: StreamLaunch, options: Background): 
       launch: {
         file: "/usr/sbin/taskpolicy", args: ["-b", "/usr/bin/sandbox-exec", ...args],
         env: {
-          ...env, ...proxy, ...launch.env,
+          ...env, ...proxy, ...child,
           HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, ".config"),
           XDG_CACHE_HOME: join(home, ".cache"), XDG_DATA_HOME: join(home, ".local/share"),
           XDG_STATE_HOME: join(home, ".local/state"), TMPDIR: tmp, TMP: tmp, TEMP: tmp,

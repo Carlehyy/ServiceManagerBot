@@ -253,12 +253,12 @@ export class TurnRunner {
   }
 
   private connect(frame: TurnStart, storage?: string) {
-    return new AcpConnection(
+    const connection: AcpConnection = new AcpConnection(
       (sink) => {
         const streamId = randomUUID()
         this.sinks.set(streamId, sink)
         const streams = this.streams
-        streams.open({ streamId, preset: frame.preset, cwd: frame.cwd }, storage)
+        streams.open({ streamId, preset: frame.preset, cwd: frame.cwd }, storage, () => connection.codexWorkspaceActive)
         return {
           write: (data) => {
             streams.write(streamId, data)
@@ -272,6 +272,7 @@ export class TurnRunner {
       },
       { sessionCwd: frame.cwd, model: frame.model, preset: frame.preset },
     )
+    return connection
   }
 
   private async run(job: Job, frame: TurnStart, remaining: number) {

@@ -249,7 +249,7 @@ describe("ACP stdio：elicitation 表单往返", () => {
    * 只走内存的假 agent：夹具表单是固定的，负数边界这类报文只能在内存里构造。
    * initialize / session/new 自动应答；prompt 与 elicitation 的应答由用例决定。
    */
-  function memoryAgent(): { conn: AcpConnection; written: Entry[]; deliver: (message: Entry) => void } {
+  function memoryAgent(preset?: string): { conn: AcpConnection; written: Entry[]; deliver: (message: Entry) => void } {
     const written: Entry[] = []
     let sendFrame: (message: Entry) => void = () => {}
     const conn = new AcpConnection((sink: AcpTransportSink) => {
@@ -274,10 +274,37 @@ describe("ACP stdio：elicitation 表单往返", () => {
         terminate: () => {},
         kill: () => {},
       }
-    }, { sessionCwd: dir })
+    }, { sessionCwd: dir, preset })
     opened.push(conn)
     return { conn, written, deliver: (message) => sendFrame(message) }
   }
+
+  it("Codex 工作区终端仅在当前轮次和有效的工作区模式下可用，降权立即失效", async () => {
+    const { conn, deliver, written } = memoryAgent("codex")
+    await conn.initialize(NEVER)
+    const id = await conn.newSession(NEVER)
+    function change(currentValue: string, sessionId = id) {
+      const mode = { id: "mode", category: "mode", type: "select", currentValue,
+        options: [{ group: "sandbox", options: [{ value: "workspace-write" }, { value: "read-only" }] }] }
+      deliver({ jsonrpc: "2.0", method: "session/update",
+        params: { sessionId, update: { sessionUpdate: "config_option_update", configOptions: [mode] } } })
+    }
+    change("workspace-write")
+    expect(conn.codexWorkspaceActive).toBe(false)
+    const pending = conn.prompt(id, "test", NEVER)
+    expect(conn.codexWorkspaceActive).toBe(true)
+    change("read-only")
+    expect(conn.codexWorkspaceActive).toBe(false)
+    change("workspace-write", "other")
+    expect(conn.codexWorkspaceActive).toBe(false)
+    change("agent-full-access") // Not one of the offered options.
+    expect(conn.codexWorkspaceActive).toBe(false)
+    change("workspace-write")
+    expect(conn.codexWorkspaceActive).toBe(true)
+    deliver({ jsonrpc: "2.0", id: written.at(-1)!.id, result: { stopReason: "end_turn" } })
+    await pending
+    expect(conn.codexWorkspaceActive).toBe(false)
+  })
 
   it("只保留当前会话明确标识的 Skill 名称，过滤普通命令、路径与重复值", async () => {
     const { conn, deliver } = memoryAgent()
