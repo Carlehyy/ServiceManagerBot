@@ -567,6 +567,14 @@ export function ProjectCalendar({
         locale={zhCN}
         i18n={calendarText}
         classNames={monthClasses}
+        renderEvent={({ view, occurrence: { event } }) =>
+          view === 'month' && event.data?.progress === 100 ? (
+            <>
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-muted-foreground" />
+              <span className="truncate text-muted-foreground">{event.title}</span>
+            </>
+          ) : null
+        }
         renderMoreIndicator={({ count }) => <MoreLabel count={count} />}
         renderMoreContent={({ day, close }) => <DayItems day={day} close={close} open={openEvent} />}
         scrollbars={mobile ? 'native' : 'custom'}

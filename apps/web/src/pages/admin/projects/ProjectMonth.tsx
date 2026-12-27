@@ -1,7 +1,8 @@
 import { differenceInCalendarDays, format } from 'date-fns'
 import { zhCN } from 'date-fns/locale/zh-CN'
-import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
+  EventCalendarContext,
   useEventCalendar,
   useEventCalendarDay,
   useEventCalendarSelector,
@@ -9,8 +10,9 @@ import {
 import { EventCalendarMonthView } from '@/components/reui/event-calendar/event-calendar-month-view'
 import type { CalendarEvent } from '@/components/reui/event-calendar/event-calendar-types'
 import { Button } from '@/components/ui/button'
-import type { Row } from './model'
+import { projectDay, type Row } from './model'
 import { monthLayout } from './monthLayout'
+import { monthIndex } from './monthOrder'
 
 export const monthClasses = {
   monthBody: 'grid-rows-(--project-weeks)! overflow-y-auto',
@@ -37,19 +39,29 @@ export function ProjectMonth() {
     return () => observer.disconnect()
   }, [])
 
-  const calendar = useEventCalendar()
+  const calendar = useEventCalendar<Row>()
   const range = useEventCalendarSelector((state) => state.visibleRange)
-  // 使用组件实际排好的跨日条带，不能用单日数量推算跨日条带的纵向位置。
-  const weeks = useEventCalendarSelector(() => calendar.internals.getIndex().weekRows)
+  const source = useEventCalendarSelector(() => calendar.internals.getIndex())
+  const today = projectDay()
+  const timeZone = calendar.settings.timeZone
+  const index = useMemo(() => monthIndex(source, today, timeZone), [source, today, timeZone])
+  // 仅月视图和它的弹层共用重排后的索引，保留原日历实例的设置、订阅和拖动行为。
+  const month = useMemo(() => ({
+    ...calendar,
+    get settings() { return calendar.settings },
+    internals: { ...calendar.internals, getIndex: () => index },
+  }), [calendar, index])
   const lanes = Array<number>(differenceInCalendarDays(range.end, range.start) / 7).fill(0)
-  for (const week of weeks) {
+  for (const week of index.weekRows) {
     lanes[week.rowIndex] = week.bars.reduce((max, bar) => Math.max(max, (bar.lane ?? 0) + 1), 0)
   }
   const { limit, minimums } = monthLayout(lanes, size.height, size.narrow)
   const rows = minimums.map((height) => 'minmax(' + height + 'rem, 1fr)').join(' ')
   return (
     <div ref={root} className="flex min-h-0 flex-1 flex-col" style={{ '--project-weeks': rows } as CSSProperties}>
-      <EventCalendarMonthView maxEventsPerCell={limit} />
+      <EventCalendarContext.Provider value={month}>
+        <EventCalendarMonthView maxEventsPerCell={limit} />
+      </EventCalendarContext.Provider>
     </div>
   )
 }
@@ -94,7 +106,9 @@ export function DayItems({ day, close, open }: DayItemsProps) {
               }}
             >
               <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ backgroundColor: event.color }} />
-              <span className="min-w-0 truncate">{event.title}</span>
+              <span className={row?.progress === 100 ? 'truncate font-normal text-muted-foreground' : 'truncate'}>
+                {event.title}
+              </span>
               {row && (
                 <span className="ms-auto max-w-2/5 shrink-0 truncate text-xs text-muted-foreground">{row.project.name}</span>
               )}
