@@ -14,7 +14,6 @@ import {
   Waypoints,
   X,
 } from 'lucide-react'
-import { api } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardTitle } from '@/components/ui/card'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
@@ -27,6 +26,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
 import { categories, templates, noteKinds, type TemplateId, type NoteRow } from './templates'
+import { catalogErrorMessage, readCatalogPage } from './catalogRead'
 import { NoteActions } from './NoteActions'
 import { Preview } from './Preview'
 
@@ -267,7 +267,7 @@ export function Catalog({ hidden, username, archived }: { hidden: boolean; usern
   const [notes, setNotes] = useState<NoteRow[]>([])
   const [offset, setOffset] = useState(0)
   const [retry, setRetry] = useState(0)
-  const [state, setState] = useState<'loading' | 'error' | 'more' | 'end'>('loading')
+  const [state, setState] = useState<'loading' | 'more' | 'end' | { error: string }>('loading')
   const list = useRef<HTMLDivElement>(null)
   const scroll = useRef(0)
   const refresh = useRef(true)
@@ -298,9 +298,7 @@ export function Catalog({ hidden, username, archived }: { hidden: boolean; usern
           let more = true
           while (more && start + rows.length <= offset) {
             params.set('offset', String(start + rows.length))
-            const result = await api<{ notes: NoteRow[]; more: boolean }>('GET', '/api/notes?' + params, undefined, {
-              signal,
-            })
+            const result = await readCatalogPage(params, signal)
             if (signal.aborted) return
             rows.push(...result.notes)
             more = result.more && result.notes.length > 0
@@ -308,8 +306,8 @@ export function Catalog({ hidden, username, archived }: { hidden: boolean; usern
           refresh.current = false
           setNotes((prev) => (start ? [...prev.slice(0, start), ...rows] : rows))
           setState(more ? 'more' : 'end')
-        } catch {
-          if (!signal.aborted) setState('error')
+        } catch (error) {
+          if (!signal.aborted) setState({ error: catalogErrorMessage(error) })
         }
       },
       search ? 180 : 0,
@@ -347,8 +345,8 @@ export function Catalog({ hidden, username, archived }: { hidden: boolean; usern
           notes.map((note) => <Entry key={note.id} note={note} manage={setSelected} search={search} />)}
         {state === 'loading' ? (
           <Loading />
-        ) : state === 'error' ? (
-          <Retry message="未能加载笔记" retry={() => setRetry((v) => v + 1)} />
+        ) : typeof state === 'object' ? (
+          <Retry message={state.error} retry={() => setRetry((v) => v + 1)} />
         ) : !notes.length ? (
           <NoMatch reset={() => filter('', 'all')} />
         ) : (
