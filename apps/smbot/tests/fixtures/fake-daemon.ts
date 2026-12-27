@@ -28,6 +28,7 @@ export interface FakeDaemonOptions {
   pairCode?: string
   computerName?: string
   daemonVersion?: string
+  maxStreams?: number
   os?: { name: DaemonOsName; release: string; arch: string }
   /** 是否自动发 hello；缺省 true。 */
   hello?: boolean
@@ -63,8 +64,9 @@ export function windowsFixturePath(dir: string): string {
   return process.platform === "win32" ? dir : "C:/smbot-test" + dir
 }
 
-export function fakeHello(options: Pick<FakeDaemonOptions, "computerName" | "daemonVersion" | "os"> = {}): DaemonHelloFrame {
+export function fakeHello(options: Pick<FakeDaemonOptions, "computerName" | "daemonVersion" | "os" | "maxStreams"> = {}): DaemonHelloFrame {
   return {
+    ...(options.maxStreams !== undefined ? { maxStreams: options.maxStreams } : {}),
     t: "hello", protocol: DAEMON_PROTOCOL_VERSION, daemonVersion: options.daemonVersion ?? "0.1.0",
     computerName: options.computerName ?? "FAKE-PC",
     os: options.os ?? { name: "windows", release: "10.0.22631", arch: "x64" },

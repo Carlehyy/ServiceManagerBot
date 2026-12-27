@@ -5,6 +5,7 @@
 import { fileURLToPath } from "node:url"
 import os from "node:os"
 import { afterEach, describe, expect, it } from "vitest"
+import "./fixtures/private-env.js"
 import { silentLogger } from "../src/log.js"
 import { StreamManager, STREAM_MAX_LINE_BYTES, type StreamLaunch, type StreamSink } from "../src/streams.js"
 import { isProcessAlive, waitForCondition } from "./helpers/fake-platform.js"
@@ -66,6 +67,38 @@ afterEach(() => {
 const frame = (streamId: string, preset = "zcode", cwd = CWD) => ({ streamId, preset, cwd })
 
 describe("StreamManager", () => {
+  it.skipIf(process.platform === "win32")("适配器先退出时回收同组孙进程，其他会话继续工作", async () => {
+    const { sink, waitFor } = createSink()
+    const script = `
+      const sub = require('node:child_process').spawn(process.execPath,
+        ['-e','setTimeout(()=>{},15000)'], {stdio:['ignore','inherit','inherit']})
+      console.log('child:'+sub.pid)
+      process.stdin.once('data', () => process.exit(0))
+    `
+    const manager = new StreamManager({
+      launch: async () => ({ file: process.execPath, args: ["-e", script], env: {} }),
+      sink, log: silentLogger,
+    })
+    managers.push(manager)
+    const children: number[] = []
+    try {
+      for (const id of ["a", "b"]) {
+        manager.open(frame(id))
+        const line = await waitFor(event => event.t === "stdout" && event.streamId === id)
+        children.push(Number(String(line.data).slice(6)))
+      }
+      manager.write("a", "stop\n")
+      await waitFor(event => event.t === "exit" && event.streamId === "a")
+      await waitForCondition(() => !isProcessAlive(children[0]!), 1500)
+      expect(isProcessAlive(children[1]!)).toBe(true)
+    } finally {
+      manager.closeAll("test")
+      for (const pid of children) if (pid > 1 && isProcessAlive(pid)) {
+        try { process.kill(pid, "SIGKILL") } catch { /* The stream already closed. */ }
+      }
+    }
+  })
+
   it("转发完整行、透传 stdin、上报退出码", async () => {
     const { manager, events, waitFor } = createManager()
     manager.open(frame("s1"))

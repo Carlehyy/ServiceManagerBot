@@ -604,6 +604,23 @@ describe("流", () => {
     daemon.close()
   })
 
+  it("尊重本机并发上限，运行时过载回答 host_busy，释放名额后可以重试", async () => {
+    const { daemon, nodeId } = await pairDaemon(h, { streamMode: "hold", maxStreams: 1 })
+    const errors: Array<string | undefined> = []
+    const open = () => h.hub.openStream(nodeId, { preset: "zcode", cwd: h.dir },
+      { ...recordingSink().sink, spawnFailed: code => { errors.push(code) } })
+    expect(open()).not.toBeNull()
+    expect(h.hub.isFull(nodeId)).toBe(true)
+    expect(open).toThrow(DAEMON_RPC_ERROR.HOST_BUSY)
+    const frame = await daemon.waitFor(f => f.t === "stream.open")
+    if (frame.t !== "stream.open") throw Error("unexpected frame")
+    daemon.send({ t: "stream.failed", streamId: frame.streamId, error: { code: "too_many_streams" } })
+    await waitUntil(() => !h.hub.isFull(nodeId))
+    expect(errors).toEqual(["acp_host_busy"])
+    expect(open()).not.toBeNull()
+    daemon.close()
+  })
+
   it("stream.failed(spawn_failed) 让连接以 spawnFailed 结束", { timeout: 30_000 }, async () => {
     const { daemon, nodeId } = await pairDaemon(h, { streamMode: "fail" })
     const progress = recordingSink()

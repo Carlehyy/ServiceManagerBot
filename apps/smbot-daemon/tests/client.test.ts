@@ -87,6 +87,8 @@ function createClient(
     platform?: NodeJS.Platform
     runner?: CommandRunner
     launch?: StreamLauncher
+    maxStreams?: number
+    loadLimit?: () => Promise<number>
     onPaired?: (frame: { nodeId: string; token: string; generation: number; protocol: number }) => void
     log?: Logger
     createUpdateManager?: DaemonClientOptions["createUpdateManager"]
@@ -103,6 +105,8 @@ function createClient(
     log: options.log ?? silentLogger,
     runner: options.runner ?? fakeRunner(() => ({ stdout: "" })),
     launch: options.launch ?? launcher,
+    maxStreams: options.maxStreams,
+    loadLimit: options.loadLimit,
     singleShot: options.singleShot ?? false,
     reconnect: { initialDelayMs: 5, maxDelayMs: 20, jitter: 0 },
     ...(options.onPaired === undefined ? {} : { onPaired: options.onPaired }),
@@ -403,6 +407,32 @@ describe("DaemonClient", () => {
       streamId: "s2",
       error: { code: "invalid_params" },
     })
+    context.client.stop("stopped")
+    await running
+  })
+
+  it("突发打开 32 条流只给本机允许的任务创建进程，负载升高时保留正在使用的流", async () => {
+    let limit = 2, launches = 0
+    const context = await setup({ maxStreams: 3, loadLimit: async () => limit,
+      launch: async preset => { launches++; return launcher(preset) } })
+    const running = context.run()
+    const peer = await handshake(context)
+    const open = (id: number) => peer.send({ t: "stream.open", streamId: "load-" + id, preset: "zcode", cwd: CWD })
+    for (let i = 0; i < 32; i++) open(i)
+    await peer.waitForWhere(f => f.t === "stream.spawned" && f.streamId === "load-1")
+    for (let i = 2; i < 32; i++)
+      expect(await peer.waitForWhere(f => f.t === "stream.failed" && f.streamId === "load-" + i))
+        .toMatchObject({ error: { code: "too_many_streams" } })
+    expect(launches).toBe(2)
+    limit = 0
+    open(32)
+    expect(await peer.waitFor("stream.failed")).toMatchObject({ error: { code: "too_many_streams" } })
+    peer.send({ t: "stream.stdin", streamId: "load-0", data: "live\n" })
+    expect(await peer.waitFor("stream.stdout")).toMatchObject({ data: "echo:live" })
+    limit = 3
+    open(33)
+    await peer.waitForWhere(f => f.t === "stream.spawned" && f.streamId === "load-33")
+    expect(launches).toBe(3)
     context.client.stop("stopped")
     await running
   })

@@ -24,6 +24,7 @@ const request = z.strictObject({
 })
 type Auth = z.infer<typeof request>
 type Options = {
+  allowed?: (preset: string, scope: string) => boolean
   desktopOnline?: () => boolean
   desktopChanged?: (scope: string) => void
   pairingGeneration?: () => number
@@ -88,6 +89,9 @@ export class DesktopSettings {
     for (const p of this.pending.values()) p.resolve()
     this.peers.clear()
   }
+  inUse(scope: string) {
+    return this.busy.has(scope) || [...this.peers].some(p => p.sessions.has(scope))
+  }
   private accept(socket: Socket) {
     const peer: Peer = { socket, sessions: new Map() }
     this.peers.add(peer)
@@ -99,7 +103,7 @@ export class DesktopSettings {
     receive(socket, (frame) => {
       if (this.closed) return
       const { id, preset, requestId } = frame
-      if (preset === "deepseek" && process.env.SMBOT_DEEPSEEK_DESKTOP === "0") return
+      if (!requestId && preset !== "zcode" && preset !== "deepseek") return
       if (preset === "deepseek" && frame.discovery === true) {
         peer.discovery = true
         return
@@ -120,7 +124,7 @@ export class DesktopSettings {
                 )
                 .get(id)
             : undefined
-      if (typeof row?.scope !== "string") return
+      if (typeof row?.scope !== "string" || this.options.allowed?.(preset, row.scope) === false) return
       const scope = row.scope
       if (frame.removed) {
         peer.sessions.delete(scope)
@@ -155,7 +159,7 @@ export class DesktopSettings {
   }
   private announced = new Map<string, number>()
   announce(scope: string, cwd: string) {
-    if (this.closed || !this.options.desktopOnline?.() || this.running(scope)) return
+    if (this.closed || !this.options.desktopOnline?.() || this.running(scope) || this.options.allowed?.("deepseek", scope) === false) return
     const now = Date.now()
     if ((this.announced.get(scope) ?? 0) > now) return
     const peers = [...this.peers].filter(p => p.discovery && !p.socket.destroyed)
@@ -168,7 +172,7 @@ export class DesktopSettings {
     peers[0]!.socket.write(JSON.stringify({ discover: true, id, cwd }) + "\n")
   }
   private authorized(q: Auth, discover = false) {
-    if (this.closed || !this.options.desktopOnline?.()) return
+    if (this.closed || !this.options.desktopOnline?.() || this.options.allowed?.(q.preset, q.scope) === false) return
     const { ownerId, agentId, hostId } = q.personal
     const generation = this.options.pairingGeneration?.()
     if (
@@ -214,7 +218,11 @@ export class DesktopSettings {
       if (prior && !same(prior, current)) at = Math.max(at + 1, observedAt)
       const target = { model: q.model ?? current.model, thought: q.thought ?? current.thought }
       let value = current
-      if (q.at > at || (q.at === at && q.at > 0 && prior && !same(prior, current))) {
+      if (q.preset === "zcode") {
+        // Desktop is authoritative while visible. Never drive its menu, even on an older launcher.
+        if (!same(current, target)) at = Math.max(at, q.at + 1, this.now())
+        else at = Math.max(at, q.at)
+      } else if (q.at > at || (q.at === at && q.at > 0 && prior && !same(prior, current))) {
         if (!same(current, target)) {
           const result = await this.query(peer, id, q.cwd, current, target)
           verify()

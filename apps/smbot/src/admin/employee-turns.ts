@@ -203,6 +203,11 @@ export class EmployeeTurns {
     if (start) {
       const current = this.current(ticket)
       if (current && current.c.ownerId === current.agent.ownerId) start.reportSteps = true
+      if (current && current.c.ownerId === current.agent.ownerId &&
+          (start.preset === "zcode" || start.preset === "deepseek") && this.hub.nodeStatus(row.nodeId).hello?.desktopSettings) {
+        start.conversationId = current.c.id
+        start.personal = { ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id }
+      }
       if (current && current.agent.profile.preset === "codex" && current.c.ownerId === current.agent.ownerId) {
         if (this.settingsTarget(current.c)) start.syncedSettings = true
         if (this.hub.nodeStatus(row.nodeId).hello?.personalSettings)
@@ -286,7 +291,7 @@ export class EmployeeTurns {
         conversationId,
         id,
         complete ? text : state.error === ACP_ERROR.SESSION_BUSY && current.agent.profile.preset === "deepseek"
-          ? "DeepSeek Harness 正占用这条会话。模型与思考深度仍可同步。请在桌面端继续提问，或等它释放会话后在网页重试。"
+          ? "DeepSeek Harness 的这条会话正在使用中，本次提问未发送。请稍后重试。"
           : this.reason(state.error),
         complete ? "complete" : status === "interrupted" ? "interrupted" : "failed",
       )
@@ -315,12 +320,16 @@ export class EmployeeTurns {
 
   private reason(code?: string) {
     switch (code) {
+      case "desktop_disabled":
+        return "这条会话使用原客户端的存储，已暂停续聊。历史记录已保留，请新建独立后台会话。"
+      case "desktop_in_use":
+        return "桌面端正在使用这条会话，本次提问未发送。请稍后再试。"
       case "codex_session_busy":
-        return "Codex 桌面端、CLI 或编辑器可能仍打开着这条会话。请在那里关闭该会话后点「重试」。本次提问尚未发送，也未新建会话。"
+        return "Codex 的这条会话正在使用中或无法确认空闲，本次提问未发送。请稍后重试。"
       case "codex_desktop_unavailable":
         return "未能接入 Mac 上的 Codex 桌面端。请检查桌面端登录状态和原会话，确认后重试。本次提问尚未发送。"
       case "codex_desktop_settings":
-        return "无法确认 Codex 桌面端的模型和思考深度与本次选择一致，提问尚未发送。请在桌面端将原会话调到相同设置，或关闭该会话后回到这里点「重试」。"
+        return "无法确认 Codex 桌面端的模型和思考深度与本次选择一致，提问尚未发送。请核对设置后重试。"
       case "codex_desktop_pending":
         return "暂时无法确认 Codex 桌面端的执行结果。请先在原会话查看本轮进度，避免重复提交。"
       case "codex_mode_unavailable":

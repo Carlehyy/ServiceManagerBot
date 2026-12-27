@@ -342,13 +342,18 @@ async function pickPort(envName: string, taken: Set<number>): Promise<number> {
 
 /** 每次预览独立的内存环境通道：目标是固定的合成电脑 ID，可模拟检测失败与安装成功。 */
 function previewEnvironments(): AcpEnvironments {
-  const installed = new Set<string>()
+  const installed = new Set<string>(process.env.ACP_PREVIEW_BACKGROUND === "1" ? ["codex", "deepseek", "zcode"] : [])
   return createAcpEnvironments({
     async inspect(hostId) {
       if (hostId === OFFLINE_HOST_ID) throw new Error("synthetic host unavailable")
       return {
         home: "C:\\preview",
         installed: [...installed],
+        ...(process.env.ACP_PREVIEW_BACKGROUND === "1" ? { runtimes: {
+          codex: { source: "adapter" as const, desktop: "off" as const },
+          zcode: { source: "cli" as const, desktop: "off" as const },
+          deepseek: { source: "mixed" as const, desktop: "off" as const },
+        } } : {}),
         missing: acpPresetIds().filter(id => !installed.has(id)).map(id => ({ id, code: null })),
       }
     },

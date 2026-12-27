@@ -1,11 +1,14 @@
-import { linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
+import { acquireHome, codexInputs, privateDirectory, snapshot, temporaryHome, zcodeInputs, zcodeSource } from "./background.js"
+import { lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
-import { homedir, tmpdir } from "node:os"
+import { homedir } from "node:os"
 import { isAbsolute, join, relative } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import { setTimeout as delay } from "node:timers/promises"
+import { parseEnv } from "node:util"
 import { parse } from "yaml"
-import { SESSION_POLICY, type AcpPresetId } from "../../smbot/src/agent/acp/presets.js"
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml"
+import { type AcpPresetId } from "../../smbot/src/agent/acp/presets.js"
 import { AcpError, ACP_ERROR, type AcpConnection } from "../../smbot/src/agent/acp/stdio.js"
 import type { StreamLaunch } from "./streams.js"
 
@@ -93,9 +96,10 @@ export async function openZcodeSession(
   alias: string | undefined,
   bind: (session: string) => void,
   thought?: string,
+  root?: string,
 ) {
   try {
-    const dir = aliasDirectory()
+    const dir = root ? join(root, ".zcode", "v2") : aliasDirectory()
     // Never load a previously used placeholder: ZCode silently creates a new thread if
     // zcodeSid was lost. A raw backend ID bypasses that code path and the alias writer.
     if (alias) return await connection.loadSession(verifyAlias(db, dir, scope, alias, cwd), signal)
@@ -119,81 +123,40 @@ export async function openZcodeSession(
   }
 }
 
-export function isolatedZcodeProbe() {
-  return process.platform === "darwin" && !process.env.SMBOT_ACP_ZCODE && !process.env.ZCODE_BIN
-}
-
-function prepareZcodeProbe(launch: StreamLaunch) {
-  const dir = mkdtempSync(join(tmpdir(), "smbot-zcode-"))
-  const release = () => { void rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {}) }
-  try {
-    const source = aliasDirectory()
-    const home = join(dir, ".zcode")
-    mkdirSync(join(home, "v2"), { recursive: true, mode: 0o700 })
-    // Keep the CLI data, task index, aliases and history private to this probe.
-    for (const name of ["config.json", "provider_config.json", "setting.json", "credentials.json"]) {
-      const file = join(source, name)
-      try {
-        if (!lstatSync(file).isFile()) throw new AcpError(ACP_ERROR.PROBE_UNSUPPORTED)
-        symlinkSync(file, join(home, "v2", name))
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
-      }
+// Only an explicitly linked personal turn may reference the desktop history.
+// The profile, patches and credentials remain disposable in both modes.
+function prepareDshHome(home: string, dir: string, store: string, linked: boolean) {
+  const local = privateDirectory(dir, "home")
+  snapshot(home, local, ["acp-standalone-model.json", "acp-standalone-permission.json",
+    ".credentials.yaml", ".env", "settings.yaml"], (name, data) => {
+    if (name === ".env") {
+      // Never import launch hooks or a personal storage root from a provider's dotenv.
+      return Object.entries(parseEnv(data.toString()))
+        .filter(([key]) => /_(API_KEY|API_TOKEN|ACCESS_TOKEN|BASE_URL)$/.test(key))
+        .map(([key, value]) => {
+          if (!value || /['\r\n]/.test(value)) throw Error("提供商配置无效")
+          return key + "='" + value + "'"
+        }).join("\n")
     }
-    const env: Record<string, string> = { ...launch.env, ZCODE_HOME: home, ZCODE_DATA_BASE_DIR: dir }
-    return { launch: { ...launch, env }, release }
-  } catch (error) {
-    release()
-    throw error
-  }
-}
-
-// DSH persists every ACP model/effort change as a product default. Each child
-// gets its own preferences. Only live sessions share the native history.
-function prepareDshHome(home: string, dir: string, probe: boolean) {
-  const local = join(dir, "home")
-  mkdirSync(local, { mode: 0o700 })
-  const entries = [
-    "acp-standalone-model.json", "acp-standalone-permission.json",
-    "settings.yaml", "cordis.patch.yml", ".credentials.yaml", ".env",
-    "skills", "agents", "agent-presets", "plugins", "presets",
-  ]
-  if (!probe) {
-    for (const name of ["sessions", "storages"]) {
-      mkdirSync(join(home, name), { recursive: true, mode: 0o700 })
-      entries.push(name)
-    }
-  }
-  for (const name of entries) {
-    const source = join(home, name)
-    const target = join(local, name)
-    let stat
-    try {
-      stat = lstatSync(source)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue
-      throw error
-    }
-    if (name.startsWith("acp-standalone-")) {
-      if (!stat.isFile() || stat.size > 1024 * 1024) throw new AcpError(ACP_ERROR.PROBE_UNSUPPORTED)
-      writeFileSync(target, readFileSync(source), { mode: 0o600, flag: "wx" })
-    } else if (process.platform !== "win32") {
-      symlinkSync(source, target)
-    } else if (stat.isDirectory()) {
-      symlinkSync(source, target, "junction")
-    } else {
-      // File symlinks require privileges on Windows. Keep links on the same volume.
-      if (!stat.isFile()) throw new AcpError(ACP_ERROR.PROBE_UNSUPPORTED)
-      linkSync(source, target)
-    }
+    if (name !== "settings.yaml") return data
+    const settings = parse(data.toString(), { maxAliasCount: 0, logLevel: "silent" })
+    return JSON.stringify({
+      permission: { defaultPreset: settings?.permission?.defaultPreset },
+      "agent-default-model": settings?.["agent-default-model"],
+    })
+  })
+  for (const name of ["sessions", "storages"]) {
+    const source = join(store, name)
+    if (linked) mkdirSync(source, { recursive: true, mode: 0o700 })
+    else privateDirectory(store, name)
+    symlinkSync(source, join(local, name), process.platform === "win32" ? "junction" : "dir")
   }
   return local
 }
 
 // The desktop profile is a Cordis patch list, including executable plugins and
 // storage settings. Import only the model catalog and the three selection fields.
-function desktopModels(home: string) {
-  const path = join(home, "profiles", "desktop", "cordis.patch.yml")
+function harnessModels(path: string) {
   try {
     const stat = lstatSync(path)
     if (!stat.isFile() || stat.size > 1024 * 1024) throw Error()
@@ -240,14 +203,131 @@ export function apply(ctx, { choice }) {
 }
 `
 
-export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, signal: AbortSignal, probe: boolean) {
-  const policy = SESSION_POLICY[preset].probe
-  if (probe && preset === "zcode" && isolatedZcodeProbe()) return prepareZcodeProbe(launch)
-  if (probe && policy === "serialized") return { launch, release: await lockAliases(aliasDirectory(), signal) }
-  if (policy !== "temporary-storage") return { launch, release: () => {} }
-  // Keep the local providers and skills. DSH 0.4.x needs a bundle patch in addition to
-  // DSH_SESSION_ROOT. The directory and patch are entirely controlled by this process.
-  // A user patch is applied after --bundle. Do not risk writing to an overridden root.
+// Keep provider selection and sandbox limits. Never run the personal client's
+// notification commands, hooks, MCP processes or storage overrides.
+function codexConfig(config: unknown) {
+  if (!config || typeof config !== "object" || Array.isArray(config)) throw Error("Codex 配置无效")
+  const allowed = ["model", "model_provider", "model_providers", "model_reasoning_effort", "model_context_window",
+    "approval_policy", "sandbox_mode", "sandbox_workspace_write", "forced_login_method", "forced_chatgpt_workspace_id"]
+  return Object.fromEntries(Object.entries(config).filter(([key]) => allowed.includes(key)))
+}
+
+// ZCode ships separate file-production skills and panel viewers in the
+// same plugin. Point the CLI at each production skill (including its original
+// relative scripts), not the parent directory that also contains the viewer.
+const officeSkills = { documents: "docx", presentations: "pptx", spreadsheets: "xlsx", pdf: "pdf" }
+const interactive = ["computer-use", "browser-use", "node-repl-host", "android-emulator", "ios-simulator"]
+
+function officeRoot(packages: string | undefined, plugin: string, skill: string) {
+  if (!packages || !isAbsolute(packages)) return
+  const root = join(packages, plugin + "-plugin", "skills", skill)
+  const path = join(root, "SKILL.md")
+  try {
+    if (lstatSync(packages).isDirectory() && lstatSync(path).isFile() &&
+        realpathSync(path) === join(realpathSync(packages), plugin + "-plugin", "skills", skill, "SKILL.md"))
+      return root
+  } catch { /* Unknown or incomplete bundle: keep this plugin's native default. */ }
+}
+
+function pluginDefaults(names: string[]) {
+  return { enabledPlugins: Object.fromEntries(names.map(name => [name + "@zcode-plugins-official", false])) }
+}
+
+function prepareMacZcodeDefaults(local: string, packages: string | undefined, probe: boolean) {
+  const cli = join(local, "cli")
+  const existing = lstatSync(cli, { throwIfNoEntry: false })
+  if (!existing) privateDirectory(local, "cli")
+  else if (!existing.isDirectory()) throw Error("助手目录不可用")
+  const file = join(cli, "config.json")
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (stat) {
+    if (!stat.isFile() || stat.nlink !== 1) throw Error("助手配置异常")
+    // Only migrate the exact bytes seeded by the earlier 0.22 candidate.
+    const legacy = JSON.stringify({ plugins: pluginDefaults([...interactive, ...Object.keys(officeSkills), "zcode-site"]) })
+    if (stat.size !== legacy.length || readFileSync(file, "utf8") !== legacy) return
+    unlinkSync(file)
+  }
+  const disabled = [...interactive, "zcode-site"]
+  const roots: string[] = []
+  for (const [plugin, skill] of Object.entries(officeSkills)) {
+    const root = !probe && officeRoot(packages, plugin, skill)
+    if (root) roots.push(root)
+    if (root || probe) disabled.push(plugin)
+  }
+  const data = JSON.stringify({ plugins: pluginDefaults(disabled), ...(roots.length ? { skills: { roots } } : {}) })
+  writeFileSync(file, data, { mode: 0o600, flag: "wx" })
+  // A different client/installation may be selected on the next turn.
+  // Keep changes made in the private profile, never touch a replaced path.
+  const folder = lstatSync(cli)
+  return () => {
+    try {
+      const parent = lstatSync(cli)
+      if (parent.dev !== folder.dev || parent.ino !== folder.ino || !parent.isDirectory()) return
+      const current = lstatSync(file)
+      if (current.isFile() && current.nlink === 1 && current.size === Buffer.byteLength(data) &&
+          readFileSync(file, "utf8") === data) unlinkSync(file)
+    } catch { /* The CLI may have removed it already. */ }
+  }
+}
+
+// `storage` is selected locally by TurnRunner. Wire streams never supply it.
+export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, signal: AbortSignal, probe: boolean,
+  storage?: string, daemonHome?: string) {
+  if (preset === "codeagent") return { launch, release: () => {} }
+  const linked = !probe && storage === "desktop"
+  const base: Record<string, string> = { ...launch.env, NO_BROWSER: "1" }
+  if (linked && preset !== "deepseek") return { launch: { ...launch, env: base }, release: () => {} }
+  const lease = await acquireHome(probe || linked ? undefined : storage, signal, daemonHome)
+  const { dir } = lease
+  let clearDefaults: (() => void) | undefined
+  try {
+    if (preset === "deepseek") {
+      const dsh = prepareHarness({ ...launch, env: base }, probe, linked, dir, daemonHome)
+      return { launch: dsh.launch, release() { dsh.release(); lease.release() } }
+    }
+    const env: Record<string, string> = { ...base }
+    let clear: () => void
+    if (preset === "codex") {
+      const local = privateDirectory(dir, ".codex")
+      env.CODEX_HOME = local
+      env.CODEX_SQLITE_HOME = local
+      env.CODEX_CLI_PATH = ""
+      env.DEFAULT_AUTH_REQUEST = ""
+      const overrides = launch.env.CODEX_CONFIG ?? process.env.CODEX_CONFIG
+      env.CODEX_CONFIG = overrides ? JSON.stringify(codexConfig(JSON.parse(overrides))) : ""
+      clear = snapshot(launch.env.CODEX_HOME || process.env.CODEX_HOME || join(homedir(), ".codex"),
+        local, codexInputs, (name, data) =>
+          name === "config.toml" ? stringifyToml(codexConfig(parseToml(data.toString()))) : data)
+    } else {
+      const local = privateDirectory(dir, ".zcode")
+      if (process.platform === "darwin") clearDefaults = prepareMacZcodeDefaults(local, launch.zcodePackages, probe)
+      // The bridge uses ZCODE_HOME for aliases, but the native CLI also resolves
+      // its session DB and rollouts via os.homedir() and separate overrides.
+      // Change the child only. Read the source snapshot from the original env below.
+      env.HOME = dir
+      env.USERPROFILE = dir
+      env.ZCODE_STORAGE_DIR = local
+      env.ZCODE_LOG_DIR = join(local, "cli", "log")
+      env.ZCODE_DATA_BASE_DIR = dir
+      env.ZCODE_HOME = local
+      // This adapter gives its XDG configuration precedence over environment flags.
+      env.XDG_CONFIG_HOME = privateDirectory(dir, ".config")
+      env.ZCODE_ACP_REMOTE = "0"
+      env.ZCODE_ACP_BACKEND = "zcode"
+      env.ZCODE_ACP_PUSH_ENABLED = "0"
+      env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = ""
+      clear = snapshot(join(zcodeSource({ ...process.env, ...launch.env }), "v2"),
+        privateDirectory(local, "v2"), zcodeInputs)
+    }
+    return { launch: { ...launch, env }, release() { clear(); clearDefaults?.(); lease.release() } }
+  } catch {
+    clearDefaults?.()
+    lease.release()
+    throw new AcpError(ACP_ERROR.PROBE_UNSUPPORTED)
+  }
+}
+
+function prepareHarness(launch: StreamLaunch, probe: boolean, linked: boolean, store: string, daemonHome?: string) {
   const home = launch.env.DSH_HOME || process.env.DSH_HOME || join(homedir(), ".dsh")
   if (!isAbsolute(home)) throw new AcpError(ACP_ERROR.PROBE_UNSUPPORTED)
   if (probe) {
@@ -260,23 +340,23 @@ export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, s
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err
     }
   }
-  const parent = process.platform === "win32" ? home : tmpdir()
-  if (process.platform === "win32") mkdirSync(parent, { recursive: true, mode: 0o700 })
-  const dir = mkdtempSync(join(parent, "smbot-dsh-"))
+  const dir = temporaryHome("dsh", daemonHome)
   const release = () => {
     void rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
   }
   try {
-    const local = prepareDshHome(home, dir, probe)
+    const local = prepareDshHome(home, dir, linked ? home : store, linked)
     const env: Record<string, string> = { ...launch.env, DSH_HOME: local }
-    const profile = launch.dshDesktopCli ? desktopModels(home) : undefined
+    const profile = (launch.dshDesktopCli && harnessModels(join(home, "profiles", "desktop", "cordis.patch.yml")))
+      || harnessModels(join(home, "cordis.patch.yml"))
     const patches: object[] = []
-    if (probe) {
-      const root = join(dir, "sessions")
+    if (!linked) {
+      const root = join(store, "sessions")
       env.DSH_SESSION_ROOT = root
       patches.push({ id: "session-persistence-jsonl", config: { root } })
     }
     if (profile?.providers) patches.push({ id: "llm-pi-ai", config: { providers: profile.providers } })
+    if (profile?.choice) patches.push({ id: "agent-default-model", config: profile.choice })
     if (profile?.choice && launch.dshDesktopCli) {
       const folder = join(local, "profiles", "acp")
       mkdirSync(folder, { recursive: true, mode: 0o700 })
@@ -284,7 +364,6 @@ export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, s
       writeFileSync(startup, HARNESS_STARTUP, { mode: 0o600, flag: "wx" })
       const { choice } = profile
       patches.push(
-        { id: "agent-default-model", config: choice },
         { insert: [{ id: "smbot-startup", name: startup, config: { choice } }] },
         { id: "acp", inject: ["acpAppStartup", "smbotStartup"], config: { provider: choice.provider, model: choice.model } },
       )

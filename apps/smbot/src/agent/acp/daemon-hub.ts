@@ -149,6 +149,9 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
   if (typeof os.name !== "string" || !OS_NAMES.includes(os.name as DaemonOsName) || !clean(os.release, 64) || !clean(os.arch, 32)) {
     return { close: DAEMON_CLOSE.BAD_FRAME }
   }
+  const limit = frame.maxStreams
+  if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > DAEMON_MAX_STREAMS))
+    return { close: DAEMON_CLOSE.BAD_FRAME }
   let rolledBack: DaemonHelloFrame["rolledBack"]
   const report = frame.rolledBack
   if (report !== undefined) {
@@ -160,6 +163,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
   }
   return {
     hello: {
+      ...(limit === undefined ? {} : { maxStreams: limit }),
       ...(frame.turns === true && frame.codexSettings === true && frame.personalSettings === true ? { personalSettings: true } : {}),
       ...(frame.turns === true && frame.codexSettings === true ? { codexSettings: true } : {}),
       ...(frame.sessionGuards === true && frame.isolatedZcodeProbe === true ? { isolatedZcodeProbe: true } : {}),
@@ -292,6 +296,7 @@ class DaemonStreamTransport implements AcpTransport {
   // 收尾通知：调用前已 finish()，这里不再看 finished，保证连接一定能得知进程已结束。
   notifyExit(code: number | null, signal: string | null): void { this.sink.exit(code, signal) }
   notifySpawnFailed(): void { this.sink.spawnFailed() }
+  notifyBusy(): void { this.sink.spawnFailed("acp_host_busy") }
   notifyFrameTooLarge(): void { this.sink.frameTooLarge() }
 }
 
@@ -390,7 +395,7 @@ export class DaemonHub {
   openStream(nodeId: string, params: { preset: string; cwd: string; probe?: true }, sink: AcpTransportSink): AcpTransport | null {
     const session = this.sessions.get(nodeId)
     if (!session) return null
-    if (session.streams.size >= DAEMON_MAX_STREAMS) throw new DaemonHubError(DAEMON_RPC_ERROR.HOST_BUSY)
+    if (this.isFull(nodeId)) throw new DaemonHubError(DAEMON_RPC_ERROR.HOST_BUSY)
     const streamId = randomUUID()
     const transport = new DaemonStreamTransport(session, streamId, sink)
     session.streams.set(streamId, transport)
@@ -404,7 +409,7 @@ export class DaemonHub {
   /** 单节点流数是否已满：服务层在建立连接前据此给出专用错误码。 */
   isFull(nodeId: string): boolean {
     const session = this.sessions.get(nodeId)
-    return session !== undefined && session.streams.size >= DAEMON_MAX_STREAMS
+    return session !== undefined && session.streams.size >= (session.hello?.maxStreams ?? DAEMON_MAX_STREAMS)
   }
 
   isOnline(nodeId: string): boolean {
@@ -843,6 +848,7 @@ export class DaemonHub {
         session.streams.delete(streamId)
         transport.finish()
         if (error.code === DAEMON_STREAM_ERROR.FRAME_TOO_LARGE) transport.notifyFrameTooLarge()
+        else if (error.code === DAEMON_STREAM_ERROR.TOO_MANY_STREAMS) transport.notifyBusy()
         else transport.notifySpawnFailed()
         return
       }

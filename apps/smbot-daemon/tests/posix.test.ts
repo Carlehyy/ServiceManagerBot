@@ -17,6 +17,7 @@ describe("POSIX 目标机", () => {
       const file = join(root, "codex-acp")
       symlinkSync(process.execPath, file)
       expect(inspectPosix(env).installed).toEqual(["codex"])
+      expect(inspectPosix(env).runtimes.codex).toEqual({ source: "adapter", desktop: "off" })
       expect(posixLaunch("codex", env)).toEqual({ file, args: [], env: {} })
       expect(() => posixLaunch("codex", { ...env, SMBOT_ACP_CODEX: "./codex" })).toThrow()
     } finally { rmSync(root, { recursive: true, force: true }) }
@@ -50,6 +51,7 @@ describe("POSIX 目标机", () => {
       const adapter = join(root, "dsh-acp")
       symlinkSync(process.execPath, adapter)
       const desktop = { applications: [root], shim: () => "shim.cjs" }
+      expect(inspectPosix({ PATH: root }, desktop).runtimes.deepseek).toEqual({ source: "mixed", desktop: "off" })
       expect(posixLaunch("deepseek", { PATH: root }, desktop)).toMatchObject({
         file: electron, args: ["--require", "shim.cjs", expect.any(String), "--dsh-path", join(contents, "Resources/app.asar/dsh")],
       })
@@ -85,10 +87,19 @@ describe("POSIX 目标机", () => {
       expect(inspectPosix(env, { ...desktop, adapters: undefined }).installed).toEqual([])
       expect(inspectPosix(env, desktop).installed).toEqual(["zcode", "deepseek"])
       expect(expansions).toBe(0)
-      expect(posixLaunch("zcode", env, desktop)).toMatchObject({
-        file: zexe, args: ["--require", "shim.cjs", join(root, "zcode-acp-server/dist/cli.js"), "server"],
-        env: { ELECTRON_RUN_AS_NODE: "1", ZCODE_BIN: cli, ZCODE_NODE: process.execPath },
+      const bridge = posixLaunch("zcode", env, desktop)
+      const adapter = join(root, "zcode-acp-server/dist/cli.js")
+      expect(bridge).toMatchObject({
+        zcodePackages: join(zcode, "Resources/glm/packages"),
+        env: { ZCODE_BIN: cli, ZCODE_NODE: process.execPath },
       })
+      if (Number(process.versions.node.split(".")[0]) >= 24) {
+        expect(bridge).toMatchObject({ file: process.execPath, args: [adapter, "server"] })
+        expect(bridge.env.ELECTRON_RUN_AS_NODE).toBeUndefined()
+      } else {
+        expect(bridge).toMatchObject({ file: zexe, args: ["--require", "shim.cjs", adapter, "server"],
+          env: { ELECTRON_RUN_AS_NODE: "1" } })
+      }
       expect(posixLaunch("deepseek", env, desktop)).toMatchObject({
         file: dexe, args: ["--require", "shim.cjs", join(root, "@openma/deepseek-harness-acp/dist/bin.js"), "--dsh-path", join(archive, "dsh")],
         env: { ELECTRON_RUN_AS_NODE: "1" },
@@ -103,6 +114,12 @@ describe("POSIX 目标机", () => {
       expect(() => posixLaunch("zcode", invalid, desktop)).toThrow()
       const override = { ...env, SMBOT_ACP_ZCODE: process.execPath }
       expect(posixLaunch("zcode", override, desktop).file).toBe(process.execPath)
+      expect(posixLaunch("zcode", override, desktop).zcodePackages).toBeUndefined()
+      const pathDir = join(root, "bin")
+      mkdirSync(pathDir, { recursive: true })
+      symlinkSync(process.execPath, join(pathDir, "zcode-acp-server"))
+      expect(posixLaunch("zcode", { PATH: pathDir }, desktop).zcodePackages).toBe(join(zcode, "Resources/glm/packages"))
+      expect(posixLaunch("zcode", { PATH: pathDir, ZCODE_BIN: "/other" }, desktop).zcodePackages).toBeUndefined()
       expect(inspectPosix({ ...env, DSH_PATH: "/custom/dsh" }, desktop).installed).toEqual(["zcode"])
       rmSync(archive)
       expect(() => posixLaunch("deepseek", env, desktop)).toThrow()

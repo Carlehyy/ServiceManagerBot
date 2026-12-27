@@ -31,6 +31,7 @@ import {
 } from "./paths.js"
 import { inspectEnvironment, spawnRunner, type CommandRunner } from "./rpc.js"
 import { createRuntimeLauncher } from "./streams.js"
+import { macLoadProbe, macStreamLimit } from "./mac-load.js"
 import { PUBLIC_TLS, normalizePin, parseServerAddress, probePinnedCertificate, TransportError, type ServerEndpoint } from "./transport.js"
 import { DAEMON_TAKEOVER_ENV } from "./update.js"
 import { DAEMON_VERSION } from "./version.js"
@@ -459,6 +460,7 @@ async function runDaemon(context: Resolved): Promise<number> {
     endpoint,
     authorization: `Bearer ${config.token}`,
     turns: { home: context.home, nodeId: config.nodeId },
+    ...(context.platform === "darwin" ? { maxStreams: macStreamLimit(), loadLimit: macLoadProbe() } : {}),
     pin: config.pin,
     version: DAEMON_VERSION,
     computerName: config.computerName,

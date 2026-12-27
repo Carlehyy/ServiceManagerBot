@@ -1,3 +1,4 @@
+import { ensureWorkspace } from "./background.js"
 import { saveOffice } from "./workspace-save.js"
 import { workspaceGit } from "./workspace-git.js"
 import { constants } from "node:fs"
@@ -17,6 +18,7 @@ export async function workspaceRpc(input: unknown): Promise<WorkspaceResult> {
   try {
     const p = input as WorkspaceRequest
     if (!path.isAbsolute(p.root) || typeof p.path !== "string" || !Number.isSafeInteger(p.offset) || p.offset < 0) throw Error()
+    ensureWorkspace(p.root)
     const root = await realpath(p.root)
     if (((p.action === "upload" || p.action === "save") && root === path.parse(root).root) || !(await lstat(root)).isDirectory()) throw Error()
     const parts = p.path ? p.path.split("/") : []

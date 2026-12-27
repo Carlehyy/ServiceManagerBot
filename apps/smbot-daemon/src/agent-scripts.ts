@@ -210,7 +210,13 @@ function Resolve-SmbotDiscovered([string]$DisplayName, [string]$ShortcutName, [s
 }
 function Get-SmbotZcodeBin {
   $OnPath = Get-SmbotCommandFile 'zcode.exe'
-  if ($null -ne $OnPath) { return $OnPath }
+  if ($null -ne $OnPath) {
+    # A desktop installation on PATH can also be named zcode.exe. Never launch its GUI.
+    $Root = Split-Path -Parent $OnPath
+    $Embedded = Get-SmbotZcodeFromRoot $Root
+    if ($null -ne $Embedded) { return $Embedded }
+    if (-not (Test-SmbotFile (Join-Path $Root 'resources\app.asar'))) { return $OnPath }
+  }
   $Candidates = @()
   if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { try { $Candidates += (Join-Path $env:LOCALAPPDATA 'Programs\ZCode\resources\glm\zcode.cjs') } catch { } }
   if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) { try { $Candidates += (Join-Path $env:ProgramFiles 'ZCode\resources\glm\zcode.cjs') } catch { } }
@@ -271,6 +277,7 @@ const RESOLVER_ZCODE = String.raw`
     if ($null -eq $ZcodeBin) {
       $ZcodeBin = Resolve-SmbotDiscovered 'ZCode*' '*ZCode*.lnk' '*zcode*' { param($Root) Get-SmbotZcodeFromRoot $Root }
     }
+    if ($null -eq $ZcodeBin) { $script:SmbotMissingCode = 'app'; return $null }
     return @{ File = $Node; Arguments = @($Entry, 'server'); ZcodeBin = $ZcodeBin }
   }
 `
@@ -343,7 +350,15 @@ foreach ($RuntimeId in @('${WINDOWS_RUNTIME_IDS.join("', '")}')) {
     $MissingLine = $RuntimeId + ':missing'
     if ($script:SmbotMissingCode -match '^(node|package|app|desktop)$') { $MissingLine += ':' + $script:SmbotMissingCode }
     [Console]::Out.WriteLine($MissingLine)
-  } else { [Console]::Out.WriteLine($RuntimeId + ':ok') }
+  } else {
+    $Source = ''
+    if ($RuntimeId -eq 'codex') { $Source = ':adapter' }
+    if ($RuntimeId -eq 'deepseek') { $Source = ':mixed' }
+    if ($RuntimeId -eq 'zcode') {
+      if ($Runtime.ZcodeBin -like '*.cjs') { $Source = ':mixed' } else { $Source = ':cli' }
+    }
+    [Console]::Out.WriteLine($RuntimeId + ':ok' + $Source)
+  }
 }
 [Console]::Out.WriteLine('${WINDOWS_INSPECT_MARKER}')
 `
