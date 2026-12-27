@@ -40,6 +40,8 @@ function compare(rows: Observation[], variant: Assignment["variant"]) {
   let wins = 0,
     losses = 0,
     ties = 0,
+    withHint = 0,
+    withoutHint = 0,
     unresolved = 0
   const open: Assignment[] = []
   for (const pair of pairs.values()) {
@@ -63,11 +65,13 @@ function compare(rows: Observation[], variant: Assignment["variant"]) {
       unresolved++
       continue
     }
+    withHint += a.shown ? x : y
+    withoutHint += a.shown ? y : x
     if (x === y) ties++
     else if (x > y === a.shown) wins++
     else losses++
   }
-  return { wins, losses, ties, unresolved, open }
+  return { wins, losses, ties, withHint, withoutHint, unresolved, open }
 }
 
 // Replaying a bounded ledger makes late outcomes, deletion, pause and restart
@@ -105,8 +109,12 @@ function decide(same: Observation[]) {
   const failed =
     (better && latestShown && score(latestShown.result) === 0) || review.losses > 0 || (!better && review.ties >= 3)
   const stage = !challenged ? "original" : failed ? "withdrawn" : better ? "promoted" : "review"
-  const describe = (v: typeof original) =>
-    v.wins + " 胜、" + v.losses + " 负、" + v.ties + " 平，未配齐或结果未定 " + v.unresolved
+  const describe = (v: typeof original) => {
+    const n = v.wins + v.losses + v.ties
+    const rates = n ? "（有提示 " + v.withHint + "/" + n + "，无提示 " + v.withoutHint + "/" + n + "）" : ""
+    const waiting = v.unresolved ? "，未配齐或结果未定 " + v.unresolved : ""
+    return v.wins + " 胜、" + v.losses + " 负、" + v.ties + " 平" + rates + waiting
+  }
   const detail = same.length
     ? "按期且未返工的同类项目对照：原提示 " +
       describe(original) +
@@ -116,7 +124,7 @@ function decide(same: Observation[]) {
         original: "继续观察原提示。",
         review: "暂停原提示，试用复核提示。",
         promoted: "已改用复核提示。",
-        withdrawn: "复核提示未改善，已回退到无建议。",
+        withdrawn: "复核提示已撤回，暂停提供这项建议。",
       }[stage]
     : ""
   return { original, review, stage, detail }

@@ -289,7 +289,9 @@ export function practiceReport(
       "。" +
       facts +
       "。" +
-      (results.prompted ? "提示后按建议顺序准时完成 " + results.promptedOnTime + "/" + results.prompted + "。" : "")
+      (results.prompted && !policy.detail
+        ? "原提示后按建议顺序准时完成 " + results.promptedOnTime + "/" + results.prompted + "。"
+        : "")
     return {
       id,
       kind,

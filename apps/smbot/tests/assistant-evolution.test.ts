@@ -84,6 +84,9 @@ it("replays successive weeks of paired project receipts through challenge, promo
     if (week === 4) expect(item).toMatchObject({ active: false, policy: { stage: "review", original: { losses: 1 } } })
     if (week === 6) expect(item).toMatchObject({ active: false, policy: { stage: "review", review: { wins: 1 } } })
     if (week === 8) {
+      expect(item.label).toContain("原提示 0 胜、1 负、0 平（有提示 0/1，无提示 1/1）")
+      expect(item.label).toContain("复核提示 2 胜、0 负、0 平（有提示 2/2，无提示 0/2）")
+      expect(item.label).not.toContain("提示后按建议顺序准时完成")
       expect(item).toMatchObject({ active: true, policy: { stage: "promoted", review: { wins: 2 } } })
       expect(practiceHint(report, "交付排期怎么安排？")).toContain("逐项复核")
       expect(practiceReport(state, () => other.practiceWorkspace(ids), cycle.now)[0]?.active).toBe(false)
