@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Cloud, HardDrive, Plus, RefreshCw, Star, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
-import { EmptyState, PageHead } from '@/components/layout'
+import { EmptyState } from '@/components/layout'
 import { WorkspaceTabs } from '@/components/workspace-tabs'
 import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Frame, FrameHeader, FrameTitle, FrameDescription, FramePanel } from '@/components/reui/frame'
@@ -114,17 +114,7 @@ export default function ModelsPage() {
     </Button>
   )
   return (
-    <div className="flex min-w-0 flex-col gap-6">
-      <PageHead
-        title="模型配置"
-        desc="仅本人可见。修改对话模型后，请在超级助理设置中重新选择。"
-        right={
-          <Button type="button" variant="outline" disabled={pending || !data} onClick={refresh}>
-            <RefreshCw data-icon="inline-start" />
-            刷新
-          </Button>
-        }
-      />
+    <div className="min-w-0">
       <WorkspaceTabs
         className="min-w-0 gap-4"
         value={kind}
@@ -136,8 +126,8 @@ export default function ModelsPage() {
           history.replaceState(history.state, '', url)
         }}
       >
-        <div id="model-categories" className="min-w-0 overflow-x-auto">
-          <TabsList aria-label="模型类型" className="min-w-full">
+        <div id="model-categories" className="min-w-0 overflow-x-auto overflow-y-hidden">
+          <TabsList aria-label="模型类型" className="min-w-full align-top">
             {kinds.map((k) => {
               const { icon: Icon, label } = categories[k]
               return (
@@ -176,7 +166,13 @@ export default function ModelsPage() {
                     </FrameTitle>
                     <FrameDescription>{active.description}</FrameDescription>
                   </div>
-                  {providers.length > 0 && add}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button type="button" variant="outline" disabled={pending} onClick={refresh}>
+                      <RefreshCw data-icon="inline-start" />
+                      刷新
+                    </Button>
+                    {providers.length > 0 && add}
+                  </div>
                 </FrameHeader>
                 {!providers.length ? (
                   <FramePanel>

@@ -653,8 +653,10 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 }
 [data-slot="sidebar-content"] { overflow-y: auto; }
 [data-slot="sidebar-content"],
+#model-categories,
 #model-form { scrollbar-width: none; }
 [data-slot="sidebar-content"]::-webkit-scrollbar,
+#model-categories::-webkit-scrollbar,
 #model-form::-webkit-scrollbar { display: none; }
 .service-shell [data-collapsible="icon"] [data-slot="sidebar-header"] { justify-content:center; }
 .service-shell [data-collapsible="icon"] nav { gap:0; }
