@@ -94,13 +94,14 @@ const results: KnowledgeSearchResult[] = [
 describe('知识治理首屏', () => {
   const html = renderToStaticMarkup(createElement(KnowledgePage))
 
-  it('给出标题与一句话说明，首次进入只展示目录', () => {
-    expect(html).toMatch(/<h1[^>]*>.*知识库<\/h1>/)
-    expect(html).toContain('整理个人资料，与同事共同维护知识库')
+  it('目录保留读屏标题和四个分类，按搜索、排序、新建排列', () => {
+    expect(html).toMatch(/<h1[^>]*id="knowledge-library-heading"[^>]*class="sr-only"[^>]*>知识库<\/h1>/)
+    expect(html).toContain('搜索知识库')
     expect(html).toContain('全部知识库')
     expect(html).toContain('正在加载知识库')
-    expect(html).toContain('新建知识库')
-    expect(html).toContain('aria-label="刷新"')
+    expect(html).toMatch(/aria-label="搜索知识库".*aria-label="知识库排序，最近更新".*新建知识库/s)
+    expect(html).not.toContain('aria-label="刷新"')
+    expect(html).not.toContain('aria-label="最近知识库"')
   })
 
   it('首屏没有任何口令输入、弹窗、表格或上传入口', () => {
@@ -494,6 +495,17 @@ describe('知识库目录反馈', () => {
     data: null, error, refresh: async () => {}, open: noop, view: initialCatalog, update: noop, refreshing: false,
   }))
 
+  it('刷新失败明确标出旧数据，保留已加载的库和重试入口', () => {
+    const markup = renderToStaticMarkup(createElement(Catalog, {
+      data: libraries('ready', []), error: '服务暂不可用', refresh: async () => {}, open: noop,
+      view: initialCatalog, update: noop, refreshing: false,
+    }))
+    expect(markup).toContain('刷新失败，显示上次结果')
+    expect(markup).toContain('服务暂不可用')
+    expect(markup).toContain('打开 我的知识库')
+    expect(markup).toContain('重试')
+  })
+
   it('等待数据时不显示空库，失败后提供重试并保留禁用的新建入口', () => {
     const loading = catalog('')
     expect(loading).toContain('正在加载知识库')
@@ -523,6 +535,19 @@ describe('文档导入确认', () => {
 
 describe('成员目录与详情', () => {
   const data = libraries('ready', [sharedReadOnly, sharedManage])
+  it('单一分组直接展示可操作的知识库，没有简介时省去占位文案，文档计数为零仍然可见', () => {
+    const markup = renderToStaticMarkup(createElement(Catalog, {
+      data: { ...libraries('ready', []), owned: [{ ...privateLibrary, count: 0 }] },
+      error: '', refresh: async () => {}, open: noop, view: initialCatalog, update: noop, refreshing: false,
+    }))
+    expect(markup).not.toContain('我创建的')
+    expect(markup).not.toContain('暂无简介')
+    expect(markup).toContain('0 份文档')
+    expect(markup).toContain('仅自己可见')
+    for (const label of ['打开 我的知识库', '共享 我的知识库', '添加星标 我的知识库']) {
+      expect(markup).toContain('aria-label="' + label + '"')
+    }
+  })
   it('个人库才有共享入口，协作者按权限分组，缺失的统计不显示为零', () => {
     const markup = renderToStaticMarkup(createElement(Catalog, {
       data, error: '', refresh: async () => {}, open: noop, view: initialCatalog, update: noop, refreshing: false,
@@ -533,13 +558,22 @@ describe('成员目录与详情', () => {
     expect(markup).not.toContain('aria-label="共享 产品手册"')
     expect(markup).not.toContain('0 份')
   })
-  it('最近访问按访问顺序，授权撤回后不再进入最近或星标，搜索覆盖简介', () => {
-    const view = { ...initialCatalog, recent: [SHARED_ID, PRIVATE_ID], starred: [SHARED_ID] }
-    expect(catalogGroups(data, { ...view, scope: '最近' }).sections[0]?.[1]).toEqual([sharedReadOnly, privateLibrary])
+  it('目录只展示四种范围，星标和简介搜索都遵循当前授权', () => {
+    const view = { ...initialCatalog, starred: [SHARED_ID] }
+    expect(catalogGroups(data, view).counts.map(scope => scope.name)).toEqual(['全部', '星标', '个人', '共享'])
+    const filter = { ...view, scope: '星标', query: ' 共用 ' }
+    expect(catalogGroups(data, filter).sections.flatMap(([, items]) => items)).toEqual([sharedReadOnly])
+    expect(catalogGroups(libraries('ready', []), filter).sections).toEqual([])
     expect(catalogGroups(data, { ...view, query: ' 共用 ' }).sections.flatMap(([, items]) => items)).toEqual([sharedManage, sharedReadOnly])
-    const revoked = libraries('ready', [])
-    expect(catalogGroups(revoked, { ...view, scope: '星标' }).sections).toEqual([])
-    expect(catalogGroups(revoked, { ...view, scope: '最近' }).sections[0]?.[1]).toEqual([privateLibrary])
+  })
+  it('核对最新列表时仍展示已有匹配，等服务返回后再提示没有匹配', () => {
+    const render = (query: string, refreshing: boolean) => renderToStaticMarkup(createElement(Catalog, {
+      data, error: '', refresh: async () => {}, open: noop, view: { ...initialCatalog, query }, update: noop, refreshing,
+    }))
+    expect(render('我的', true)).toContain('打开 我的知识库')
+    expect(render('不存在', true)).not.toContain('没有匹配的知识库')
+    expect(render('不存在', true)).toContain('正在更新知识库')
+    expect(render('不存在', false)).toContain('没有匹配的知识库')
   })
   it('按组排列多个个人库，数量缺失时放最后，不改变原顺序', () => {
     const owned = [privateLibrary, { ...privateLibrary, id: 'ten', name: '手册10', count: 2 }, { ...privateLibrary, id: 'two', name: '手册2', count: 1 }]

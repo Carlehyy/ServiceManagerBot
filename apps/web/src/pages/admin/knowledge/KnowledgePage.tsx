@@ -42,7 +42,7 @@ interface LibrariesView {
   data: KnowledgeLibrariesResult | null
   loading: boolean
   refreshing: boolean
-  /** 首载失败的原因；已有数据时是「刷新失败：…」。 */
+  /** 失败原因。目录按是否有上次结果区分首载和刷新失败。 */
   error: string
 }
 const LIBRARIES_INITIAL: LibrariesView = { data: null, loading: true, refreshing: false, error: '' }
@@ -280,7 +280,6 @@ export function KnowledgePage() {
     rt.selection = libraryId
     setSelection(libraryId)
     setNotice(null)
-    setCatalog(current => ({ ...current, recent: [libraryId, ...current.recent.filter(id => id !== libraryId)] }))
     focusElement('knowledge-library-heading')
     void loadDocuments()
   }, [clearContent, focusElement, loadDocuments, rt])
@@ -311,12 +310,12 @@ export function KnowledgePage() {
     } catch (error) {
       if (!rt.mounted || !rt.libraries.isCurrent(ticket) || controller.signal.aborted) return
       rt.librariesAbort = null
-      const message = knowledgeErrorMessage(error, '知识库列表加载失败，请稍后重试')
+      const message = knowledgeErrorMessage(error, '请稍后重试')
       setLibraries(current => ({
         data: current.data,
         loading: false,
         refreshing: false,
-        error: current.data ? `刷新失败：${message}` : message,
+        error: message,
       }))
     }
   }, [applyLibraries, rt])
