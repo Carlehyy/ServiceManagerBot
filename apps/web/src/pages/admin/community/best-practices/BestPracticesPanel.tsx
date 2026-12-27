@@ -3,7 +3,7 @@
  * （列表、我的帖子、写帖子、阅读、编辑），见 bestPracticesRoute.ts。
  * 这些地址可以刷新、分享，前进后退照常可用；切换视图时内容区回到顶部。
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Bookmark, BookOpen, NotebookPen, PenLine } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { subscribeHashChange } from '@/hooks/use-hash-tabs'
@@ -15,6 +15,7 @@ import {
   parseBestPracticesRoute,
   type BestPracticesRoute,
 } from './bestPracticesRoute'
+import type { ListScroll } from './useListScroll'
 import { MaterialsPage, type MaterialQuery } from './MaterialsPage'
 import { PostDetail } from './PostDetail'
 import { PostEditorPage } from './PostEditorPage'
@@ -57,8 +58,8 @@ export function PracticeActions({ view }: { view: BestPracticesRoute['view'] }) 
       <Button asChild>
         <a href={NEW_POST_HASH} aria-label="分享案例">
           <PenLine data-icon="inline-start" />
-          <span className="hidden @sm/community:inline">分享案例</span>
-          <span className="hidden @min-[24rem]/community:inline @sm/community:hidden">分享</span>
+          <span className="hidden @min-[27rem]/community:inline">分享案例</span>
+          <span className="hidden @min-[24rem]/community:inline @min-[27rem]/community:hidden">分享</span>
         </a>
       </Button>
     </nav>
@@ -68,6 +69,7 @@ export function PracticeActions({ view }: { view: BestPracticesRoute['view'] }) 
 export function BestPracticesPanel({ route, toolbarHost }: { route: BestPracticesRoute; toolbarHost?: HTMLElement | null }) {
   // 切换视图时内容区回到顶部，不让上一个视图的滚动位置带过来；首次进入交给壳层。
   const [memory] = useState<Partial<Record<PostListScope, ListPosition>>>({})
+  const scroll = useRef<ListScroll | null>(null)
   const materials = useRef<MaterialQuery | null>(null)
   const savedFiles = useRef<MaterialQuery | null>(null)
   const source = useRef<'list' | 'saved' | 'savedFiles' | 'mine' | 'materials'>('list')
@@ -83,7 +85,7 @@ export function BestPracticesPanel({ route, toolbarHost }: { route: BestPractice
   }, [route.view])
   const entered = useRef(false)
   const key = routeKey(route)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!entered.current) {
       entered.current = true
       return
@@ -93,15 +95,15 @@ export function BestPracticesPanel({ route, toolbarHost }: { route: BestPractice
 
   switch (route.view) {
     case 'materials':
-      return <MaterialsPage key="materials" memory={materials} />
+      return <MaterialsPage scroll={scroll} key="materials" memory={materials} />
     case 'savedFiles':
-      return <MaterialsPage key="savedFiles" memory={savedFiles} saved />
+      return <MaterialsPage scroll={scroll} key="savedFiles" memory={savedFiles} saved />
     case 'saved':
-      return <PostListPanel memory={memory} key="saved" scope="saved" />
+      return <PostListPanel scroll={scroll} memory={memory} key="saved" scope="saved" />
     case 'weekly':
       return <PostEditorPage toolbarHost={toolbarHost} key="weekly" postId={null} weekly />
     case 'mine':
-      return <PostListPanel memory={memory} key="mine" scope="mine" />
+      return <PostListPanel scroll={scroll} memory={memory} key="mine" scope="mine" />
     case 'new':
       return <PostEditorPage toolbarHost={toolbarHost} key="new" postId={null} />
     case 'post':
@@ -109,6 +111,6 @@ export function BestPracticesPanel({ route, toolbarHost }: { route: BestPractice
     case 'edit':
       return <PostEditorPage toolbarHost={toolbarHost} key={`edit-${route.id}`} postId={route.id} />
     default:
-      return <PostListPanel memory={memory} key="all" scope="all" />
+      return <PostListPanel scroll={scroll} memory={memory} key="all" scope="all" />
   }
 }

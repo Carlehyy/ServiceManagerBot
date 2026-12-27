@@ -19,6 +19,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { bestPracticesHash, LIST_HASH, postHash } from './bestPracticesRoute'
 import { line, meta, hover } from './PracticeElements'
 import { formatBytes, postErrorMessage } from './postFormat'
+import { useListScroll, type ScrollMemory } from './useListScroll'
 import { SavedTabs, MaterialBookmark, materialSavesPath } from './PracticeSaves'
 import { attachmentUrl, type SavedCounts, type Material, type MaterialFilter, type MaterialSort } from './postsApi'
 
@@ -240,8 +241,10 @@ function MaterialRow({
 export function MaterialsPage({
   admin = false,
   memory,
+  scroll,
   saved = false,
 }: {
+  scroll?: ScrollMemory
   saved?: boolean
   admin?: boolean
   memory?: MutableRefObject<MaterialQuery | null>
@@ -249,6 +252,7 @@ export function MaterialsPage({
   const [query, setQuery] = useState(() => memory?.current ?? initial)
   const [input, setInput] = useState(query.keyword)
   const [result, setResult] = useState<Result>()
+  useListScroll(scroll, saved ? 'savedFiles' : 'materials', !!result)
   const [busy, setBusy] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -341,7 +345,7 @@ export function MaterialsPage({
             'grid min-w-0 items-center gap-2',
             saved
               ? 'grid-cols-1 @min-[38rem]/materials:grid-cols-[auto_1fr]'
-              : 'grid-cols-[1fr_auto] @min-[48rem]/materials:grid-cols-[auto_auto_1fr_auto]',
+              : 'grid-cols-[1fr_auto] @min-[38rem]/materials:grid-cols-[auto_auto_1fr]',
           )}
         >
           {saved ? (
@@ -353,7 +357,7 @@ export function MaterialsPage({
                   <FolderOpen className="size-4" />
                   实用资料
                 </FrameTitle>
-                {result && <span className={meta}>{result.total} 份</span>}
+                <span className={cn(meta, 'hidden min-w-10 tabular-nums @min-[22rem]/materials:block')}>{result && result.total + ' 份'}</span>
               </div>
               <Tabs value={filter} onValueChange={(v) => change({ filter: v as MaterialFilter })}>
                 <TabsList variant="line" aria-label="资料范围">
@@ -366,8 +370,8 @@ export function MaterialsPage({
               </Tabs>
             </>
           )}
-          <div className="min-w-0 @min-[48rem]/materials:w-72 @min-[48rem]/materials:justify-self-end">
-            <InputGroup>
+          <div className="col-span-full flex w-full min-w-0 items-center justify-self-end gap-2 @min-[38rem]/materials:col-span-1 @min-[38rem]/materials:max-w-[26rem]">
+            <InputGroup className="min-w-0 flex-1">
               <InputGroupInput
                 aria-label="搜索资料"
                 placeholder="搜索资料或案例"
@@ -386,19 +390,19 @@ export function MaterialsPage({
                 </InputGroupAddon>
               )}
             </InputGroup>
+            {!saved && (
+              <Select value={sort} onValueChange={(v) => change({ sort: v as MaterialSort })}>
+                <SelectTrigger aria-label="资料排序" className="justify-self-end">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="recommended">综合推荐</SelectItem>
+                  <SelectItem value="downloads">下载最多</SelectItem>
+                  <SelectItem value="latest">最新发布</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
           </div>
-          {!saved && (
-            <Select value={sort} onValueChange={(v) => change({ sort: v as MaterialSort })}>
-              <SelectTrigger aria-label="资料排序" className="justify-self-end">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="recommended">综合推荐</SelectItem>
-                <SelectItem value="downloads">下载最多</SelectItem>
-                <SelectItem value="latest">最新发布</SelectItem>
-              </SelectContent>
-            </Select>
-          )}
         </div>
       </FrameHeader>
       <FramePanel>

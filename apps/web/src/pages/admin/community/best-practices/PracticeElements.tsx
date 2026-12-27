@@ -17,7 +17,7 @@ export const line = 'flex items-center gap-2'
 export const row = 'flex min-w-0 flex-wrap items-center justify-between gap-2'
 export const column = 'flex min-w-0 flex-col gap-4'
 export const split =
-  'grid min-w-0 items-start gap-4 @min-[55rem]/community:grid-cols-[minmax(0,1fr)_18rem] @min-[64rem]/community:grid-cols-[minmax(0,1fr)_19rem]'
+  'grid min-w-0 grid-cols-1 items-start gap-4 @min-[59rem]/community:grid-cols-[minmax(0,1fr)_18rem] @min-[64rem]/community:grid-cols-[minmax(0,1fr)_19rem]'
 export const hover = 'transition-colors hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-ring'
 export const meta = 'text-xs text-muted-foreground'
 export { AccountAvatar as Portrait } from '@/components/account-avatar'

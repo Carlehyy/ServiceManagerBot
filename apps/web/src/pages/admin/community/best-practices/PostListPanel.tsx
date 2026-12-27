@@ -54,9 +54,10 @@ import {
 } from './postsApi'
 
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useListScroll, type ScrollMemory } from './useListScroll'
 import { SavedTabs } from './PracticeSaves'
 import { MaterialSummary } from './MaterialsPage'
-import { Category, Cover, Portrait, Reactions, column, hover, line, meta, row } from './PracticeElements'
+import { Category, Cover, Portrait, Reactions, column, hover, line, meta, row, split } from './PracticeElements'
 
 export type PostListScope = 'all' | 'mine' | 'saved'
 const modes = [
@@ -211,17 +212,17 @@ export interface ListPosition {
   keyword: string
   page: number
   pageSize: PostPageSize
-  top: number
 }
 export function PostListPanel({
   scope,
   memory,
+  scroll,
 }: {
+  scroll?: ScrollMemory
   scope: PostListScope
   memory?: Partial<Record<PostListScope, ListPosition>>
 }) {
   const [prior] = useState(() => memory?.[scope])
-  const restoreTop = useRef(prior?.top)
   const [sort, setSort] = useState(prior?.sort ?? 'recommended')
   const [topic, setTopic] = useState(prior?.topic ?? '全部场景')
   const [weekly, setWeekly] = useState(prior?.weekly ?? false)
@@ -247,23 +248,10 @@ export function PostListPanel({
     }
   }, [])
 
-  // 仅在当前社区页面内保留各列表的位置。等内容撑开滚动区后再复位。
+  useListScroll(scroll, scope, !!result)
   useLayoutEffect(() => {
-    const main = document.getElementById('admin-main')
-    if (!memory || !main) return
-    const position = { sort, topic, weekly, list, status, keyword, page, pageSize, top: restoreTop.current ?? main.scrollTop }
-    memory[scope] = position
-    const remember = () => {
-      position.top = main.scrollTop
-    }
-    main.addEventListener('scroll', remember, { passive: true })
-    return () => main.removeEventListener('scroll', remember)
+    if (memory) memory[scope] = { sort, topic, weekly, list, status, keyword, page, pageSize }
   }, [memory, scope, sort, topic, weekly, list, status, keyword, page, pageSize])
-  useLayoutEffect(() => {
-    if (!result || restoreTop.current === undefined) return
-    document.getElementById('admin-main')?.scrollTo({ top: restoreTop.current })
-    restoreTop.current = undefined
-  }, [result])
 
   // 搜索词停顿 300 毫秒后再发请求，并且从第一页开始。
   useEffect(() => {
@@ -441,21 +429,14 @@ export function PostListPanel({
   })()
 
   return (
-    <div
-      className={cn(
-        'grid min-w-0 items-start gap-4',
-        scope === 'all' &&
-          '@min-[57rem]/community:grid-cols-[minmax(0,1fr)_16rem] @min-[61rem]/community:grid-cols-[minmax(0,1fr)_18rem]',
-      )}
-    >
+    <div className={scope === 'all' ? split : 'min-w-0'}>
       <Frame dense className="min-w-0 @container/feed">
         <FrameHeader>
           <div
             className={cn(
               'grid grid-cols-[1fr_auto] items-center gap-2',
-              mine
-                ? '@min-[38rem]/feed:grid-cols-[auto_1fr_auto] @min-[52rem]/feed:grid-cols-[auto_auto_1fr_auto]'
-                : '@min-[38rem]/feed:grid-cols-[auto_1fr_auto]',
+              '@min-[38rem]/feed:grid-cols-[auto_1fr]',
+              mine && '@min-[52rem]/feed:grid-cols-[auto_auto_1fr]',
             )}
           >
             {scope === 'all' ? (
@@ -480,7 +461,7 @@ export function PostListPanel({
             ) : (
               <div className={line}>
                 <FrameTitle>我的创作</FrameTitle>
-                {result && <span className={cn(meta, 'min-w-8 tabular-nums')}>{result.total} 篇</span>}
+                <span className={cn(meta, 'min-w-10 tabular-nums')}>{result && result.total + ' 篇'}</span>
               </div>
             )}
 
@@ -505,52 +486,54 @@ export function PostListPanel({
                 </TabsList>
               </Tabs>
             )}
-            <div
-              className={cn(
-                'col-span-full flex min-w-0 items-center justify-end gap-2',
-                mine ? 'row-start-3' : 'row-start-2',
-                '@min-[38rem]/feed:col-span-1 @min-[38rem]/feed:row-auto',
-              )}
-            >
-              <InputGroup className="min-w-0 flex-1 @min-[38rem]/feed:max-w-60">
-                <InputGroupAddon align="inline-start">
-                  <Search aria-hidden="true" />
-                </InputGroupAddon>
-                <InputGroupInput
-                  type="search"
-                  aria-label="搜索帖子"
-                  autoComplete="off"
-                  maxLength={KEYWORD_MAX}
-                  placeholder={mine ? '搜索案例或附件' : '搜索案例、作者或附件'}
-                  value={keywordInput}
-                  onChange={(e) => setKeywordInput(e.target.value)}
-                />
-              </InputGroup>
+            <div className="contents min-w-0 items-center gap-2 @min-[38rem]/feed:flex @min-[38rem]/feed:w-full @min-[38rem]/feed:max-w-[26rem] @min-[38rem]/feed:justify-self-end">
+              <div
+                className={cn(
+                  'col-span-full flex min-w-0 items-center justify-end gap-2',
+                  mine ? 'row-start-3' : 'row-start-2',
+                  '@min-[38rem]/feed:flex-1',
+                )}
+              >
+                <InputGroup className="min-w-0 flex-1">
+                  <InputGroupAddon align="inline-start">
+                    <Search aria-hidden="true" />
+                  </InputGroupAddon>
+                  <InputGroupInput
+                    type="search"
+                    aria-label="搜索帖子"
+                    autoComplete="off"
+                    maxLength={KEYWORD_MAX}
+                    placeholder={mine ? '搜索案例或附件' : '搜索案例、作者或附件'}
+                    value={keywordInput}
+                    onChange={(e) => setKeywordInput(e.target.value)}
+                  />
+                </InputGroup>
 
-              <Category
-                all
-                value={topic}
-                onChange={(v) => {
-                  setTopic(v)
-                  setPage(1)
-                }}
-              />
+                <Category
+                  all
+                  value={topic}
+                  onChange={(v) => {
+                    setTopic(v)
+                    setPage(1)
+                  }}
+                />
+              </div>
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                spacing={0}
+                aria-label="排列方式"
+                value={list ? 'list' : 'grid'}
+                onValueChange={(v) => v && setList(v === 'list')}
+              >
+                <ToggleGroupItem value="grid" aria-label="双列图文">
+                  <Grid2X2 />
+                </ToggleGroupItem>
+                <ToggleGroupItem value="list" aria-label="列表">
+                  <LayoutList />
+                </ToggleGroupItem>
+              </ToggleGroup>
             </div>
-            <ToggleGroup
-              type="single"
-              variant="outline"
-              spacing={0}
-              aria-label="排列方式"
-              value={list ? 'list' : 'grid'}
-              onValueChange={(v) => v && setList(v === 'list')}
-            >
-              <ToggleGroupItem value="grid" aria-label="双列图文">
-                <Grid2X2 />
-              </ToggleGroupItem>
-              <ToggleGroupItem value="list" aria-label="列表">
-                <LayoutList />
-              </ToggleGroupItem>
-            </ToggleGroup>
           </div>
         </FrameHeader>
         <FramePanel className="flex min-w-0 flex-col gap-4">

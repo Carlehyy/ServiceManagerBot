@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { PostEditorPage } from './best-practices/PostEditorPage'
 import { CommunityPage, TAB_PANEL_REVEAL } from './CommunityPage'
 
 // 编辑器需要真实浏览器才建得起来，静态渲染里换成空壳；这里只核对地址与视图的对应关系。
@@ -32,7 +33,7 @@ describe('开放社区标签页', () => {
     expect(out.match(/role="tab"/g)).toHaveLength(2)
     expect(out.match(/aria-selected="true"/g)).toHaveLength(1)
     expect(out.match(/aria-selected="false"/g)).toHaveLength(1)
-    const labels = [...out.matchAll(/role="tab"[^>]*>(?:<svg[\s\S]*?<\/svg>)?(热点话题|优秀实践|意见反馈)<\/button>/g)]
+    const labels = [...out.matchAll(/<button[^>]*aria-label="(热点话题|优秀实践|意见反馈)"[^>]*>/g)]
     expect(labels.map(match => match[1])).toEqual(['热点话题', '优秀实践'])
   })
 
@@ -43,7 +44,7 @@ describe('开放社区标签页', () => {
       优秀实践: 'text-success-foreground dark:text-success',
     }
     for (const [label, tone] of Object.entries(tones)) {
-      const pattern = new RegExp(`<svg[^>]*class="[^"]*opacity-70 group-data-\\[state=active\\]/trigger:opacity-100 ${tone.replaceAll('.', '\\.')}[^"]*"[\\s\\S]*?</svg>${label}`)
+      const pattern = new RegExp(`<svg[^>]*class="[^"]*opacity-70 group-data-\\[state=active\\]/trigger:opacity-100 ${tone.replaceAll('.', '\\.')}[^"]*"[\\s\\S]*?</svg><span[^>]*>${label}`)
       expect(out).toMatch(pattern)
     }
   })
@@ -53,10 +54,10 @@ describe('开放社区标签页', () => {
     expect(out).not.toMatch(/animate-in|slide-in|fade-in/)
   })
 
-  it('切换标签时新面板淡入上浮（200ms 指数减速）；系统减少动效时去掉位移，只留 150ms 淡入', () => {
+  it('切换标签时只淡入，不移动内容；系统减少动效时缩短到 150ms', () => {
     // 动画类在第一次切换标签后才挂到面板上，静态渲染只渲染首次进入，所以这里直接核对类串本身。
     expect(TAB_PANEL_REVEAL).toBe(
-      'data-active:animate-in data-active:fade-in-0 motion-safe:data-active:slide-in-from-bottom-2 '
+      'data-active:animate-in data-active:fade-in-0 '
       + 'duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transition-none motion-reduce:[animation-duration:150ms]!',
     )
   })
@@ -115,9 +116,9 @@ describe('开放社区标签页', () => {
     expect(mine).toContain('href="#best-practices"')
     const saved = html('#best-practices/saved')
     expect(saved).toContain('aria-label="收藏类型"')
-    expect(saved).toContain('收藏的案例')
+    expect(saved).toContain('aria-label="收藏的案例"')
     const files = html('#best-practices/saved/materials')
-    expect(files).toContain('收藏的资料')
+    expect(files).toContain('aria-label="收藏的资料"')
     expect(files).toContain('搜索资料')
     expect(files).not.toContain('资料排序')
     expect(saved).toContain('href="#best-practices/mine"')
@@ -149,6 +150,18 @@ describe('开放社区标签页', () => {
     expect(home).toHaveLength(2)
     for (const route of ['new', 'weekly', 'post/3f6c1b2a-9c4e-4f5a-8b7d-2e1c0a9b8d7e', 'post/3f6c1b2a-9c4e-4f5a-8b7d-2e1c0a9b8d7e/edit'])
       expect(header('#best-practices/' + route)).toEqual(home)
+  })
+
+  it('分享与周话题使用同一行操作，保存和预览都有独立可访问名称，发布靠右', () => {
+    for (const suffix of ['new', 'weekly']) {
+      const output = html('#best-practices/' + suffix)
+      expect(output).toContain('aria-label="编辑操作"')
+      expect(output).not.toContain('basis-full')
+      const editor = renderToStaticMarkup(createElement(PostEditorPage, { postId: null, weekly: suffix === 'weekly' }))
+      expect(editor).toContain('aria-label="保存草稿"')
+      expect(editor).toContain('aria-label="预览"')
+      expect(editor.indexOf('aria-label="发布"')).toBeGreaterThan(editor.indexOf('aria-label="预览"'))
+    }
   })
 
   it('各列表固定三个导航入口与分享按钮，访问资料库时保留返回全部实践的入口', () => {

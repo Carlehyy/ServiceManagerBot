@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { BookCheck, Flame } from 'lucide-react'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { parseHashTab, useHashTabs } from '@/hooks/use-hash-tabs'
@@ -19,8 +19,8 @@ import { HotTopicsPanel } from './hot-topics/HotTopicsPanel'
  * 所以取主题里现成的语义色，并按约定写成深浅色成对（浅色用 -foreground，深色用裸色）。
  */
 const COMMUNITY_TABS = [
-  { id: 'hot-topics', label: '热点话题', icon: Flame, tone: 'text-warning-foreground dark:text-warning' },
-  { id: 'best-practices', label: '优秀实践', icon: BookCheck, tone: 'text-success-foreground dark:text-success' },
+  { id: 'hot-topics', label: '热点话题', compact: '热点', icon: Flame, tone: 'text-warning-foreground dark:text-warning' },
+  { id: 'best-practices', label: '优秀实践', compact: '实践', icon: BookCheck, tone: 'text-success-foreground dark:text-success' },
 ] as const
 
 type CommunityTabId = (typeof COMMUNITY_TABS)[number]['id']
@@ -28,14 +28,14 @@ const TAB_IDS: readonly CommunityTabId[] = COMMUNITY_TABS.map(tab => tab.id)
 const DEFAULT_TAB: CommunityTabId = COMMUNITY_TABS[0].id
 
 /**
- * 切换标签时新面板的揭示动效（ReUI 动效表的「揭示」行）：淡入并上浮 8px，200ms 指数减速。
+ * 切换只改变面板的不透明度，保持顶栏和正文的起点不动。
  * 只在第一次切换标签之后才挂到面板上（见组件里的 switched），首次进入不播：内容随页面入场一起出现。
- * 系统开启「减少动效」时去掉位移，只留 150ms 淡入：全局的减少动效规则会把动画一律压成即时，
+ * 系统开启「减少动效」时只留 150ms 淡入：全局的减少动效规则会把动画一律压成即时，
  * 这里只对这块面板放行不带位移的淡入，切换仍有反馈。
  * transition-none：给动画传时长和曲线的类会顺手打开「所有属性都过渡」，这里关掉，只留动画。
  */
 export const TAB_PANEL_REVEAL = [
-  'data-active:animate-in data-active:fade-in-0 motion-safe:data-active:slide-in-from-bottom-2',
+  'data-active:animate-in data-active:fade-in-0',
   'duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] transition-none',
   'motion-reduce:[animation-duration:150ms]!',
 ].join(' ')
@@ -51,7 +51,7 @@ export function CommunityPage() {
   if (!switched && tab !== initialTab) setSwitched(true)
   // 切换标签即切换内容：内容区回到顶部，不让上一个标签的滚动位置带过来；首次进入交给壳层。
   const entered = useRef(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!entered.current) {
       entered.current = true
       return
@@ -66,11 +66,13 @@ export function CommunityPage() {
       onValueChange={value => selectTab(parseHashTab(`#${value}`, TAB_IDS, DEFAULT_TAB))}
       className="mx-auto w-full min-w-0 max-w-[74rem] gap-4 @container/community"
     >
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+      <div className="flex min-w-0 items-center justify-between gap-2">
         <TabsList aria-label="开放社区模块">
-          {COMMUNITY_TABS.map(({ id, label, icon: Icon, tone }) => <TabsTrigger key={id} value={id} className="group/trigger">
+          {COMMUNITY_TABS.map(({ id, label, compact, icon: Icon, tone }) => <TabsTrigger key={id} value={id} aria-label={label} className="group/trigger">
             {/* 图标色按模块区分；未选中时略淡，选中后恢复。图标只是装饰，文字已经说明是哪个标签。 */}
-            <Icon data-icon="inline-start" aria-hidden="true" className={cn('opacity-70 group-data-[state=active]/trigger:opacity-100', tone)} />{label}
+            <Icon data-icon="inline-start" aria-hidden="true" className={cn('hidden @min-[25rem]/community:block opacity-70 group-data-[state=active]/trigger:opacity-100', tone)} />
+            <span className="hidden @min-[21rem]/community:inline">{label}</span>
+            <span className="@min-[21rem]/community:hidden">{compact}</span>
           </TabsTrigger>)}
         </TabsList>
         {tab === 'best-practices' && directory && <PracticeActions view={practice.view === 'savedFiles' ? 'saved' : practice.view} />}
@@ -79,7 +81,7 @@ export function CommunityPage() {
             ref={setToolbarHost}
             role="group"
             aria-label={practice.view === 'post' ? '案例操作' : '编辑操作'}
-            className={cn('ml-auto flex min-w-0 justify-end', practice.view !== 'post' && 'basis-full @min-[54rem]/community:basis-auto')}
+            className="flex min-w-0 justify-end"
           />
         )}
       </div>

@@ -19,8 +19,14 @@ export function SavedTabs({ files = false, counts }: { files?: boolean; counts?:
       }}
     >
       <TabsList variant="line" aria-label="收藏类型">
-        <TabsTrigger value="cases">收藏的案例{counts && <span className="tabular-nums">{counts.cases}</span>}</TabsTrigger>
-        <TabsTrigger value="files">收藏的资料{counts && <span className="tabular-nums">{counts.files}</span>}</TabsTrigger>
+        <TabsTrigger value="cases" aria-label="收藏的案例">
+          <span><span className="hidden @min-[24rem]/community:inline">收藏的</span>案例</span>
+          <span className="min-w-5 tabular-nums">{counts?.cases}</span>
+        </TabsTrigger>
+        <TabsTrigger value="files" aria-label="收藏的资料">
+          <span><span className="hidden @min-[24rem]/community:inline">收藏的</span>资料</span>
+          <span className="min-w-5 tabular-nums">{counts?.files}</span>
+        </TabsTrigger>
       </TabsList>
     </Tabs>
   )

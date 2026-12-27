@@ -13,11 +13,9 @@
 @keyframes practiceArrive {
   from {
     opacity: 0.3;
-    transform: translateY(6px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 @keyframes practiceMark {

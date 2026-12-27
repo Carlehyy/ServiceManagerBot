@@ -8,7 +8,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowLeft, BookOpen, Ellipsis, EyeOff, Send, Trash2, TriangleAlert } from 'lucide-react'
+import { ArrowLeft, BookOpen, Ellipsis, EyeOff, PenLine, Save, Send, Trash2, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { EmptyState } from '@/components/layout'
@@ -383,88 +383,103 @@ export function PostEditorPage({
       ]),
     })
   }
-  const toolbar = (
-    <div className="grid w-full min-w-0 grid-cols-[auto_1fr] @min-[54rem]/community:w-auto items-center gap-2 @min-[35rem]/community:grid-cols-[auto_1fr_auto]">
-      <Button type="button" variant="ghost" asChild>
-        <a href={home}>
-          <ArrowLeft data-icon="inline-start" aria-hidden="true" />
-          {id ? (
-            <span>
-              返回<span className="sr-only @min-[41rem]/community:not-sr-only">我的创作</span>
-            </span>
-          ) : (
-            '返回列表'
-          )}
-        </a>
-      </Button>
-      {phase === 'ready' ? (
-        <>
-          <span role="status" className="text-right text-xs text-muted-foreground tabular-nums">
-            {pending
-              ? '请完成附件或封面上传'
-              : uploading
-                ? '正在上传文件…'
-                : id === null && saveState === 'saved'
-                  ? '内容会自动保存'
-                  : postSaveStateText(saveState, savedAt)}
-          </span>
+  const backLabel = id ? '返回我的创作' : '返回列表'
+  const publishLabel = status === 'published' && (hasChanges || flow.dirty()) ? '发布修改' : '发布'
+  const previewLabel = preview ? '继续编辑' : '预览'
+  const saveMessage = pending
+    ? '请完成附件或封面上传'
+    : uploading
+      ? '正在上传文件…'
+      : id === null && saveState === 'saved'
+        ? '内容会自动保存'
+        : postSaveStateText(saveState, savedAt)
 
-          <div className="col-span-full flex min-w-0 flex-wrap items-center justify-end gap-2 @min-[35rem]/community:col-span-1">
-            <Button variant="ghost" disabled={disabled || flow.busy} onClick={() => void flow.run()}>
-              <span className="hidden @sm/community:inline">保存草稿</span>
-              <span className="@sm/community:hidden">保存</span>
+  const toolbar = (
+    <div className="flex items-center gap-0 @min-[24rem]/community:gap-1 @min-[40rem]/community:gap-2">
+      <div className="flex @min-[34rem]/community:w-32">
+        <Button variant="ghost" asChild>
+          <a href={home} aria-label={backLabel} title={backLabel}>
+            <ArrowLeft data-icon="inline-start" />
+            <span className="hidden @min-[34rem]/community:inline">{backLabel}</span>
+          </a>
+        </Button>
+      </div>
+      {phase === 'ready' && (
+        <>
+          <span role="status" className="hidden w-32 text-center text-xs text-muted-foreground tabular-nums @min-[54rem]/community:block">
+            {saveMessage}
+          </span>
+          {/* 首次保存后才出现的菜单放在常用操作之前，发布始终贴齐右边界。 */}
+          {id ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button type="button" variant="ghost" size="icon" aria-label="更多操作" disabled={action !== null}>
+                  <Ellipsis />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-36">
+                {status === 'published' && (
+                  <DropdownMenuItem
+                    disabled={disabled}
+                    onSelect={() => {
+                      setActionError('')
+                      setConfirm('unpublish')
+                    }}
+                  >
+                    <EyeOff />
+                    下线
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem
+                  variant="destructive"
+                  disabled={action !== null}
+                  onSelect={() => {
+                    setActionError('')
+                    setConfirm('delete')
+                  }}
+                >
+                  <Trash2 />
+                  删除
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <span aria-hidden="true" className="size-8" />
+          )}
+          <div className="grid grid-flow-col items-center gap-0 @min-[24rem]/community:gap-1 @min-[40rem]/community:gap-2 @min-[44rem]/community:auto-cols-[6.5rem]">
+            <Button
+              variant="ghost"
+              aria-label="保存草稿"
+              title="保存草稿"
+              disabled={disabled || flow.busy}
+              onClick={() => void flow.run()}
+            >
+              <Save data-icon="inline-start" />
+              <span className="hidden @min-[44rem]/community:inline">保存草稿</span>
             </Button>
-            <Button variant="outline" disabled={disabled || pending || uploading} onClick={() => setPreview((v) => !v)}>
-              <BookOpen />
-              {preview ? '继续编辑' : '预览'}
+            <Button
+              variant="outline"
+              aria-label={previewLabel}
+              title={previewLabel}
+              disabled={disabled || pending || uploading}
+              onClick={() => setPreview((v) => !v)}
+            >
+              {preview ? <PenLine data-icon="inline-start" /> : <BookOpen data-icon="inline-start" />}
+              <span className="hidden @min-[44rem]/community:inline">{previewLabel}</span>
             </Button>
             <Button
               type="button"
+              aria-label={publishLabel}
+              title={publishLabel}
               disabled={disabled || uploading || pending}
-              onClick={() => {
-                void publish()
-              }}
+              onClick={() => void publish()}
             >
-              {action === 'publish' ? <Spinner data-icon="inline-start" /> : <Send data-icon="inline-start" aria-hidden="true" />}
-              {status === 'published' && (hasChanges || flow.dirty()) ? '发布修改' : '发布'}
+              {action === 'publish' ? <Spinner data-icon="inline-start" /> : <Send data-icon="inline-start" />}
+              <span className="hidden @min-[30rem]/community:inline">{publishLabel}</span>
             </Button>
-            {id ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button type="button" variant="ghost" size="icon" aria-label="更多操作" disabled={action !== null}>
-                    <Ellipsis />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-36">
-                  {status === 'published' && (
-                    <DropdownMenuItem
-                      disabled={disabled}
-                      onSelect={() => {
-                        setActionError('')
-                        setConfirm('unpublish')
-                      }}
-                    >
-                      <EyeOff />
-                      下线
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuItem
-                    variant="destructive"
-                    disabled={action !== null}
-                    onSelect={() => {
-                      setActionError('')
-                      setConfirm('delete')
-                    }}
-                  >
-                    <Trash2 />
-                    删除
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : null}
           </div>
         </>
-      ) : null}
+      )}
     </div>
   )
   return (
@@ -537,11 +552,6 @@ export function PostEditorPage({
           icon={<BookOpen aria-hidden="true" />}
           title={deleted ? '这篇帖子已经被删除' : '帖子不存在，或者不是你写的'}
           desc={deleted ? '它可能在另一个页面里被删掉了，这个页面里的修改没有保存' : '只有作者本人才能编辑帖子'}
-          action={
-            <Button asChild variant="outline">
-              <a href={MINE_HASH}>返回我的创作</a>
-            </Button>
-          }
         />
       ) : null}
 
@@ -582,7 +592,12 @@ export function PostEditorPage({
                 {extras.weekly && <p className="font-medium">{question || '本周话题'}</p>}
                 <div className="grid min-w-0 items-start gap-3 @sm/writing:grid-cols-[minmax(0,1fr)_auto]">
                   <Field data-invalid={titleError ? true : undefined}>
-                    <FieldLabel htmlFor="post-title">案例标题</FieldLabel>
+                    <div className="flex items-center justify-between gap-2">
+                      <FieldLabel htmlFor="post-title">案例标题</FieldLabel>
+                      <span role="status" className="text-xs text-muted-foreground tabular-nums @min-[54rem]/community:hidden">
+                        {saveMessage}
+                      </span>
+                    </div>
                     <Input
                       disabled={disabled}
                       ref={titleInputRef}

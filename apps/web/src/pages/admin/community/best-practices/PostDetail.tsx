@@ -104,7 +104,7 @@ export function PostDetail({
       <Button variant="ghost" asChild>
         <a href={backHash} aria-label={backText} title={backText}>
           <ArrowLeft data-icon="inline-start" />
-          <span className="hidden @min-[28rem]/community:inline">{backText}</span>
+          <span className="hidden @min-[31rem]/community:inline">{backText}</span>
         </a>
       </Button>
       {post?.status === 'published' && (
@@ -129,7 +129,7 @@ export function PostDetail({
         <Button asChild>
           <a href={editPostHash(post.id)} title={post.status === 'draft' ? '继续写' : '编辑'}>
             <PenLine data-icon="inline-start" />
-            <span className="sr-only @min-[28rem]/community:not-sr-only">{post.status === 'draft' ? '继续写' : '编辑'}</span>
+            <span className="sr-only @min-[31rem]/community:not-sr-only">{post.status === 'draft' ? '继续写' : '编辑'}</span>
           </a>
         </Button>
       )}
@@ -182,7 +182,7 @@ export function PostDetail({
 
       {post && (
         <div className={cn(split, 'practice-reveal')}>
-          <div className={cn(column, '@max-[55rem]/community:contents')}>
+          <div className={cn(column, '@max-[59rem]/community:contents')}>
             <div className="relative min-w-0">
               <ReadingProgress />
               <Frame dense spacing="default">
@@ -222,7 +222,7 @@ export function PostDetail({
           <aside
             className={cn(
               column,
-              'empty:hidden @max-[55rem]/community:contents @min-[55rem]/community:sticky @min-[55rem]/community:top-4',
+              'empty:hidden @max-[59rem]/community:contents @min-[59rem]/community:sticky @min-[59rem]/community:top-4',
             )}
           >
             <Materials
@@ -256,7 +256,7 @@ function Related({ post }: { post: PostView }) {
     return () => controller.abort()
   }, [post.id, post.extras?.topic])
   return items.length ? (
-    <Frame dense spacing="default" className="@max-[55rem]/community:order-2">
+    <Frame dense spacing="default" className="@max-[59rem]/community:order-2">
       <FrameHeader>
         <div className="flex min-h-8 items-center">
           <FrameTitle className={line}>
@@ -355,7 +355,7 @@ function Discussion({ post, onChange }: { post: PostView; onChange: (social: Non
     void load({ add: { body: text, requestId: request.current, replyTo: target?.id } })
   }
   return (
-    <Frame dense spacing="default" className="@max-[55rem]/community:order-1" aria-label="案例评论">
+    <Frame dense spacing="default" className="@max-[59rem]/community:order-1" aria-label="案例评论">
       <FrameHeader>
         <div className={cn(row, 'min-h-8')}>
           <FrameTitle className={line}>

@@ -27,7 +27,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | 不在侧栏 | 会话记录 | `/sessions` | 页面不变，经 Ctrl+K「更多页面」可达 | `sessions/` |
 | 不在侧栏 | 消息推送 | `/push` | 页面不变，经 Ctrl+K「更多页面」可达 | `push/` |
 
-导航结构定义在 `lib/nav.ts`（分组、页内分区与图标），路由表与重定向在 `lib/router.ts`，侧栏渲染在 `components/app-sidebar.tsx`。数字员工、项目管理与开放社区均不配侧栏二级菜单，点击后直接进入页面；数字员工旧 `#schedule` / `#materials` 锚点不再对应任何导航或占位分区。开放社区页内标签由 `community/CommunityPage.tsx` 渲染，标签与地址栏锚点的同步在 `hooks/use-hash-tabs.ts`：切换标签改写锚点并新增一条浏览历史，可后退，刷新与深链保持当前标签；同页再点侧栏入口时由壳层派发锚点事件（`lib/router.ts` 的 `needsAnchorNotify`）通知页面回到默认标签，运行期出现未登记的锚点（如「跳到主要内容」）不改变当前标签。页内不设页头（页面名在顶栏面包屑，只留读屏用的隐藏标题），标签图标按模块用主题里的语义色区分（热点话题 `warning`、优秀实践 `success`，按界面约定写成深浅色成对，页面里不写调色板色号）；切换标签时新面板淡入上浮（ReUI 动效表「揭示」行，200ms），首次进入不播；系统减少动效时去掉位移，只留 150ms 淡入（这块面板特意不被全局的减少动效规则压成即时）。深链刷新由 `apps/smbot/src/http/server.ts` 的 SPA 回退处理。
+导航结构定义在 `lib/nav.ts`（分组、页内分区与图标），路由表与重定向在 `lib/router.ts`，侧栏渲染在 `components/app-sidebar.tsx`。数字员工、项目管理与开放社区均不配侧栏二级菜单，点击后直接进入页面；数字员工旧 `#schedule` / `#materials` 锚点不再对应任何导航或占位分区。开放社区页内标签由 `community/CommunityPage.tsx` 渲染，标签与地址栏锚点的同步在 `hooks/use-hash-tabs.ts`：切换标签改写锚点并新增一条浏览历史，可后退，刷新与深链保持当前标签；同页再点侧栏入口时由壳层派发锚点事件（`lib/router.ts` 的 `needsAnchorNotify`）通知页面回到默认标签，运行期出现未登记的锚点（如「跳到主要内容」）不改变当前标签。页内不设页头（页面名在顶栏面包屑，只留读屏用的隐藏标题），标签图标按模块用主题里的语义色区分（热点话题 `warning`、优秀实践 `success`，按界面约定写成深浅色成对，页面里不写调色板色号）；切换标签时新面板原位淡入（200ms），首次进入不播；系统减少动效时缩短至 150ms（这块面板特意不被全局的减少动效规则压成即时）。深链刷新由 `apps/smbot/src/http/server.ts` 的 SPA 回退处理。
 
 ### 轻量应用（成员 `/apps`）
 
@@ -90,7 +90,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 | 文件 | 职责 |
 |---|---|
-| `best-practices/BestPracticesPanel.tsx` | 按地址切换首页、创作、收藏、撰写、话题投稿、阅读和编辑，切换时回到顶部 |
+| `best-practices/BestPracticesPanel.tsx` | 按地址切换首页、创作、收藏、撰写、话题投稿、阅读和编辑，切换列表时回到顶部，返回原列表时由 `useListScroll.ts` 在数据到达后复位 |
 | `best-practices/bestPracticesRoute.ts` | 地址解析与生成（纯函数） |
 | `best-practices/PostListPanel.tsx` | 案例流（推荐、最新、热门 / 我的创作 / 我的收藏）、话题、作者与资料栏，排序、搜索、场景与排列集中在列表工具栏，搜索防抖与过期请求丢弃、分页、每页条数、创作状态筛选与行内操作请求 |
 | `best-practices/MaterialsPage.tsx` | 首页三份推荐、资料目录与管理列表。普通成员查看来源、独立收藏和下载，管理员管理精选与置顶。 |
