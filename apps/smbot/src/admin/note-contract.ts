@@ -41,3 +41,8 @@ export interface NoteRow {
   excerpt: string
   preview: ShapePreview[]
 }
+
+export const noteOperations = ["catalog", "archive", "detail", "save", "metadata", "delete"] as const
+export type NoteOperation = (typeof noteOperations)[number]
+export const noteResults = ["ok", "network", "http", "invalid_response", "unexpected"] as const
+export type NoteAttempt = { result: (typeof noteResults)[number]; status?: number; ms: number }

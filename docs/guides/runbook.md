@@ -10,6 +10,18 @@
 
 Linux 云端实例的 GitHub Actions、Docker Compose、模型配置和数字员工验收见[云端部署手册](cloud-docker.md)。
 
+## 个人笔记加载失败
+
+用页面的「排查编号」在应用标准输出的 `[notes]` 日志中查找同一组记录。云端可在部署目录执行以下命令，将编号替换为页面显示的 16 位值，按出错时间调整检索范围。
+
+```sh
+SMBOT_IMAGE="$(cat deployed-image)" docker compose -p smbot-cloud logs --since 1h smbot | grep -F '[notes]' | grep -F '排查编号'
+```
+
+- `source=server` 表示应用返回了错误。先看操作 `operation`、第几次请求 `attempt`、HTTP 状态 `status` 和耗时 `ms`。再按 `stage` 区分请求检查、数据库初始化、读写或数据解析。`cause` 是固定原因，`sqliteCode` 是 SQLite 错误码，`location` 是当前版本笔记模块的行列号。目录数据异常的 `row` 从筛选结果第 0 条起算。
+- `source=browser` 是浏览器观察到的结果。`attempts` 按顺序记录网络错误、HTTP 错误、无效响应等，末次为 `ok` 表示自动重试已恢复。只有浏览器报告时，结合相同时间的网关日志检查请求链路，不能仅凭 `network` 判定断网。
+- 诊断上报每位成员每分钟最多 20 次。完全离线、会话失效或上报受阻时，可在当前浏览器控制台按 `[notes]` 和编号查找。正常的一次成功读取与主动取消不会生成浏览器报告。排查时无需收集笔记正文、搜索词、身份凭据或完整请求。
+
 ## 隔离自测
 
 在独立工作树根目录运行（macOS 与 Windows 上命令相同；`npm run build:daemon` 只能在 Windows 上运行，见 `docs/releases/1.0.0-rc.4.md`）：
