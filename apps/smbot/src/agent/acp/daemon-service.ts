@@ -593,11 +593,16 @@ export class AcpDaemonService implements AcpDaemonChannel {
     const probe = options.probe && needsSessionGuards(agent.profile.preset)
     if (probe && sessionPolicy(agent.profile.preset)?.probe === "temporary-storage" && !hub.nodeStatus(record.nodeId).hello?.sessionGuards)
       throw new AcpError(ACP_ERROR.PROBE_UNSUPPORTED)
+    if (agent.profile.preset === "deepseek" && (options.model || probe) && !hub.nodeStatus(record.nodeId).hello?.isolatedSelection)
+      throw new AcpError(ACP_ERROR.SELECTION_UNSUPPORTED)
     return new AcpConnection((sink) => {
       const transport = hub.openStream(record.nodeId, { preset: agent.profile.preset, cwd: options.sessionCwd, ...(probe ? { probe: true } : {}) }, sink)
       if (transport === null) throw new Error("stream unavailable")
       return transport
-    }, options)
+    }, {
+      ...options, preset: agent.profile.preset,
+      isolatedZcodeProbe: !!probe && hub.nodeStatus(record.nodeId).hello?.isolatedZcodeProbe === true,
+    })
   }
 
   generation(hostId: string): number {

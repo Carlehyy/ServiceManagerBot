@@ -4,6 +4,7 @@
  * 参数解析保持为纯函数（`parseArgs`），命令实现集中在这里，`main.ts` 只负责设置退出码。
  * 所有面向用户的提示都是中文；失败时给出可执行的下一步，而不是栈。
  */
+import { harnessOptions, reconcileHarness, watchHarness } from "./live/install.js"
 import { spawn } from "node:child_process"
 import { ACP_PRESET_IDS } from "../../smbot/src/agent/acp/presets.js"
 import { inspectPosix } from "./posix.js"
@@ -482,12 +483,16 @@ async function runDaemon(context: Resolved): Promise<number> {
   stopClient = () => client.stop("stopped")
   const signals: NodeJS.Signals[] = context.platform === "win32" ? [] : ["SIGINT", "SIGTERM", "SIGHUP"]
   for (const signal of signals) process.once(signal, stopClient)
+  let stopHarness: (() => void) | undefined
   return runDaemonCore({
     control,
     connect: () => client.run(),
     takeover: context.env[DAEMON_TAKEOVER_ENV] === "1",
     onListening: () => {
       context.log.info("daemon", `启动 Daemon ${DAEMON_VERSION} nodeId=${config.nodeId} server=${config.server}`)
+      try {
+        if (installedMac(context.home)) stopHarness = watchHarness(context.home, context.env, context.log)
+      } catch { context.log.warn("daemon", "DeepSeek 桌面接入不可用") }
       try {
         const status = configureDesktop(context.home, context.env)
         if (status) context.log.info("daemon", "Codex 桌面接入 " + status)
@@ -498,6 +503,7 @@ async function runDaemon(context: Resolved): Promise<number> {
     out: context.out,
     err: context.err,
   }).finally(() => {
+    stopHarness?.()
     for (const signal of signals) process.off(signal, stopClient!)
   })
 }
@@ -696,6 +702,13 @@ async function runUninstall(yes: boolean, context: Resolved, options: CliOptions
   }
   if (config !== null) {
     await requestControl(controlPipeName(context.env, context.platform), config.controlToken, "stop")
+  }
+  if (installedMac(context.home) && existsSync(path.join(context.home, "live/deepseek-installed"))) {
+    try {
+      const opts = harnessOptions(context.home, context.env)
+      if (opts && await reconcileHarness(opts, "remove") === "waiting")
+        context.out("退出 DeepSeek Harness 后可运行 desktop-sync remove 移除插件")
+    } catch { context.err("未能移除 DeepSeek 桌面插件，保留本地组件") }
   }
   try {
     const write = options.writeAutostart ?? ((value: boolean, target: string) => setAutostart(value, target, { platform: context.platform }))

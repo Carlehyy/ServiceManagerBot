@@ -502,10 +502,10 @@ async function main(): Promise<void> {
     if (!member) throw new Error("数字员工预览缺少成员账号")
     seedDigitalEmployeeWorkspace(configDir, member.id)
   }
-  const registry: AcpRegistry = new AcpRegistry(configDir, agent => {
+  const registry: AcpRegistry = new AcpRegistry(configDir, (agent, purpose) => {
     if (REAL_ENVIRONMENTS && agent.host.id !== HOST_ID && agent.host.id !== MEMBER_HOST_ID) {
       const options = planSession(agent.profile, agent.host)
-      return options ? registry.daemon?.open(agent, options) ?? null : null
+      return options ? registry.daemon?.open(agent, { ...options, ...purpose }) ?? null : null
     }
     // 数字员工预览的两个成员助手走 digital_employee 场景；其余（管理员名下的共享助手）保持原来的 preview_models。
     const digital = DIGITAL_MODE && DIGITAL_AGENT_IDS.has(agent.id)

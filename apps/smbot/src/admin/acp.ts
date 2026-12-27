@@ -46,6 +46,8 @@ const COMMIT_ERRORS: Record<string, string> = {
 function testError(error: unknown): string {
   if (error instanceof AcpError) {
     switch (error.code) {
+      case ACP_ERROR.SELECTION_MISMATCH: return "无法确认助手的模型和思考深度，请检查目标电脑上的模型和登录状态"
+      case ACP_ERROR.SELECTION_UNSUPPORTED: return "请将目标电脑上的 Daemon 升级到 0.18.0 或更高版本后再测试"
       case ACP_ERROR.PROBE_UNSUPPORTED: return "请将目标电脑上的 Daemon 升级到 0.9.0 或更高版本后再测试"
       case ACP_ERROR.MODEL_UNAVAILABLE: return "助手未提供指定模型，请清空模型 ID 后测试可选模型"
       case ACP_ERROR.AUTH_REQUIRED: return "助手认证失败，请在目标电脑检查当前模型的登录状态或 API 配置后重试"
@@ -417,10 +419,11 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
       connection = opened
       const signal = AbortSignal.timeout(30_000)
       await connection.initialize(signal)
-      await connection.newSession(signal, sessionPolicy(agent.profile.preset)?.probe === "ephemeral")
+      const sessionId = await connection.newSession(signal, sessionPolicy(agent.profile.preset)?.probe === "ephemeral")
+      const verified = connection.thought && await connection.verifySelection(sessionId, signal)
       if (registry.catalog().agents.get(id)?.fingerprint !== agent.fingerprint) return reject(409, CHANGED)
       audit(req, operator.label, "acp-test", true, `助手 ${id} 连接成功`)
-      return { ok: true, models: connection.models.slice(0, 100) }
+      return { ok: true, models: connection.models.slice(0, 100), ...(verified ? { verified: true } : {}) }
     } catch (error) {
       if (error instanceof AcpError && error.code === ACP_HOST_BUSY) return reject(429, ACP_HOST_BUSY_MESSAGE)
       return reject(502, testError(error))

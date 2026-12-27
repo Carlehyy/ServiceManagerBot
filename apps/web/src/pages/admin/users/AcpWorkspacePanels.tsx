@@ -514,10 +514,10 @@ export function AcpRowActions({ agentId, onDismiss, labeled }: { agentId: string
     <Dialog open={testOpen} onOpenChange={open => { if (!open) closeTest() }}>
       <DialogContent returnFocusTo={returnFocusTo} className="sm:max-w-[min(34rem,calc(100%-2rem))]">
         <DialogHeader><DialogTitle className="wrap-anywhere">测试「{name}」连接</DialogTitle>
-          <DialogDescription>建立 ACP 会话并读取模型，不发送任务，也不改变启用状态。</DialogDescription>
+          <DialogDescription>建立 ACP 会话并检查模型设置，不发送任务，也不改变启用状态。</DialogDescription>
         </DialogHeader>
         {testing && <div role="status" className="flex min-h-24 items-center justify-center gap-2 text-muted-foreground"><Spinner />正在建立连接并读取模型…</div>}
-        {!testing && outcome?.ok && <Alert variant="success"><CheckCircle2 /><AlertTitle>{testOutcomeText(outcome.models)}</AlertTitle>
+        {!testing && outcome?.ok && <Alert variant="success"><CheckCircle2 /><AlertTitle>{testOutcomeText(outcome.models, outcome.verified)}</AlertTitle>
           <AlertDescription>{outcome.models.length > 0 ? <p className="font-mono text-xs leading-5 wrap-anywhere">{testModelsText(outcome.models)}</p> : '可继续使用默认模型，或稍后重新测试。'}</AlertDescription></Alert>}
         {!testing && outcome && !outcome.ok && <Alert variant="destructive"><XCircle /><AlertTitle>连接失败</AlertTitle>
           <AlertDescription className="wrap-anywhere">{outcome.error}</AlertDescription></Alert>}

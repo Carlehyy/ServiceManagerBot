@@ -14,6 +14,7 @@
  *
  * 同一连接同一时刻只允许一个在途操作；调用方负责超时（经 AbortSignal 传入）。
  */
+import { resolveModelId } from "./presets.js"
 import { stepCollector, type EmployeeStep } from "./employee-steps.js"
 import { StringDecoder } from "node:string_decoder"
 import { log } from "../../logger.js"
@@ -70,6 +71,8 @@ export const ACP_ERROR = {
   /** agent 要求登录授权（initialize 的 authentication_required）。 */
   AUTH_REQUIRED: "acp_auth_required",
   SESSION_BUSY: "acp_session_busy",
+  SELECTION_MISMATCH: "acp_selection_mismatch",
+  SELECTION_UNSUPPORTED: "acp_selection_unsupported",
   PROBE_UNSUPPORTED: "acp_probe_unsupported",
   MODEL_UNAVAILABLE: "acp_model_unavailable",
   /** agent 无法启动（找不到运行时、无权限等）。 */
@@ -111,6 +114,8 @@ export const ACP_ERROR = {
 const ERROR_TEXT: Record<string, string> = {
   [ACP_ERROR.AUTH_REQUIRED]: "ACP agent 要求登录授权",
   [ACP_ERROR.SESSION_BUSY]: "原生会话正被占用",
+  [ACP_ERROR.SELECTION_MISMATCH]: "助手回读的模型或思考深度与选择不一致",
+  [ACP_ERROR.SELECTION_UNSUPPORTED]: "请先升级目标电脑上的 Daemon 至 0.18.0 或更高版本",
   [ACP_ERROR.PROBE_UNSUPPORTED]: "请先升级目标电脑上的 Daemon",
   [ACP_ERROR.MODEL_UNAVAILABLE]: "ACP agent 未提供指定模型",
   [ACP_ERROR.SPAWN_FAILED]: "ACP agent 进程启动失败",
@@ -184,7 +189,9 @@ export interface AcpTransportSink {
 export type AcpTransportFactory = (sink: AcpTransportSink) => AcpTransport
 
 export interface AcpSessionOptions {
+  preset?: string
   probe?: true
+  isolatedZcodeProbe?: boolean
   /** session/new 使用的目录：按 agent 实际运行的主机解析，必须是该主机上的绝对路径。 */
   sessionCwd: string
   model?: string
@@ -308,29 +315,58 @@ function codexFullAccessOption(result: unknown) {
   return options.some(o => isRecord(o) && o.value === "agent-full-access") ? mode : undefined
 }
 
-export function thoughtOption(result: unknown) {
+// Harness' built-in ACP uses JSON tuples on the wire. Keep the same stable
+// provider::model identity used by saved web choices and the desktop plugin.
+function harnessModel(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 512) return
+  try {
+    const pair = JSON.parse(value)
+    if (Array.isArray(pair) && pair.length === 2 && JSON.stringify(pair) === value &&
+        pair.every(v => typeof v === "string" && v.length && !v.includes("::")) &&
+        !pair[0].endsWith(":") && !pair[1].startsWith(":")) return pair.join("::")
+  } catch { /* Unknown model encodings are not selectable. */ }
+}
+
+export function thoughtOption(result: unknown, harness = false) {
   if (!isRecord(result) || !Array.isArray(result.configOptions)) return
   const item = result.configOptions.find(o => isRecord(o) && o.type === "select" && o.category === "thought_level")
   const valid = (v: unknown): v is string => typeof v === "string" && /^[a-zA-Z0-9_.:-]{1,100}$/.test(v)
-  if (!item || !valid(item.id) || /^(mode|permission|approval_policy|model)$/i.test(item.id) || !valid(item.currentValue) || !Array.isArray(item.options)) return
+  const normalize = (v: unknown) => harness && v === "" ? "default" : v
+  const current = normalize(item?.currentValue)
+  if (!item || !valid(item.id) || /^(mode|permission|approval_policy|model)$/i.test(item.id) || !valid(current) || !Array.isArray(item.options)) return
   const options: unknown[] = item.options.flatMap((o: unknown) => isRecord(o) && Array.isArray(o.options) ? o.options : [o])
-  const values = [...new Set(options.filter(isRecord).map(o => o.value).filter(valid))].slice(0,32)
-  if (values.includes(item.currentValue)) return { id: String(item.id), current: String(item.currentValue), values }
+  const values = [...new Set(options.filter(isRecord).map(o => normalize(o.value)).filter(valid))].slice(0,32)
+  if (values.includes(current)) return { id: String(item.id), current, values }
 }
 
-function validateSession(result: unknown) {
+function validateSession(result: unknown, guarded = false, harness = false) {
   if (!isRecord(result)) return null
   const { sessionId, configOptions, models } = result
   if (typeof sessionId !== "string" || !sessionId || sessionId.length > MAX_SESSION_ID_CHARS) return null
   // ACP 新版按 category 而非固定 configId 识别模型。兼容旧版 models 列表。
-  const option = Array.isArray(configOptions) && configOptions.find(o => isRecord(o) && o.category === "model" && o.type === "select")
-  const configId = option && typeof option.id === "string" ? option.id : ""
-  const current = configId ? option.currentValue : isRecord(models) ? models.currentModelId : undefined
-  const choices: unknown[] = configId && Array.isArray(option.options)
+  const options = Array.isArray(configOptions) ? configOptions.filter(isRecord) : []
+  const modelOptions = options.filter(o => o.category === "model" && o.type === "select")
+  const option = modelOptions[0]
+  const configId = typeof option?.id === "string" ? option.id : ""
+  if (guarded) {
+    // Do not let a malformed selector redirect model or effort writes to another setting.
+    const levels = options.filter(o => o.category === "thought_level" && o.type === "select")
+    if (modelOptions.length > 1 || levels.length > 1) return null
+    for (const item of [...modelOptions, ...levels]) {
+      const id = item.id
+      if (typeof id !== "string" || !/^[a-zA-Z0-9_.:-]{1,100}$/.test(id) ||
+          /^(mode|permission|approval_policy)$/i.test(id) || options.filter(o => o.id === id).length !== 1)
+        return null
+    }
+  }
+  const normalize = (value: unknown) => harness ? harnessModel(value) : value
+  const current = configId ? normalize(option?.currentValue) : isRecord(models) ? models.currentModelId : undefined
+  const choices: unknown[] = configId && Array.isArray(option?.options)
     ? option.options.flatMap((o: unknown) => isRecord(o) && Array.isArray(o.options) ? o.options : [o])
     : isRecord(models) && Array.isArray(models.availableModels) ? models.availableModels : []
-  const ids = choices.filter(isRecord).map(o => configId ? o.value : o.modelId)
+  const ids = choices.filter(isRecord).map(o => configId ? normalize(o.value) : o.modelId)
     .filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 200 && !/[\x00-\x1f\x7f]/.test(id))
+  if (harness && (typeof current !== "string" || !ids.includes(current))) return null
   return { sessionId, configId, current, ids }
 }
 
@@ -598,6 +634,31 @@ function validateElicitationAnswer(fields: AcpElicitationField[], answer: unknow
 export class AcpConnection {
   private readonly sessionCwd: string
   private readonly model?: string
+  private readonly preset?: string
+  private expectedModel?: string
+  private expectedThought?: string
+  private reportedModel?: string
+  private readonly isolatedZcodeProbe: boolean
+  private nativeHarness = false
+  private get guarded() { return this.preset === "zcode" || this.preset === "deepseek" }
+
+  private readSelection(result: unknown, initial?: ReturnType<typeof validateSession>) {
+    this.thought = thoughtOption(result, this.nativeHarness)
+    if (!this.guarded) return
+    const session = initial ?? validateSession({ ...result as object, sessionId: this.commandSession }, true, this.nativeHarness)
+    this.reportedModel = typeof session?.current === "string" && session.ids.includes(session.current) ? session.current : undefined
+    if (session?.ids.length) this.availableModels = session.ids
+    if (!session) this.thought = undefined
+  }
+
+  checkSelection() {
+    if (!this.guarded) return
+    if (this.expectedModel && (!this.reportedModel || resolveModelId(this.preset, this.availableModels, this.expectedModel) !== this.reportedModel))
+      throw new AcpError(ACP_ERROR.SELECTION_MISMATCH)
+    if (this.expectedThought && this.thought?.current !== this.expectedThought)
+      throw new AcpError("thought_unavailable")
+  }
+
   private readonly elicitationTimeoutMs: number
   private startupModel?: string
   // Capture before applying a conversation override, including on reused connections.
@@ -611,16 +672,24 @@ export class AcpConnection {
   compact = false
   usage?: { used: number; size: number }
 
-  async applyThought(sessionId: string, value: string, signal: AbortSignal) {
+  async applyThought(sessionId: string, value: string, signal: AbortSignal, force = false) {
     const option = this.thought
     if (this.commandSession !== sessionId || !option?.values.includes(value)) throw new AcpError("thought_unavailable")
-    if (option.current === value) return
-    await this.request("session/set_config_option", { sessionId, configId: option.id, value }, signal, result => {
-      const readback = thoughtOption(result)
-      if (readback?.id !== option.id || readback.current !== value) return null
-      this.thought = readback
-      return true
-    })
+    if (this.guarded && !this.reportedModel) throw new AcpError(ACP_ERROR.SELECTION_MISMATCH)
+    this.expectedThought = value
+    if (force || option.current !== value) {
+      await this.request("session/set_config_option", { sessionId, configId: option.id, value: this.nativeHarness && value === "default" ? "" : value }, signal, result => {
+        this.readSelection(result)
+        return this.thought?.id === option.id && this.thought.current === value ? true : null
+      })
+    }
+    this.checkSelection()
+  }
+
+  async verifySelection(sessionId: string, signal: AbortSignal) {
+    if (!this.guarded || !this.reportedModel || !this.thought) return false
+    await this.applyThought(sessionId, this.thought.current, signal, true)
+    return true
   }
 
   async requireCompact() {
@@ -663,6 +732,8 @@ export class AcpConnection {
   constructor(open: AcpTransportFactory, options: AcpSessionOptions) {
     this.sessionCwd = options.sessionCwd
     this.model = options.model
+    this.preset = options.preset
+    this.isolatedZcodeProbe = options.preset === "zcode" && !!options.probe && !!options.isolatedZcodeProbe
     const timeout = options.elicitationTimeoutMs
     this.elicitationTimeoutMs = typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0
       ? Math.min(timeout, ACP_ELICITATION_TIMEOUT_MS)
@@ -726,7 +797,11 @@ export class AcpConnection {
       },
       signal,
       result => {
-        this.supportsLoad = isRecord(result) && isRecord(result.agentCapabilities) && result.agentCapabilities.loadSession === true
+        const caps = isRecord(result) && isRecord(result.agentCapabilities) ? result.agentCapabilities : undefined
+        this.nativeHarness = this.preset === "deepseek" && isRecord(result) && isRecord(result.agentInfo) &&
+          result.agentInfo.name === "deepseek-harness-acp" && caps?.loadSession !== true &&
+          isRecord(caps?.sessionCapabilities) && isRecord(caps.sessionCapabilities.resume)
+        this.supportsLoad = this.nativeHarness || caps?.loadSession === true
         return validateInitialize(result)
       },
     )
@@ -734,7 +809,17 @@ export class AcpConnection {
 
   /** 会话目录按运行位置解析。指定模型时只选 Agent 声明的选项，不静默回落到其他模型。 */
   async newSession(signal: AbortSignal, ephemeral = false, bind?: (id: string) => void): Promise<string> {
+    // The first ZCode menu can omit installed providers. Only materialize
+    // a catalog session when the Daemon guarantees a disposable data tree.
+    if (this.isolatedZcodeProbe && this.supportsLoad && !bind)
+      return this.loadSession(await this.newPlaceholder(signal), signal)
     return this.openSession(signal, undefined, ephemeral, bind)
+  }
+
+  // ZCode session/new only projects local defaults. Apply overrides on the
+  // subsequent session/load, when the actual provider registry is available.
+  async newPlaceholder(signal: AbortSignal) {
+    return this.openSession(signal, undefined, false, undefined, true)
   }
 
   async loadSession(id: string, signal: AbortSignal): Promise<string> {
@@ -742,23 +827,25 @@ export class AcpConnection {
     return this.openSession(signal, id, false)
   }
 
-  private async openSession(signal: AbortSignal, resume: string | undefined, ephemeral: boolean, bind?: (id: string) => void): Promise<string> {
+  private async openSession(signal: AbortSignal, resume: string | undefined, ephemeral: boolean, bind?: (id: string) => void, placeholder = false): Promise<string> {
+    this.expectedModel = undefined
+    this.expectedThought = undefined
     this.fullAccessOption = false
     this.compact = false
     this.usage = undefined
     this.commandSession = undefined
     this.earlySkills = undefined
     this.reportedSkills = undefined
-    const { value } = await this.request(resume ? "session/load" : METHOD_NEW_SESSION, {
+    const { value } = await this.request(resume ? (this.nativeHarness ? "session/resume" : "session/load") : METHOD_NEW_SESSION, {
       cwd: this.sessionCwd, mcpServers: [], ...(resume ? { sessionId: resume } : {}),
       ...(ephemeral ? { _meta: { codex: { ephemeral: true } } } : {}),
     }, signal, result => {
       if (resume && (!isRecord(result) || (result.sessionId !== undefined && result.sessionId !== resume))) return null
-      const session = validateSession(resume ? { ...result as object, sessionId: resume } : result)
+      const session = validateSession(resume ? { ...result as object, sessionId: resume } : result, this.guarded, this.nativeHarness)
       // 同一个输入块内可能紧跟命令通知，在处理下一帧之前绑定会话。
       this.commandSession = session?.sessionId
       this.fullAccessOption = codexFullAccessOption(result) !== undefined
-      this.thought = thoughtOption(result)
+      this.readSelection(result, session)
       if (this.earlySkills && this.earlySkills.sessionId === session?.sessionId) {
         this.reportedSkills = this.earlySkills.names
         this.compact = this.earlySkills.compact
@@ -771,19 +858,23 @@ export class AcpConnection {
     this.availableModels = ids
     this.initialThought = this.thought
     this.startupModel = typeof current === "string" && ids.includes(current) ? current : undefined
+    if (placeholder) return sessionId
+    this.expectedModel = this.model || this.startupModel
     if (this.model && this.model !== current) {
-      if (!ids.includes(this.model)) throw new AcpError(ACP_ERROR.MODEL_UNAVAILABLE)
+      const target = resolveModelId(this.preset, ids, this.model)
+      if (!target) throw new AcpError(ACP_ERROR.MODEL_UNAVAILABLE)
       const method = configId ? "session/set_config_option" : "session/set_model"
-      const params = configId ? { sessionId, configId, value: this.model } : { sessionId, modelId: this.model }
+      const params = configId ? { sessionId, configId, value: this.nativeHarness ? JSON.stringify(target.split("::")) : target } : { sessionId, modelId: target }
       await this.request(method, params, signal, result => {
         if (!isRecord(result)) return null
         // A legacy set_model can return {}. Never reuse the previous model's levels.
-        this.thought = thoughtOption(result)
-        if (!configId) return true
+        this.readSelection(result)
+        if (this.guarded || !configId) return true
         const selected = Array.isArray(result.configOptions) && result.configOptions.find(o => isRecord(o) && o.id === configId)
-        return selected && selected.currentValue === this.model ? true : null
+        return selected && selected.currentValue === target ? true : null
       })
     }
+    this.checkSelection()
     return sessionId
   }
 
@@ -831,6 +922,7 @@ export class AcpConnection {
       || (onPermissionDenied !== undefined && typeof onPermissionDenied !== "function"))) {
       throw new AcpError(ACP_ERROR.INVALID_PROMPT)
     }
+    this.checkSelection()
     this.usage = undefined
     const { value, text: collected } = await this.request(
       METHOD_PROMPT,
@@ -1270,7 +1362,7 @@ export class AcpConnection {
     if (!isRecord(params) || !isRecord(params.update)) return
     const { update } = params
     if (this.commandSession && params.sessionId === this.commandSession) {
-      if (update.sessionUpdate === "config_option_update") this.thought = thoughtOption(update)
+      if (update.sessionUpdate === "config_option_update") this.readSelection(update)
       if (update.sessionUpdate === "usage_update") {
         const { used, size } = update
         if (typeof used === "number" && Number.isSafeInteger(used) && used >= 0 &&

@@ -1,0 +1,238 @@
+import { randomUUID } from "node:crypto"
+import { lstatSync, unlinkSync } from "node:fs"
+import { createServer, type Socket } from "node:net"
+import { join } from "node:path"
+import type { DatabaseSync } from "node:sqlite"
+import { z } from "zod"
+import { ACP_MODEL_ID } from "../../smbot/src/agent/acp/launch.js"
+import { nativeTurnScope, personalIdentity } from "../../smbot/src/agent/acp/turn-protocol.js"
+import type { CodexSettingsResult } from "../../smbot/src/agent/acp/daemon-protocol.js"
+import { receive, type Query, type Snapshot, type Selection } from "./live/channel.js"
+
+const model = z.string().regex(ACP_MODEL_ID)
+const thought = z.string().regex(/^[a-zA-Z0-9_.:-]{1,100}$/)
+const snapshot = z.strictObject({ model, thought, revision: z.int().nonnegative() })
+const request = z.strictObject({
+  scope: z.string().regex(/^[a-f0-9]{64}$/),
+  preset: z.enum(["zcode", "deepseek"]),
+  personal: personalIdentity,
+  conversationId: z.uuid(),
+  cwd: z.string().min(1).max(4096),
+  at: z.int().nonnegative(),
+  model: model.optional(),
+  thought: thought.optional(),
+})
+type Auth = z.infer<typeof request>
+type Options = {
+  desktopOnline?: () => boolean
+  desktopChanged?: (scope: string) => void
+  pairingGeneration?: () => number
+  serverNow?: () => number
+}
+const same = (a: Selection, b: Selection) => a.model === b.model && a.thought === b.thought
+type Peer = { discovery?: boolean; socket: Socket; sessions: Map<string, string> }
+type Pending = { peer: Peer; id: string; resolve: (value?: Snapshot) => void }
+
+// The local socket accepts only discovery hints and replies to our own queries.
+// Neither the desktop nor the website gets to choose a binding on the other side.
+export class DesktopSettings {
+  private server = createServer((socket) => this.accept(socket))
+  private peers = new Set<Peer>()
+  private pending = new Map<string, Pending>()
+  private hints = new Map<string, number>()
+  private observed = new Map<string, number>()
+  private busy = new Set<string>()
+  private retry: NodeJS.Timeout
+  private closed = false
+  private now: () => number
+  constructor(
+    private db: DatabaseSync,
+    dir: string,
+    private options: Options,
+    private running: (scope: string) => boolean,
+  ) {
+    this.now = options.serverNow ?? Date.now
+    const path = join(dir, "settings.sock")
+    const stat = lstatSync(dir)
+    if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o077 || Buffer.byteLength(path) >= 104)
+      throw Error()
+    const old = lstatSync(path, { throwIfNoEntry: false })
+    if (old) {
+      if (!old.isSocket() || old.uid !== stat.uid) throw Error()
+      unlinkSync(path) // TurnRunner holds the Daemon's single-instance lock.
+    }
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS desktop_settings(scope TEXT PRIMARY KEY REFERENCES bindings(scope),model TEXT,thought TEXT,at INTEGER)",
+    )
+    this.server.maxConnections = 64
+    this.server.on("error", () => this.close())
+    this.server.listen(path).unref()
+    this.retry = setInterval(() => {
+      if (!options.desktopOnline?.()) return
+      for (const [scope, next] of this.hints) {
+        if (next > Date.now() || this.busy.has(scope) || this.running(scope)) continue
+        this.hints.set(scope, Date.now() + 3000)
+        options.desktopChanged?.(scope)
+      }
+    }, 150).unref()
+  }
+  get available() {
+    return !this.closed
+  }
+  close() {
+    if (this.closed) return
+    this.closed = true
+    clearInterval(this.retry)
+    this.server.close()
+    for (const p of this.peers) p.socket.destroy()
+    for (const p of this.pending.values()) p.resolve()
+    this.peers.clear()
+  }
+  private accept(socket: Socket) {
+    const peer: Peer = { socket, sessions: new Map() }
+    this.peers.add(peer)
+    socket.on("close", () => {
+      this.peers.delete(peer)
+      for (const p of this.pending.values()) if (p.peer === peer) p.resolve()
+      for (const scope of peer.sessions.keys()) this.removed(scope)
+    })
+    receive(socket, (frame) => {
+      if (this.closed) return
+      const { id, preset, requestId } = frame
+      if (preset === "deepseek" && process.env.SMBOT_DEEPSEEK_DESKTOP === "0") return
+      if (preset === "deepseek" && frame.discovery === true) {
+        peer.discovery = true
+        return
+      }
+      if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) return
+      if (requestId) {
+        const p = this.pending.get(requestId)
+        if (p?.peer === peer && p.id === id) p.resolve(snapshot.safeParse(frame.value).data)
+        return
+      }
+      const row =
+        preset === "zcode"
+          ? this.db.prepare("SELECT scope FROM zcode_backends WHERE backend=?").get(id)
+          : preset === "deepseek"
+            ? this.db
+                .prepare(
+                  "SELECT scope FROM bindings WHERE native=? AND scope NOT IN (SELECT scope FROM zcode_backends)",
+                )
+                .get(id)
+            : undefined
+      if (typeof row?.scope !== "string") return
+      const scope = row.scope
+      if (frame.removed) {
+        peer.sessions.delete(scope)
+        this.removed(scope)
+      } else {
+        peer.sessions.set(scope, preset)
+        if (this.options.desktopOnline?.()) this.observed.set(scope, this.now())
+        this.hints.set(scope, 0)
+      }
+    })
+  }
+  private removed(scope: string) {
+    if ([...this.peers].some((p) => p.sessions.has(scope))) this.hints.set(scope, 0)
+    else {
+      this.hints.delete(scope)
+      this.observed.delete(scope)
+    }
+  }
+  private query(peer: Peer, id: string, cwd: string, expected?: Snapshot, target?: Selection) {
+    const requestId = randomUUID()
+    const q: Query = { requestId, id, cwd, expected, target, deadline: Date.now() + 2000 }
+    return new Promise<Snapshot | undefined>((finish) => {
+      const resolve = (value?: Snapshot) => {
+        clearTimeout(timer)
+        this.pending.delete(requestId)
+        finish(value)
+      }
+      const timer = setTimeout(resolve, 2000)
+      this.pending.set(requestId, { peer, id, resolve })
+      peer.socket.write(JSON.stringify(q) + "\n")
+    })
+  }
+  private announced = new Map<string, number>()
+  announce(scope: string, cwd: string) {
+    if (this.closed || !this.options.desktopOnline?.() || this.running(scope)) return
+    const now = Date.now()
+    if ((this.announced.get(scope) ?? 0) > now) return
+    const peers = [...this.peers].filter(p => p.discovery && !p.socket.destroyed)
+    if (peers.length !== 1 || peers[0]!.sessions.has(scope) || peers[0]!.socket.writableLength > 65536) return
+    const id = this.db.prepare("SELECT native FROM bindings WHERE scope=? AND scope NOT IN (SELECT scope FROM zcode_backends)").get(scope)?.native
+    if (typeof id !== "string") return
+    for (const [key, until] of this.announced) if (until <= now) this.announced.delete(key)
+    if (this.announced.size >= 64) return
+    this.announced.set(scope, now + 30000)
+    peers[0]!.socket.write(JSON.stringify({ discover: true, id, cwd }) + "\n")
+  }
+  private authorized(q: Auth, discover = false) {
+    if (this.closed || !this.options.desktopOnline?.()) return
+    const { ownerId, agentId, hostId } = q.personal
+    const generation = this.options.pairingGeneration?.()
+    if (
+      !generation ||
+      nativeTurnScope(q.conversationId, ownerId, ownerId, agentId, hostId, generation, q.preset, q.cwd) !== q.scope
+    )
+      return
+    const row = this.db
+      .prepare("SELECT native,backend FROM bindings LEFT JOIN zcode_backends USING(scope) WHERE scope=?")
+      .get(q.scope)
+    const id = q.preset === "zcode" ? row?.backend : !row?.backend && row?.native
+    if (typeof id !== "string") return
+    const peers = [...this.peers].filter((p) => p.sessions.get(q.scope) === q.preset && !p.socket.destroyed)
+    if (peers.length > 1) throw Error()
+    if (peers[0]) return { peer: peers[0], id }
+    if (discover && q.preset === "deepseek") this.announce(q.scope, q.cwd)
+  }
+  async sync(input: unknown): Promise<CodexSettingsResult> {
+    const q = request.safeParse(input).data
+    if (!q || q.at > this.now() + 5000) return { state: "unavailable" }
+    const { scope } = q
+    if (this.busy.has(scope)) return { state: "pending" }
+    this.busy.add(scope)
+    try {
+      const active = this.authorized(q, true)
+      if (!active) return { state: "unavailable" }
+      const { peer, id } = active
+      const verify = () => {
+        const fresh = this.authorized(q)
+        if (fresh?.peer !== peer || fresh.id !== id || this.running(scope)) throw Error()
+      }
+      verify()
+      this.hints.delete(scope)
+      const current = await this.query(peer, id, q.cwd)
+      verify()
+      if (!current) throw Error()
+      const prior = this.db.prepare("SELECT model,thought,at FROM desktop_settings WHERE scope=?").get(scope) as
+        | (Selection & { at: number })
+        | undefined
+      let at = prior?.at ?? 0
+      const observedAt = this.observed.get(scope) ?? this.now()
+      this.observed.delete(scope)
+      if (prior && !same(prior, current)) at = Math.max(at + 1, observedAt)
+      const target = { model: q.model ?? current.model, thought: q.thought ?? current.thought }
+      let value = current
+      if (q.at > at || (q.at === at && q.at > 0 && prior && !same(prior, current))) {
+        if (!same(current, target)) {
+          const result = await this.query(peer, id, q.cwd, current, target)
+          verify()
+          if (!result || !same(result, target)) throw Error()
+          value = result
+        }
+        at = q.at
+      } else if (!at || (at === q.at && !same(current, target))) at = Math.max(at + 1, this.now())
+      if (!prior || prior.at !== at || !same(prior, value))
+        this.db
+          .prepare("INSERT OR REPLACE INTO desktop_settings VALUES(?,?,?,?)")
+          .run(scope, value.model, value.thought, at)
+      return { state: "ready", model: value.model, thought: value.thought, at }
+    } catch {
+      if (!this.closed && [...this.peers].some((p) => p.sessions.has(scope))) this.hints.set(scope, Date.now() + 700)
+      return { state: "pending" }
+    } finally {
+      this.busy.delete(scope)
+    }
+  }
+}

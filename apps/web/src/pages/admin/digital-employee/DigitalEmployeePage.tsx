@@ -88,7 +88,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     return () => query.removeEventListener('change', resize)
   }, [])
   // Poll only the active owner's small platform snapshot. Native reads stay on the Mac.
-  const watchId = selectedAgent?.description === 'codex' && selectedAgent.shared === false &&
+  const watchId = selectedAgent && ['codex', 'zcode', 'deepseek'].includes(selectedAgent.description ?? '') && selectedAgent.shared === false &&
     selectedAgent.enabled !== false && selectedAgent.online !== false && !selectedConversation?.archived
     ? selectedConversationId : undefined
   const { conversationsRef, saveConversation } = workspace
@@ -133,8 +133,8 @@ export function DigitalEmployeePage({ username }: { username: string }) {
       const result = await api<{ conversation: DigitalEmployeeConversation; sync?: string }>('PATCH', DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(id), patch)
       workspace.saveConversation(result.conversation)
       if (result.sync === 'newer') toast.info('已采用较新的会话设置')
-      else if (result.sync === 'pending') toast.warning('网页设置已保存，正在等待 Codex 会话同步')
-      else if (result.sync === 'unavailable') toast.info('网页设置已保存，尚未连接原会话的共用 Codex 服务')
+      else if (result.sync === 'pending') toast.warning('网页设置已保存，正在等待桌面端会话同步')
+      else if (result.sync === 'unavailable') toast.info('网页设置已保存，尚未连接桌面端的原会话')
       else if (result.sync === 'ready') toast.success('会话模型和思考深度已同步')
       else toast.success('pinned' in patch ? (patch.pinned ? '会话已置顶' : '已取消置顶') : 'model' in patch ? '会话模型设置已更新' : patch.archived ? '会话已归档' : '会话已恢复')
     } catch (err) { toast.error(err instanceof Error ? err.message : '操作失败，请重试') }

@@ -94,7 +94,7 @@ export function setMacLogin(home: string, enabled: boolean, env: NodeJS.ProcessE
       if (valid(model) && valid(model_reasoning_effort)) variables.CODEX_CONFIG = JSON.stringify({ model, model_reasoning_effort })
     } catch { /* Do not persist malformed configuration. */ }
   }
-  for (const name of ["SMBOT_CODEX_DESKTOP", "SMBOT_ACP_CODEX", "CODEX_HOME", "NO_BROWSER"])
+  for (const name of ["SMBOT_CODEX_DESKTOP", "SMBOT_DEEPSEEK_DESKTOP", "DSH_HOME", "SMBOT_ACP_CODEX", "SMBOT_ACP_ZCODE", "SMBOT_ACP_DEEPSEEK", "CODEX_HOME", "NO_BROWSER"])
     if (env[name]) variables[name] = env[name]
   const input = JSON.stringify({
     Label: label, RunAtLoad: true, EnvironmentVariables: variables, WorkingDirectory: home,

@@ -44,3 +44,18 @@ export function needsSessionGuards(id: string) {
   const probe = sessionPolicy(id)?.probe
   return probe === "temporary-storage" || probe === "serialized"
 }
+
+// ZCode's lazy catalog uses account IDs. Its runtime registry can return the
+// equivalent builtin ID. Preserve the plan, provider family and full model ID.
+function zcodeRegistryId(id: string) {
+  return id.replace(/^account:([a-z0-9]+)-(start-plan|team-coding-plan|(?:individual-)?coding-plan)\\/, (_, family, plan) =>
+    "builtin:" + family + "-" + (plan === "individual-coding-plan" ? "coding-plan" : plan) + "\\")
+}
+
+export function resolveModelId(preset: string | undefined, ids: readonly string[], model: string) {
+  if (ids.includes(model)) return model
+  if (preset !== "zcode") return
+  const key = zcodeRegistryId(model)
+  const matches = [...new Set(ids.filter(id => zcodeRegistryId(id) === key))]
+  if (matches.length === 1) return matches[0]
+}

@@ -162,6 +162,9 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
     hello: {
       ...(frame.turns === true && frame.codexSettings === true && frame.personalSettings === true ? { personalSettings: true } : {}),
       ...(frame.turns === true && frame.codexSettings === true ? { codexSettings: true } : {}),
+      ...(frame.sessionGuards === true && frame.isolatedZcodeProbe === true ? { isolatedZcodeProbe: true } : {}),
+      ...(frame.isolatedSelection === true ? { isolatedSelection: true } : {}),
+      ...(frame.turns === true && frame.isolatedSelection === true && frame.desktopSettings === true ? { desktopSettings: true } : {}),
       ...(frame.sessionControls === true ? { sessionControls: true } : {}),
       ...(frame.sessionGuards === true ? { sessionGuards: true } : {}),
       ...(frame.turns === true ? { turns: true } : {}),
@@ -666,6 +669,7 @@ export class DaemonHub {
     const previous = this.sessions.get(nodeId)
     this.sessions.set(nodeId, session)
     if (!sendFrame(session, {
+      ...(parsed.hello.desktopSettings ? { desktopSettings: true } : {}),
       ...(parsed.hello.codexSettings ? { codexSettings: true } : {}),
       ...(parsed.hello.turns ? { turns: true } : {}),
       t: "welcome", protocol: DAEMON_PROTOCOL_VERSION, nodeId, generation: node.generation, serverTime: this.now(),
@@ -779,8 +783,9 @@ export class DaemonHub {
       if (frame.t !== "hello") return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "expected hello")
       return this.onHello(session, frame)
     }
-    if (frame.t === "codex.changed") {
-      if (session.nodeId && session.hello.codexSettings && this.sessions.get(session.nodeId) === session &&
+    if (frame.t === "codex.changed" || frame.t === "desktop.changed") {
+      const enabled = frame.t === "codex.changed" ? session.hello.codexSettings : session.hello.desktopSettings
+      if (session.nodeId && enabled && this.sessions.get(session.nodeId) === session &&
           typeof frame.scope === "string" && /^[a-f0-9]{64}$/.test(frame.scope))
         this.onCodexChange?.(session.nodeId, frame.scope)
       return

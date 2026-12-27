@@ -1,0 +1,8 @@
+{
+  "name": "smbot-mac-adapters",
+  "private": true,
+  "dependencies": {
+    "@openma/deepseek-harness-acp": "0.4.44",
+    "zcode-acp-server": "0.118.3"
+  }
+}
