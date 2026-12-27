@@ -155,3 +155,17 @@ it("refreshes on background changes and stops on opt-out or owner change", async
     vi.useRealTimers()
   }
 })
+
+it("stays silent for six unaided successes after repeated ties and keeps retired pairs out as the window slides", async () => {
+  const { owner, doc } = setup()
+  for (let week = 1; week <= 28; week++) {
+    const { answer, now } = await projectCycle(owner, doc, 0, week, "onTime", true)
+    const trial = answer.outcome.practiceTrial
+    if (week >= 15 && week <= 20) expect(trial, "week " + week).toBeUndefined()
+    if (week >= 21 && week <= 26) expect(trial?.variant, "week " + week).toBe("original")
+    if (week >= 27) expect(trial?.variant).toBe("review")
+    const result = practiceReport(doc, () => owner.workspace(), now)[0]!
+    if (week >= 14 && week < 20) expect(result.policy.stage).toBe("withdrawn")
+    if (week >= 20 && week < 26) expect(result.policy.review.ties).toBe(0)
+  }
+})

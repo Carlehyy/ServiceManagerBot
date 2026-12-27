@@ -73,21 +73,24 @@ function compare(rows: Observation[], variant: Assignment["variant"]) {
 // Replaying a bounded ledger makes late outcomes, deletion, pause and restart
 // reversible without a second source of truth or mutations of project data.
 export function evaluate(rows: Observation[], method: Context["method"]) {
-  // Two new unaided successes after a withdrawal start a fresh window.
-  let start = 0
-  for (let i = 1; i < rows.length; i++) {
-    const previous = rows[i - 1]!,
-      current = rows[i]!
-    if (
-      !previous.trial &&
-      !current.trial &&
-      previous.result === current.result &&
-      current.result === (method === "usual" ? "onTime" : "deadline") &&
-      decide(rows.slice(start, i - 1).filter((r) => r.trial?.method === method)).stage === "withdrawn"
-    )
-      start = i + 1
+  const same: Observation[] = []
+  let clean = 0
+  for (const row of rows) {
+    if (row.trial?.method === method) {
+      // A new original round can follow a review only after recovery.
+      // Keep that boundary even as older pairs leave the 12-project window.
+      if (row.trial.variant === "original" && !row.trial.second && same.at(-1)?.trial?.variant === "review")
+        same.length = 0
+      same.push(row)
+    }
+    clean = !row.trial && row.result === (method === "usual" ? "onTime" : "deadline") ? clean + 1 : 0
+    if (clean < 2 || !same.length) continue
+    const policy = decide(same)
+    // Three matched ties are evidence of no observed gain. Leave six
+    // successes alone, while retaining the six paired receipts as evidence.
+    if (policy.stage === "withdrawn" && clean >= (policy.review.ties >= 3 ? 6 : 2)) same.length = 0
   }
-  return decide(rows.slice(start).filter((r) => r.trial?.method === method))
+  return decide(same)
 }
 
 function decide(same: Observation[]) {
