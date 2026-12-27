@@ -1,11 +1,9 @@
 import { differenceInCalendarDays, parseISO } from 'date-fns'
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowUpRight,
-  ChevronDown,
   ChevronRight,
-  ChevronUp,
   CirclePlay,
   Diamond,
   FolderKanban,
@@ -20,14 +18,18 @@ import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { EmptyState } from '@/components/layout'
+import { DialogContent } from '@/components/dialog-content'
+import { Dialog, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { ProjectGrid } from './ProjectGrid'
 import { agenda } from './agenda'
+import { TaskLine } from './TaskLine'
 import { Person } from './MemberPicker'
 import { AgendaPanel } from './AgendaPanel'
-import { editable, phaseNames, projectDay, summarize, taskRows, type Row, type Editor, type ProjectWorkspace } from './model'
+import { projectDay, summarize, taskRows, type Row, type Editor, type ProjectWorkspace } from './model'
 import { labels, portfolio, selection, type Filter, type Action } from './portfolio'
 import { completionRate } from './timeline'
 
-const Analytics = lazy(() => import('./Overview').then((m) => ({ default: m.Overview })))
+const CompletionTrend = lazy(() => import('./Overview').then((m) => ({ default: m.Overview })))
 type Props = {
   data: ProjectWorkspace
   selected: string
@@ -37,7 +39,6 @@ type Props = {
   go: (id: string) => void
 }
 type Portfolio = ReturnType<typeof portfolio>
-type Item = Portfolio['items'][number]
 type Open = Pick<Props, 'go' | 'edit'>
 
 function select(owned: boolean, filter: Filter) {
@@ -47,41 +48,36 @@ function select(owned: boolean, filter: Filter) {
 
 function Metrics({ view }: { view: Portfolio }) {
   const { owned, filter, groups } = view
-  const closed = groups.all.filter((x) => x.project.phase === 'closed').length
-
-  const count = groups.follow.reduce((n, x) => n + x.actions.length, 0)
   const metrics = [
-    { key: 'all', Icon: FolderKanban, detail: '已结项 ' + closed },
-    { key: 'active', Icon: CirclePlay, detail: '暂无风险 ' + groups.active.filter((x) => !x.issues.length).length },
-    { key: 'risk', Icon: AlertTriangle, detail: groups.late.length ? '其中 ' + groups.late.length + ' 个有逾期' : '暂无逾期' },
-    { key: 'follow', Icon: HandHelping, detail: count ? '待跟进 ' + count + ' 件' : '暂无待跟进事项' },
+    { key: 'all', Icon: FolderKanban },
+    { key: 'active', Icon: CirclePlay },
+    { key: 'risk', Icon: AlertTriangle },
+    { key: 'follow', Icon: HandHelping },
   ] as const
   return (
-    <Card>
-      <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {metrics.map(({ key, Icon, detail }) => {
+    <Card size="sm" className="min-w-0 @min-[36rem]:col-span-2 @min-[54rem]:col-span-1">
+      <CardContent className="grid flex-1 grid-cols-2 gap-1 @min-[36rem]:grid-cols-4 @min-[54rem]:grid-cols-2">
+        {metrics.map(({ key, Icon }) => {
           const active = filter === key
           return (
             <div
               key={key}
-              className="relative flex min-w-0 items-center justify-between gap-2 sm:flex-col sm:items-start xl:border-e xl:pe-4 xl:last:border-0"
+              className={
+                'relative flex min-w-0 flex-col justify-center gap-1 rounded-lg px-3 py-1 ' +
+                (active ? 'bg-accent text-accent-foreground' : 'hover:bg-muted')
+              }
             >
-              <div className="flex items-center gap-2 text-sm font-medium">
-                <Icon aria-hidden className="size-4 text-muted-foreground" />
+              <div className="flex items-center gap-1.5 text-sm font-medium">
+                <Icon aria-hidden className="size-4" />
                 {labels[key]}
               </div>
-              <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2 sm:w-full sm:justify-start">
-                <span className="text-xl font-semibold tracking-tight tabular-nums sm:text-2xl">{groups[key].length}</span>
-                {key === 'risk' && groups.late.length ? (
-                  <Badge variant="destructive-light">{detail}</Badge>
-                ) : (
-                  <span className="text-xs text-muted-foreground tabular-nums">{detail}</span>
-                )}
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-2xl font-semibold tracking-tight tabular-nums">{groups[key].length}</span>
                 <Button
                   type="button"
                   size="icon-xs"
-                  variant={active ? 'secondary' : 'ghost'}
-                  className="sm:ms-auto after:absolute after:inset-0 after:cursor-pointer"
+                  variant="ghost"
+                  className="after:absolute after:inset-0 after:cursor-pointer"
                   aria-pressed={active}
                   aria-label={labels[key] + '，' + groups[key].length + ' 个项目'}
                   onClick={() => select(owned, active ? 'all' : key)}
@@ -117,68 +113,6 @@ export function Completion({ name, stats }: { name: string; stats: ReturnType<ty
   )
 }
 
-function ProjectLine({ item, go, edit }: { item: Item } & Open) {
-  const { project: p, stats, pastTarget, issues } = item
-  const milestone = editable(p) && p.tasks.find((t) => t.id === stats.nextMilestone)
-  const next = issues.find((i) => i.task)?.task ?? milestone
-  const beyond = issues.some((i) => i.beyond)
-  return (
-    <div className="grid min-w-0 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(10rem,0.62fr)] sm:gap-5">
-      <div className="flex min-w-0 flex-col items-start gap-1">
-        <div className="flex max-w-full flex-wrap items-center gap-1">
-          <Button type="button" variant="ghost" size="sm" className="max-w-full" title={p.name} onClick={() => go(p.id)}>
-            <span className="truncate">{p.name}</span>
-            <ChevronRight />
-          </Button>
-          {pastTarget && <Badge variant="destructive-light">已过目标日</Badge>}
-          {!!issues.length && !!stats.overdue && <Badge variant="destructive-light">{stats.overdue} 项逾期</Badge>}
-          {!!issues.length && !!stats.blocked && <Badge variant="warning-light">{stats.blocked} 项受阻</Badge>}
-          {beyond && !pastTarget && <Badge variant="warning-light">排期超出目标日</Badge>}
-          {editable(p) && stats.ready && <Badge variant="success-light">待结项</Badge>}
-        </div>
-        <div className="flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 ps-2 text-xs text-muted-foreground">
-          <span>{phaseNames[p.phase ?? 'planning']}</span>
-          <Person member={p.owner} />
-          {p.target && <span>目标日 {p.target}</span>}
-          {milestone && next && next.id !== milestone.id ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              className="max-w-full"
-              title={milestone.title + ' · ' + milestone.due}
-              onClick={() => edit({ type: 'detail', task: { ...milestone, project: p } })}
-            >
-              里程碑 {stats.achieved}/{stats.milestones}
-              <ChevronRight />
-            </Button>
-          ) : (
-            !!stats.milestones && (
-              <span>
-                里程碑 {stats.achieved}/{stats.milestones}
-              </span>
-            )
-          )}
-        </div>
-        {next && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="max-w-full"
-            onClick={() => edit({ type: 'detail', task: { ...next, project: p } })}
-          >
-            {next.milestone ? <Diamond aria-label="里程碑" /> : <AlertTriangle aria-label="风险任务" />}
-            <span className="truncate">{next.title}</span>
-            {next.due}
-          </Button>
-        )}
-      </div>
-      <Completion name={p.name} stats={stats} />
-    </div>
-  )
-}
-
 function FollowUp({ action, go, edit }: { action: Action } & Open) {
   const { task, project, overdue, beyond } = action
   const delay = task && overdue ? differenceInCalendarDays(parseISO(projectDay()), parseISO(task.due)) : 0
@@ -202,48 +136,57 @@ function FollowUp({ action, go, edit }: { action: Action } & Open) {
         <span className="truncate">{task?.title || project.name}</span>
         <ChevronRight />
       </Button>
-      <div className="flex max-w-full flex-col gap-1 ps-2 text-xs text-muted-foreground">
-        {task && <span className="truncate">{project.name}</span>}
-        {(!task || beyond) && <span>项目目标日 {project.target}</span>}
-        {task?.reason && <span className="line-clamp-2 wrap-anywhere text-sm text-foreground">{task.reason}</span>}
+      <div className="flex max-w-full flex-col gap-1 text-xs text-muted-foreground">
+        {task && (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className="max-w-full"
+            title={project.name}
+            aria-label={'查看所属项目 ' + project.name}
+            onClick={() => go(project.id)}
+          >
+            <span className="truncate">{project.name}</span>
+            <ChevronRight />
+          </Button>
+        )}
+        {(!task || beyond) && <span className="ps-2">项目目标日 {project.target}</span>}
+        {task?.reason && <span className="line-clamp-2 ps-2 wrap-anywhere text-sm text-foreground">{task.reason}</span>}
       </div>
     </div>
   )
 }
 
-function More({ total, limit, open, change }: { total: number; limit: number; open: boolean; change: (value: boolean) => void }) {
-  return (
-    total > limit && (
-      <Button type="button" variant="ghost" size="sm" aria-expanded={open} onClick={() => change(!open)}>
-        {open ? (
-          <>
-            收起
-            <ChevronUp />
-          </>
-        ) : (
-          <>
-            查看全部（{total}）<ChevronDown />
-          </>
-        )}
-      </Button>
-    )
-  )
-}
-
-function Priorities({ view, children, ...open }: { view: Portfolio; children: React.ReactNode } & Open) {
-  const [all, setAll] = useState(false)
-  const [expanded, setExpanded] = useState(false)
+function ProgressList({
+  view,
+  mine,
+  go,
+  ...tasks
+}: { view: Portfolio; mine: Row[] } & Pick<Props, 'go' | 'edit' | 'complete' | 'pending'>) {
   const { items, groups, owned, filter } = view
-  const actions = items.flatMap((x) => x.actions)
   const noOwnedProjects = owned && !groups.all.length
+  const list = useRef<HTMLDivElement>(null)
+  function showPageStart() {
+    const container = document.getElementById('admin-main')
+    if (container && list.current && list.current.getBoundingClientRect().top < container.getBoundingClientRect().top) {
+      list.current.scrollIntoView({ block: 'start' })
+    }
+  }
+  const [panel, setPanel] = useState('')
+  const follow = items.flatMap((item) => item.actions)
+  const current = items.find((item) => item.project.id === panel)
+  const actions = current?.issues ?? follow
+  const title = panel === 'mine' ? '我的待办' : current ? current.project.name + ' · 项目风险' : '待我跟进'
   return (
-    <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1.8fr)_minmax(18rem,1fr)]">
-      <Frame dense spacing="sm" className="min-w-0">
-        <FrameHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-          <FrameTitle>
-            {filter === 'all' ? '项目进展' : labels[filter]} · {items.length}
-          </FrameTitle>
-          <div className="flex flex-wrap gap-1">
+    <Frame ref={list} dense spacing="sm" className="min-w-0">
+      <FrameHeader>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <FrameTitle>
+              {filter === 'all' ? '项目进展' : labels[filter]} · {items.length}
+            </FrameTitle>
+            {filter === 'all' && items.length > 1 && <span className="text-xs text-muted-foreground">风险优先</span>}
             {!!groups.late.length && (filter === 'all' || filter === 'risk') && (
               <Button type="button" size="xs" variant="outline" onClick={() => select(owned, 'late')}>
                 有逾期 · {groups.late.length}
@@ -255,64 +198,71 @@ function Priorities({ view, children, ...open }: { view: Portfolio; children: Re
               </Button>
             )}
           </div>
-        </FrameHeader>
-        <FramePanel className="flex min-w-0 flex-col gap-2">
-          {!items.length && (
-            <EmptyState
-              title={noOwnedProjects ? '你还没有创建项目' : '暂无符合筛选条件的项目'}
-              action={
-                <Button type="button" variant="outline" onClick={() => select(owned && !noOwnedProjects, 'all')}>
-                  {noOwnedProjects ? '查看全部项目' : '清除筛选'}
-                </Button>
-              }
-            />
-          )}
-          <div className="flex min-w-0 flex-col divide-y">
-            {items.slice(0, all ? undefined : 5).map((item) => (
-              <div className="min-w-0 py-3 first:pt-0 last:pb-0" key={item.project.id}>
-                <ProjectLine item={item} {...open} />
-              </div>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" variant="outline" disabled={!follow.length} onClick={() => setPanel('follow')}>
+              待我跟进 · {follow.length}
+            </Button>
+            <Button type="button" size="sm" variant="outline" disabled={!mine.length} onClick={() => setPanel('mine')}>
+              我的待办 · {mine.length}
+            </Button>
           </div>
-          <More total={items.length} limit={5} open={all} change={setAll} />
-        </FramePanel>
-      </Frame>
-      <aside aria-label="跟进与交付" className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-4">
-        <Frame spacing="sm" dense className="order-first min-w-0">
-          <FrameHeader>
-            <FrameTitle>待我跟进 · {actions.length} 件</FrameTitle>
-          </FrameHeader>
-          <FramePanel className="flex min-w-0 flex-col gap-2">
-            {actions.length ? (
-              <>
-                <div className="flex min-w-0 flex-col divide-y">
-                  {actions.slice(0, expanded ? undefined : 3).map((action) => (
-                    <div key={action.task?.id ?? action.project.id} className="min-w-0 py-3 first:pt-0 last:pb-0">
-                      <FollowUp action={action} {...open} />
-                    </div>
-                  ))}
+        </div>
+      </FrameHeader>
+      <FramePanel className="@container/projects min-w-0 p-0">
+        {items.length ? (
+          <ProjectGrid items={items} go={go} edit={tasks.edit} risks={setPanel} onPageChange={showPageStart} />
+        ) : (
+          <EmptyState
+            title={noOwnedProjects ? '你还没有创建项目' : '暂无符合筛选条件的项目'}
+            action={
+              <Button type="button" variant="outline" onClick={() => select(owned && !noOwnedProjects, 'all')}>
+                {noOwnedProjects ? '查看全部项目' : '清除筛选'}
+              </Button>
+            }
+          />
+        )}
+      </FramePanel>
+      <Dialog
+        open={panel === 'mine' || panel === 'follow' || !!current}
+        onOpenChange={(open) => {
+          if (!open) setPanel('')
+        }}
+      >
+        <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-lg" aria-describedby={undefined}>
+          <DialogHeader>
+            <DialogTitle className="wrap-anywhere">
+              {title} · {panel === 'mine' ? mine.length : actions.length}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+            {panel === 'mine' ? (
+              mine.length ? (
+                mine.map((row) => <TaskLine key={row.id} row={row} {...tasks} />)
+              ) : (
+                <p>暂无个人待办</p>
+              )
+            ) : actions.length ? (
+              actions.map((action) => (
+                <div className="border-b pb-3 last:border-0" key={action.task?.id ?? action.project.id}>
+                  <FollowUp action={action} go={go} edit={tasks.edit} />
                 </div>
-                <More total={actions.length} limit={3} open={expanded} change={setExpanded} />
-              </>
+              ))
             ) : (
-              <p className="text-sm text-muted-foreground">暂无需要你介入的事项</p>
+              <p>暂无需要跟进的事项</p>
             )}
-          </FramePanel>
-        </Frame>
-        {children}
-      </aside>
-    </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </Frame>
   )
 }
 
 export function Home({ data, selected, edit, go, complete, pending }: Props) {
   const today = projectDay()
-  const view = portfolio(data.projects, selected, today)
+  const view = useMemo(() => portfolio(data.projects, selected, today), [data.projects, selected, today])
   const { owned, filter, items } = view
   const key = selection(owned, filter)
-  const [analytics, setAnalytics] = useState(false)
   const projects = items.map((x) => x.project)
-  const rows = taskRows(projects)
   const week = agenda(projects, today)
   return (
     <>
@@ -328,27 +278,16 @@ export function Home({ data, selected, edit, go, complete, pending }: Props) {
           新建项目
         </Button>
       </div>
-      <Metrics view={view} />
-      <Priorities key={key} view={view} go={go} edit={edit}>
-        <AgendaPanel key={today} selection={key} week={week} edit={edit} complete={complete} pending={pending} />
-      </Priorities>
-      {!!rows.length && (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="self-start"
-          aria-expanded={analytics}
-          onClick={() => setAnalytics(!analytics)}
-        >
-          {analytics ? '收起统计' : '查看统计'}
-        </Button>
-      )}
-      {analytics && !!rows.length && (
-        <Suspense fallback={<Skeleton className="h-48" />}>
-          <Analytics rows={rows} show={() => go('')} />
-        </Suspense>
-      )}
+      <div className="@container">
+        <div className="grid min-w-0 gap-3 @min-[36rem]:grid-cols-2 @min-[54rem]:grid-cols-[minmax(0,1.2fr)_repeat(2,minmax(0,1fr))]">
+          <Metrics view={view} />
+          <Suspense fallback={<Skeleton role="status" aria-label="正在加载完成趋势" className="h-48" />}>
+            <CompletionTrend rows={taskRows(projects)} show={() => go('')} />
+          </Suspense>
+          <AgendaPanel key={key} selection={key} week={week} edit={edit} complete={complete} pending={pending} />
+        </div>
+      </div>
+      <ProgressList key={key} view={view} go={go} edit={edit} mine={week.mine} complete={complete} pending={pending} />
     </>
   )
 }

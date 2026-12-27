@@ -196,7 +196,7 @@ it('协作者可以查看共同排期，别人的受阻任务不会指派给我�
   expect(done.milestones).toBe(0)
 })
 
-it('从四个项目筛到一个再到零个，侧栏跟进、交付和待办始终对应当前范围', async () => {
+it('总览按筛选范围联动跟进、交付和完成趋势，分页不截断统计', async () => {
   const { Home } = await import('./ProjectHome')
   const due = projectDay()
   const open = { ...task, start: due, due, completedAt: null, progress: 0 }
@@ -219,29 +219,49 @@ it('从四个项目筛到一个再到零个，侧栏跟进、交付和待办始�
     )
     await stream.allReady
     const html = (await new Response(stream).text()).replaceAll('<!-- -->', '')
-    const side = html.match(/<aside[^>]*>([\s\S]*?)<\/aside>/)?.[1]
-    expect(side).toContain('近期交付')
-    return { html, side }
+    return html
   }
   const all = await render('')
-  expect(all.html).toContain(due + ' 截止 4 项，含 1 个里程碑')
-  expect(all.side).toContain('我的待办 · 4')
+  expect(all).toContain('近期交付')
+  expect(all).toContain(due + ' 截止 4 项，含 1 个里程碑')
+  expect(all).toContain('我的待办 · 4')
+  // 翻页只限制预览，末页的完成项仍应出现在趋势里。
+  const finished = { ...open, id: 'done', completedAt: +new Date(), progress: 100 }
+  const more = Array.from({ length: 43 }, (_, i) => ({
+    ...project, id: 'more' + i, name: '更多项目-' + (i + 1), owned: false, tasks: [],
+  }))
+  const withHistory = [...projects, ...more, { ...project, id: 'history', name: '往期项目', owned: false, phase: 'closed' as const, tasks: [finished] }]
+  const history = await render('', withHistory)
+  expect(history).toContain('项目进展 · 48')
+  expect(history).toContain('下一页')
+  expect(history).toContain('更多项目-4')
+  expect(history).not.toContain('更多项目-5')
+  expect(history).not.toContain('往期项目')
+  expect(history).toContain('近 7 天完成 1 项')
+  expect(history).not.toContain('执行概况')
+  const owned = await render('owned', withHistory)
+  expect(owned).toContain('近 7 天完成 0 项')
+  expect(owned).not.toContain('下一页')
+  const quiet = await render('', [{ ...project, tasks: [] }])
+  expect(quiet).toContain('暂无任务')
+  expect(quiet).not.toContain('按截止日期查看任务')
   const risk = await render('owned-risk')
-  expect(risk.side).toContain('待我跟进 · 1 件')
-  expect(risk.side).toContain('签字验收')
-  expect(risk.html).toContain(due + ' 截止 1 项，含 1 个里程碑')
-  expect(risk.side).toContain('我的待办 · 1')
-  expect(risk.side).toContain('aria-expanded="false"')
-  expect(risk.html).not.toContain('协作项目')
+  expect(risk).toContain('待我跟进 · 1')
+  expect(risk).toContain('签字验收')
+  expect(risk).toContain(due + ' 截止 1 项，含 1 个里程碑')
+  expect(risk).toContain('我的待办 · 1')
+  expect(risk).toContain('完成趋势')
+  expect(risk).not.toContain('协作项目')
   const empty = await render('active')
-  expect(empty.html).toContain('清除筛选')
-  expect(empty.side).toContain('待我跟进 · 0 件')
-  expect(empty.side).not.toContain('签字验收')
-  expect(empty.html).not.toContain('按截止日期查看任务')
+  expect(empty).toContain('清除筛选')
+  expect(empty).toContain('待我跟进 · 0')
+  expect(empty).not.toContain('签字验收')
+  expect(empty).toContain('近 7 天完成 0 项')
+  expect(empty).not.toContain('按截止日期查看任务')
   const shared = await render('owned', projects.slice(1))
-  expect(shared.html).toContain('查看全部项目')
-  expect(shared.html).not.toContain('协作项目')
-  expect(shared.side).not.toContain('我的待办')
+  expect(shared).toContain('查看全部项目')
+  expect(shared).not.toContain('协作项目')
+  expect(shared).toContain('我的待办 · 0')
 })
 
 it('仅一天有交付也保留七天图和可操作日期，无交付时收起图表', async () => {

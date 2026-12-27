@@ -1,8 +1,10 @@
 import { lazy, Suspense, useState } from 'react'
-import { ArrowLeft, CalendarDays, ChevronDown, ChevronUp } from 'lucide-react'
-import { Frame, FrameHeader, FrameTitle, FramePanel } from '@/components/reui/frame'
+import { CalendarDays } from 'lucide-react'
+import { DialogContent } from '@/components/dialog-content'
+import { Card, CardContent, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { TaskLine } from './TaskLine'
 import type { agenda } from './agenda'
 import type { Editor, Row } from './model'
@@ -18,82 +20,64 @@ type Props = {
 }
 export function AgendaPanel({ week, selection, ...actions }: Props) {
   const [date, setDate] = useState('')
-  const [expanded, setExpanded] = useState(false)
   const selected = week.days.find((day) => day.date === date && day.count)
   if (date && !selected) setDate('')
-  const chart = week.total > 0
-  const rows = selected?.rows ?? week.mine
-  const limit = chart ? 0 : 4
+  const calendar = '#calendar/' + (date || week.days[0].date) + (selection ? '~' + selection : '')
   return (
-    <Frame dense spacing="sm" className="min-w-0">
-      <FrameHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <FrameTitle>近期交付</FrameTitle>
-        {chart && (
+    <Card size="sm" className="min-w-0">
+      <CardContent className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
+          <CardTitle>近期交付</CardTitle>
           <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <CalendarDays aria-hidden className="size-3.5" />
             未来 7 天（含今天）
           </span>
-        )}
-      </FrameHeader>
-      <FramePanel className="flex min-w-0 flex-col gap-3">
-        {chart ? (
-          <Suspense fallback={<Skeleton role="status" aria-label="正在加载交付日程" className="h-48" />}>
-            <DeliveryWeek week={week} selected={selected?.date} choose={(next) => setDate(next === date ? '' : next)} />
+        </div>
+        {week.total ? (
+          <Suspense fallback={<Skeleton role="status" aria-label="正在加载交付日程" className="h-33" />}>
+            <DeliveryWeek week={week} selected={selected?.date} choose={setDate} />
           </Suspense>
         ) : (
-          <p className="text-sm text-muted-foreground">未来 7 天暂无待交付任务</p>
+          <div className="flex min-h-33 flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+            <p>未来 7 天暂无待交付任务</p>
+            {!!week.projects.length && (
+              <Button asChild variant="outline" size="sm">
+                <a href={calendar}>查看日历</a>
+              </Button>
+            )}
+          </div>
         )}
-        <div aria-live="polite" hidden={!chart && !rows.length} className={chart ? 'min-w-0 border-t pt-2' : 'min-w-0'}>
-          {chart && !rows.length && <p className="text-sm text-muted-foreground">暂无个人待办，点日期可查看团队任务</p>}
-          {!!rows.length && (
-            <section className="flex min-w-0 flex-col gap-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-medium">
-                  {selected ? selected.label + ' 截止' : '我的待办'} · {rows.length}
-                </h3>
-                {selected && (
-                  <div className="flex items-center gap-1">
-                    <Button asChild variant="outline" size="xs">
-                      <a href={'#calendar/' + selected.date + (selection ? '~' + selection : '')}>
-                        <CalendarDays />
-                        查看日历
-                      </a>
-                    </Button>
-                    <Button type="button" variant="ghost" size="xs" onClick={() => setDate('')}>
-                      <ArrowLeft />
-                      返回待办
-                    </Button>
-                  </div>
-                )}
-                {!selected && rows.length > limit && (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    aria-expanded={expanded}
-                    onClick={() => setExpanded(!expanded)}
-                  >
-                    {expanded ? (
-                      <>
-                        收起
-                        <ChevronUp />
-                      </>
-                    ) : (
-                      <>
-                        {limit ? '查看全部' : '展开'}
-                        <ChevronDown />
-                      </>
-                    )}
-                  </Button>
-                )}
-              </div>
-              {rows.slice(0, selected || expanded ? undefined : limit).map((row) => (
-                <TaskLine key={row.id} row={row} {...actions} />
+      </CardContent>
+      <Dialog
+        open={!!selected}
+        onOpenChange={(open) => {
+          if (!open) setDate('')
+        }}
+      >
+        {selected && (
+          <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>
+                {selected.date} 截止 · {selected.count} 项
+              </DialogTitle>
+              <DialogDescription>
+                普通任务 {selected.ordinary} 项，里程碑 {selected.milestones} 项
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto">
+              {selected.rows.map((row) => (
+                <TaskLine key={row.id} row={row} {...actions} hideDue />
               ))}
-            </section>
-          )}
-        </div>
-      </FramePanel>
-    </Frame>
+            </div>
+            <Button asChild variant="outline" size="sm" className="self-end">
+              <a href={calendar}>
+                <CalendarDays />
+                查看日历
+              </a>
+            </Button>
+          </DialogContent>
+        )}
+      </Dialog>
+    </Card>
   )
 }

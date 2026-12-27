@@ -1,5 +1,5 @@
 import { useId } from 'react'
-import { ChevronRight, Diamond } from 'lucide-react'
+import { Diamond } from 'lucide-react'
 import { Bar, BarChart, type BarRectangleItem, CartesianGrid, LabelList, XAxis, YAxis } from 'recharts'
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
 import { Button } from '@/components/ui/button'
@@ -24,32 +24,20 @@ export function DeliveryWeek({
   // Recharts omits zero-height bars, so each series can have a different visible index for the same day.
   const chooseBar = ({ originalDataIndex }: BarRectangleItem) => choose(days[originalDataIndex].date)
   return (
-    <div className="@container flex min-w-0 flex-col gap-3">
+    <div className="@container flex min-w-0 flex-col gap-1">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-baseline gap-1.5">
           <span className="text-2xl font-semibold tracking-tight tabular-nums">{total}</span>
           <span className="text-sm">项待交付</span>
         </div>
-        <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
-          {Object.entries(series).map(([key, item]) => (
-            <span key={key} className="flex items-center gap-1.5 tabular-nums">
-              {key === 'milestones' ? (
-                <Diamond aria-hidden className="size-3" fill={item.color} stroke="none" />
-              ) : (
-                <span aria-hidden className="size-2 rounded-full" style={{ backgroundColor: item.color }} />
-              )}
-              {item.label} {key === 'ordinary' ? total - milestones : milestones}
-            </span>
-          ))}
-        </div>
+        <span className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+          <Diamond aria-hidden className="size-3" fill={series.milestones.color} stroke="none" />
+          里程碑 {milestones}
+        </span>
       </div>
       <div className="flex min-w-0 flex-col gap-1">
-        <ChartContainer aria-hidden config={series} className="aspect-auto h-32 w-full">
-          <BarChart
-            data={days}
-            margin={{ top: 22, right: 0, left: 0, bottom: 0 }}
-            accessibilityLayer={false}
-          >
+        <ChartContainer aria-hidden config={series} className="aspect-auto h-18 w-full">
+          <BarChart data={days} margin={{ top: 22, right: 0, left: 0, bottom: 0 }} accessibilityLayer={false}>
             <defs>
               <pattern id={pattern} width={5} height={5} patternUnits="userSpaceOnUse">
                 <rect width={5} height={5} fill="var(--muted)" />
@@ -85,7 +73,12 @@ export function DeliveryWeek({
               className="cursor-pointer"
               onClick={chooseBar}
             >
-              <LabelList dataKey={(d: (typeof days)[number]) => (d.milestones ? d.count : '')} position="top" fill="var(--foreground)" formatter={(value) => value || ''} />
+              <LabelList
+                dataKey={(d: (typeof days)[number]) => (d.milestones ? d.count : '')}
+                position="top"
+                fill="var(--foreground)"
+                formatter={(value) => value || ''}
+              />
             </Bar>
           </BarChart>
         </ChartContainer>
@@ -102,7 +95,8 @@ export function DeliveryWeek({
                 key={day.date}
                 type="button"
                 size="xs"
-                variant={day.date === selected ? 'default' : 'ghost'}
+                variant={day.date === selected ? 'default' : day.date === busiest?.date ? 'secondary' : 'ghost'}
+                title={day.date === busiest?.date ? '交付最集中' : day.date}
                 className="min-w-0 justify-self-center tabular-nums"
                 aria-pressed={day.date === selected}
                 aria-label={day.date + ' 截止 ' + day.count + ' 项，含 ' + day.milestones + ' 个里程碑'}
@@ -118,18 +112,6 @@ export function DeliveryWeek({
           })}
         </div>
       </div>
-      {busiest && (
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          className="self-start"
-          aria-pressed={selected === busiest.date}
-          onClick={() => choose(busiest.date)}
-        >
-          {busiest.label} 最集中 · {busiest.count} 项<ChevronRight />
-        </Button>
-      )}
     </div>
   )
 }
