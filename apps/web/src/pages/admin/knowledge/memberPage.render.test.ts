@@ -549,6 +549,16 @@ describe('成员目录与详情', () => {
       expect(markup).toContain('aria-label="' + label + '"')
     }
   })
+  it('仅本人创建且有信息版本的库显示编辑入口，可编辑协作者也不能修改库信息', () => {
+    const infoRevision = 'a'.repeat(64)
+    const markup = renderToStaticMarkup(createElement(Catalog, {
+      data: { ...data, owned: [{ ...privateLibrary, infoRevision }, { ...privateLibrary, id: 'old', name: '缺少版本' }],
+        shared: [{ ...sharedManage, infoRevision }, sharedReadOnly] },
+      error: '', refresh: async () => {}, open: noop, view: initialCatalog, update: noop, refreshing: false,
+    }))
+    expect(markup.match(/aria-label="编辑知识库 [^"]+"/g)).toEqual(['aria-label="编辑知识库 我的知识库"'])
+    expect(markup).toMatch(/编辑知识库 我的知识库.*共享 我的知识库.*添加星标 我的知识库.*打开 我的知识库/s)
+  })
   it('个人库才有共享入口，逐行显示协作权限，缺失的统计不显示为零', () => {
     const markup = renderToStaticMarkup(createElement(Catalog, {
       data, error: '', refresh: async () => {}, open: noop, view: initialCatalog, update: noop, refreshing: false,

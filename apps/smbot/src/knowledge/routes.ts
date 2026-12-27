@@ -286,6 +286,13 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
     if (!limitedText(name, 1, 80) || !name.trim() || !limitedText(description, 0, 240)) return invalid()
     return { ok: true, id: await service.createPersonal(actor(req), name.trim(), description.trim(), category) }
   })
+  app.put<{ Params: LibParams }>(LIBRARY, secretRoute, req => {
+    const { name, description, category, revision } = body(req.body, ["name", "description", "category", "revision"])
+    if (!isLibraryCategory(category) || typeof revision !== "string" || !DOC_ID.test(revision)
+      || !limitedText(name, 1, 80) || !name.trim() || !limitedText(description, 0, 240)) return invalid()
+    service.updatePersonal(actor(req), libraryId(req.params.libraryId), revision, name.trim(), description.trim(), category)
+    return { ok: true }
+  })
   app.get<{ Params: LibParams }>(`${LIBRARY}/sharing`, memberRoute, req =>
     ({ ok: true, ...service.sharing(actor(req), libraryId(req.params.libraryId)) }))
   app.put<{ Params: LibParams }>(`${LIBRARY}/sharing`, { onRequest: user, bodyLimit: 16384 }, req => {

@@ -18,6 +18,7 @@ export interface KnowledgeLibrary {
   name: string
   description?: string
   category?: LibraryCategory
+  infoRevision?: string
   kind: KnowledgeLibraryKind
   /** true：本人可以上传、删除（私人库，或被授予维护权限的共享库）；false：只读。 */
   count?: number
@@ -171,6 +172,8 @@ function readLibrary(value: unknown, position: 'private' | 'shared'): KnowledgeL
   return {
     id: value.id,
     name: value.name,
+    ...(kind === 'private' && typeof value.infoRevision === 'string' && /^[a-f0-9]{64}$/.test(value.infoRevision)
+      ? { infoRevision: value.infoRevision } : {}),
     ...(isLibraryCategory(value.category) ? { category: value.category } : {}),
     description: typeof value.description === 'string' ? value.description : undefined,
     kind,

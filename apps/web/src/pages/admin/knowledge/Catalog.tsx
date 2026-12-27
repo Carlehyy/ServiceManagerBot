@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useState } from 'react'
-import { BookOpen, NotebookTabs, ScrollText, Workflow, Check, ChevronRight, Eye, Files, FolderClosed, FolderOpen, FolderSymlink, LockKeyhole, Plus, Star, UserRound, UserRoundPen, Users } from 'lucide-react'
+import { BookOpen, NotebookTabs, ScrollText, Workflow, Check, ChevronRight, Eye, Files, FolderClosed, FolderOpen, FolderSymlink, LockKeyhole, Pencil, Plus, Star, UserRound, UserRoundPen, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
@@ -48,8 +48,8 @@ const emptyHint: Record<string, string> = {
   星标: '点知识库右侧的星号即可标记，之后登录仍可查看。',
 }
 
-function LibraryRow({ library, refresh, open, starred, toggle }: {
-  library: KnowledgeLibrary; refresh: Refresh; open: (id: string) => void; starred: boolean; toggle: () => void
+function LibraryRow({ library, refresh, open, edit, starred, toggle }: {
+  library: KnowledgeLibrary; refresh: Refresh; open: (id: string) => void; edit: () => void; starred: boolean; toggle: () => void
 }) {
   const openId = useId()
   const owned = library.kind === 'private'
@@ -58,7 +58,7 @@ function LibraryRow({ library, refresh, open, starred, toggle }: {
   const access = accessOf(library)
   const AccessIcon = owned ? library.sharedCount ? Users : LockKeyhole : accessIcons[access]
   const visibility = owned ? library.sharedCount ? '已共享给 ' + library.sharedCount + ' 人' : '仅自己可见' : undefined
-  return <CardContent className="relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 @4xl/library:grid-cols-[minmax(0,1fr)_auto_5.75rem] @4xl/library:gap-6">
+  return <CardContent className="relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 @4xl/library:grid-cols-[minmax(0,1fr)_auto_7.75rem] @4xl/library:gap-6">
     <Label htmlFor={openId} aria-hidden title={[library.name, library.description].filter(Boolean).join(' · ')}
       className="absolute inset-x-0 -inset-y-(--card-spacing) cursor-pointer transition-colors hover:bg-muted/50" />
     <div className="pointer-events-none relative flex min-w-0 items-center gap-3">
@@ -87,6 +87,10 @@ function LibraryRow({ library, refresh, open, starred, toggle }: {
       </time>}
     </div>
     <div className="relative flex items-center justify-end gap-1 justify-self-end">
+      {owned && library.infoRevision && <Button type="button" size="icon-sm" variant="ghost"
+        aria-label={'编辑知识库 ' + library.name} title="编辑知识库" onClick={edit}>
+        <Pencil aria-hidden />
+      </Button>}
       {owned && <Share library={library} refresh={refresh} compact />}
       <Button type="button" size="icon-sm" variant="ghost" aria-label={starLabel + ' ' + library.name}
         title={starLabel} aria-pressed={starred} onClick={toggle}>
@@ -116,19 +120,30 @@ export function Catalog({
   open: (id: string) => void
 }) {
   const [category, setCategory] = useState<LibraryCategory>(defaultCategory)
-  const [creating, setCreating] = useState(false)
+  const [formOpen, setFormOpen] = useState(false)
+  const [editing, setEditing] = useState<KnowledgeLibrary | null>(null)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
-  async function create() {
-    if (busy || !name.trim()) return
+  const unchanged = editing && name.trim() === editing.name && category === (editing.category ?? defaultCategory)
+    && description.trim() === (editing.description ?? '')
+  async function saveLibrary() {
+    if (busy || !name.trim() || unchanged) return
     setBusy(true)
     setProblem('')
     try {
-      await knowledgeRequest(root, 'POST', { name: name.trim(), description: description.trim(), category })
+      const fields = { name: name.trim(), description: description.trim(), category }
+      if (editing) {
+        await knowledgeRequest(root + '/' + encodeURIComponent(editing.id), 'PUT', { ...fields, revision: editing.infoRevision })
+        await refresh()
+        setFormOpen(false)
+        toast.success('已更新「' + fields.name + '」')
+        return
+      }
+      await knowledgeRequest(root, 'POST', fields)
       await refresh()
-      setCreating(false)
+      setFormOpen(false)
       setName('')
       setDescription('')
       update({
@@ -138,11 +153,15 @@ export function Catalog({
       })
       toast.success('已创建「' + name.trim() + '」')
     } catch (e) {
-      setProblem(
-        knowledgeErrorCode(e) === 'library_exists'
-          ? '你已有同名知识库，请换个名称'
-          : knowledgeErrorMessage(e, '创建失败，请检查服务配置'),
-      )
+      const code = knowledgeErrorCode(e)
+      if (editing && code === 'revision_conflict') {
+        setProblem('知识库信息已在其他窗口更新，请重新打开编辑窗口后再修改')
+        await refresh()
+      } else if (code === 'library_exists') {
+        setProblem('你已有同名知识库，请换个名称')
+      } else {
+        setProblem(knowledgeErrorMessage(e, editing ? '保存失败，请稍后重试' : '创建失败，请检查服务配置'))
+      }
     } finally {
       setBusy(false)
     }
@@ -168,12 +187,14 @@ export function Catalog({
     const starred = view.starred.includes(id) ? view.starred.filter(value => value !== id) : [...view.starred, id]
     update({ ...view, starred })
   }
-  function startCreate() {
+  function openForm(library: KnowledgeLibrary | null = null) {
     setProblem('')
-    setCategory(isLibraryCategory(view.category) ? view.category : defaultCategory)
-    setName('')
-    setDescription('')
-    setCreating(true)
+    setEditing(library)
+    const selected = library ? library.category : view.category
+    setCategory(isLibraryCategory(selected) ? selected : defaultCategory)
+    setName(library?.name ?? '')
+    setDescription(library?.description ?? '')
+    setFormOpen(true)
   }
   return (
     <>
@@ -218,7 +239,7 @@ export function Catalog({
             <SortMenu label="知识库排序" value={view.sort}
               options={{ 最近更新: '最近更新', 名称升序: '名称升序', 文档数量: '文档数量' }}
               change={sort => update({ ...view, sort })} />
-            <Button type="button" disabled={!data} onClick={startCreate}>
+            <Button type="button" disabled={!data} onClick={() => openForm()}>
               <Plus aria-hidden data-icon="inline-start" />新建知识库
             </Button>
           </div>
@@ -248,29 +269,31 @@ export function Catalog({
           ? <Button type="button" variant="outline" onClick={() => update({ ...view, scope: '全部', access: '全部权限', query: '', category: '全部类型' })}>清除筛选</Button>
           : emptyTitle[view.scope]
             ? <Button type="button" variant="outline" onClick={() => update({ ...view, scope: '全部' })}>查看全部</Button>
-            : <Button type="button" variant="outline" onClick={startCreate}>开始创建</Button>}
+            : <Button type="button" variant="outline" onClick={() => openForm()}>开始创建</Button>}
       />}
       {items.length > 0 && <Card className="@container/library min-w-0">
         <div className={libraryList}>
           {items.map((library, index) => <Fragment key={library.id}>
             {index > 0 && <Separator />}
-            <LibraryRow library={library} open={open} refresh={refresh}
+            <LibraryRow library={library} open={open} refresh={refresh} edit={() => openForm(library)}
               starred={view.starred.includes(library.id)} toggle={() => toggleStar(library.id)} />
           </Fragment>)}
         </div>
       </Card>}
       <Dialog
-        open={creating}
+        open={formOpen}
         onOpenChange={(v) => {
-          if (!busy) setCreating(v)
+          if (!busy) setFormOpen(v)
         }}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="sm:max-w-lg" returnFocusTo={() => document.getElementById('knowledge-library-heading')}>
           <DialogHeader>
-            <DialogTitle>新建知识库</DialogTitle>
-            <DialogDescription>默认仅自己可见。上传资料后，系统会建立检索索引并自动整理 Wiki。</DialogDescription>
+            <DialogTitle>{editing ? '编辑知识库' : '新建知识库'}</DialogTitle>
+            <DialogDescription>{editing
+              ? '修改后，库内文档和共享权限保持不变。'
+              : '默认仅自己可见。上传资料后，系统会建立检索索引并自动整理 Wiki。'}</DialogDescription>
           </DialogHeader>
-          <form className="flex min-w-0 flex-col gap-4" onSubmit={event => { event.preventDefault(); void create() }}>
+          <form className="flex min-w-0 flex-col gap-4" onSubmit={event => { event.preventDefault(); void saveLibrary() }}>
             <Field>
               <FieldLabel htmlFor="library-name">知识库名称<RequiredMark /></FieldLabel>
               <Input id="library-name" autoFocus required disabled={busy} maxLength={80} value={name}
@@ -293,8 +316,10 @@ export function Catalog({
             </Field>
             {problem && <FieldError>{problem}</FieldError>}
             <DialogFooter>
-              <Button type="button" variant="ghost" disabled={busy} onClick={() => setCreating(false)}>取消</Button>
-              <Button type="submit" disabled={!name.trim() || busy}>{busy && <Spinner data-icon="inline-start" />}创建</Button>
+              <Button type="button" variant="ghost" disabled={busy} onClick={() => setFormOpen(false)}>取消</Button>
+              <Button type="submit" disabled={!name.trim() || busy || !!unchanged}>
+                {busy && <Spinner data-icon="inline-start" />}{editing ? '保存' : '创建'}
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>

@@ -1,5 +1,5 @@
-import { isLibraryCategory, type LibraryCategory } from "./category.js"
-import { randomUUID } from "node:crypto"
+import { defaultCategory, isLibraryCategory, type LibraryCategory } from "./category.js"
+import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { atomicWriteText } from "../config/atomic-write.js"
@@ -83,6 +83,17 @@ export function validGrants(value: unknown): value is Grant[] {
 
 function nameKey(name: string): string {
   return name.normalize("NFC").toLowerCase()
+}
+
+// 基本信息与授权分开校验，改名不影响正在上传、检索的成员，也不改变旧登记格式。
+export function infoRevision(row: PrivateLibrary): string {
+  return createHash("sha256").update(JSON.stringify([row.id, row.name, row.description, row.category ?? defaultCategory])).digest("hex")
+}
+
+function checkPrivateName(rows: Library[], ownerId: number, name: string, exceptId?: string) {
+  const key = nameKey(name)
+  const prior = rows.find(row => row.kind === "private" && row.ownerId === ownerId && row.id !== exceptId && nameKey(row.name) === key)
+  if (prior) throw new KnowledgeStoreError(prior.upstreamId ? "library_exists" : "library_pending")
 }
 
 function invalid(): never {
@@ -231,12 +242,20 @@ export class KnowledgeStore {
 
   reservePrivate(ownerId: number, name = "我的知识库", description = "", category?: LibraryCategory): PrivateLibrary {
     const rows = this.read()
-    const prior = rows.find((row) => row.kind === "private" && row.ownerId === ownerId && nameKey(row.name) === nameKey(name))
-    if (prior) throw new KnowledgeStoreError(prior.upstreamId ? "library_exists" : "library_pending")
+    checkPrivateName(rows, ownerId, name)
     if (rows.filter((row) => row.kind === "private").length >= MAX_PRIVATE_LIBRARIES) throw new KnowledgeStoreError("library_limit")
     const row: PrivateLibrary = { id: randomUUID(), kind: "private", ownerId, name, description, category, revision: 1, grants: [], upstreamId: null }
     this.write([...rows, row])
     return row
+  }
+
+  updatePrivate(ownerId: number, id: string, revision: string, name: string, description: string, category: LibraryCategory) {
+    const rows = this.read()
+    const row = rows.find(item => item.id === id)
+    if (row?.kind !== "private" || row.ownerId !== ownerId || !row.upstreamId) throw new KnowledgeStoreError("not_found")
+    if (infoRevision(row) !== revision) throw new KnowledgeStoreError("revision_conflict")
+    checkPrivateName(rows, ownerId, name, id)
+    this.write(rows.map(item => item.id === id ? { ...row, name, description, category } : item))
   }
 
   reserveShared(name: string, description: string, grants: Grant[]): SharedLibrary {

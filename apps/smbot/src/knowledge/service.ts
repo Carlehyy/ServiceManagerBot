@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { WikiAction } from "./wiki.js"
 import { createHash } from "node:crypto"
 import type { AuthService, AuthUser } from "../admin/auth.js"
-import { KnowledgeStore, KnowledgeStoreError, validCatalogPreferences, type Grant, type Library, type ReadyLibrary } from "./store.js"
+import { infoRevision, KnowledgeStore, KnowledgeStoreError, validCatalogPreferences, type Grant, type Library, type ReadyLibrary } from "./store.js"
 import { UpstreamError, WEKNORA_MAX_DOCUMENTS, WEKNORA_MAX_SEARCH_HITS, type GalleryQuery, type KnowledgeUpstream, type UpstreamDocument } from "./upstream.js"
 
 const WORKSPACE_TTL_MS = 60_000
@@ -180,7 +180,8 @@ export class KnowledgeService {
       }
     }
     const owned = rows.flatMap(row => row.kind === "private" && row.ownerId === actor.user.id
-      ? [{ ...displayFields(row), id: row.id, name: row.name, description: row.description, kind: "private", canManage: true, sharedCount: row.grants.length }] : [])
+      ? [{ ...displayFields(row), id: row.id, name: row.name, description: row.description, kind: "private",
+        infoRevision: infoRevision(row), canManage: true, sharedCount: row.grants.length }] : [])
     const shared = rows.flatMap(row => {
       const grant = row.grants.find(g => g.userId === actor.user.id)
       return grant ? [{ ...displayFields(row), id: row.id, name: row.name, description: row.description, kind: "shared", canManage: grant.access === "manage" }] : []
@@ -215,6 +216,11 @@ export class KnowledgeService {
       this.member(actor)
       return row.id
     })
+  }
+
+  updatePersonal(actor: KnowledgeActor, id: string, revision: string, name: string, description: string, category: LibraryCategory) {
+    this.member(actor)
+    this.store.updatePrivate(actor.user.id, id, revision, name, description, category)
   }
 
   sharing(actor: KnowledgeActor, id: string) {

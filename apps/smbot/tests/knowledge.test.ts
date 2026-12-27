@@ -254,6 +254,68 @@ describe("knowledge governance on the platform session boundary", () => {
       .toEqual([...categories, "通用资料"])
   })
 
+  it("edits a legacy personal library in place without changing documents, grants or stars", async () => {
+    const { alice, bob, req, privateLibrary, upload, upstream, file } = await setup()
+    const id = await privateLibrary()
+    const root = K + "/libraries"
+    const url = root + "/" + id
+    const catalog = async () => (await req("GET", root, alice.cookie)).json()
+    const before = await catalog()
+    const revision = before.owned[0].infoRevision
+    expect(revision).toMatch(/^[a-f0-9]{64}$/)
+    expect(before.owned[0].category).toBe("通用资料")
+    expect((await upload(id, alice.cookie, privateContent)).statusCode).toBe(200)
+    const documents = (await req("GET", url + "/documents", alice.cookie)).json().documents
+    expect(documents).toHaveLength(1)
+    expect((await req("PUT", K + "/catalog-preferences", alice.cookie, { ...before.preferences, starred: [id] })).statusCode).toBe(200)
+    const grants = [{ userId: bob.id, access: "manage" }]
+    expect((await req("PUT", url + "/sharing", alice.cookie, { revision: 1, grants })).statusCode).toBe(200)
+    const original = new KnowledgeStore(file).read()[0]
+    const calls = upstream.calls.length
+    const fields = { name: "值班手册", description: "日常交接", category: "操作流程" }
+    const save = (changes: object) => req("PUT", url, alice.cookie, { ...fields, revision, ...changes })
+    expect((await save({ name: " 值班手册 ", description: " 日常交接 " })).statusCode).toBe(200)
+    expect(upstream.calls).toHaveLength(calls)
+    expect(new KnowledgeStore(file).read()).toEqual([{ ...original, ...fields }])
+    expect((await save({ name: "过期修改" })).json().code).toBe("revision_conflict")
+    const updated = await catalog()
+    expect(updated.owned).toMatchObject([{ id, ...fields, sharedCount: 1 }])
+    expect(updated.owned[0].infoRevision).not.toBe(revision)
+    expect(updated.preferences.starred).toEqual([id])
+    const shared = (await req("GET", root, bob.cookie)).json().shared
+    expect(shared).toMatchObject([{ id, ...fields, canManage: true }])
+    expect(shared[0]).not.toHaveProperty("infoRevision")
+    expect((await req("GET", url + "/documents", bob.cookie)).json().documents).toEqual(documents)
+    expect((await save({ revision: updated.owned[0].infoRevision, description: "" })).statusCode).toBe(200)
+    expect((await catalog()).owned[0].description).toBe("")
+  })
+
+  it("refuses metadata edits by collaborators and invalid or duplicate edits without writing", async () => {
+    const { alice, bob, admin, req, privateLibrary, shared, file } = await setup()
+    const root = K + "/libraries"
+    const id = await privateLibrary()
+    const url = root + "/" + id
+    const team = await shared([{ userId: alice.id, access: "manage" }])
+    const revision = (await req("GET", root, alice.cookie)).json().owned[0].infoRevision
+    const input = { revision, name: "交接", description: "", category: "制度规范" }
+    expect((await req("PUT", url, undefined, input)).statusCode).toBe(401)
+    expect((await req("PUT", url, admin, input)).statusCode).toBe(403)
+    expect((await req("PUT", root + "/" + team.id, alice.cookie, input)).statusCode).toBe(404)
+    for (const [index, access] of ["read", "manage"].entries()) {
+      const grants = [{ userId: bob.id, access }]
+      expect((await req("PUT", url + "/sharing", alice.cookie, { revision: index + 1, grants })).statusCode).toBe(200)
+      expect((await req("PUT", url, bob.cookie, input)).statusCode).toBe(404)
+    }
+    expect((await req("POST", root, alice.cookie, { name: "FAQ", description: "" })).statusCode).toBe(200)
+    const before = readFileSync(file, "utf8")
+    for (const invalid of [{ name: " " }, { name: "长".repeat(81) }, { description: "长".repeat(241) },
+      { category: "其他" }, { category: null }, { grants: [] }, { ownerId: bob.id }, { revision: 1 }, { revision: undefined }]) {
+      expect((await req("PUT", url, alice.cookie, { ...input, ...invalid })).statusCode).toBe(400)
+    }
+    expect((await req("PUT", url, alice.cookie, { ...input, name: " faq " })).json().code).toBe("library_exists")
+    expect(readFileSync(file, "utf8")).toBe(before)
+  })
+
   it("opens without writing, shares one of several libraries and rejects stale or delegated grants", async () => {
     const { alice, bob, req, upload, upstream, admin } = await setup()
     const url = K + "/libraries"
