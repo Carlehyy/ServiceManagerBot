@@ -3,7 +3,7 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { readWidth, WidthDivider } from '@/components/width-divider'
 
 const navigationWidthKey = 'workspace.navigation.width'
-const sidebarEdgeRevealDistance = 12
+const sidebarEdgeRevealDistance = 20
 
 function updateEdgeHover(shell: HTMLDivElement | null, pointerX: number | null, width: number) {
   shell?.toggleAttribute('data-sidebar-edge-hover', pointerX !== null && Math.abs(pointerX - width) <= sidebarEdgeRevealDistance)
