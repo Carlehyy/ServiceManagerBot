@@ -10,6 +10,7 @@ import {
   Search,
   SlidersHorizontal,
   Waypoints,
+  X,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -18,7 +19,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/in
 import { Empty, EmptyHeader, EmptyTitle, EmptyMedia, EmptyDescription } from '@/components/ui/empty'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Dialog, DialogTitle, DialogDescription } from '@/components/ui/dialog'
+import { Dialog, DialogClose, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -163,6 +164,7 @@ export function TemplateDialog({ open }: { open: boolean }) {
       }}
     >
       <DialogContent
+        showCloseButton={false}
         className="top-[max(7.5dvh,calc(50dvh-26rem))] flex max-h-[min(85dvh,52rem)] translate-y-0 min-w-0 flex-col overflow-hidden sm:max-w-[min(64rem,94vw)]"
         returnFocusTo={() => document.getElementById('new-note')}
         onOpenAutoFocus={(event) => {
@@ -175,15 +177,20 @@ export function TemplateDialog({ open }: { open: boolean }) {
           }
         }}
       >
-        <div className="flex items-center gap-4 pr-8">
+        <div className="flex shrink-0 items-center gap-3">
           <DialogTitle className="shrink-0">新建笔记</DialogTitle>
           <DialogDescription className="sr-only">选择一个模板开始编辑文档或白板</DialogDescription>
           <div className="ml-auto flex min-w-0 max-w-60 flex-1">
             <SearchBox value={keyword} change={setKeyword} label="搜索模板、类型或分类" />
           </div>
+          <DialogClose asChild>
+            <Button type="button" variant="ghost" size="icon-sm" aria-label="关闭">
+              <X />
+            </Button>
+          </DialogClose>
         </div>
         <Tabs value={String(category)} onValueChange={(v) => choose(Number(v))} className="min-h-0 gap-3">
-          <div className="shrink-0 overflow-x-auto">
+          <div className="shrink-0 overflow-x-auto no-scrollbar!">
             <TabsList aria-label="模板分类" className="min-w-full">
               {categories.map(([name], i) => {
                 const Icon = icons[i]
@@ -201,7 +208,7 @@ export function TemplateDialog({ open }: { open: boolean }) {
             </TabsList>
           </div>
           {categories.map(([name], i) => (
-            <TabsContent key={name} value={String(i)} className="min-h-0 overflow-y-auto">
+            <TabsContent key={name} value={String(i)} className="min-h-0 overflow-y-auto no-scrollbar!">
               {matches.length ? (
                 <div key={search} className="grid grid-cols-2 gap-3 p-1 md:grid-cols-3 lg:grid-cols-4">
                   {matches.map((id) => (
