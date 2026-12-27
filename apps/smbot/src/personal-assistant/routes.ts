@@ -1,3 +1,4 @@
+import { activate, conversations, cursor as listCursor, lookup, rotate } from "./conversations.js"
 import { practiceReport } from "./practices.js"
 import { attribution, trackDelivery, followUpEffect } from "./attribution.js"
 import {
@@ -48,7 +49,10 @@ import { choices, contextBase, fileName, workspaceFile } from "./agent.js"
 
 const MAX_SPACE_BYTES = 1536 * 1024
 const derive = promisify(scrypt)
-const mutation = { username: z.string(), revision }
+// Omitted by older clients. New windows request only the selected conversation,
+// the latest send receipt and the pinned conversation.
+const focus = z.uuid().nullable().optional()
+const mutation = { username: z.string(), revision, focus }
 const command = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("stop"), username: z.string(), id: z.uuid() }),
   z.strictObject({
@@ -61,7 +65,9 @@ const command = z.discriminatedUnion("action", [
   z.strictObject({ ...mutation, action: z.literal("reflection"), update: reflectionChange }),
   z.strictObject({ ...mutation, action: z.literal("skill"), id: z.uuid(), update: skillChange }),
   z.strictObject({ ...mutation, action: z.literal("page"), room: z.uuid(), index: z.int().positive() }),
-  z.strictObject({ action: z.literal("open"), username: z.string(), phrase: z.string().min(10).max(128).optional() }),
+  z.strictObject({ action: z.literal("conversations"), username: z.string(), revision,
+    query: z.string().max(120).optional(), cursor: listCursor.optional() }),
+  z.strictObject({ action: z.literal("open"), focus, username: z.string(), phrase: z.string().min(10).max(128).optional() }),
   z.strictObject({
     ...mutation,
     action: z.literal("choose"),
@@ -201,7 +207,7 @@ export function registerAssistant(
         scheduler.stop(id, cmd.id)
         return { ok: true }
       }
-      const reading = (cmd.action === "open" && !cmd.phrase) || cmd.action === "page"
+      const reading = (cmd.action === "open" && !cmd.phrase) || cmd.action === "page" || cmd.action === "conversations"
       const replay = cmd.action === "send" && !!cmd.requestId && scheduler.status(id)?.id === cmd.requestId
       if (!reading && !replay && busy.has(id)) {
         return deny(429, "有任务正在执行，请稍后重试")
@@ -270,6 +276,13 @@ export function registerAssistant(
         }
         const practices = (d: z.infer<typeof space>) => (owner ? practiceReport(d, () => projects(id).workspace()) : [])
         const view = (d: z.infer<typeof space>) => {
+          const selected = "focus" in cmd ? cmd.focus : undefined
+          const visible = selected === undefined ? d.rooms.slice(0, 40) : d.rooms.slice(0, 1)
+          for (const key of [d.main, selected, d.run?.room, "room" in cmd ? cmd.room : undefined]) {
+            if (!key || visible.some(r => r.id === key)) continue
+            const extra = lookup(d, history, key)
+            if (extra) visible.push(extra)
+          }
           const reflection = reflectionView(d)
           const config = catalog(id)
           const delegates = roster()
@@ -281,7 +294,7 @@ export function registerAssistant(
             pluginCalls: extensions
               .activity?.(id)
               .filter((e) =>
-                d.rooms.some((r) => r.id === e.room && r.messages.some((m) => m.requestId === e.requestId)),
+                visible.some((r) => r.id === e.room && r.messages.some((m) => m.requestId === e.requestId)),
               ),
             main: d.main ?? d.rooms[0]?.id,
             skill: d.skill ?? "",
@@ -332,7 +345,8 @@ export function registerAssistant(
             revision: d.revision,
             memory: activeMemory(d),
             memories: items(d),
-            rooms: d.rooms.map(({ pending, plan, committing, cursor, ...room }) => ({
+            roomCount: d.rooms.length + (d.archive?.length ?? 0),
+            rooms: visible.map(({ pending, plan, committing, cursor, ...room }) => ({
               ...room,
               messages: room.messages.map((m) =>
                 m.outcome?.canConfirm && !m.outcome.feedback && m.requestId && !canConfirm(d, room.id, m.requestId)
@@ -388,6 +402,7 @@ export function registerAssistant(
           }
           if (!busy.has(id) && (doc.run || doc.rooms.some((r) => r.committing))) {
             recover(doc, history, (plan) => projectReceipt(projects(id), plan), owner ? id : undefined)
+            rotate(doc, history)
             spaces.write(id, space.parse(doc))
           }
           if (owner) hindsight.sync(doc)
@@ -402,17 +417,21 @@ export function registerAssistant(
         }
         if (doc.revision !== cmd.revision || (!reading && (doc.run || doc.rooms.some((r) => r.committing))))
           return conflict()
+        if (cmd.action === "conversations") return conversations(doc, history, cmd.query, cmd.cursor)
         if (cmd.action === "page") {
-          const current = doc.rooms.find((r) => r.id === cmd.room)
+          const current = lookup(doc, history, cmd.room)
           if (!current || cmd.index > (current.pages ?? 0)) return deny(404, "历史记录不存在")
           return { messages: history.page(current, cmd.index) }
         }
+        const targetRoom = "room" in cmd ? cmd.room : undefined
+        if (targetRoom) activate(doc, history, targetRoom)
         const state = doc
         const priorMemory = JSON.stringify(items(state))
         let projectChanged = false
         let completedTurn = false
         const save = () => {
           if (!valid() || read(id)?.revision !== state.revision) throw new TurnError("工作空间已变化，请重新打开。")
+          rotate(state, history, targetRoom)
           if (!space.safeParse(state).success || Buffer.byteLength(JSON.stringify(state)) > MAX_SPACE_BYTES)
             throw new TurnError("空间已满，请先删除不用的文件或对话。")
           state.revision++
@@ -575,7 +594,6 @@ export function registerAssistant(
             title: cmd.text.slice(0, 48),
             messages: [],
           }
-          if (!existing && doc.rooms.length >= 40) return deny(422, "最多保存 40 个对话，请先删除旧对话")
           if ((current.pages ?? 0) >= 1024) return deny(422, "对话存储已满，请整理历史记录。")
           const requestId = cmd.requestId ?? randomUUID()
           const binding = requestBinding(cmd)
@@ -588,6 +606,7 @@ export function registerAssistant(
           if (cmd.requestId) {
             delete current.pending
             delete current.plan
+            rotate(state, history, current.id)
             if (Buffer.byteLength(JSON.stringify(state)) > 1472 * 1024)
               throw new TurnError("空间已满，请先整理文件或对话。")
             state.run = { id: requestId, binding, room: current.id, text: cmd.text }
@@ -756,6 +775,7 @@ export function registerAssistant(
               if (!target && !result.plan && answer.text.length > 16384) {
                 // Measure the rest of the workspace once, including the new turn and receipt.
                 answer.text = ""
+                rotate(state, history, current.id, MAX_SPACE_BYTES - Math.min(512 * 1024, Buffer.byteLength(JSON.stringify(result.text))))
                 const saved = { ...state, run: undefined, revision: state.revision + 1 }
                 answer.text = fitReply(result.text, MAX_SPACE_BYTES - Buffer.byteLength(JSON.stringify(saved)))
               }
@@ -802,6 +822,7 @@ export function registerAssistant(
               recordRequest(persisted, requestId, binding)
               delete persisted.run
               persisted.revision++
+              rotate(persisted, history, current.id)
               spaces.write(id, persisted)
             }
             if (catalog(id).revision !== cmd.modelRevision) return conflict()
@@ -830,7 +851,7 @@ export function registerAssistant(
           switched.delete(id)
           busy.delete(id)
         }
-        if (owner) {
+        if (owner && cmd.action !== "conversations") {
           try {
             training.train(id, owner, valid)
           } catch {

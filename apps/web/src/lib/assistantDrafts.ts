@@ -2,6 +2,7 @@ import type { SendingTurn } from './assistantTurn'
 
 type Drafts = { texts: Map<string, string>; pending?: SendingTurn; resumeNew?: boolean }
 type Snapshot = {
+  roomCount?: number
   run?: { id: string }
   rooms: { id: string; messages: { role: string; requestId?: string; calls?: string[] }[] }[]
 }
@@ -14,8 +15,7 @@ export function readDrafts(username: string): Drafts {
   try {
     const data = JSON.parse(sessionStorage.getItem(key(username)) ?? 'null')
     if (!Array.isArray(data?.texts)) return { texts }
-    // Up to 40 server rooms plus one unsent new conversation.
-    for (const entry of data.texts.slice(0, 41)) {
+    for (const entry of data.texts) {
       if (!Array.isArray(entry)) continue
       const [id, text] = entry
       if (typeof id === 'string' && typeof text === 'string' && text && text.length <= 4096) texts.set(id, text)
@@ -50,7 +50,8 @@ export function editDraft(drafts: Drafts, room: string | undefined, text: string
 // never a reply with the same text or the first room in the history list.
 export function reconcileDrafts(drafts: Drafts, space: Snapshot): Drafts & { sentRoom?: string } {
   const texts = new Map(drafts.texts)
-  for (const id of texts.keys()) {
+  // A conversation outside the loaded page still owns its draft.
+  if ((space.roomCount ?? 0) <= space.rooms.length) for (const id of texts.keys()) {
     if (id !== 'new' && !space.rooms.some(r => r.id === id)) texts.delete(id)
   }
   const turn = drafts.pending

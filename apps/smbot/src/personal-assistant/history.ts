@@ -59,6 +59,16 @@ export class History {
   private folder(id: string) {
     return join(this.root, "history", String(this.member), z.uuid().parse(id))
   }
+  // The live message segment has a dedicated encrypted slot outside pages 1..1024.
+  // It is reachable only via the owning workspace's committed archive list.
+  archive(r: Room) {
+    new ModelStorage(this.folder(r.id)).write(1025, { member: this.member, room: room.parse(r) })
+  }
+  archived(id: string) {
+    const saved = z.strictObject({ member: z.literal(this.member), room }).parse(new ModelStorage(this.folder(id)).read(1025))
+    if (saved.room.id !== id) throw new TurnError("历史对话不可用。")
+    return saved.room
+  }
   page(r: Room, index: number) {
     if (index < 1 || index > (r.pages ?? 0)) throw new TurnError("历史记录不存在。")
     return z

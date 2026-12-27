@@ -30,7 +30,7 @@ import { Spinner } from '@/components/spinner'
 import { QRCodeSVG } from 'qrcode.react'
 import { requestId } from '@/lib/request-id'
 import { editDraft, readDrafts, reconcileDrafts, saveDrafts } from '@/lib/assistantDrafts'
-import { rememberAssistantRoom, restoreAssistantRoom } from '@/lib/assistantRoom'
+import { lastAssistantRoom, rememberAssistantRoom, restoreAssistantRoom } from '@/lib/assistantRoom'
 import { recoverAssistantTurn, type SendingTurn } from '@/lib/assistantTurn'
 import { PluginCall, Receipt, type Call } from './plugin-call'
 
@@ -55,6 +55,7 @@ type Space = PersonalLearning & {
   context?: ContextBase
   fileContext?: ContextBase
   models: { id: string; preferred: boolean; label: string; contextWindow?: number; defaultWindow?: boolean }[]
+  roomCount?: number
   rooms: Conversation[]
   files: { name: string; text: string }[]
 }
@@ -234,6 +235,8 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
   const [error, setError] = useState('')
   const [task, setTask] = useState('')
   const active = useRef<AbortController | null>(null)
+  const [hit, setHit] = useState<number>()
+  const matched = useRef<HTMLDivElement>(null)
   const start = useRef<HTMLDivElement>(null)
   const end = useRef<HTMLDivElement>(null)
   const sending = useRef<SendingTurn | undefined>(undefined)
@@ -263,6 +266,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
   }, [username, current?.id])
 
   function openSpace(next: Space) {
+    setHit(undefined)
     setEarlier(undefined)
     setSpace(next)
     if (linkedRoom && !next.rooms.some(r => r.id === linkedRoom)) setError('关联对话不可用')
@@ -285,7 +289,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    api<Space | { requiresPhrase: true }>('POST', url, { action: 'open', username }, { signal })
+    api<Space | { requiresPhrase: true }>('POST', url, { action: 'open', username, focus: linkedRoom ?? drafts.pending?.room ?? lastAssistantRoom(username) }, { signal })
       .then(next => {
         if (signal.aborted) return
         if ('requiresPhrase' in next) return setLegacy(true)
@@ -306,7 +310,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     let timer: ReturnType<typeof setTimeout>
     async function poll() {
       try {
-        const next = await api<Space>('POST', url, { action: 'open', username }, { signal })
+        const next = await api<Space>('POST', url, { action: 'open', username, focus: room ?? null }, { signal })
         if (!signal.aborted && !active.current && next.rooms) setSpace(old => old && old.revision > next.revision ? old : next)
       } catch {
         if (!signal.aborted) timer = setTimeout(poll, 3000)
@@ -314,7 +318,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     }
     timer = setTimeout(poll, 1100)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [space, busy, username])
+  }, [space, busy, username, room])
   const runId = space?.run?.id
   useEffect(() => {
     track(runId ?? (running ? 'sending' : undefined))
@@ -330,7 +334,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     let timer: ReturnType<typeof setTimeout>
     async function refresh() {
       try {
-        const updated = await api<Space>('POST', url, { action: 'open', username }, { signal })
+        const updated = await api<Space>('POST', url, { action: 'open', username, focus: space?.run?.room ?? null }, { signal })
         if (signal.aborted) return
         setSpace(updated)
         setDrafts(previous => reconcileDrafts(previous, updated))
@@ -367,6 +371,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
 
   async function loadPage(index: number) {
     if (busy || !space || !current) return
+    setHit(undefined)
     setTask('page')
     try {
       const result = await api<{ messages: AssistantMessage[] }>('POST', url, { action: 'page', username, revision: space.revision, room: current.id, index })
@@ -376,9 +381,10 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
   }
 
   useEffect(() => {
-    if (earlier && !minimized) start.current?.scrollIntoView({ block: 'start' })
+    if (matched.current && !minimized) matched.current.scrollIntoView({ block: 'center' })
+    else if (earlier && !minimized) start.current?.scrollIntoView({ block: 'start' })
     else if (!minimized && current && task !== 'page') end.current?.scrollIntoView({ block: 'nearest' })
-  }, [current, earlier, pane, task, mode])
+  }, [current, earlier, pane, task, mode, hit])
   useEffect(() => {
     // Do not move focus back from the page when a background request finishes.
     if (space && document.activeElement === title.current && window.matchMedia('(pointer: fine)').matches) {
@@ -397,7 +403,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
   // A stopped turn must take precedence over the previous window selection.
   async function refreshTurn(turn: SendingTurn, signal: AbortSignal, error: unknown) {
     try {
-      const next = await api<Space | { requiresPhrase: true }>('POST', url, { action: 'open', username }, { signal })
+      const next = await api<Space | { requiresPhrase: true }>('POST', url, { action: 'open', username, focus: turn.room ?? null }, { signal })
       if (signal.aborted || 'requiresPhrase' in next) return
       const recovered = recoverAssistantTurn(next, turn)
       setSpace(next)
@@ -421,9 +427,10 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     setError('')
     const controller = new AbortController()
     active.current = controller
+    setHit(undefined)
     setTask(action)
     try {
-      const next = await api<Space>('POST', url, { action, username, revision: space?.revision, ...args }, { signal: controller.signal })
+      const next = await api<Space>('POST', url, { action, username, revision: space?.revision, focus: room ?? null, ...args }, { signal: controller.signal })
       if (controller.signal.aborted) return
       if (action === 'open') {
         setPhrase('')
@@ -439,7 +446,11 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
       }
       if (action === 'send') setRoom(next.rooms[0]?.id)
       if (action === 'forget') {
-        setDrafts(previous => reconcileDrafts(previous, next))
+        setDrafts(previous => {
+          const restored = reconcileDrafts(previous, next)
+          if ('room' in args && typeof args.room === 'string') restored.texts.delete(args.room)
+          return restored
+        })
         if (current && !next.rooms.some(r => r.id === current.id)) select(next.main)
       }
       if (action === 'send' || action === 'forget') setEarlier(undefined)
@@ -468,7 +479,35 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
       await submit('upload', { file: { name: selected.name, text } })
     } catch { setError('请选择 UTF-8 文本文件') }
   }
-  function select(id?: string) {
+  async function openConversation(id?: string, page?: number, match?: number) {
+    if (!id) return select()
+    if (active.current || busy || !space) return
+    if (!page && space.rooms.some(r => r.id === id)) return select(id, match)
+    const controller = new AbortController()
+    active.current = controller
+    setTask('conversation')
+    setError('')
+    const { signal } = controller
+    try {
+      const next = await api<Space>('POST', url, { action: 'open', username, focus: id }, { signal })
+      if (signal.aborted) return
+      if (!next.rooms?.some(r => r.id === id)) return setError('对话已不可用，请刷新历史')
+      const segment = page ? await api<{ messages: AssistantMessage[] }>('POST', url,
+        { action: 'page', username, revision: next.revision, room: id, index: page }, { signal }) : undefined
+      if (signal.aborted) return
+      setSpace(next)
+      select(next.run?.room ?? id, next.run ? undefined : match)
+      if (page && segment && !next.run) setEarlier({ index: page, messages: segment.messages })
+    } catch (e) {
+      if (!signal.aborted) setError(e instanceof ApiError ? e.message : '无法读取对话，请重试')
+    } finally {
+      if (active.current === controller) active.current = null
+      setTask('')
+    }
+  }
+
+  function select(id?: string, match?: number) {
+    setHit(match)
     setFollow(undefined)
     setEarlier(undefined)
     setPlugin('')
@@ -682,7 +721,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
             <FieldDescription>不带附件时提供给模型。技能说明不会新增工具权限。</FieldDescription>
           </Field>
           <LearnedMethods space={space} busy={busy || !!changed} submit={submit}
-            open={id => { dismissSettings(); select(id) }} />
+            open={id => { dismissSettings(); void openConversation(id) }} />
         </FieldGroup></div>}
         {alert}
         <DialogFooter className="shrink-0">
@@ -701,7 +740,11 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
           <FollowUps tasks={space.tasks} busy={busy} submit={submit}
             resume={id => { select(); setFollow(id); composer.current?.focus() }} />
           <ConversationList rooms={space.rooms} main={space.main} room={room} busy={busy}
-            select={select} forget={id => void submit('forget', { room: id })} />
+            source={space.roomCount === undefined ? undefined : {
+              username, revision: space.revision, total: space.roomCount,
+              visible: !minimized && (full || pane === '历史'), refresh: () => setRetry(n => n + 1),
+            }}
+            select={openConversation} forget={id => void submit('forget', { room: id })} />
         </section>
         <section aria-label="当前对话" className={layout('对话')}>
           {space.tasks.some(t => !t.done) && !following && <div className={'flex items-center gap-2 ' + (full ? 'lg:hidden' : '')}>
@@ -732,9 +775,9 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
                 onClick={() => void loadPage(earlier ? earlier.index - 1 : current.pages!)}>更早消息</Button>}
               {earlier && earlier.index < current.pages && <Button type="button" size="sm" variant="ghost" disabled={busy}
                 onClick={() => void loadPage(earlier.index + 1)}>后续消息</Button>}
-              {earlier && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setEarlier(undefined)}>回到最新</Button>}
+              {earlier && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setHit(undefined); setEarlier(undefined) }}>回到最新</Button>}
             </div>}
-            {(earlier?.messages ?? current?.messages)?.map((m, i) => <Message key={i} align={m.role === 'user' ? 'end' : 'start'}>
+            {(earlier?.messages ?? current?.messages)?.map((m, i) => <Message key={i} ref={hit === i ? matched : undefined} align={m.role === 'user' ? 'end' : 'start'}>
               <Bubble className={m.role === 'assistant' ? 'max-w-full' : undefined} variant={m.role === 'user' ? 'default' : 'outline'} align={m.role === 'user' ? 'end' : 'start'}>
                 {m.executor && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <span className="wrap-anywhere">执行助手 · {m.executor.name}</span>

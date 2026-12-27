@@ -58,6 +58,12 @@ describe('超级助理文字草稿', () => {
     expect(reconcileDrafts(edited, { rooms: [{ ...answered, id: 'a' }] }).texts.get('a')).toBe('新的想法')
   })
 
+  it('分页快照不清除未加载会话的草稿，超过 40 条后仍可重开', () => {
+    const texts = new Map(Array.from({ length: 55 }, (_, i) => [String(i), '草稿' + i] as const))
+    saveDrafts('member', { texts }, '54')
+    expect(reconcileDrafts(readDrafts('member'), { ...space, roomCount: 57 }).texts).toEqual(texts)
+  })
+
   it('存储损坏或被浏览器禁用时仍能编辑和切换', () => {
     vi.stubGlobal('sessionStorage', { getItem: () => '{' })
     const edited = editDraft(readDrafts('member'), 'a', text)

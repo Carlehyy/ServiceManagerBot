@@ -43,7 +43,8 @@ export const space = z.strictObject({
   completed: z.array(z.uuid()).max(128).optional(),
   memory,
   memories: memories.optional(),
-  rooms: z.array(room).max(40),
+  rooms: z.array(room),
+  archive: z.array(z.uuid()).optional(),
   files: z.array(workspaceFile).max(32),
 })
 export const storedSpace = z.discriminatedUnion("version", [

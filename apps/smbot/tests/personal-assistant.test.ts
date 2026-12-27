@@ -801,6 +801,59 @@ it("uses the saved Responses budget and depth, then the fallback's own settings 
   })
 })
 
+it("opens a 41st room and searches older encrypted conversations without losing memory or history", async () => {
+  const dir = runtimeDataPath(baseDir, "personalAssistant", "isolated")
+  const spaces = new ModelStorage(dir)
+  const s = (await openSpace()).json()
+  const previous = spaces.read(ownerId) as object
+  onTestFinished(() => spaces.write(ownerId, previous))
+  const history = new History(dir, ownerId)
+  const rooms: z.infer<typeof room>[] = Array.from({ length: 40 }, (_, i) => ({
+    id: randomUUID(), title: "会话" + i, messages: [{ role: "user", text: "问" }, { role: "assistant", text: "答" }],
+  }))
+  const old = rooms[39]!
+  old.messages = Array.from({ length: 66 }, (_, n) => ({
+    role: n % 2 ? "assistant" : "user", text: n === 0 ? "早期SearchHit" : "旧消息" + n,
+  }))
+  history.compact(old)
+  const config = documentSchema.parse(new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated")).read(ownerId))
+  spaces.write(ownerId, { ...previous, rooms, main: rooms[0]!.id, memory: "保留这条记忆", memories: undefined,
+    model: s.models[0].id, modelRevision: config.revision, training: [], revision: s.revision })
+  const created = await post({ ...send(s), readOnly: true, requestId: randomUUID(), focus: null })
+  expect(created.statusCode).toBe(200)
+  const first = created.json()
+  expect(first.memory).toContain("保留这条记忆")
+  expect(first.roomCount).toBe(41)
+  expect(first.rooms.length).toBeLessThan(4)
+  expect(first.rooms[0].id).not.toBe(old.id)
+  const list = { action: "conversations", revision: first.revision }
+  const head = (await post(list)).json()
+  expect(head.items).toHaveLength(40)
+  expect(head.items[0].id).toBe(rooms[0]!.id)
+  expect(head.items.some((r: object) => "messages" in r)).toBe(false)
+  const tail = (await post({ ...list, cursor: head.next })).json()
+  expect(tail.items.map((r: { id: string }) => r.id)).toEqual([old.id])
+  expect(tail.next).toBeUndefined()
+  const query = { ...list, query: "searchhit" }
+  let found = (await post(query)).json()
+  if (found.next) found = (await post({ ...query, cursor: found.next })).json()
+  expect(found.items).toMatchObject([{ id: old.id, page: 1, match: 0, preview: "早期SearchHit" }])
+  expect((await post({ ...list, revision: s.revision })).statusCode).toBe(409)
+  expect((await post({ ...list, cursor: { offset: -1 } })).statusCode).toBe(400)
+  const foreign = (await post({ action: "open", focus: old.id }, other)).json()
+  expect(foreign.rooms.some((r: { id: string }) => r.id === old.id)).toBe(false)
+  expect((await post({ action: "page", revision: foreign.revision, room: old.id, index: 1 }, other)).statusCode).toBe(404)
+  const restored = (await post({ action: "open", focus: old.id })).json()
+  expect(restored.rooms.find((r: { id: string }) => r.id === old.id).messages).toEqual(old.messages)
+  const reply = await post({ ...send(restored), room: old.id, readOnly: true, requestId: randomUUID(), focus: old.id })
+  expect(reply.statusCode).toBe(200)
+  expect(reply.json().rooms[0].id).toBe(old.id)
+  expect(reply.json().rooms[0].messages.slice(0, -2)).toEqual(old.messages)
+  expect(reply.json().memory).toContain("保留这条记忆")
+  expect(reply.json().roomCount).toBe(41)
+  expect(history.page(old, 1)[0]?.text).toBe("早期SearchHit")
+})
+
 it("migrates protected preview data only after a single successful verification", async () => {
   const store = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
   const salt = randomBytes(16).toString("hex")

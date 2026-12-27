@@ -10,6 +10,13 @@ export function rememberAssistantRoom(username: string, room: string) {
   }
 }
 
+export function lastAssistantRoom(username: string) {
+  try {
+    const id = localStorage.getItem(preference(username))
+    return id && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id) ? id : null
+  } catch { return null }
+}
+
 export function restoreAssistantRoom(username: string, space: Space, linkedRoom?: string) {
   // A new task can be running before its first message appears in history.
   if (space.run) return space.run.room
