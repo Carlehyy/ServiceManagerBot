@@ -85,7 +85,12 @@ export function registerAcpEnvironmentRoutes(app: FastifyInstance, deps: AdminDe
           }
         }
         audit(200)
-        return { ok: true, environments: result.environments }
+        // Suggest only a fresh managed child for an owner on a capable daemon.
+        const root = result.defaultCwd
+        const suggested = root && host.ownerId === operator.userId && result.environments.some(e => e.runtime)
+          ? root + (host.os === "windows" ? "\\ServiceManagerBot-Workspaces\\" : "/ServiceManagerBot-Workspaces/")
+          : undefined
+        return { ok: true, environments: result.environments, ...(suggested ? { workspace: suggested } : {}) }
       } catch (error) {
         // 电脑未连接按冲突返回，页面据此提示先启动 Daemon；其余失败只返回操作建议，不透出 Daemon 的异常细节。
         if (error instanceof AcpEnvironmentError && error.code === ACP_ENV_ERROR.HOST_OFFLINE) return reject(409, OFFLINE, "daemon_host_offline")

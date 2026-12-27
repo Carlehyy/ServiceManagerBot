@@ -59,11 +59,14 @@ function markedBody(stdout: string, marker: string): string[] | null {
 export function parseWindowsInspect(stdout: string): DaemonInspectResult | null {
   const body = markedBody(stdout, WINDOWS_INSPECT_MARKER)
   if (body === null || body.length !== WINDOWS_RUNTIME_IDS.length + 1) return null
+  const runtimes: NonNullable<DaemonInspectResult["runtimes"]> = {}
   const installed: string[] = []
   const missing: { id: string; code: string | null }[] = []
   for (const [index, id] of WINDOWS_RUNTIME_IDS.entries()) {
     const line = body[index + 1] ?? ""
-    if (line === `${id}:ok`) {
+    const source = new RegExp(`^${id}:ok:(adapter|mixed|cli)$`).exec(line)?.[1]
+    if (source === "adapter" || source === "mixed" || source === "cli") runtimes[id] = { source, desktop: "off" }
+    if (line === `${id}:ok` || runtimes[id]) {
       installed.push(id)
       continue
     }
@@ -73,7 +76,7 @@ export function parseWindowsInspect(stdout: string): DaemonInspectResult | null 
     missing.push({ id, code: code !== undefined && WINDOWS_MISSING_CODES.has(code) ? code : null })
   }
   const home = body[0] ?? ""
-  return { home: isWindowsAbsolute(home) ? home : null, installed, missing }
+  return { home: isWindowsAbsolute(home) ? home : null, installed, missing, ...(Object.keys(runtimes).length ? { runtimes } : {}) }
 }
 
 /** PowerShell 解析出的运行时事实；可选的键用来区分「空值」与「该预设不适用」。 */

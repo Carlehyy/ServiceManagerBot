@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest"
 import { StreamManager } from "../src/streams.js"
 import { silentLogger } from "../src/log.js"
 
-it("DeepSeek 并发探测和正式切换只改变各自的默认模型，重启仍能读取原会话", async () => {
+it("DeepSeek 并发探测和正式切换只改变各自的默认模型，均不读取用户会话", async () => {
   const home = mkdtempSync(join(tmpdir(), "dsh-choice-"))
   const file = join(home, "acp-standalone-model.json")
   writeFileSync(file, "flash")
@@ -40,7 +40,7 @@ it("DeepSeek 并发探测和正式切换只改变各自的默认模型，重启�
     expect(readFileSync(file, "utf8")).toBe("flash")
     expect(results.size).toBe(3)
     for (const [id, [dir, ...values]] of results) {
-      expect(values).toEqual(["flash", id, String(id !== "preview")])
+      expect(values).toEqual(["flash", id, "false"])
       await vi.waitFor(() => expect(existsSync(dir!)).toBe(false))
     }
     expect(readFileSync(join(home, "sessions", "conversation"), "utf8")).toBe("existing")
@@ -103,7 +103,7 @@ it("DeepSeek 桌面适配器仅导入模型，探测和正式会话都用桌面�
         expect(JSON.parse(data)).toContainEqual({ id: "agent-default-model", config: current })
         expect(data).toContain("DEMO_KEY")
         expect(data).not.toContain("ignore")
-        expect(data.includes("session-persistence-jsonl")).toBe(probe)
+        expect(data).toContain("session-persistence-jsonl")
         writeFileSync(join(local, filename), "{}")
       } finally { stream.release() }
     }
@@ -112,13 +112,13 @@ it("DeepSeek 桌面适配器仅导入模型，探测和正式会话都用桌面�
     writeFileSync(source, "- id: llm-pi-ai\n  config: [")
     await expect(prepareLaunch("deepseek", launch, signal, true)).rejects.toMatchObject({ code: "acp_probe_unsupported" })
     const external = await prepareLaunch("deepseek", { ...launch, dshDesktopCli: undefined }, signal, false)
-    try { expect(external.launch.args).toEqual([]) } finally { external.release() }
+    try { expect(external.launch.args).toContain("--bundle") } finally { external.release() }
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
 })
 
-it.runIf(process.platform === "darwin")("Mac ZCode 探测共享提供商配置，隔离会话索引和后端目录", async () => {
+it.runIf(process.platform === "darwin")("Mac ZCode 探测复制提供商配置，隔离会话索引和后端目录", async () => {
   const { prepareLaunch } = await import("../src/session-guards.js")
   const home = mkdtempSync(join(tmpdir(), "zcode-profile-"))
   const launch = { file: "zcode", args: [], env: {} }
@@ -137,7 +137,8 @@ it.runIf(process.platform === "darwin")("Mac ZCode 探测共享提供商配置�
       expect(readFileSync(join(root, ".zcode/v2/provider_config.json"), "utf8")).toBe("catalog")
       writeFileSync(join(root, ".zcode/v2/acp-lazy-sessions.json"), "probe")
       expect(readFileSync(join(home, "v2/acp-lazy-sessions.json"), "utf8")).toBe("existing")
-      expect((await prepareLaunch("zcode", launch, AbortSignal.timeout(3000), false)).launch).toBe(launch)
+      const live = await prepareLaunch("zcode", launch, AbortSignal.timeout(3000), false)
+      try { expect(live.launch.env.ZCODE_HOME).not.toBe(home) } finally { live.release() }
     } finally { probe.release() }
     await vi.waitFor(() => expect(existsSync(root)).toBe(false))
   } finally {

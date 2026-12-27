@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { it, expect, vi } from "vitest"
+import "./fixtures/private-env.js"
 import { silentLogger } from "../src/log.js"
 import { TurnRunner } from "../src/turns.js"
 import type { TurnState, TurnStart } from "../../smbot/src/agent/acp/turn-protocol.js"
@@ -38,7 +39,7 @@ if(method==="session/prompt"){
 }
 })`
 
-function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"], preferred = false) {
+function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"], mode: () => "off" | "sync" | "collaborate" = () => desktop ? "collaborate" : "off") {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "codex-owner-")))
   const policy = {
     nodeId: "peer",
@@ -53,7 +54,7 @@ function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"],
   writeFileSync(file, JSON.stringify(policy), { mode: 0o600 })
   const out: TurnState[] = []
   const runner = new TurnRunner({
-    desktop, preferredDesktop: preferred ? desktop : undefined,
+    desktop, mode,
     home,
     nodeId: policy.nodeId,
     pairingGeneration: () => policy.generation,
@@ -179,7 +180,7 @@ it("lets the desktop execute a busy pinned owner's turn once, even during replay
     close,
     async call(method: string, p: Record<string, unknown>) {
       expect(p.threadId).toBe(threadId)
-      if (method === "thread/read") return { thread: { id: threadId, cwd: t.home, model: "m", reasoningEffort: "max" } }
+      if (method === "thread/read") return { thread: { status: { type: "idle" }, id: threadId, cwd: t.home, model: "m", reasoningEffort: "max" } }
       if (method === "thread/queue/list") return { data: [], nextCursor: null }
       if (method === "thread/queue/add") {
         added.push(p)
@@ -218,10 +219,9 @@ function desktopFixture(getThread: (id: string) => { cwd: string; reasoningEffor
     let message: Record<string, unknown> | undefined
     return {
       close() {},
-      async attach() { events.push("attached") },
       async call(method: string, p: Record<string, unknown>) {
         events.push(method)
-        if (method === "thread/read") return { thread: { id, model: "m", ...getThread(id) } }
+        if (method === "thread/read") return { thread: { status: { type: "idle" }, id, model: "m", ...getThread(id) } }
         if (method === "thread/queue/list") return { data: [], nextCursor: null }
         if (method === "thread/queue/add") {
           message = p
@@ -239,32 +239,28 @@ function desktopFixture(getThread: (id: string) => { cwd: string; reasoningEffor
   })
 }
 
-it("platform-first opens a durable thread before sending, then reuses it without an ACP writer", async () => {
-  const events: string[] = []
-  const open = desktopFixture(() => ({ cwd: t.home, reasoningEffort: "max" }), events)
-  const t = setup(open, true)
+it("never opens a desktop, preserves isolated bindings and pauses linked ones when disabled", async () => {
+  let mode: "off" | "collaborate" = "off"
+  const open = vi.fn(async () => { throw Error("unexpected desktop") })
+  const t = setup(open, () => mode)
   try {
-    const first = { ...t.start(), history: "old context " }
-    expect(await t.run(first)).toMatchObject({ text: "desktop", bound: true, status: "complete" })
-    const session = t.calls().find(c => c.method === "session/set_title").s
-    expect(t.calls().map(c => c.method)).toEqual(["session/new", "session/set_title", "session/set_config_option"])
-    expect((await t.run({ ...first, required: true })).text).toBe("desktop")
-    expect(open.mock.calls.map(([id]) => id)).toEqual([session, session])
-    expect(events.filter(e => ["attached", "thread/queue/add"].includes(e))).toEqual([
-      "attached", "thread/queue/add", "attached", "thread/queue/add",
-    ])
-    expect(t.calls()).toHaveLength(3)
-    expect((await t.run(t.start(42))).text).toBe("ok")
-    expect((await t.run(t.start(41, "other"))).text).toBe("ok")
-    writeFileSync(t.file, "invalid")
-    expect((await t.run(first)).error).toBe("codex_mode_unavailable")
-    expect(open).toHaveBeenCalledTimes(2)
+    const background = t.start(), linked = t.start()
+    expect((await t.run(background)).text).toBe("ok")
+    mode = "collaborate"
+    expect((await t.run(linked)).text).toBe("ok")
+    writeFileSync(join(t.home, "busy"), "")
+    expect((await t.run(background)).error).toBe("codex_session_busy")
+    mode = "off"
+    const before = t.calls().length
+    expect((await t.run(linked)).error).toBe("desktop_disabled")
+    expect(t.calls()).toHaveLength(before)
+    expect(open).not.toHaveBeenCalled()
   } finally { await t.done() }
 })
 
 it("平台指定深度时，新会话和后续切换都在同一 Codex 会话回读后仅提问一次", async () => {
   const open = vi.fn(async () => { throw Error("unexpected desktop") })
-  const t = setup(open, true)
+  const t = setup(open)
   try {
     const first = { ...t.start(), thought: "high" }
     expect((await t.run(first)).text).toBe("ok")
@@ -285,24 +281,24 @@ it("平台指定深度时，新会话和后续切换都在同一 Codex 会话回
 
 it("已绑定的桌面会话切换深度时恢复原生会话，授权撤销后不再加载", async () => {
   const open = desktopFixture(() => ({ cwd: t.home, reasoningEffort: "max" }))
-  const t = setup(open, true)
+  const t = setup(open)
   try {
     const first = t.start()
-    expect((await t.run(first)).text).toBe("desktop")
+    expect((await t.run(first)).text).toBe("ok")
     const next = { ...first, required: true, thought: "low" }
     expect((await t.run(next)).text).toBe("ok")
-    expect(t.calls().find(c => c.method === "session/prompt").s).toBe(open.mock.calls[0]![0])
+    expect(new Set(t.calls().filter(c => c.method === "session/prompt").map(c => c.s)).size).toBe(1)
     rmSync(t.file)
     expect((await t.run(next)).error).toBe("codex_mode_unavailable")
     expect(t.calls().filter(c => c.method === "session/load")).toHaveLength(1)
-    expect(open).toHaveBeenCalledOnce()
+    expect(open).not.toHaveBeenCalled()
   } finally { await t.done() }
 })
 
 it("平台换档后打开原会话，深度一致时由桌面端接续一次，换成不同档位时不发送", async () => {
   const events: string[] = []
   const open = desktopFixture(() => ({ cwd: t.home, reasoningEffort: "low" }), events)
-  const t = setup(open, true)
+  const t = setup(open)
   try {
     const cmd = { ...t.start(), platformControls: true as const }
     expect((await t.run(cmd)).text).toBe("ok")
@@ -373,7 +369,7 @@ it("syncs an ordinary owner's existing binding without granting full access or c
   try {
     rmSync(t.file)
     const identity = { ownerId: 41, agentId: "pm", hostId: "mac" }
-    const mine = t.start()
+    const mine = { ...t.start(), platformControls: true as const, personal: identity }
     const guest = t.start(42)
     const stale = t.start(41, "pm", 3)
     const sync = ({ scope, cwd, codexOwner }: TurnStart, personal = identity) =>
@@ -393,7 +389,7 @@ it("syncs an ordinary owner's existing binding without granting full access or c
 it("submits an ordinary owner's busy thread once through the shared service without elevating", async () => {
   const events: string[] = []
   const fixture = desktopFixture(() => ({ cwd: t.home, reasoningEffort: "low", status: { type: "idle" } }), events)
-  const t = setup(async id => ({ ...await fixture(id), shared: true, attach: undefined }))
+  const t = setup(async id => ({ ...await fixture(id), shared: true }))
   try {
     rmSync(t.file)
     const mine = { ...t.start(), platformControls: true as const, personal: { ownerId: 41, agentId: "pm", hostId: "mac" } }
@@ -401,7 +397,7 @@ it("submits an ordinary owner's busy thread once through the shared service with
     writeFileSync(join(t.home, "busy"), "")
     const next = { ...mine, required: true, syncedSettings: true as const, model: "m", thought: "low" }
     expect(await t.run(next)).toMatchObject({ text: "desktop", desktop: true, status: "complete" })
-    expect((await t.run({ ...next, personal: undefined })).error).toBe("codex_session_busy")
+    expect((await t.run({ ...next, personal: undefined })).error).toBe("desktop_disabled")
     expect(fixture).toHaveBeenCalledOnce()
     expect(events.filter(e => e === "thread/queue/add")).toHaveLength(1)
     expect(t.calls().filter(c => c.method === "session/new")).toHaveLength(1)

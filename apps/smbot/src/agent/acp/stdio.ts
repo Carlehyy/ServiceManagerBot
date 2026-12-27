@@ -77,6 +77,7 @@ export const ACP_ERROR = {
   MODEL_UNAVAILABLE: "acp_model_unavailable",
   /** agent 无法启动（找不到运行时、无权限等）。 */
   SPAWN_FAILED: "acp_spawn_failed",
+  HOST_BUSY: "acp_host_busy",
   /** 远程主机上的 Daemon 未连接，agent 无从启动。 */
   HOST_OFFLINE: "acp_host_offline",
   /** 远程主机的连接已被撤销，需要重新配对。 */
@@ -119,6 +120,7 @@ const ERROR_TEXT: Record<string, string> = {
   [ACP_ERROR.PROBE_UNSUPPORTED]: "请先升级目标电脑上的 Daemon",
   [ACP_ERROR.MODEL_UNAVAILABLE]: "ACP agent 未提供指定模型",
   [ACP_ERROR.SPAWN_FAILED]: "ACP agent 进程启动失败",
+  [ACP_ERROR.HOST_BUSY]: "这台电脑正忙，请稍后重试",
   [ACP_ERROR.HOST_OFFLINE]: "远程主机未连接",
   [ACP_ERROR.HOST_REVOKED]: "远程主机的连接已撤销",
   [ACP_ERROR.TRANSPORT_OFFLINE]: "ACP agent 进程已退出或不可用",
@@ -181,7 +183,7 @@ export interface AcpTransportSink {
   /** 请求无法送达 agent。 */
   writeFailed(): void
   /** agent 无法启动。 */
-  spawnFailed(): void
+  spawnFailed(code?: typeof ACP_ERROR.HOST_BUSY): void
   /** agent 输出了超过单帧上限的一行，传输已结束该进程。 */
   frameTooLarge(): void
 }
@@ -744,7 +746,7 @@ export class AcpConnection {
         end: () => this.onStdoutEnd(),
         exit: (code, signal) => this.onExit(code, signal),
         writeFailed: () => this.linkDown(ACP_ERROR.WRITE_FAILED),
-        spawnFailed: () => this.onSpawnFailed(),
+        spawnFailed: code => this.onSpawnFailed(code),
         frameTooLarge: () => this.fail(ACP_ERROR.FRAME_TOO_LARGE),
       })
     } catch {
@@ -1094,11 +1096,11 @@ export class AcpConnection {
     this.killTimer.unref()
   }
 
-  private onSpawnFailed(): void {
+  private onSpawnFailed(code?: typeof ACP_ERROR.HOST_BUSY): void {
     if (this.exited) return
     this.exited = true
-    log("acp", "agent 启动失败")
-    this.fail(ACP_ERROR.SPAWN_FAILED)
+    log("acp", code ? "电脑正忙" : "agent 启动失败")
+    this.fail(code ?? ACP_ERROR.SPAWN_FAILED)
   }
 
   private onExit(code: number | null, signal: string | null): void {
@@ -1330,7 +1332,7 @@ export class AcpConnection {
         this.fail(ACP_ERROR.AUTH_REQUIRED)
         return
       }
-      if (entry.method === "session/load" && (
+      if ((entry.method === "session/load" || (this.nativeHarness && entry.method === "session/resume")) && (
         (isRecord(data) && data.reason === "thread_active_writer") ||
         (typeof error.message === "string" && /already owned by an active write handle|This Codex session is in use by another Codex client/i.test(error.message))
       )) {

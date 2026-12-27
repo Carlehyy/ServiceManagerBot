@@ -89,7 +89,13 @@ export interface DaemonRpcError {
 }
 
 /** Daemon 只返回原始事实；文案由平台映射。 */
+export interface AgentRuntime {
+  source: "adapter" | "desktop" | "mixed" | "cli" | "custom"
+  desktop: "off" | "sync" | "collaborate"
+}
+
 export interface DaemonInspectResult {
+  runtimes?: Record<string, AgentRuntime>
   /** 当前用户的用户目录；取不到为 null */
   home: string | null
   installed: string[]
@@ -307,6 +313,8 @@ export type DaemonStreamErrorCode = (typeof DAEMON_STREAM_ERROR)[keyof typeof DA
 // ---------------------------------------------------------------------------
 
 export interface DaemonHelloFrame {
+  /** 目标机的本地并发上限，缺省使用协议上限。 */
+  maxStreams?: number
   personalSettings?: true
   isolatedZcodeProbe?: true
   isolatedSelection?: true

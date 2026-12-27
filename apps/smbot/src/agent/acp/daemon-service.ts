@@ -42,9 +42,9 @@ const DOWNLOAD_RATE_MAX_SOURCES = 512
 const DOWNLOAD_BUSY = "正在下载 Daemon 安装包的请求过多，请稍后再试"
 const DOWNLOAD_TOO_FREQUENT = "下载 Daemon 安装包过于频繁，请稍后再试"
 export const DAEMON_DOWNLOAD_UNAVAILABLE = "Daemon 安装包不可用，请联系平台部署负责人"
-/** 这台电脑上的 Agent 流已达上限。 */
-export const ACP_HOST_BUSY = "acp_host_busy"
-export const ACP_HOST_BUSY_MESSAGE = "这台电脑上的会话已满，请稍后重试"
+/** 电脑的并发名额已满或本机负载过高。 */
+export const ACP_HOST_BUSY = ACP_ERROR.HOST_BUSY
+export const ACP_HOST_BUSY_MESSAGE = "这台电脑正忙，请稍后重试"
 /** 环境检测与安装的超时：安装要下载 npm 包，给足时间。 */
 export const DAEMON_INSPECT_TIMEOUT_MS = 60_000
 export const DAEMON_INSTALL_TIMEOUT_MS = 600_000

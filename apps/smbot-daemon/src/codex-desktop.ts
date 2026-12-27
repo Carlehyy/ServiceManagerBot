@@ -1,23 +1,22 @@
-import { execFile, spawn } from "node:child_process"
+import { execFile } from "node:child_process"
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { z } from "zod"
-import { AcpError, ACP_MAX_FRAME_BYTES, ACP_MAX_REPLY_CHARS } from "../../smbot/src/agent/acp/stdio.js"
+import { AcpError, ACP_MAX_REPLY_CHARS } from "../../smbot/src/agent/acp/stdio.js"
 import type { TurnStart } from "../../smbot/src/agent/acp/turn-protocol.js"
 import { bundledCli as cli } from "./codex-bridge.js"
 import { sharedCodexClient } from "./codex-shared.js"
+import { desktopMode } from "./background.js"
 
 const exec = promisify(execFile)
-const app = "/Applications/ChatGPT.app/Contents/"
 const busy = () => new AcpError("codex_session_busy")
 const uncertain = () => new AcpError("codex_desktop_pending", true)
 type Params = Record<string, unknown>
 export interface DesktopClient {
   shared?: true
-  attach?(signal: AbortSignal, authorize: () => void): Promise<void>
   call(method: string, params: Params): Promise<unknown>
   close(): void
 }
@@ -29,7 +28,7 @@ function desktopHome(threadId: string) {
   return process.env.CODEX_HOME || join(homedir(), ".codex")
 }
 
-async function inspectWriter(threadId: string): Promise<"free" | "desktop" | "other" | { socket: string }> {
+async function inspectWriter(threadId: string): Promise<"free" | "other" | { socket: string }> {
   const file = join(desktopHome(threadId), "thread-writer-locks", threadId + ".lock")
   if (!existsSync(file)) return "free"
   const opts = { timeout: 2000, maxBuffer: 16384 }
@@ -46,7 +45,7 @@ async function inspectWriter(threadId: string): Promise<"free" | "desktop" | "ot
   const processInfo = /^(\d+)\s+(.+)$/.exec(await ps(pid, "ppid=,comm="))
   if (!processInfo || processInfo[2] !== cli) return "other"
   const control = join(desktopHome(threadId), "app-server-control", "app-server-control.sock")
-  if (process.env.SMBOT_CODEX_DESKTOP !== "0" && existsSync(control)) {
+  if (existsSync(control)) {
     const socket = realpathSync(control)
     const stat = statSync(socket)
     if (stat.isSocket() && stat.uid === process.getuid?.() && !(stat.mode & 0o077)) {
@@ -54,126 +53,16 @@ async function inspectWriter(threadId: string): Promise<"free" | "desktop" | "ot
       if (sockets.stdout.split("\n").includes("n" + socket)) return { socket }
     }
   }
-  return (await ps(processInfo[1]!, "comm=")).startsWith(app) ? "desktop" : "other"
+  return "other"
 }
 
-async function writer(threadId: string) {
-  const owner = await inspectWriter(threadId)
-  return typeof owner === "object" ? "desktop" as const : owner
-}
-
-export async function openSharedDesktop(threadId: string) {
+// Only the existing, verified service may receive a turn. Never start a reader,
+// navigate the GUI or launch the application to resolve a writer conflict.
+export async function openSharedDesktop(threadId: string): Promise<DesktopClient> {
+  if (desktopMode("codex") === "off") throw busy()
   const owner = await inspectWriter(threadId)
   if (typeof owner !== "object") throw busy()
   return sharedCodexClient(owner.socket)
-}
-
-export async function openMacDesktop(threadId: string): Promise<DesktopClient> {
-  const owner = await inspectWriter(threadId)
-  if (typeof owner === "object") return sharedCodexClient(owner.socket)
-  if (owner !== "desktop") throw busy()
-  return startReader(cli, desktopHome(threadId))
-}
-
-const unavailable = () => new AcpError("codex_desktop_unavailable")
-
-// Serialize navigation only. Once a thread is attached, its execution never blocks another thread.
-export function desktopNavigator(
-  inspect: typeof writer,
-  open: (id: string, signal: AbortSignal) => Promise<void>,
-) {
-  let tail = Promise.resolve()
-  return async (id: string, signal: AbortSignal, authorize: () => void) => {
-    if (!z.uuid().safeParse(id).success) throw unavailable()
-    signal.throwIfAborted()
-    if (await inspect(id) === "desktop") return
-    const next = tail.then(async () => {
-      signal.throwIfAborted()
-      const current = await inspect(id)
-      if (current === "desktop") return
-      if (current !== "free") throw busy()
-      signal.throwIfAborted()
-      authorize()
-      await open(id, signal)
-      const until = Date.now() + 10000
-      do {
-        await delay(250, undefined, { signal })
-        const status = await inspect(id)
-        if (status === "desktop") return
-        if (status === "other") throw busy()
-      } while (Date.now() < until)
-      throw unavailable()
-    })
-    tail = next.catch(() => {})
-    return next
-  }
-}
-
-const navigate = desktopNavigator(writer, async (id, signal) => {
-  await exec("/usr/bin/open", ["-g", "-a", "/Applications/ChatGPT.app", "codex://threads/" + id], {
-    timeout: 5000, maxBuffer: 16384, signal,
-  })
-})
-
-export async function prepareMacDesktop(threadId: string): Promise<DesktopClient> {
-  const home = desktopHome(threadId)
-  if (home !== join(homedir(), ".codex")) throw unavailable()
-  const client = await startReader(cli, home)
-  client.attach = (signal, authorize) => navigate(threadId, signal, authorize)
-  return client
-}
-
-// One bounded, sequential JSON-RPC channel per busy turn. Never send resume, turn/start or settings.
-async function startReader(binary: string, home: string): Promise<DesktopClient> {
-  const child = spawn(binary, ["app-server", "--stdio"], { cwd: home, stdio: ["pipe", "pipe", "ignore"] })
-  let pending: { id: number; resolve: (result: unknown) => void; reject: () => void } | undefined
-  let id = 0, closed = false, buffer = ""
-  function close() {
-    if (closed) return
-    closed = true
-    pending?.reject()
-    pending = undefined
-    child.stdin.destroy()
-    child.kill()
-    const timer = setTimeout(() => child.kill("SIGKILL"), 1500)
-    timer.unref()
-    child.once("close", () => clearTimeout(timer))
-  }
-  child.on("error", close).on("exit", close)
-  child.stdin.on("error", close)
-  child.stdout.on("error", close).setEncoding("utf8").on("data", (chunk: string) => {
-    buffer += chunk
-    if (buffer.length > 4 * ACP_MAX_FRAME_BYTES) return close()
-    let end: number
-    while ((end = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, end)
-      buffer = buffer.slice(end + 1)
-      try {
-        const message = JSON.parse(line)
-        if (message.method || !pending || message.id !== pending.id) continue
-        if (message.error || !("result" in message)) pending.reject()
-        else pending.resolve(message.result)
-        pending = undefined
-      } catch { return close() }
-    }
-  })
-  function call(method: string, params: Params) {
-    return new Promise<unknown>((resolve, reject) => {
-      if (closed || pending) return reject(busy())
-      const timer = setTimeout(close, 5000)
-      pending = {
-        id: ++id,
-        resolve: value => { clearTimeout(timer); resolve(value) },
-        reject: () => { clearTimeout(timer); reject(busy()) },
-      }
-      child.stdin.write(JSON.stringify({ id, method, params }) + "\n")
-    })
-  }
-  try {
-    await call("initialize", { clientInfo: { name: "smbot", version: "1" }, capabilities: { experimentalApi: true } })
-    child.stdin.write('{"method":"initialized"}\n')
-    return { call, close }
-  } catch (err) { close(); throw err }
 }
 
 export const threadInfo = z.object({ thread: z.object({
@@ -196,7 +85,7 @@ const page = z.object({ data: z.array(z.object({
 const input = z.tuple([z.object({ type: z.literal("text"), text: z.string() })])
 
 export async function desktopTurn(
-  open: typeof openMacDesktop, threadId: string, frame: TurnStart, signal: AbortSignal, authorize: () => void, onSubmitting?: () => void,
+  open: (thread: string) => Promise<DesktopClient>, threadId: string, frame: TurnStart, signal: AbortSignal, authorize: () => void, onSubmitting?: () => void,
 ) {
   let client: DesktopClient | undefined
   let submitted = false, queuedId: string | undefined
@@ -210,18 +99,10 @@ export async function desktopTurn(
       const { thread } = threadInfo.parse(await client!.call("thread/read", { threadId }))
       if (thread.id !== threadId || thread.cwd !== frame.cwd || thread.path?.includes("/archived_sessions/")) throw busy()
       if (model && thread.model !== model) throw new AcpError("codex_desktop_settings")
-      if (client!.shared && !["idle", "active"].includes(thread.status?.type ?? "")) throw busy()
+      if (thread.status?.type !== "idle") throw busy()
       return thread
     }
-    let thread = await verify()
-    if (client.attach) {
-      // Opening a dormant thread can drain its queue. Never wake a pre-existing submission.
-      if (effort && thread.reasoningEffort !== effort) throw new AcpError("codex_desktop_settings")
-      queue.parse(await client.call("thread/queue/list", { threadId, limit: 1 }))
-      await client.attach(signal, authorize)
-      signal.throwIfAborted()
-      thread = await verify()
-    }
+    const thread = await verify()
     const emptyQueue = async () => queue.parse(await client!.call("thread/queue/list", { threadId, limit: 1 }))
     await emptyQueue()
     const recent = async () => page.parse(await client!.call("thread/turns/list", {
@@ -250,10 +131,11 @@ export async function desktopTurn(
       if (after.status?.type !== "idle" || after.model !== thread.model || after.reasoningEffort !== effort) throw settings()
       await emptyQueue()
     }
-    if (frame.syncedSettings && client.shared) {
-      const latest = await verify()
-      if (effort && latest.reasoningEffort !== effort) throw new AcpError("codex_desktop_settings")
-    }
+    // Same preflight for direct, queued and reconnected sends, even if settings match.
+    const latest = await verify()
+    if (latest.model !== thread.model || latest.reasoningEffort !== (effort || thread.reasoningEffort))
+      throw new AcpError("codex_desktop_settings")
+    await emptyQueue()
     preflight()
     onSubmitting?.()
     signal.throwIfAborted()
@@ -311,7 +193,7 @@ export async function desktopTurn(
   } catch (err) {
     if (err instanceof AcpError && (err.accepted || !submitted)) throw err
     if (submitted) throw uncertain()
-    throw open === prepareMacDesktop ? unavailable() : busy()
+    throw busy()
   } finally {
     // Never interrupt the desktop's active turn or remove an unrelated submission.
     if (queuedId && client) await client.call("thread/queue/delete", { threadId, queuedSubmissionId: queuedId }).catch(() => {})

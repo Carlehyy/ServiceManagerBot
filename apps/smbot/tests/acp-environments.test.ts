@@ -12,6 +12,17 @@ import type { DaemonInspectResult } from "../src/agent/acp/daemon-protocol.js"
 import { AcpDaemonError } from "../src/agent/acp/daemon-service.js"
 import { DaemonHubError } from "../src/agent/acp/daemon-hub.js"
 
+it("运行方式只保留已安装预设的允许值，丢弃路径和不支持的协同方式", () => {
+  const inspected = parseInspectResult({
+    home: null, installed: ["codex", "zcode"], missing: [], runtimes: {
+      codex: { source: "adapter", desktop: "off", path: "/example" },
+      zcode: { source: "mixed", desktop: "collaborate" },
+      deepseek: { source: "mixed", desktop: "off" },
+    },
+  })
+  expect(inspected.runtimes).toEqual({ codex: { source: "adapter", desktop: "off" } })
+})
+
 const ZCODE = acpPreset("zcode")!
 const CODEAGENT = acpPreset("codeagent")!
 const DEEPSEEK = acpPreset("deepseek")!

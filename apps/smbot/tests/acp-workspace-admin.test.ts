@@ -737,7 +737,7 @@ describe("连接测试", () => {
       const body = { revision: await currentRevision(w), agentId: "helper" }
       const busy = await w.post(w.member, URL_TEST, body)
       expect(busy.statusCode).toBe(429)
-      expect(busy.json().error).toContain("会话已满")
+      expect(busy.json().error).toContain("电脑正忙")
       connections[0]!.close()
       await waitUntil(() => !w.daemon!.service.hub!.isFull(fake.welcome!.nodeId))
       const next = w.registry.open(agent)!

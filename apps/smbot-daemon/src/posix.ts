@@ -3,10 +3,13 @@ import { accessSync, mkdirSync, renameSync, rmSync, writeFileSync, constants, ex
 import os from "node:os"
 import path from "node:path"
 import { gunzipSync } from "node:zlib"
+import { desktopMode } from "./background.js"
+import type { AgentRuntime } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { bundledCli } from "./codex-bridge.js"
 import { macDesktop, type MacDesktop } from "./mac-adapters.js"
 import { daemonHome } from "./paths.js"
 import { ACP_PRESETS, ACP_PRESET_IDS, type AcpPresetId } from "../../smbot/src/agent/acp/presets.js"
+import type { StreamLaunch } from "./streams.js"
 import { buildLaunch, RpcError } from "./rpc.js"
 
 declare const SMBOT_PACKAGED_CODEX_ACP: string
@@ -38,13 +41,14 @@ function usable(file: string, mode: number) {
 
 // Inspection and launch select the same entry. Creating files and starting
 // Electron are deferred until a stream actually opens.
-function resolveAgent(id: AcpPresetId, env: NodeJS.ProcessEnv, desktop?: MacDesktop) {
+function resolveAgent(id: AcpPresetId, env: NodeJS.ProcessEnv, desktop?: MacDesktop):
+  { source: AgentRuntime["source"]; launch: () => StreamLaunch } | undefined {
   const override = env["SMBOT_ACP_" + id.toUpperCase()]
   const candidates = override ? [override] : (env.PATH ?? "").split(":")
     .filter(dir => path.posix.isAbsolute(dir)).map(dir => path.join(dir, ACP_PRESETS[id].posix))
   const file = candidates.find(candidate => usable(candidate, constants.X_OK))
   if (!file && override) return
-  if (!file && id === "codex" && bundledAdapter(env)) return () => adapterLaunch(env)
+  if (!file && id === "codex" && bundledAdapter(env)) return { source: "desktop", launch: () => adapterLaunch(env) }
   const adapters = desktop?.adapters
   if (desktop && adapters && !file && id === "zcode" && !env.ZCODE_BIN) {
     for (const root of desktop.applications) {
@@ -52,13 +56,17 @@ function resolveAgent(id: AcpPresetId, env: NodeJS.ProcessEnv, desktop?: MacDesk
       const electron = path.join(contents, "MacOS/ZCode")
       const zcodeBin = path.join(contents, "Resources/glm/zcode.cjs")
       if (usable(electron, constants.X_OK) && usable(zcodeBin, constants.R_OK)) {
-        return () => {
+        return { source: "desktop", launch: () => {
+          // The bundled adapter requires Node 24. When the daemon already
+          // runs on it, avoid booting Electron for a stdio-only bridge.
+          const native = Number(process.versions.node.split(".")[0]) >= 24
           const launch = buildLaunch({
-            file: electron, args: [path.join(adapters(), "zcode-acp-server/dist/cli.js"), "server"], zcodeBin, electron: true,
-          }, desktop.shim())
+            file: native ? process.execPath : electron, args: [path.join(adapters(), "zcode-acp-server/dist/cli.js"), "server"],
+            zcodeBin, electron: !native,
+          }, native ? "" : desktop.shim())
           launch.env.ZCODE_NODE = env.ZCODE_NODE || process.execPath
-          return launch
-        }
+          return { ...launch, zcodePackages: path.join(contents, "Resources/glm/packages") }
+        } }
       }
     }
   }
@@ -68,18 +76,19 @@ function resolveAgent(id: AcpPresetId, env: NodeJS.ProcessEnv, desktop?: MacDesk
       const electron = path.join(contents, "MacOS/DeepSeek Harness")
       const archive = path.join(contents, "Resources/app.asar")
       if (usable(electron, constants.X_OK) && usable(archive, constants.R_OK)) {
-        return () => {
+        const source = file ? "mixed" : "desktop"
+        return { source, launch: () => {
           const entry = file ? realpathSync(file) : path.join(adapters!(), "@openma/deepseek-harness-acp/dist/bin.js")
           const cli = path.join(contents, "Resources/runtime/cli/bin/dsh")
           return {
             ...buildLaunch({ file: electron, args: [entry, "--dsh-path", path.join(archive, "dsh")], electron: true }, desktop.shim()),
             ...(!override && usable(cli, constants.X_OK) ? { dshDesktopCli: cli } : {}),
           }
-        }
+        } }
       }
     }
   }
-  if (file) return () => externalLaunch(id, env, file, desktop)
+  if (file) return { source: override ? "custom" : "adapter", launch: () => externalLaunch(id, env, file, desktop) }
 }
 
 function externalLaunch(id: AcpPresetId, env: NodeJS.ProcessEnv, file: string, desktop?: MacDesktop) {
@@ -92,20 +101,33 @@ function externalLaunch(id: AcpPresetId, env: NodeJS.ProcessEnv, file: string, d
     return { file, args: ["--models", models.join(",")], env: {} }
   }
   const args = id === "codeagent" ? ["--acp"] : id === "zcode" && path.basename(file) === "zcode-acp" ? ["server"] : []
+  if (id === "zcode" && desktop && !env.SMBOT_ACP_ZCODE) {
+    for (const root of desktop.applications) {
+      const glm = path.join(root, "ZCode.app/Contents/Resources/glm")
+      const cli = path.join(glm, "zcode.cjs")
+      if ((!env.ZCODE_BIN || env.ZCODE_BIN === cli) && usable(cli, constants.R_OK))
+        return { file, args, env: {}, zcodePackages: path.join(glm, "packages") }
+    }
+  }
   return { file, args, env: {} }
 }
 
 export function posixLaunch(id: AcpPresetId, env = process.env, desktop?: MacDesktop) {
-  const launch = resolveAgent(id, env, desktop)
-  if (!launch) throw new RpcError("daemon_spawn_failed", "未找到可执行的 ACP 程序")
-  return launch()
+  const runtime = resolveAgent(id, env, desktop)
+  if (!runtime) throw new RpcError("daemon_spawn_failed", "未找到可执行的 ACP 程序")
+  return runtime.launch()
 }
 
 export function inspectPosix(env = process.env, desktop = process.platform === "darwin" ? macDesktop(() => "") : undefined) {
-  const installed = ACP_PRESET_IDS.filter(id => resolveAgent(id, env, desktop))
+  const runtimes: Record<string, AgentRuntime> = {}
+  const installed = ACP_PRESET_IDS.filter(id => {
+    const entry = resolveAgent(id, env, desktop)
+    if (entry && id !== "codeagent") runtimes[id] = { source: entry.source, desktop: desktopMode(id, env) }
+    return !!entry
+  })
   return {
     home: os.homedir(),
-    installed,
+    installed, runtimes,
     missing: ACP_PRESET_IDS.filter(id => !installed.includes(id)).map(id => ({ id, code: null })),
   }
 }

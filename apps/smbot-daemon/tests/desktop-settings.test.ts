@@ -68,6 +68,11 @@ it.skipIf(process.platform === "win32").each(["deepseek", "zcode"] as const)(
       expect((await desktop.sync(change)).state).toBe("pending")
       expect(first.model).toBe("one")
       running = false
+      if (preset === "zcode") {
+        expect(await desktop.sync(change)).toMatchObject({ state: "ready", model: "one", thought: "high" })
+        expect(first).toEqual({ model: "one", thought: "high", revision: 0 })
+        return
+      }
       expect(await desktop.sync(change)).toMatchObject({ state: "ready", at: 60 })
       expect(first).toEqual({ model: "three", thought: "max", revision: 1 })
       now = 70

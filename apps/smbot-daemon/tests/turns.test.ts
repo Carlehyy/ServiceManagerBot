@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, it, vi } from "vitest"
+import "./fixtures/private-env.js"
 import { silentLogger } from "../src/log.js"
 import { TurnRunner } from "../src/turns.js"
 import type { TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
@@ -167,15 +168,21 @@ it("limits concurrent work, rejects forged cancels and keeps the partial reply i
   }
 })
 
-it("pins ZCode backends across restarts, serializes competing alias writers and refuses a changed or empty alias", async () => {
+it("pins ZCode backends across restarts, separates concurrent alias writers and refuses a changed or empty alias", async () => {
   const home = mkdtempSync(join(tmpdir(), "turn-alias-"))
   vi.stubEnv("ZCODE_HOME", home)
   mkdirSync(join(home, "v2"))
-  const path = join(home, "v2", "acp-lazy-sessions.json")
+  const path = join(home, "agents", "zcode", "a".repeat(64), ".zcode/v2/acp-lazy-sessions.json")
+  const cache = "cli/plugins/cache/zcode-plugins-official/pdf/1.0.0"
   const zcode = fixture.replace(
     'if(method==="session/new")',
     `
-    const path="v2/acp-lazy-sessions.json"
+    const path=process.env.ZCODE_HOME+"/v2/acp-lazy-sessions.json"
+    const plugin=process.env.ZCODE_HOME+"/${cache}"
+    fs.mkdirSync(plugin,{recursive:true})
+    fs.writeFileSync(plugin+"/.zcode-plugin-seed.json",JSON.stringify({
+      version:1, marketplace:"zcode-plugins-official", plugin:"pdf", pluginVersion:"1.0.0", source:"filesystem"
+    }))
     const table=fs.existsSync(path)?JSON.parse(fs.readFileSync(path)):{}
     if(method==="session/new"){
       const sessionId=require("crypto").randomUUID()
@@ -219,10 +226,13 @@ it("pins ZCode backends across restarts, serializes competing alias writers and 
       .map((line) => JSON.parse(line))
   try {
     const scopes = ["a", "b", "c", "d"].map((c) => c.repeat(64))
+    const retained = () => scopes.filter(scope => existsSync(join(home, "agents", "zcode", scope, ".zcode", cache)))
     scopes.forEach((s) => start(s))
     await drain()
     expect(states.filter((s) => s.status === "complete")).toHaveLength(4)
-    const table = JSON.parse(readFileSync(path, "utf8"))
+    await vi.waitFor(() => expect(retained()).toHaveLength(1), { timeout: 3000 })
+    expect(existsSync(join(home, "v2", "acp-lazy-sessions.json"))).toBe(false)
+    const table = Object.assign({}, ...scopes.map(scope => JSON.parse(readFileSync(path.replace(scopes[0]!, scope), "utf8"))))
     expect(Object.keys(table)).toHaveLength(4)
     const backends = Object.keys(table).map((id) => table[id].zcodeSid)
     expect(new Set(backends).size).toBe(4)
@@ -233,6 +243,7 @@ it("pins ZCode backends across restarts, serializes competing alias writers and 
     db.exec("DROP TABLE zcode_backends")
     db.close()
     runner = open()
+    await vi.waitFor(() => expect(retained()).toHaveLength(0), { timeout: 3000 })
     scopes.forEach((s) => start(s, true))
     await drain()
     const prompts = calls().filter((c) => c.method === "session/prompt")
@@ -252,7 +263,7 @@ it("pins ZCode backends across restarts, serializes competing alias writers and 
       expect(states.at(-1)?.error).toBe("zcode_binding_invalid")
     }
     writeFileSync(path, "broken")
-    start("e".repeat(64))
+    start(scopes[0]!, true)
     await drain()
     expect(states.at(-1)?.error).toBe("zcode_binding_invalid")
     expect(readFileSync(path, "utf8")).toBe("broken")
@@ -276,7 +287,7 @@ it.each([
     log: silentLogger,
     capacity: () => 2,
     send: (s) => states.push(s),
-    launch: async () => ({ file: process.execPath, args: ["-e", fixture.replace("unknown", message)], env: { DSH_HOME: join(home, ".dsh") } }),
+    launch: async () => ({ file: process.execPath, args: ["-e", fixture.replace("unknown", message), "--"], env: { DSH_HOME: join(home, ".dsh") } }),
   })
   const run = async () => {
     runner.handle({
@@ -354,3 +365,42 @@ it("isolates and cleans DeepSeek probe storage without changing the regular laun
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
+
+it.runIf(process.platform === "darwin").each(["deepseek", "zcode"] as const)(
+  "never starts %s when a local desktop peer has the linked conversation open", async preset => {
+    const { nativeTurnScope } = await import("../../smbot/src/agent/acp/turn-protocol.js")
+    const { connectDesktop } = await import("../src/live/channel.js")
+    const { DatabaseSync } = await import("node:sqlite")
+    const home = mkdtempSync(join(tmpdir(), "busy-"))
+    mkdirSync(join(home, "live"), { mode: 0o700 })
+    const changed = vi.fn(), launch = vi.fn(async () => { throw Error("unexpected launch") })
+    const output: TurnState[] = []
+    const runner = new TurnRunner({
+      home, nodeId: "local", pairingGeneration: () => 1, log: silentLogger, capacity: () => 2, launch,
+      mode: id => id === preset ? "sync" : "off", desktopOnline: () => true, desktopChanged: changed,
+      send: state => output.push(state),
+    })
+    const id = randomUUID(), conversationId = randomUUID()
+    const scope = nativeTurnScope(conversationId, 1, 1, "agent", "host", 1, preset, home)
+    const db = new DatabaseSync(join(home, "turns-" + createHash("sha256").update("local").digest("hex") + ".sqlite"))
+    db.prepare("INSERT INTO bindings VALUES(?,?)").run(scope, preset === "zcode" ? randomUUID() : id)
+    if (preset === "zcode") db.prepare("INSERT INTO zcode_backends VALUES(?,?)").run(scope, id)
+    db.close()
+    const peer = connectDesktop(join(home, "live", "settings.sock"), preset, () => [id], async () => { throw Error() })
+    try {
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(scope), { timeout: 3000 })
+      const command = { t: "turn.start" as const, id: randomUUID(), preset, cwd: home, scope, conversationId,
+        deadline: Date.now() + 15000, text: "ask", required: true, history: "",
+        personal: { ownerId: 1, agentId: "agent", hostId: "host" } }
+      runner.handle(command)
+      expect(output.at(-1)).toMatchObject({ status: "failed", error: "desktop_in_use" })
+      runner.handle({ ...command, id: randomUUID(), personal: undefined })
+      expect(output.at(-1)).toMatchObject({ status: "failed", error: "desktop_disabled" })
+      expect(launch).not.toHaveBeenCalled()
+    } finally {
+      peer.close()
+      runner.close()
+      await rm(home, { recursive: true, force: true, maxRetries: 3 })
+    }
+  },
+)

@@ -269,7 +269,7 @@ export class AcpAgentRouter implements AgentClient {
 
   /**
    * 打开连接。节点流数已满（acp_host_busy）时先回收本路由器名下同一台电脑最旧的空闲会话，
-   * 再重试一次；仍满则把 acp_host_busy 交给上层给出「会话太多」的提示。
+   * 再重试一次；仍满则把 acp_host_busy 交给上层给出「电脑正忙」的提示。
    */
   private openOnHost(instance: RegisteredAgent): AcpConnection | null {
     try {

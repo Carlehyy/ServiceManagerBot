@@ -23,7 +23,7 @@ interface LocalNode {
   pairingGeneration?: () => number
 }
 
-function matches({ home, nodeId, pairingGeneration }: LocalNode, frame: Pick<TurnStart, "scope" | "preset" | "codexOwner" | "cwd">) {
+export function hasCodexGrant({ home, nodeId, pairingGeneration }: LocalNode, frame: Pick<TurnStart, "scope" | "preset" | "codexOwner" | "cwd">) {
   const owner = frame.codexOwner
   if (frame.preset !== "codex" || !owner) return false
   try {
@@ -52,7 +52,7 @@ function matches({ home, nodeId, pairingGeneration }: LocalNode, frame: Pick<Tur
 // Codex persists thread settings. Never reuse an elevated thread after its local grant goes away.
 export function checkCodexOwner(db: DatabaseSync, options: LocalNode, frame: Pick<TurnStart, "scope" | "preset" | "codexOwner" | "cwd">) {
   const pinned = db.prepare("SELECT 1 FROM codex_owner_scopes WHERE scope=?").get(frame.scope)
-  if (!matches(options, frame)) {
+  if (!hasCodexGrant(options, frame)) {
     if (pinned) throw new AcpError("codex_mode_unavailable")
     return false
   }
@@ -62,12 +62,14 @@ export function checkCodexOwner(db: DatabaseSync, options: LocalNode, frame: Pic
 
 // This authorizes the ordinary owner path only. Reconstruct both owner slots from
 // one ID, and the generation from the local handshake. Never upgrade a session.
-export function personalBinding(options: LocalNode, frame: Pick<TurnStart, "scope" | "preset" | "codexOwner" | "cwd" | "personal">) {
+export function personalBinding(options: LocalNode, frame: Pick<TurnStart, "scope" | "preset" | "codexOwner" | "cwd" | "personal" | "conversationId">) {
   const { personal, codexOwner, cwd } = frame
   const generation = options.pairingGeneration?.()
-  if (frame.preset !== "codex" || !personal || !codexOwner || !generation) return false
+  const conversation = frame.preset === "codex" ? codexOwner?.conversationId
+    : frame.preset === "zcode" || frame.preset === "deepseek" ? frame.conversationId : undefined
+  if (!personal || !conversation || !generation) return false
   const { ownerId, agentId, hostId } = personal
-  return frame.scope === nativeTurnScope(codexOwner.conversationId, ownerId, ownerId, agentId, hostId, generation, "codex", cwd)
+  return frame.scope === nativeTurnScope(conversation, ownerId, ownerId, agentId, hostId, generation, frame.preset, cwd)
 }
 
 // Only retry a definite writer conflict on load. No session/new, prompt, or lock manipulation.

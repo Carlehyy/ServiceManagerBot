@@ -4,9 +4,9 @@
  */
 import { ACP_PRESETS, ACP_PRESET_IDS, isAcpPresetId, type AcpPresetId } from "./presets.js"
 import { acpPreset, type AcpHostOs, isHostAbsolute, isWindowsAbsolute, type AcpPresetSpec } from "./launch.js"
-import { DAEMON_RPC_ERROR, type DaemonInspectResult } from "./daemon-protocol.js"
+import { DAEMON_RPC_ERROR, type DaemonInspectResult, type AgentRuntime } from "./daemon-protocol.js"
 
-export type AcpEnvironment = { id: string; name: string; installed: boolean; command: string; installPackages: readonly string[]; instructions: string; missing?: string }
+export type AcpEnvironment = { runtime?: AgentRuntime; id: string; name: string; installed: boolean; command: string; installPackages: readonly string[]; instructions: string; missing?: string }
 
 /** 环境操作的最小依赖：由 Daemon 通道（AcpDaemonService）提供，测试注入假实现。 */
 export interface AcpEnvironmentChannel {
@@ -86,6 +86,7 @@ const MISSING_TEXT: Record<AcpPresetId, Readonly<Record<string, string>>> = {
   },
   zcode: {
     node: "未找到 Node.js。请安装 Node.js 22 或更高版本，并确认安装目录在 PATH 中。",
+    app: "未找到 ZCode 命令或桌面内置运行程序。",
     package: "未找到 ACP 适配包 zcode-acp-server。请在这台电脑执行 npm install -g zcode-acp-server。",
   },
   codeagent: {
@@ -116,7 +117,16 @@ export function parseInspectResult(value: unknown): DaemonInspectResult {
     return [{ id: item.id, code }]
   })
   const home = typeof value.home === "string" && (isWindowsAbsolute(value.home) || isHostAbsolute(value.home, "linux")) ? value.home : null
-  return { home, installed, missing }
+  const runtimes: Record<string, AgentRuntime> = {}
+  if (isRecord(value.runtimes)) for (const id of installed) {
+    const runtime = value.runtimes[id]
+    if (id === "codeagent" || !isRecord(runtime)) continue
+    const { source, desktop } = runtime
+    if ((source === "adapter" || source === "desktop" || source === "cli" || source === "mixed" || source === "custom") &&
+        (desktop === "off" || desktop === "sync" || (id === "codex" && desktop === "collaborate")))
+      runtimes[id] = { source, desktop }
+  }
+  return { home, installed, missing, ...(Object.keys(runtimes).length ? { runtimes } : {}) }
 }
 
 export function toEnvironment(preset: AcpPresetSpec, installed: boolean, missingCode?: string | null): AcpEnvironment {
@@ -162,6 +172,7 @@ export function createAcpEnvironments(channel: AcpEnvironmentChannel): AcpEnviro
         const installed = result.installed.includes(id)
         const missing = result.missing.find(item => item.id === id)
         const entry = toEnvironment(acpPreset(id)!, installed, missing?.code)
+        if (result.runtimes?.[id]) entry.runtime = result.runtimes[id]
         const command = posix ? ACP_PRESETS[id].posix : entry.command
         // 旧 Daemon 对新增预设既不报已安装也不报缺失，不可据此发起安装。
         if (!installed && !missing) {

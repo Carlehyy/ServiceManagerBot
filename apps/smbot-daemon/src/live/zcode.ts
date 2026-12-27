@@ -58,11 +58,9 @@ type WindowState = { id: string; model: string; thought: string; cwd: string }
 type View = WindowState & Snapshot & { session: string }
 const views = new Map<string, View>()
 const attached = new Map<string, string>()
-let epoch = 0,
-  version = 0
-const updating = new Set<string>()
-async function evaluate(session: string, change?: object) {
-  const expression = "(" + SMBOT_WINDOW + ")(" + (change ? JSON.stringify(change) : "") + ")"
+let version = 0
+async function evaluate(session: string) {
+  const expression = "(" + SMBOT_WINDOW + ")()"
   const result = await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, session)
   if (result.exceptionDetails || !result.result?.value) throw Error()
   return result.result.value
@@ -73,52 +71,20 @@ const live = connectDesktop(
   () => views.keys(),
   async (q) => {
     const view = views.get(q.id)
-    if (!view || updating.has(q.id) || realpathSync(view.cwd) !== realpathSync(q.cwd)) throw Error()
+    if (!view || q.target || realpathSync(view.cwd) !== realpathSync(q.cwd)) throw Error()
     const { revision, model, thought } = view
-    if (!q.target) {
-      const rows: WindowState[] = await evaluate(view.session)
-      const actual = rows.filter((row) => row.id === q.id)
-      if (
-        actual.length !== 1 ||
-        actual[0]!.cwd !== view.cwd ||
-        actual[0]!.model !== model ||
-        actual[0]!.thought !== thought
-      )
-        throw Error()
-      return { model, thought, revision }
-    }
-    if (q.expected?.revision !== revision || q.expected.model !== model || q.expected.thought !== thought) throw Error()
-    epoch++
-    updating.add(q.id)
-    try {
-      const next: WindowState = await evaluate(view.session, {
-        id: q.id,
-        expected: { model, thought, cwd: view.cwd },
-        target: q.target,
-        deadline: q.deadline,
-      })
-      if (
-        views.get(q.id) !== view ||
-        next.id !== q.id ||
-        next.model !== q.target.model ||
-        next.thought !== q.target.thought
-      )
-        throw Error()
-      view.revision = ++version
-      view.model = next.model
-      view.thought = next.thought
-      return { model: view.model, thought: view.thought, revision: view.revision }
-    } finally {
-      updating.delete(q.id)
-    }
+    const rows: WindowState[] = await evaluate(view.session)
+    const actual = rows.filter(row => row.id === q.id)
+    if (actual.length !== 1 || actual[0]!.cwd !== view.cwd || actual[0]!.model !== model ||
+        actual[0]!.thought !== thought || views.get(q.id) !== view) throw Error()
+    return { model, thought, revision }
   },
 )
 
 let scanning = false
 async function scan() {
-  if (scanning || updating.size || input.destroyed || output.destroyed) return
+  if (scanning || input.destroyed || output.destroyed) return
   scanning = true
-  const before = epoch
   try {
     const { targetInfos } = await call("Target.getTargets")
     const found = new Map<string, View | null>()
@@ -139,7 +105,6 @@ async function scan() {
       const rows: WindowState[] = await evaluate(session)
       for (const row of rows) found.set(row.id, found.has(row.id) ? null : { ...row, session, revision: 0 })
     }
-    if (updating.size || before !== epoch) return
     for (const key of attached.keys()) if (!ids.has(key)) attached.delete(key)
     for (const id of views.keys())
       if (!found.get(id)) {
@@ -162,7 +127,6 @@ async function scan() {
       live.changed(id)
     }
   } catch {
-    if (before !== epoch) return
     for (const id of views.keys()) live.changed(id, true)
     views.clear()
     for (const sessionId of attached.values()) void call("Target.detachFromTarget", { sessionId }).catch(() => {})

@@ -170,3 +170,24 @@ it("ZCode 只在隔离探测中加载新占位会话，完整目录可含首屏�
     expect(conn.models).toEqual(["a", "custom"])
   } finally { conn.close() }
 })
+
+it("DeepSeek 原生 resume 的写锁冲突只报占用，不重建或发送", async () => {
+  const calls: string[] = []
+  const conn = new AcpConnection(sink => ({
+    stderrBytes: 0, endInput() {}, terminate() {}, kill() {},
+    write(data) {
+      const { id, method } = JSON.parse(data)
+      calls.push(method)
+      const result = { protocolVersion: 1, agentInfo: { name: "deepseek-harness-acp" },
+        agentCapabilities: { sessionCapabilities: { resume: {} } } }
+      const error = { code: -32600, message: "session already owned by an active write handle" }
+      queueMicrotask(() => sink.data(JSON.stringify({ jsonrpc: "2.0", id, ...(method === "initialize" ? { result } : { error }) }) + "\n"))
+      return true
+    },
+  }), { sessionCwd: "/work", preset: "deepseek" })
+  try {
+    await conn.initialize(signal)
+    await expect(conn.loadSession("session-a", signal)).rejects.toMatchObject({ code: "acp_session_busy" })
+    expect(calls).toEqual(["initialize", "session/resume"])
+  } finally { conn.close() }
+})

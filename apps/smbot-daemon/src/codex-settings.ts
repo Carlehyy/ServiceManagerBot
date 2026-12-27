@@ -29,6 +29,7 @@ type Watch = {
 type Options = Parameters<typeof checkCodexOwner>[1] & {
   desktop?: (id: string) => Promise<DesktopClient>
   serverNow?: () => number
+  background?: (scope: string) => boolean
   watching?: () => boolean
   changed?: (scope: string) => void
 }
@@ -81,7 +82,7 @@ export class CodexSettings {
         for (const file of readdirSync(join(home, "thread-writer-locks"))) {
           if (!file.endsWith(".lock")) continue
           const key = pinned.get(file.slice(0,-5))?.scope
-          if (typeof key !== "string" || this.watches.has(key) || this.retry.has(key) || this.busy.has(key)) continue
+          if (typeof key !== "string" || this.options.background?.(key) || this.watches.has(key) || this.retry.has(key) || this.busy.has(key)) continue
           this.retry.set(key, now + 8000)
           this.options.changed?.(key)
         }
@@ -100,7 +101,7 @@ export class CodexSettings {
   }
 
   private authorize(auth: CodexSettingsRequest) {
-    if (this.stopped || (this.options.watching && !this.options.watching())) throw Error()
+    if (this.options.background?.(auth.scope) || this.stopped || (this.options.watching && !this.options.watching())) throw Error()
     const row = this.db.prepare("SELECT native, scope IN codex_owner_scopes AS elevated FROM bindings WHERE scope=?").get(auth.scope)
     if (!row || typeof row.native !== "string" || !z.uuid().safeParse(row.native).success) throw Error()
     if (row.elevated ? !checkCodexOwner(this.db, this.options, auth) : !personalBinding(this.options, auth)) throw Error()

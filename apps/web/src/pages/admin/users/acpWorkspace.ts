@@ -1,3 +1,4 @@
+import type { AgentRuntime } from '../../../../../smbot/src/agent/acp/daemon-protocol'
 import { ACP_PRESETS, ACP_PRESET_IDS } from '../../../../../smbot/src/agent/acp/presets'
 import { ApiError } from '@/lib/api'
 import { botApi } from '@/lib/botApi'
@@ -95,6 +96,7 @@ export type AcpProfile = AcpProfileInput & { ownerId: number; welinkConfigured: 
 export type AcpSharedProfile = { id: string; name: string; preset: string; hostName: string; model?: string; offline: boolean }
 export type AcpPresetView = { id: string; name: string; remote: boolean; installed: boolean }
 export type AcpEnvironment = {
+  runtime?: AgentRuntime
   id: string
   name: string
   installed: boolean
@@ -103,7 +105,7 @@ export type AcpEnvironment = {
   instructions: string
   missing?: string
 }
-export type AcpInspection = { ok: true; environments: AcpEnvironment[] }
+export type AcpInspection = { ok: true; workspace?: string; environments: AcpEnvironment[] }
 export type AcpWorkspaceView = {
   agents: { id: string; name: string }[]
   agentRegistryStatus: 'ready' | 'missing' | 'invalid'
@@ -217,6 +219,18 @@ export function sanitizeProfile(form: ProfileFormState): AcpProfileInput {
 
 export function isFixedAgentPreset(preset: string): boolean {
   return AGENT_PRESET_BY_ID.has(preset)
+}
+
+export function runtimeDescription(entry: AcpEnvironment) {
+  if (!entry.installed || entry.id === 'codeagent') return entry.command
+  const runtime = entry.runtime
+  if (!runtime) return '运行方式未知，请升级 Daemon 后重新检测'
+  const source = { adapter: '外部 ACP 适配器', cli: '独立 CLI', desktop: '桌面内置程序',
+    mixed: '外部适配器与桌面程序', custom: '本机指定入口' }[runtime.source]
+  const mode = runtime.desktop === 'off' ? '独立后台 · 桌面联动关闭'
+    : runtime.desktop === 'collaborate' ? '允许桌面协同'
+    : entry.id === 'zcode' ? '允许读取桌面设置' : '允许同步桌面设置'
+  return source + ' · ' + mode
 }
 
 export function fixedAgentEnvironments(entries: readonly AcpEnvironment[]): AcpEnvironment[] {

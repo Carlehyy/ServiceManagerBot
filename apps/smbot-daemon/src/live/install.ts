@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
 import type { Logger } from "../log.js"
+import { desktopMode } from "../background.js"
 import { liveDirectory, pluginName, preparePlugin } from "./prepare.js"
 
 interface Options {
@@ -89,7 +90,7 @@ export function harnessOptions(home: string, env: NodeJS.ProcessEnv): Options | 
 }
 
 export function watchHarness(home: string, env: NodeJS.ProcessEnv, log: Logger) {
-  if (env.SMBOT_DEEPSEEK_DESKTOP === "0" || env.SMBOT_ACP_DEEPSEEK || env.DSH_ACP_HOST || env.DSH_PATH) return
+  if (desktopMode("deepseek", env) === "off" || env.SMBOT_ACP_DEEPSEEK || env.DSH_ACP_HOST || env.DSH_PATH) return
   liveDirectory(home)
   let stopped = false, timer: NodeJS.Timeout | undefined, previous = ""
   const check = async () => {

@@ -1257,7 +1257,7 @@ describe("数字员工路由：名册与共享助手", () => {
       const id = await f.createConversation()
       await f.post(CONVERSATIONS + "/" + id + "/messages", { clientMessageId: "codex-busy", text: "测试" })
       await f.waitForRun(id)
-      expect(f.store.messages(id).at(-1)).toMatchObject({ status: "failed", content: "这台电脑上的会话已满，请稍后重试" })
+      expect(f.store.messages(id).at(-1)).toMatchObject({ status: "failed", content: "这台电脑正忙，请稍后重试" })
       expect(f.connection.prompts).toHaveLength(0)
       expect(f.runtime.leases.size).toBe(0)
     } finally { await f.close() }
@@ -2112,7 +2112,7 @@ it("共享者不能通过请求体冒充 Codex 助手所有者，持续占用提
     expect(turn).not.toHaveProperty("platformControls")
     hub.onTurn!("mac", {t:"turn.state", id:turn.id, scope:turn.scope, seq:2, status:"failed", text:"", error:"codex_session_busy"})
     await f.waitForRun(id)
-    expect(f.store.messages(id).at(-1)?.content).toContain("关闭该会话")
+    expect(f.store.messages(id).at(-1)?.content).toContain("本次提问未发送")
   } finally { await f.close() }
 })
 

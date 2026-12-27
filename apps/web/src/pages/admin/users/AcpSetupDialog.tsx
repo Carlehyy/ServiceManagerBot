@@ -38,12 +38,13 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { OperationsTrend, useOperations, type Operations } from './OperationsTrend'
 import { ComputerInsights, ComputerWeek, ComputerMembers, computerInventory, matchesInventory, type Computer } from './ComputerInsights'
 import { AcpPairingDialog } from './AcpPairingDialog'
+import { requestId } from '@/lib/request-id'
 import { AcpCwdInput } from './AcpCwdInput'
 import { AcpAgentConfigDialog } from './AcpAgentConfigDialog'
 import {
   ACP_AGENT_PRESETS, agentNames, ACP_NAME_MAX, acpHostComputerText, recentContact, acpNodeOnline, acpNodeState, acpNodeStatus, acpUpgradeNotice,
   acpUpgradeSettled, assistantHostId, daemonErrorText, fixedAgentEnvironments, formatLastSeenAt,
-  hostCwdError, hostEnvironments, newAssistantForm, profileFormError, profilesUsingHost, revokeAcpHost,
+  hostCwdError, hostEnvironments, newAssistantForm, runtimeDescription, profileFormError, profilesUsingHost, revokeAcpHost,
   sanitizeProfile, setAcpDefaultHost, upgradeAcpHost, UPGRADE_POLL_INTERVAL_MS, UPGRADE_POLL_TIMEOUT_MS,
   type AcpDaemonInfo, type AcpEnvironment, type AcpHost, type AcpHostInput, type AcpInspection, type AcpNodeState,
   type AcpProfile, type AcpProfileInput, type AcpUpgradeNotice, type AcpUpgradeWait, type AcpWorkspaceView,
@@ -112,6 +113,8 @@ export function EnvironmentChoices({ entries, selected, onSelect }: {
         <span className="flex min-w-0 items-center gap-2"><span className="truncate">{entry.name}</span><Badge variant="outline">已检测到</Badge></span>
       </ToggleGroupItem>)}
     </ToggleGroup> : <Alert variant="warning"><AlertTitle>当前电脑没有可用 Agent</AlertTitle><AlertDescription>请点「我的电脑」，在这台电脑上安装或查看安装说明。</AlertDescription></Alert>}
+    {available.filter(entry => entry.id === selected && entry.id !== 'codeagent').map(entry =>
+      <p key={entry.id} className="text-xs text-muted-foreground">{runtimeDescription(entry)}</p>)}
     {missing.length > 0 && <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
       <span className="inline-flex items-center gap-1"><CircleDashed aria-hidden />未检测到</span>
       {missing.map(item => <Badge key={item.id} variant="outline">{item.name}</Badge>)}
@@ -132,7 +135,7 @@ export function EnvironmentList({ entries, locked, installing, onUse, onViewConf
   return <ul className="flex min-w-0 flex-col divide-y">
     {sorted.map(item => <li key={item.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-3 first:pt-0 last:pb-0 sm:grid-cols-[minmax(0,1fr)_7rem_11rem]">
       <div className="flex min-w-0 flex-col gap-1">
-        <div className="flex min-w-0 flex-col gap-0.5"><p className="font-medium">{item.name}</p><p className="font-mono text-xs text-muted-foreground wrap-anywhere">{item.command}</p></div>
+        <div className="flex min-w-0 flex-col gap-0.5"><p className="font-medium">{item.name}</p><p className="text-xs text-muted-foreground wrap-anywhere">{runtimeDescription(item)}</p></div>
         {!item.installed && item.missing && <p className="text-xs leading-5 text-muted-foreground wrap-anywhere">{item.missing}</p>}
       </div>
       <Badge className="row-start-2 sm:row-start-auto" variant={item.installed ? 'success-light' : 'warning-light'}>
@@ -437,6 +440,7 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
   // 检测其他电脑时保留新增表单，只有在检测结果中选择 Agent 才改绑。
   const hostId = inspecting ? inspectionHost : draftHost
   const [name, setName] = useState('')
+  const [suggested, setSuggested] = useState('')
   const [cwd, setCwd] = useState('')
   const [preset, setPreset] = useState('')
   const [message, setMessage] = useState('')
@@ -622,6 +626,12 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
       selectHost(inspectionHost)
       setInspectionHost(null)
     }
+    const entry = environments.find(item => item.id === id)
+    if (!cwd || cwd === suggested || (inspecting && inspectionHost !== draftHost)) {
+      const path = entry?.runtime && inspection?.workspace ? inspection.workspace + 'assistant-' + requestId().replaceAll('-', '') : ''
+      setSuggested(path)
+      setCwd(path)
+    }
     setMode('create')
     setPreset(id)
     setMessage('')
@@ -653,7 +663,7 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
     setName('')
     setCwd('')
     closeDialog()
-  }, Boolean(name || cwd || avatar))
+  }, Boolean(name || (cwd && cwd !== suggested) || avatar))
   const closeInspection = () => {
     if (busy) return
     setInspectionHost(null)
@@ -747,7 +757,7 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
             className="font-mono" spellCheck={false} placeholder="C:\\work\\project"
             aria-invalid={Boolean(cwd.trim() && cwdError) || undefined} aria-describedby={cwd.trim() && cwdError ? 'acp-create-cwd-description acp-create-cwd-error' : 'acp-create-cwd-description'}
             onChange={value => { setCwd(value); setMessage('') }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void create() }} />
-          <FieldDescription id="acp-create-cwd-description">{host && host.os !== 'windows' ? '浏览目录或输入以 / 开头的绝对路径。' : '从这台电脑的目录里逐级选择，或直接输入绝对路径。'}</FieldDescription>
+          <FieldDescription id="acp-create-cwd-description">{suggested && cwd === suggested ? '首次使用时自动创建专用目录。也可浏览并选择已有项目。' : host && host.os !== 'windows' ? '浏览目录或输入以 / 开头的绝对路径。' : '从这台电脑的目录里逐级选择，或直接输入绝对路径。'}</FieldDescription>
           {cwd.trim() && cwdError && <FieldError id="acp-create-cwd-error">{cwdError}</FieldError>}
         </Field>
       </FieldGroup>}

@@ -56,6 +56,15 @@ describe("parseWindowsInspect", () => {
   })
 })
 
+it("Windows 上分别上报 CLI、混合入口与适配器，不把入口当作桌面联动许可", () => {
+  const parsed = parseWindowsInspect(inspectOutput(["C:\\Users\\tester", "zcode:ok:cli", "codeagent:ok",
+    "deepseek:ok:mixed", "codex:ok:adapter"].join("\r\n")))
+  expect(parsed?.runtimes).toEqual({
+    zcode: { source: "cli", desktop: "off" }, deepseek: { source: "mixed", desktop: "off" },
+    codex: { source: "adapter", desktop: "off" },
+  })
+})
+
 describe("parseRuntimeFacts", () => {
   it("zcode：node + server 参数 + ZCODE_BIN", () => {
     const stdout = runtimeOutput([

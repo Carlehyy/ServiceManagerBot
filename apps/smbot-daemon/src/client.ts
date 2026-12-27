@@ -1,4 +1,4 @@
-import { isolatedZcodeProbe } from "./session-guards.js"
+import { desktopMode } from "./background.js"
 import { TurnRunner } from "./turns.js"
 import { turnCommand } from "../../smbot/src/agent/acp/turn-protocol.js"
 /**
@@ -71,6 +71,7 @@ export interface DaemonClientOptions {
   heartbeatTimeoutMs?: number
   reconnect?: BackoffOptions
   maxStreams?: number
+  loadLimit?: () => Promise<number>
   probeTimeoutMs?: number
   isDirectory?: (dir: string) => boolean
   /** 覆盖升级管理器（测试注入临时目录与假启动命令）。 */
@@ -117,6 +118,16 @@ export class DaemonClient {
   failure: string | null = null
   private readonly pendingRpc = new Set<string>()
 
+  // Both managers reserve their stream synchronously before invoking launch.
+  // Capture the position before awaiting so simultaneous starts cannot all
+  // claim the last slot (or all reject one another).
+  private readonly launch: StreamLauncher = async preset => {
+    const position = this.streams.size + (this.turns?.size ?? 0)
+    if (this.options.loadLimit && position > await this.options.loadLimit())
+      throw new RpcError(DAEMON_RPC_ERROR.HOST_BUSY, "电脑正忙，请稍后重试")
+    return this.options.launch(preset)
+  }
+
   constructor(private readonly options: DaemonClientOptions) {
     this.rpc = createRpcDispatch({
       desktopSettings: async params => this.desktopEnabled && this.online && this.turns
@@ -125,7 +136,8 @@ export class DaemonClient {
         ? this.turns.syncSettings(params) : { state: "unavailable" },
       pairingIdentity: options.authorization, posix: (options.platform ?? process.platform) !== "win32", runner: options.runner, log: options.log })
     this.streams = new StreamManager({
-      launch: options.launch,
+      launch: this.launch,
+      daemonHome: options.turns?.home,
       sink: {
         spawned: (streamId, pid) => this.send({ t: "stream.spawned", streamId, pid }),
         stdout: (streamId, data) => this.send({ t: "stream.stdout", streamId, data }),
@@ -149,7 +161,7 @@ export class DaemonClient {
     // Only inspect abandoned tasks once runDaemonCore has acquired the single-instance lock.
     const options = this.options
     if (options.turns) this.turns = new TurnRunner({
-      ...options.turns, log:options.log, launch:options.launch,
+      ...options.turns, log:options.log, launch:this.launch,
       pairingGeneration: () => this.generation,
       serverNow: () => Date.now() - this.clockOffset,
       desktopOnline: () => this.online && this.desktopEnabled,
@@ -261,10 +273,11 @@ export class DaemonClient {
         this.options.log.info("client", `已连接 ${this.options.endpoint.wsUrl}`)
         const rolledBack = this.update?.pendingRollback() ?? null
         this.send({
-          ...(this.turns && isolatedZcodeProbe() ? { isolatedZcodeProbe: true } : {}),
+          ...(this.turns ? { isolatedZcodeProbe: true } : {}),
           ...(this.turns?.desktopAvailable ? { desktopSettings: true } : {}),
-          ...(this.turns && process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP !== "0" ? { codexSettings: true, personalSettings: true } : {}),
+          ...(this.turns && desktopMode("codex") !== "off" ? { codexSettings: true, personalSettings: true } : {}),
           t: "hello", ...(this.turns ? { turns: true, sessionGuards: true, sessionControls: true, isolatedSelection: true } : {}),
+          ...(this.options.maxStreams ? { maxStreams: this.options.maxStreams } : {}),
           protocol: DAEMON_PROTOCOL_VERSION,
           daemonVersion: this.options.version,
           os: { name: platformOsName(this.options.platform), release: os.release(), arch: process.arch },
@@ -488,7 +501,7 @@ export class DaemonClient {
     }
     if (this.options.turns && this.options.turns.nodeId !== nodeId) return this.stop("unauthorized")
     this.desktopEnabled = frame.turns === true && frame.desktopSettings === true
-    this.settingsEnabled = process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP !== "0" &&
+    this.settingsEnabled = desktopMode("codex") !== "off" &&
       frame.turns === true && frame.codexSettings === true
     this.generation = generation
     this.clockOffset = Date.now() - serverTime

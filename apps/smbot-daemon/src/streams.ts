@@ -12,12 +12,15 @@
  * 单行上限与 ACP 一致（1 MiB）：超限说明对端没有按行分帧，继续转发只会把 WebSocket 撑断，
  * 所以直接回 `stream.failed frame_too_large` 并结束整棵进程树。
  */
+import { ensureWorkspace } from "./background.js"
+import { DAEMON_RPC_ERROR } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { prepareLaunch } from "./session-guards.js"
 import { posixLaunch } from "./posix.js"
 import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs"
 import { macDesktop } from "./mac-adapters.js"
 import path from "node:path"
+import { constants, setPriority } from "node:os"
 import type { WindowsRuntimeId } from "./agent-scripts.js"
 import { isWindowsRuntimeId } from "./agent-scripts.js"
 import type { Logger } from "./log.js"
@@ -40,6 +43,8 @@ const EMPTY = Buffer.alloc(0)
 
 export interface StreamLaunch {
   dshDesktopCli?: string
+  /** Local ZCode application bundle only. Never taken from the ACP request. */
+  zcodePackages?: string
   file: string
   args: string[]
   env: Record<string, string>
@@ -60,6 +65,8 @@ export interface StreamManagerOptions {
   sink: StreamSink
   log: Logger
   maxStreams?: number
+  daemonHome?: string
+  onZcodeClosed?: (root: string) => void
   /** 注入目录判定，测试用合成目录。 */
   isDirectory?: (dir: string) => boolean
   /** 注入结束进程树，测试里换成可观测的假实现。 */
@@ -122,23 +129,27 @@ class AcpStream {
   /** 不与调用方竞争：定位与启动都在后台完成，期间的 stdin 先进缓存。 */
   private pendingLaunch?: AbortController
 
-  start(probe = false): void {
+  start(probe = false, storage?: string): void {
     void this.options.launch(this.preset).then(
       async (launch) => {
-        if (!probe && this.preset !== "deepseek") return this.spawn(launch)
         if (this.finished) return
         try {
           this.pendingLaunch = new AbortController()
-          const prepared = await prepareLaunch(this.preset, launch, this.pendingLaunch.signal, probe)
+          const prepared = await prepareLaunch(this.preset, launch, this.pendingLaunch.signal, probe, storage, this.options.daemonHome)
           this.spawn(prepared.launch)
-          if (this.child) this.child.once("close", prepared.release)
+          if (this.child) this.child.once("close", () => {
+            prepared.release()
+            if (this.preset === "zcode" && !probe && storage && storage !== "desktop")
+              this.options.onZcodeClosed?.(storage)
+          })
           else prepared.release()
         } catch {
           this.fail("spawn_failed", "无法安全初始化助手环境")
         }
       },
-      // 定位失败一律是 `spawn_failed`（协议里流错误的固定取值），具体原因放 message。
-      (error: unknown) => this.fail("spawn_failed", error instanceof Error ? error.message : "运行时定位失败"),
+      // 本机限流与运行时定位失败分开上报。
+      (error: unknown) => this.fail(error instanceof RpcError && error.code === DAEMON_RPC_ERROR.HOST_BUSY
+        ? "too_many_streams" : "spawn_failed", error instanceof Error ? error.message : "运行时定位失败"),
     )
   }
 
@@ -167,7 +178,11 @@ class AcpStream {
         return
       }
       this.pid = child.pid ?? null
-      if (this.pid !== null) this.options.sink.spawned(this.streamId, this.pid)
+      if (this.pid !== null) {
+        // Only lower the priority of our own child, never a discovered desktop PID.
+        try { setPriority(this.pid, constants.priority.PRIORITY_BELOW_NORMAL) } catch { /* Unsupported or already exited. */ }
+        this.options.sink.spawned(this.streamId, this.pid)
+      }
       this.options.log.info("stream", `进程已启动 streamId=${this.streamId} preset=${this.preset} pid=${this.pid ?? "-"}`)
       this.startStderrTimer()
       this.flush()
@@ -176,7 +191,10 @@ class AcpStream {
       // 写失败只影响后续输入；进程退出会经 exit/close 收尾。
     })
     child.stdout?.on("data", (chunk: Buffer) => this.onStdout(chunk))
-    child.stdout?.on("error", () => this.finishExit(null, null))
+    child.stdout?.on("error", () => {
+      if (!this.finished && !this.exited) this.killTree()
+      this.finishExit(null, null)
+    })
     // stderr 可能含环境信息与提示文案：只累计字节数，不保留内容，必须消费否则子进程会阻塞。
     child.stderr?.on("data", (chunk: Buffer) => {
       this.stderrBytes += chunk.length
@@ -194,6 +212,13 @@ class AcpStream {
     child.on("exit", (code, signal) => {
       if (this.exited) return
       this.exited = true
+      // On POSIX spawn(detached) made this child its own process-group leader.
+      // An adapter can exit before its workers, leaving our pipes and home lock
+      // open forever. Reap only this group, before reporting the stream exit.
+      if (process.platform !== "win32" && this.pid !== null && this.pid > 1) {
+        try { process.kill(-this.pid, "SIGKILL") } catch { /* no group members left */ }
+      }
+      if (this.finished) return
       this.scheduleDrain(code, signal)
     })
     child.on("close", (code, signal) => {
@@ -426,7 +451,7 @@ export class StreamManager {
    * 校验并登记流。**不等待进程启动**：平台紧接着就会送 `stream.stdin`，
    * 这里一 await，那些帧就会在进程起来之前被丢掉。
    */
-  open(frame: { streamId: string; preset: string; cwd: string; probe?: boolean }): void {
+  open(frame: { streamId: string; preset: string; cwd: string; probe?: boolean }, storage?: string): void {
     const { streamId, preset, cwd } = frame
     if (typeof streamId !== "string" || streamId.length === 0 || streamId.length > 200) {
       this.options.sink.failed(String(streamId), "invalid_params", "streamId 无效")
@@ -452,7 +477,7 @@ export class StreamManager {
       this.streams.delete(id)
     })
     this.streams.set(streamId, stream)
-    stream.start(frame.probe)
+    stream.start(frame.probe, storage)
   }
 
   write(streamId: string, data: string): void {
@@ -484,6 +509,7 @@ export class StreamManager {
 
 function defaultIsDirectory(dir: string): boolean {
   try {
+    ensureWorkspace(dir)
     return existsSync(dir) && statSync(dir).isDirectory()
   } catch {
     return false
@@ -508,7 +534,7 @@ export function createRuntimeLauncher(options: RuntimeLauncherOptions): StreamLa
     if (platform === "darwin") return posixLaunch(preset, process.env, macDesktop(() => {
       ensureElectronShim(options.home)
       return electronShimPath(options.home)
-    }))
+    }, options.home))
     if (platform !== "win32") {
       throw new RpcError("daemon_not_supported", "当前平台不支持启动 ACP 运行时")
     }

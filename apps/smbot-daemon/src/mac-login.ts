@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
+import { desktopMode } from "./background.js"
 import { bundledCli, macHook, resources } from "./codex-bridge.js"
 
 const key = "CODEX_CLI_PATH"
@@ -51,7 +52,7 @@ export function installedMac(home: string) {
 
 export function configureDesktop(home: string, env: NodeJS.ProcessEnv) {
   if (!installedMac(home)) return
-  const enabled = env.SMBOT_CODEX_DESKTOP !== "0" && existsSync(bundledCli) && existsSync(join(resources, "node"))
+  const enabled = desktopMode("codex", env) !== "off" && existsSync(bundledCli) && existsSync(join(resources, "node"))
   if (enabled && env.CODEX_CLI_PATH && env.CODEX_CLI_PATH !== join(home, "smbot-codex")) return "custom"
   return desktopIntegration(home, enabled)
 }
@@ -94,7 +95,7 @@ export function setMacLogin(home: string, enabled: boolean, env: NodeJS.ProcessE
       if (valid(model) && valid(model_reasoning_effort)) variables.CODEX_CONFIG = JSON.stringify({ model, model_reasoning_effort })
     } catch { /* Do not persist malformed configuration. */ }
   }
-  for (const name of ["SMBOT_CODEX_DESKTOP", "SMBOT_DEEPSEEK_DESKTOP", "DSH_HOME", "SMBOT_ACP_CODEX", "SMBOT_ACP_ZCODE", "SMBOT_ACP_DEEPSEEK", "CODEX_HOME", "NO_BROWSER"])
+  for (const name of ["SMBOT_CODEX_DESKTOP", "SMBOT_DEEPSEEK_DESKTOP", "SMBOT_ZCODE_DESKTOP", "DSH_HOME", "SMBOT_ACP_CODEX", "SMBOT_ACP_ZCODE", "SMBOT_ACP_DEEPSEEK", "CODEX_HOME", "NO_BROWSER"])
     if (env[name]) variables[name] = env[name]
   const input = JSON.stringify({
     Label: label, RunAtLoad: true, EnvironmentVariables: variables, WorkingDirectory: home,

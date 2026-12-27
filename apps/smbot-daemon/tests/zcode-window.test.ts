@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest"
 
 // Test the exact function embedded in the launcher, with two independently owned composers.
-it("only changes the menu owned by the visible ZCode session and rejects a switched pane", async () => {
+it("ZCode desktop observation never opens a menu or partially changes the model", async () => {
   const script = "../scripts/zcode-window.mjs"
   const { zcodeWindow } = await import(script)
   let active = "a",
@@ -59,12 +59,11 @@ it("only changes the menu owned by the visible ZCode session and rejects a switc
       target: { model: "custom:qa\\pro", thought: "high" },
       deadline: Date.now() + 2000,
     }
-    expect(await zcodeWindow(change)).toMatchObject(change.target)
+    await expect(zcodeWindow({ ...change, target: { ...change.target, thought: "max" } })).rejects.toThrow()
+    expect((await zcodeWindow())[0]).toEqual(expected)
+    await expect(zcodeWindow(change)).rejects.toThrow()
     expect(open).toBe(false)
-    await expect(zcodeWindow(change)).rejects.toThrow()
-    active = "b"
-    await expect(zcodeWindow(change)).rejects.toThrow()
-    expect(choose).toHaveBeenCalledTimes(1)
+    expect(choose).not.toHaveBeenCalled()
     expect(other).not.toHaveBeenCalled()
   } finally {
     vi.unstubAllGlobals()
