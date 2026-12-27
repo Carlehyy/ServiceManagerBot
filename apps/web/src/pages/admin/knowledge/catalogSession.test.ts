@@ -32,7 +32,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 describe('知识库偏好', () => {
   it('只保存最后的筛选词，清空立即生效，分类不写入账号', async () => {
     const { edit, fetch, writes } = setup()
-    edit({ scope: '个人' })
+    edit({ access: '我创建的', category: '操作流程' })
     edit({ query: '交' })
     edit({ query: '交付' })
     await vi.advanceTimersByTimeAsync(300)
@@ -43,6 +43,17 @@ describe('知识库偏好', () => {
     expect(fetch.mock.calls[0]?.[1]).toMatchObject({ keepalive: true, method: 'PUT', credentials: 'same-origin' })
     edit({ query: '' })
     expect(writes[1]).toEqual({ ...defaults, revision: 1 })
+  })
+  it('重新同步偏好时保留当前类型和权限，离开后恢复默认筛选', () => {
+    const { session, read, edit, fetch } = setup()
+    const filters = { access: '共享给我 · 仅查看', category: '专业知识' }
+    edit(filters)
+    session.restore(libraries({ ...defaults, revision: 1, starred: ['a'] }))
+    expect(read()).toMatchObject({ ...filters, starred: ['a'] })
+    expect(fetch).not.toHaveBeenCalled()
+    session.reset()
+    session.restore(libraries(defaults))
+    expect(read()).toEqual(initialCatalog)
   })
   it('写入期间快速切换星标和排序，只按最新意图接续提交，不被迟到的列表重置', async () => {
     const { edit, session, read, fetch, writes } = setup()

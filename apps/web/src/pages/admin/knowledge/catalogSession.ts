@@ -15,7 +15,7 @@ function mergeEdits(view: CatalogView, base: CatalogPreferences | CatalogView, l
   for (const id of base.starred) if (!view.starred.includes(id)) starred.delete(id)
   for (const id of view.starred) if (!base.starred.includes(id)) starred.add(id)
   return {
-    scope: view.scope,
+    ...view,
     query: view.query === base.query ? latest.query : view.query,
     sort: view.sort === base.sort ? latest.sort : view.sort,
     starred: [...starred],

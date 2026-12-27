@@ -1,3 +1,4 @@
+import { defaultCategory, type LibraryCategory } from "./category.js"
 import type { QualityCommand } from "./quality.js"
 import { matcher, normalizeQuery } from "./retrieval.js"
 import { EmbeddedFigures } from "./figures.js"
@@ -171,15 +172,18 @@ export class KnowledgeService {
     const info = await this.operate(() => this.stats())
     this.member(actor)
     const rows = this.store.read().filter(row => row.upstreamId)
-    const displayStats = (row: Library) => {
+    const displayFields = (row: Library) => {
       const stats = info(row)
-      return stats && { count: stats.count, updated: stats.updated, wikiEnabled: stats.wikiEnabled }
+      return {
+        category: row.kind === "private" ? row.category ?? defaultCategory : defaultCategory,
+        ...(stats && { count: stats.count, updated: stats.updated, wikiEnabled: stats.wikiEnabled }),
+      }
     }
     const owned = rows.flatMap(row => row.kind === "private" && row.ownerId === actor.user.id
-      ? [{ ...displayStats(row), id: row.id, name: row.name, description: row.description, kind: "private", canManage: true, sharedCount: row.grants.length }] : [])
+      ? [{ ...displayFields(row), id: row.id, name: row.name, description: row.description, kind: "private", canManage: true, sharedCount: row.grants.length }] : [])
     const shared = rows.flatMap(row => {
       const grant = row.grants.find(g => g.userId === actor.user.id)
-      return grant ? [{ ...displayStats(row), id: row.id, name: row.name, description: row.description, kind: "shared", canManage: grant.access === "manage" }] : []
+      return grant ? [{ ...displayFields(row), id: row.id, name: row.name, description: row.description, kind: "shared", canManage: grant.access === "manage" }] : []
     })
     let preferences = null
     try {
@@ -200,13 +204,13 @@ export class KnowledgeService {
     return this.store.savePreferences(input, visible)
   }
 
-  async createPersonal(actor: KnowledgeActor, name: string, description: string) {
+  async createPersonal(actor: KnowledgeActor, name: string, description: string, category?: LibraryCategory) {
     this.member(actor)
     this.charge("create:" + actor.user.id, 12, 60_000)
     return this.operate(async () => {
       this.member(actor)
       if (this.upstream.missingModel) unavailable()
-      const row = this.store.reservePrivate(actor.user.id, name, description)
+      const row = this.store.reservePrivate(actor.user.id, name, description, category)
       await this.create(row)
       this.member(actor)
       return row.id

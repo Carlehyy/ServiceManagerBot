@@ -238,6 +238,22 @@ describe("knowledge governance on the platform session boundary", () => {
     expect(upstream.calls.some((item) => item.op === "upload")).toBe(false)
   })
 
+  it("validates the five categories before upstream creation and keeps old clients compatible", async () => {
+    const { req, alice, upstream } = await setup()
+    const url = K + "/libraries"
+    for (const category of ["", null, ["专业知识"], "未定义", 1]) {
+      expect((await req("POST", url, alice.cookie, { name: "无效", description: "", category })).statusCode).toBe(400)
+    }
+    expect(upstream.calls).toHaveLength(0)
+    const categories = ["专业知识", "制度规范", "操作流程", "实践案例", "通用资料"]
+    for (const category of categories) {
+      expect((await req("POST", url, alice.cookie, { name: category, description: "", category })).statusCode).toBe(200)
+    }
+    expect((await req("POST", url, alice.cookie, { name: "旧客户端", description: "" })).statusCode).toBe(200)
+    expect((await req("GET", url, alice.cookie)).json().owned.map((l: { category: string }) => l.category))
+      .toEqual([...categories, "通用资料"])
+  })
+
   it("opens without writing, shares one of several libraries and rejects stale or delegated grants", async () => {
     const { alice, bob, req, upload, upstream, admin } = await setup()
     const url = K + "/libraries"
@@ -245,14 +261,15 @@ describe("knowledge governance on the platform session boundary", () => {
     expect(upstream.calls).toHaveLength(0)
     const create = (name: string) => req("POST", url, alice.cookie, { name, description: "" })
     const one = (await create("一")).json().id
-    const two = (await create("二")).json().id
+    const two = (await req("POST", url, alice.cookie, { name: "二", description: "", category: "操作流程" })).json().id
     expect((await create("一")).statusCode).toBe(409)
     expect((await req("GET", url, alice.cookie)).json().owned).toHaveLength(2)
     const acl = url + "/" + two + "/sharing"
     const share = (revision: number, access?: string) => req("PUT", acl, alice.cookie,
       { revision, grants: access ? [{ userId: bob.id, access }] : [] })
     expect((await share(1, "read")).statusCode).toBe(200)
-    expect((await req("GET", url, bob.cookie)).json().shared).toMatchObject([{ id: two, canManage: false }])
+    expect((await req("GET", url, bob.cookie)).json().shared).toMatchObject([{ id: two, canManage: false, category: "操作流程" }])
+    expect((await req("GET", url, alice.cookie)).json().owned[1]).toMatchObject({ category: "操作流程", sharedCount: 1 })
     expect((await upload(two, bob.cookie, privateContent)).statusCode).toBe(404)
     expect((await share(1, "manage")).statusCode).toBe(409)
     expect((await share(2, "manage")).statusCode).toBe(200)
@@ -261,6 +278,8 @@ describe("knowledge governance on the platform session boundary", () => {
     expect((await req("PUT", acl, bob.cookie, { revision: 3, grants: [] })).statusCode).toBe(404)
     expect((await req("GET", "/api/admin/knowledge/overview", admin)).json()).toMatchObject({ total: 2, shared: 1, personal: 1 })
     expect((await share(3)).statusCode).toBe(200)
+    expect((await req("GET", url, bob.cookie)).json().shared).toEqual([])
+    expect((await req("GET", url, alice.cookie)).json().owned[1]).toMatchObject({ category: "操作流程", sharedCount: 0 })
     expect((await req("GET", url + "/" + two + "/documents", bob.cookie)).statusCode).toBe(404)
     expect(upstream.calls.filter(call => call.op === "create")).toHaveLength(2)
   })

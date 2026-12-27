@@ -160,6 +160,16 @@ describe('成员知识库响应收口', () => {
     expect(readKnowledgeLibraries({ ok: true, private: { state: 'unavailable' }, shared: 'not-a-list' }).shared).toEqual([])
   })
 
+  it('保留合法的知识库类型，忽略未知类型，不改变共享权限', () => {
+    const result = readKnowledgeLibraries({
+      owned: [{ id: 'x', name: '手册', category: '操作流程', sharedCount: 2 }],
+      shared: [{ id: 'y', name: '案例', category: '实践案例' }, { id: 'z', name: '旧库', category: '未知' }],
+    })
+    expect(result.owned?.[0]).toMatchObject({ category: '操作流程', sharedCount: 2 })
+    expect(result.shared[0]).toMatchObject({ category: '实践案例', canManage: false })
+    expect(result.shared[1].category).toBeUndefined()
+  })
+
   it('库的权限缺省按只读；有一处说共享就按共享提示；畸形条目跳过', () => {
     const result = readKnowledgeLibraries({ ok: true, private: { state: 'unavailable' }, shared: [
       { id: 'a', name: '缺权限字段' },

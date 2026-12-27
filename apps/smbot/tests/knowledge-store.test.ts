@@ -49,6 +49,17 @@ function outcome(run: () => unknown): string {
   try { run(); return "accepted" } catch (error) { return error instanceof KnowledgeStoreError ? error.code : `unexpected ${String(error)}` }
 }
 
+it("preserves old rows, reloads typed libraries and refuses a corrupted category", () => {
+  const legacy = privateRow(1)
+  const { store, file } = seeded([legacy])
+  const row = store.reservePrivate(NEW_OWNER, "值班", "", "操作流程")
+  store.complete(row.id, "upstream-new")
+  const reopened = new KnowledgeStore(file)
+  expect(reopened.read()).toEqual([legacy, { ...row, category: "操作流程", upstreamId: "upstream-new" }])
+  writeFileSync(file, readFileSync(file, "utf8").replace("操作流程", "非法类型"))
+  expect(outcome(() => reopened.read())).toBe("knowledge_unavailable")
+})
+
 describe("knowledge registry quotas are partitioned by kind", () => {
   it("lets an administrator fill the shared quota while every private slot is taken, then refuses the next shared library", () => {
     const { store, file } = seeded(privateRows(MAX_PRIVATE_LIBRARIES))

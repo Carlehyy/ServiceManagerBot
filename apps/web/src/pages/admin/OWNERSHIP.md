@@ -129,7 +129,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | 文件 | 职责 |
 |---|---|
 | `knowledge/KnowledgePage.tsx` | 成员页状态、切库隔离、上传与检索 |
-| `knowledge/Catalog.tsx`、`catalogFlow.ts`、`catalogSession.ts`、`KnowledgeControls.tsx` | 分组目录、建库与共享，按账号保存星标、搜索词和排序 |
+| `knowledge/Catalog.tsx`、`catalogFlow.ts`、`catalogSession.ts`、`KnowledgeControls.tsx` | 统一列表、类型与权限筛选、建库与共享，按账号保存星标、搜索词和排序 |
 | `knowledge/Reader.tsx`、`DocumentList.tsx` | 切库、文档、Wiki、图谱和画廊页签、阅读编辑、文档表格与窄屏列表 |
 | `knowledge/DocumentQuality.tsx`、`ProcessingTimeline.tsx` | 元数据和摘要修订、取消解析、处理记录和阶段诊断 |
 | `knowledge/DocumentSheet.tsx`、`DocumentContent.tsx`、`Rebuild.tsx` | 文档详情抽屉、原版预览（复用 FilePreview）、图文阅读、分块、失败诊断与重建确认 |
@@ -154,7 +154,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 - **授权是逐接口的**：所有知识接口只认浏览器登录会话，带 `Authorization` 头一律 `session_required`；成员接口要角色 `user`，管理接口要 `admin`。这是账号管理之外另一套按角色与资源归属逐次校验的接口，其余后台业务 API 的口径不变。
 - **安全入口**：支持 HTTP 与 HTTPS，可用 `SMBOT_WEKNORA_UI_ORIGIN` 固定入口，校验同源、登录和角色。知识治理不新增监听或端口。
-- **登记**：写 `data/smbot_knowledge.json`（isolated 在 `data/smbot-dev/`），原子写，只存库映射与授权；损坏时知识治理整体 fail-closed（503），其余功能照常。共享库的新建与授权变更写 `logs/admin-audit.jsonl`，私人库的任何操作不进审计。
+- **登记**：写 `data/smbot_knowledge.json`（isolated 在 `data/smbot-dev/`），原子写，存储库映射、类型与授权；损坏时知识治理整体 fail-closed（503），其余功能照常。共享库的新建与授权变更写 `logs/admin-audit.jsonl`，私人库的任何操作不进审计。
 - **界面口径**：成员目录用 Card，文档列表用 Data Grid，管理员页沿用 Frame。弹窗用既有 Dialog、AlertDialog，不新增入场动效；资料与结果分别显示空态、骨架、可重试错误。管理员界面上的「可读 / 可管理」对应成员的「仅查看 / 可编辑」。
 
 ## 团队配置（管理员）

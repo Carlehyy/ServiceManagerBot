@@ -1,7 +1,7 @@
 import { createElement, Fragment, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { catalogGroups, initialCatalog } from './catalogFlow'
+import { catalogRows, initialCatalog } from './catalogFlow'
 import { WikiBody } from './WikiReader'
 import { Documents } from './Documents'
 import { Catalog } from './Catalog'
@@ -535,12 +535,13 @@ describe('文档导入确认', () => {
 
 describe('成员目录与详情', () => {
   const data = libraries('ready', [sharedReadOnly, sharedManage])
-  it('单一分组直接展示可操作的知识库，没有简介时省去占位文案，文档计数为零仍然可见', () => {
+  it('单库直接显示归属和缺省类型，没有简介时省去占位文案，文档计数为零仍然可见', () => {
     const markup = renderToStaticMarkup(createElement(Catalog, {
       data: { ...libraries('ready', []), owned: [{ ...privateLibrary, count: 0 }] },
       error: '', refresh: async () => {}, open: noop, view: initialCatalog, update: noop, refreshing: false,
     }))
-    expect(markup).not.toContain('我创建的')
+    expect(markup).toContain('我创建的 · 仅自己可见')
+    expect(markup).toContain('通用资料')
     expect(markup).not.toContain('暂无简介')
     expect(markup).toContain('0 份文档')
     expect(markup).toContain('仅自己可见')
@@ -548,7 +549,7 @@ describe('成员目录与详情', () => {
       expect(markup).toContain('aria-label="' + label + '"')
     }
   })
-  it('个人库才有共享入口，协作者按权限分组，缺失的统计不显示为零', () => {
+  it('个人库才有共享入口，逐行显示协作权限，缺失的统计不显示为零', () => {
     const markup = renderToStaticMarkup(createElement(Catalog, {
       data, error: '', refresh: async () => {}, open: noop, view: initialCatalog, update: noop, refreshing: false,
     }))
@@ -558,13 +559,34 @@ describe('成员目录与详情', () => {
     expect(markup).not.toContain('aria-label="共享 产品手册"')
     expect(markup).not.toContain('0 份')
   })
-  it('目录只展示四种范围，星标和简介搜索都遵循当前授权', () => {
+  it('同一列表按更新时间混排，搜索、权限、类型与星标取交集', () => {
+    const mixed: KnowledgeLibrariesResult = {
+      ...data, owned: [{ ...privateLibrary, updated: '2026-12-21', category: '实践案例', sharedCount: 3 }],
+      shared: [{ ...sharedReadOnly, updated: '2026-12-22', category: '实践案例' },
+        { ...sharedManage, updated: '2026-12-20', category: '操作流程' }],
+    }
+    const rows = (filter: Partial<typeof initialCatalog>) => catalogRows(mixed, { ...initialCatalog, ...filter }).items.map(l => l.id)
+    expect(rows({})).toEqual([SHARED_ID, PRIVATE_ID, sharedManage.id])
+    expect(rows({ category: '实践案例' })).toEqual([SHARED_ID, PRIVATE_ID])
+    expect(rows({ access: '共享给我 · 可编辑' })).toEqual([sharedManage.id])
+    expect(rows({ access: '共享给我 · 仅查看', category: '操作流程' })).toEqual([])
+    expect(rows({ access: '共享给我 · 仅查看', category: '实践案例', query: '共用', scope: '星标', starred: [PRIVATE_ID, SHARED_ID] })).toEqual([SHARED_ID])
+    const html = renderToStaticMarkup(createElement(Catalog, {
+      data: mixed, error: '', refresh: async () => {}, open: noop, view: initialCatalog, update: noop, refreshing: false,
+    }))
+    expect(html).toContain('我创建的 · 已共享给 3 人')
+    expect(html).toContain('实践案例')
+    expect(html).not.toContain('仅自己可见')
+    expect(html).toContain('按知识库类型筛选')
+    expect(html).toContain('按权限筛选')
+  })
+  it('星标和简介搜索都遵循当前授权', () => {
     const view = { ...initialCatalog, starred: [SHARED_ID] }
-    expect(catalogGroups(data, view).counts.map(scope => scope.name)).toEqual(['全部', '星标', '个人', '共享'])
+    expect(catalogRows(data, view).counts.map(scope => scope.name)).toEqual(['全部', '星标'])
     const filter = { ...view, scope: '星标', query: ' 共用 ' }
-    expect(catalogGroups(data, filter).sections.flatMap(([, items]) => items)).toEqual([sharedReadOnly])
-    expect(catalogGroups(libraries('ready', []), filter).sections).toEqual([])
-    expect(catalogGroups(data, { ...view, query: ' 共用 ' }).sections.flatMap(([, items]) => items)).toEqual([sharedManage, sharedReadOnly])
+    expect(catalogRows(data, filter).items).toEqual([sharedReadOnly])
+    expect(catalogRows(libraries('ready', []), filter).items).toEqual([])
+    expect(catalogRows(data, { ...view, query: ' 共用 ' }).items).toEqual([sharedReadOnly, sharedManage])
   })
   it('核对最新列表时仍展示已有匹配，等服务返回后再提示没有匹配', () => {
     const render = (query: string, refreshing: boolean) => renderToStaticMarkup(createElement(Catalog, {
@@ -575,10 +597,10 @@ describe('成员目录与详情', () => {
     expect(render('不存在', true)).toContain('正在更新知识库')
     expect(render('不存在', false)).toContain('没有匹配的知识库')
   })
-  it('按组排列多个个人库，数量缺失时放最后，不改变原顺序', () => {
+  it('筛选并排列多个个人库，数量缺失时放最后，不改变原顺序', () => {
     const owned = [privateLibrary, { ...privateLibrary, id: 'ten', name: '手册10', count: 2 }, { ...privateLibrary, id: 'two', name: '手册2', count: 1 }]
-    const sorted = (sort: string) => catalogGroups({ ...data, owned }, { ...initialCatalog, scope: '个人', sort })
-      .sections[0]?.[1].map(l => l.name)
+    const sorted = (sort: string) => catalogRows({ ...data, owned }, { ...initialCatalog, access: '我创建的', sort })
+      .items.map(l => l.name)
     expect(sorted('文档数量')).toEqual(['手册10', '手册2', '我的知识库'])
     expect(sorted('名称升序')).toEqual(['手册2', '手册10', '我的知识库'])
     expect(owned[0]).toBe(privateLibrary)

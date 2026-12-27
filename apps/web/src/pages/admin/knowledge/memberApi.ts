@@ -5,6 +5,8 @@
  * 一律不进入界面（界面只显示本地文案），所以这里也不把它挂到 Error 上。
  * 检索词只走请求体，不进地址栏；请求一律 `no-store`，私人库的响应不落浏览器缓存。
  */
+import { isLibraryCategory, type LibraryCategory } from '../../../../../smbot/src/knowledge/category'
+
 export const KNOWLEDGE_PATH = '/api/knowledge'
 
 const PRIVATE_STATES = ['ready', 'unavailable'] as const
@@ -15,6 +17,7 @@ export interface KnowledgeLibrary {
   id: string
   name: string
   description?: string
+  category?: LibraryCategory
   kind: KnowledgeLibraryKind
   /** true：本人可以上传、删除（私人库，或被授予维护权限的共享库）；false：只读。 */
   count?: number
@@ -168,6 +171,7 @@ function readLibrary(value: unknown, position: 'private' | 'shared'): KnowledgeL
   return {
     id: value.id,
     name: value.name,
+    ...(isLibraryCategory(value.category) ? { category: value.category } : {}),
     description: typeof value.description === 'string' ? value.description : undefined,
     kind,
     // 缺省按只读处理：没有明确写 true 就不给上传、删除入口。

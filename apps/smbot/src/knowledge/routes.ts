@@ -1,3 +1,4 @@
+import { isLibraryCategory } from "./category.js"
 import { OfficePreview } from "../admin/employee-preview.js"
 import { validMetadata, type QualityCommand } from "./quality.js"
 import type { WikiAction } from "./wiki.js"
@@ -280,9 +281,10 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
     return { ok: true, consoleUrl, ...await service.overview(actor(req)) }
   })
   app.post(`${MEMBER_ROOT}/libraries`, secretRoute, async req => {
-    const { name, description } = body(req.body, ["name", "description"])
+    const { name, description, category } = body(req.body, ["name", "description", "category"])
+    if (category !== undefined && !isLibraryCategory(category)) return invalid()
     if (!limitedText(name, 1, 80) || !name.trim() || !limitedText(description, 0, 240)) return invalid()
-    return { ok: true, id: await service.createPersonal(actor(req), name.trim(), description.trim()) }
+    return { ok: true, id: await service.createPersonal(actor(req), name.trim(), description.trim(), category) }
   })
   app.get<{ Params: LibParams }>(`${LIBRARY}/sharing`, memberRoute, req =>
     ({ ok: true, ...service.sharing(actor(req), libraryId(req.params.libraryId)) }))

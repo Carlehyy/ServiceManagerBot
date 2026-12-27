@@ -1,3 +1,4 @@
+import { isLibraryCategory, type LibraryCategory } from "./category.js"
 import { randomUUID } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
@@ -23,6 +24,7 @@ interface BaseLibrary { id: string; upstreamId: string | null }
 export interface PrivateLibrary extends BaseLibrary {
   kind: "private"
   ownerId: number
+  category?: LibraryCategory
   name: string
   description: string
   revision: number
@@ -113,7 +115,8 @@ function parseState(value: unknown): KnowledgeState {
       const legacy = onlyKeys(item, ["id", "kind", "upstreamId", "ownerId", "passphraseHash"])
       const { name, description, revision, grants } = legacy
         ? { name: "我的知识库", description: "", revision: 1, grants: [] } : item
-      if ((!legacy && !onlyKeys(item, ["id", "kind", "upstreamId", "ownerId", "name", "description", "revision", "grants"]))
+      if ((!legacy && !onlyKeys(item, ["id", "kind", "upstreamId", "ownerId", "name", "description", "category", "revision", "grants"]))
+        || (item.category !== undefined && !isLibraryCategory(item.category))
         || !positiveId(item.ownerId) || !limitedText(name, 1, 80) || name.trim() !== name
         || !limitedText(description, 0, 240) || !positiveId(revision) || !validGrants(grants)
         || grants.some(g => g.userId === item.ownerId)
@@ -121,7 +124,7 @@ function parseState(value: unknown): KnowledgeState {
       const key = item.ownerId + ":" + nameKey(name)
       if (owners.has(key)) invalid()
       owners.add(key)
-      result.push({ ...base, kind: "private", ownerId: item.ownerId, name, description, revision, grants })
+      result.push({ ...base, kind: "private", ownerId: item.ownerId, name, description, category: item.category, revision, grants })
     } else if (item.kind === "shared") {
       if (++counts.shared > MAX_SHARED_LIBRARIES) invalid()
       if (!onlyKeys(item, ["id", "kind", "upstreamId", "name", "description", "revision", "grants"])
@@ -226,12 +229,12 @@ export class KnowledgeStore {
     } catch { invalid() }
   }
 
-  reservePrivate(ownerId: number, name = "我的知识库", description = ""): PrivateLibrary {
+  reservePrivate(ownerId: number, name = "我的知识库", description = "", category?: LibraryCategory): PrivateLibrary {
     const rows = this.read()
     const prior = rows.find((row) => row.kind === "private" && row.ownerId === ownerId && nameKey(row.name) === nameKey(name))
     if (prior) throw new KnowledgeStoreError(prior.upstreamId ? "library_exists" : "library_pending")
     if (rows.filter((row) => row.kind === "private").length >= MAX_PRIVATE_LIBRARIES) throw new KnowledgeStoreError("library_limit")
-    const row: PrivateLibrary = { id: randomUUID(), kind: "private", ownerId, name, description, revision: 1, grants: [], upstreamId: null }
+    const row: PrivateLibrary = { id: randomUUID(), kind: "private", ownerId, name, description, category, revision: 1, grants: [], upstreamId: null }
     this.write([...rows, row])
     return row
   }

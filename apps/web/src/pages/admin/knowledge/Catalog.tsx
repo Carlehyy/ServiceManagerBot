@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useState } from 'react'
-import { ChevronDown, ChevronRight, Eye, Files, FolderClosed, FolderOpen, FolderSymlink, LockKeyhole, Plus, Star, UserRound, UserRoundPen, Users } from 'lucide-react'
+import { BookOpen, NotebookTabs, ScrollText, Workflow, Check, ChevronRight, Eye, Files, FolderClosed, FolderOpen, FolderSymlink, LockKeyhole, Plus, Star, UserRound, UserRoundPen, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
@@ -11,25 +11,41 @@ import { Button } from '@/components/ui/button'
 import { Card, CardTitle, CardDescription, CardContent } from '@/components/ui/card'
 import { Dialog, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { EmptyState } from '@/components/layout'
 import { IconTile } from '@/components/reui/icon-tile'
 import { NameSearch, SortMenu } from './KnowledgeControls'
-import { catalogGroups, type CatalogView } from './catalogFlow'
+import { catalogRows, accessOf, accessOptions, type CatalogView } from './catalogFlow'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
 import { Select, SelectTrigger, SelectContent, SelectValue, SelectItem } from '@/components/ui/select'
 import { knowledgeRequest, KNOWLEDGE_PATH, type KnowledgeLibrary, type KnowledgeLibrariesResult } from './memberApi'
 import { knowledgeErrorMessage, knowledgeErrorCode } from './memberFlow'
 
+import { Badge } from '@/components/reui/badge'
+import { defaultCategory, isLibraryCategory, libraryCategories, type LibraryCategory } from '../../../../../smbot/src/knowledge/category'
+
+const categoryInfo = {
+  专业知识: { icon: BookOpen, color: 'blue', hint: '适合存放业务概念、系统架构和技术原理。' },
+  制度规范: { icon: ScrollText, color: 'violet', hint: '适合存放管理制度、审批要求和执行标准。' },
+  操作流程: { icon: Workflow, color: 'teal', hint: '适合存放操作手册、值班步骤和应急预案。' },
+  实践案例: { icon: NotebookTabs, color: 'amber', hint: '适合存放故障复盘、项目案例和经验总结。' },
+  通用资料: { icon: Files, color: 'slate', hint: '适合存放日常资料或暂时不便归类的文档。' },
+}
+
+function CategoryLabel({ name }: { name: LibraryCategory }) {
+  const { icon: Icon, color } = categoryInfo[name]
+  return <><Icon aria-hidden data-swatch={color} />{name}</>
+}
+
+const accessIcons = { 我创建的: UserRound, '共享给我 · 可编辑': UserRoundPen, '共享给我 · 仅查看': Eye }
+
 const root = KNOWLEDGE_PATH + '/libraries'
 type Refresh = () => Promise<void>
 const libraryList = 'flex min-w-0 flex-col gap-(--card-spacing)'
-const emptyTitle: Record<string, string> = { 星标: '还没有星标知识库', 共享: '还没有收到共享' }
+const emptyTitle: Record<string, string> = { 星标: '还没有星标知识库' }
 const emptyHint: Record<string, string> = {
   星标: '点知识库右侧的星号即可标记，之后登录仍可查看。',
-  共享: '同事授权后，你就可以在这里查看或编辑资料。',
 }
 
 function LibraryRow({ library, refresh, open, starred, toggle }: {
@@ -39,11 +55,10 @@ function LibraryRow({ library, refresh, open, starred, toggle }: {
   const owned = library.kind === 'private'
   const Icon = owned ? FolderClosed : FolderSymlink
   const starLabel = starred ? '取消星标' : '添加星标'
-  const AccessIcon = owned ? library.sharedCount ? Users : LockKeyhole : library.canManage ? UserRoundPen : Eye
-  const access = owned
-    ? library.sharedCount ? '已共享给 ' + library.sharedCount + ' 人' : '仅自己可见'
-    : library.canManage ? '可编辑' : '仅查看'
-  return <CardContent className="relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 @3xl/library:grid-cols-[minmax(0,1fr)_auto_5.75rem] @3xl/library:gap-6">
+  const access = accessOf(library)
+  const AccessIcon = owned ? library.sharedCount ? Users : LockKeyhole : accessIcons[access]
+  const visibility = owned ? library.sharedCount ? '已共享给 ' + library.sharedCount + ' 人' : '仅自己可见' : undefined
+  return <CardContent className="relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 @4xl/library:grid-cols-[minmax(0,1fr)_auto_5.75rem] @4xl/library:gap-6">
     <Label htmlFor={openId} aria-hidden title={[library.name, library.description].filter(Boolean).join(' · ')}
       className="absolute inset-x-0 -inset-y-(--card-spacing) cursor-pointer transition-colors hover:bg-muted/50" />
     <div className="pointer-events-none relative flex min-w-0 items-center gap-3">
@@ -51,18 +66,21 @@ function LibraryRow({ library, refresh, open, starred, toggle }: {
         <Icon />
       </IconTile>
       <div className="flex min-w-0 flex-col gap-1">
-        <CardTitle className="truncate">{library.name}</CardTitle>
+        <div className="flex min-w-0 flex-col items-start gap-1 @lg/library:flex-row @lg/library:items-center @lg/library:gap-2">
+          <CardTitle className="max-w-full truncate">{library.name}</CardTitle>
+          <Badge variant="outline"><CategoryLabel name={library.category ?? defaultCategory} /></Badge>
+        </div>
         {library.description && <CardDescription className="truncate">
           {library.description}
         </CardDescription>}
       </div>
     </div>
-    <div className="pointer-events-none relative col-span-full row-start-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground tabular-nums @3xl/library:col-span-1 @3xl/library:row-auto @3xl/library:grid @3xl/library:grid-cols-[6rem_7rem_8rem] @3xl/library:text-sm">
+    <div className="pointer-events-none relative col-span-full row-start-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground tabular-nums @4xl/library:col-span-1 @4xl/library:row-auto @4xl/library:grid @4xl/library:grid-cols-[6rem_12rem_8rem] @4xl/library:text-sm">
       {library.count !== undefined && <span className="flex items-center gap-1.5">
         <Files aria-hidden className="size-3.5" />{library.count} 份文档
       </span>}
       <span className="col-start-2 flex items-center gap-1.5">
-        <AccessIcon aria-hidden className="size-3.5" />{access}
+        <AccessIcon aria-hidden className="size-3.5" />{visibility ? access + ' · ' + visibility : access}
       </span>
       {library.updated && <time className="col-start-3" dateTime={library.updated}>
         {library.updated.slice(0, 10)} 更新
@@ -97,6 +115,7 @@ export function Catalog({
   refresh: Refresh
   open: (id: string) => void
 }) {
+  const [category, setCategory] = useState<LibraryCategory>(defaultCategory)
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -107,12 +126,17 @@ export function Catalog({
     setBusy(true)
     setProblem('')
     try {
-      const result = await knowledgeRequest<{ id: string }>(root, 'POST', { name, description })
+      await knowledgeRequest(root, 'POST', { name: name.trim(), description: description.trim(), category })
       await refresh()
       setCreating(false)
       setName('')
       setDescription('')
-      open(result.id)
+      update({
+        ...view, scope: '全部', query: '', sort: '最近更新',
+        access: view.access === '我创建的' ? view.access : '全部权限',
+        category: view.category === category ? category : '全部类型',
+      })
+      toast.success('已创建「' + name.trim() + '」')
     } catch (e) {
       setProblem(
         knowledgeErrorCode(e) === 'library_exists'
@@ -123,21 +147,22 @@ export function Catalog({
       setBusy(false)
     }
   }
-  const { sections, counts } = catalogGroups(data, view)
-  const scope = view.scope
+  const { items, counts } = catalogRows(data, view)
+  const { scope, access, category: filterCategory } = view
   const query = view.query.trim()
-  const searching = !!query
-  const [checked, setChecked] = useState({ scope, query })
+  const searching = !!query || view.access !== '全部权限' || view.category !== '全部类型'
+  const [checked, setChecked] = useState({ scope, query, access, filterCategory })
   const pendingCheck = checked.scope !== scope || checked.query !== query
+    || checked.access !== access || checked.filterCategory !== filterCategory
   // 先筛选已加载的库。输入停顿后再同步完整授权列表，不打断新建或共享触发的刷新。
   useEffect(() => {
     if (!pendingCheck || refreshing || (!data && !error)) return
     const timer = window.setTimeout(() => {
-      setChecked({ scope, query })
+      setChecked({ scope, query, access, filterCategory })
       void refresh()
     }, 350)
     return () => window.clearTimeout(timer)
-  }, [pendingCheck, scope, query, refreshing, data, error, refresh])
+  }, [pendingCheck, scope, query, access, filterCategory, refreshing, data, error, refresh])
 
   function toggleStar(id: string) {
     const starred = view.starred.includes(id) ? view.starred.filter(value => value !== id) : [...view.starred, id]
@@ -145,13 +170,16 @@ export function Catalog({
   }
   function startCreate() {
     setProblem('')
+    setCategory(isLibraryCategory(view.category) ? view.category : defaultCategory)
+    setName('')
+    setDescription('')
     setCreating(true)
   }
   return (
     <>
       <header className="@container/catalog">
         <h1 id="knowledge-library-heading" tabIndex={-1} className="sr-only">知识库</h1>
-        <div className="flex min-w-0 flex-col gap-3 @4xl/catalog:flex-row @4xl/catalog:items-center">
+        <div className="flex min-w-0 flex-col gap-3 @5xl/catalog:flex-row @5xl/catalog:items-center">
           <ToggleGroup type="single" aria-label="知识库范围" value={view.scope} spacing={1}
             className="max-w-full shrink-0 flex-wrap" onValueChange={scope => { if (scope) update({ ...view, scope }) }}>
             {counts.map(({ name, count }) => (
@@ -160,8 +188,27 @@ export function Catalog({
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1 @4xl/catalog:flex-1">
-            <div className="min-w-32 flex-1 @4xl/catalog:max-w-56">
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1 @5xl/catalog:flex-1">
+            <Select value={view.access} onValueChange={access => update({ ...view, access })}>
+              <SelectTrigger aria-label="按权限筛选"><SelectValue /></SelectTrigger>
+              <SelectContent position="popper" align="start">
+                <SelectItem value="全部权限">全部权限</SelectItem>
+                {accessOptions.map(name => {
+                  const Icon = accessIcons[name]
+                  return <SelectItem key={name} value={name}><Icon aria-hidden />{name}</SelectItem>
+                })}
+              </SelectContent>
+            </Select>
+            <Select value={view.category} onValueChange={category => update({ ...view, category })}>
+              <SelectTrigger aria-label="按知识库类型筛选"><SelectValue /></SelectTrigger>
+              <SelectContent position="popper" align="start">
+                <SelectItem value="全部类型">全部类型</SelectItem>
+                {libraryCategories.map(name => (
+                  <SelectItem key={name} value={name}><CategoryLabel name={name} /></SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <div className="min-w-32 flex-1 @5xl/catalog:max-w-56">
               <NameSearch label="搜索知识库" maxLength={240} value={view.query} change={query => update({ ...view, query })} />
             </div>
             <div className="flex items-center gap-1">
@@ -186,48 +233,37 @@ export function Catalog({
         <span className="sr-only">正在加载知识库…</span>
         {[0, 1, 2].map(i => <Skeleton key={i} className="h-20 w-full" />)}
       </div>}
-      {data && !sections.length && (pendingCheck || refreshing) && (
+      {data && !items.length && (pendingCheck || refreshing) && (
         <div role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
           <Spinner />正在更新知识库…
         </div>
       )}
-      {data && !sections.length && !pendingCheck && !refreshing && <EmptyState
+      {data && !items.length && !pendingCheck && !refreshing && <EmptyState
         icon={<FolderOpen aria-hidden />}
         title={searching ? '没有匹配的知识库' : emptyTitle[view.scope] ?? '创建你的第一个知识库'}
-        desc={searching ? '试试其他名称或简介' : emptyHint[view.scope] ?? '新建后可以上传资料或写文章，默认仅自己可见。'}
+        desc={searching ? '试试其他权限、类型或关键词' : emptyHint[view.scope] ?? '新建后可以上传资料或写文章，默认仅自己可见。'}
         action={searching
-          ? <Button type="button" variant="outline" onClick={() => update({ ...view, query: '' })}>清空关键词</Button>
+          ? <Button type="button" variant="outline" onClick={() => update({ ...view, scope: '全部', access: '全部权限', query: '', category: '全部类型' })}>清除筛选</Button>
           : emptyTitle[view.scope]
             ? <Button type="button" variant="outline" onClick={() => update({ ...view, scope: '全部' })}>查看全部</Button>
             : <Button type="button" variant="outline" onClick={startCreate}>开始创建</Button>}
       />}
-      {sections.length > 0 && <Card className="@container/library min-w-0">{sections.map(([section, items]) => {
-        const rows = items.map((library, index) => <Fragment key={library.id}>
-          {index > 0 && <Separator />}
-          <LibraryRow library={library} open={open} refresh={refresh}
-            starred={view.starred.includes(library.id)} toggle={() => toggleStar(library.id)} />
-        </Fragment>)
-        if (sections.length === 1) return <div key={section} className={libraryList}>{rows}</div>
-        const Icon = section === '我创建的' ? UserRound : items[0]?.canManage ? UserRoundPen : Eye
-        return <Collapsible key={section} defaultOpen className={libraryList}>
-          <CardContent>
-            <CollapsibleTrigger asChild>
-              <Button type="button" variant="ghost" size="sm" className="group self-start">
-                <Icon aria-hidden />{section}<span className="text-muted-foreground tabular-nums">{items.length}</span>
-                <ChevronDown aria-hidden className="group-data-[state=closed]:-rotate-90" />
-              </Button>
-            </CollapsibleTrigger>
-          </CardContent>
-          <CollapsibleContent className={libraryList}>{rows}</CollapsibleContent>
-        </Collapsible>
-      })}</Card>}
+      {items.length > 0 && <Card className="@container/library min-w-0">
+        <div className={libraryList}>
+          {items.map((library, index) => <Fragment key={library.id}>
+            {index > 0 && <Separator />}
+            <LibraryRow library={library} open={open} refresh={refresh}
+              starred={view.starred.includes(library.id)} toggle={() => toggleStar(library.id)} />
+          </Fragment>)}
+        </div>
+      </Card>}
       <Dialog
         open={creating}
         onOpenChange={(v) => {
           if (!busy) setCreating(v)
         }}
       >
-        <DialogContent>
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>新建知识库</DialogTitle>
             <DialogDescription>默认仅自己可见。上传资料后，系统会建立检索索引并自动整理 Wiki。</DialogDescription>
@@ -237,6 +273,16 @@ export function Catalog({
               <FieldLabel htmlFor="library-name">知识库名称<RequiredMark /></FieldLabel>
               <Input id="library-name" autoFocus required disabled={busy} maxLength={80} value={name}
                 placeholder="例如：服务交接手册" onChange={event => { setName(event.target.value); setProblem('') }} />
+            </Field>
+            <Field>
+              <FieldLabel id="category-label">知识库类型<RequiredMark /></FieldLabel>
+              <ToggleGroup type="single" aria-labelledby="category-label" value={category} spacing={1} disabled={busy}
+                className="w-full flex-wrap" variant="outline" onValueChange={v => { if (isLibraryCategory(v)) setCategory(v) }}>
+                {libraryCategories.map(option => <ToggleGroupItem key={option} value={option} aria-label={option} className="flex-1 basis-24 sm:basis-0">
+                  {category === option && <Check aria-hidden />}{option}
+                </ToggleGroupItem>)}
+              </ToggleGroup>
+              <p className="text-xs text-muted-foreground">{categoryInfo[category].hint}</p>
             </Field>
             <Field>
               <FieldLabel htmlFor="library-description">简介（选填）</FieldLabel>
