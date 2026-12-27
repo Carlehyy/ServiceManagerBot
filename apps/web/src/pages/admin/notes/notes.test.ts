@@ -156,3 +156,25 @@ it('空白框架内可以直接放入便签，不会被推到框外', () => {
     frameId: 'empty',
   })
 })
+
+it('斜杠命令支持中英文搜索，仅消费整段命令，不吞掉后面的文字或路径', () => {
+  expect(slashRange(atText('/标题2', 4))).toMatchObject({ from: 1, to: 5, query: '标题2' })
+  expect(slashRange(atText('/hea', 4))).toMatchObject({ query: 'hea' })
+  expect(slashRange(atText('/foo/bar', 8))).toBeUndefined()
+  expect(slashRange(atText('a/b', 3))).toBeUndefined()
+  expect(slashRange(atText('/code', 5, 5, 'codeBlock'))).toBeUndefined()
+})
+
+it('复盘总结包含引言、两组要点、可勾选的行动和空行，项目简报含指标表', () => {
+  expect(documentSeed('retro-summary').content.map((b) => b.type)).toEqual([
+    'paragraph',
+    'heading',
+    'bulletList',
+    'heading',
+    'bulletList',
+    'heading',
+    'taskList',
+    'paragraph',
+  ])
+  expect(documentSeed('product-brief').content.some((b) => b.type === 'table')).toBe(true)
+})

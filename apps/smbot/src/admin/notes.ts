@@ -82,7 +82,7 @@ const board = z.array(element).max(3000)
 
 function normalize(template: TemplateId, raw: unknown) {
   if (noteKinds[template] === "doc") {
-    const content = sanitizePostDoc(raw)
+    const content = sanitizePostDoc(raw, "note")
     if (!isDeepStrictEqual(raw, content) || postDocMediaRefs(content).length || postDocHasPendingUploads(content))
       return
     return { content, text: postDocPlainText(content), preview: [] }

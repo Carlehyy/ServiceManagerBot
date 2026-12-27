@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import Document from '@tiptap/extension-document'
 import Heading from '@tiptap/extension-heading'
+import { TaskList, TaskItem } from '@tiptap/extension-list'
+import { TableKit } from '@tiptap/extension-table'
 import Text from '@tiptap/extension-text'
 import { CharacterCount, Placeholder, UndoRedo } from '@tiptap/extensions'
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react'
@@ -9,12 +11,12 @@ import StarterKit from '@tiptap/starter-kit'
 import {
   Bold,
   CodeXml,
+  Heading1,
   Heading2,
   Heading3,
   Italic,
   List,
   ListOrdered,
-  Minus,
   Quote,
   Redo2,
   Strikethrough,
@@ -28,12 +30,27 @@ import { Toggle } from '@/components/ui/toggle'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { compactPostDoc, isSafePostHref, type PostDoc } from '../community/best-practices/postDoc'
-import { slashRange, titleLimit, titlePaste } from './documentEditing'
+import { SlashMenu } from './SlashMenu'
+import { DocumentName, NoteContents, useHeadings } from './DocumentContents'
+import { titleLimit, titlePaste } from './documentEditing'
 import { POST_CONTENT_CLASS } from '../community/best-practices/postContentStyle'
 
 const writing =
   'outline-none caret-primary [&_.is-empty]:before:pointer-events-none [&_.is-empty]:before:float-left [&_.is-empty]:before:h-0 [&_.is-empty]:before:text-muted-foreground [&_.is-empty]:before:content-[attr(data-placeholder)]'
-const titleStyle = 'text-2xl font-semibold tracking-tight [overflow-wrap:anywhere]'
+const bodyStyle = [
+  POST_CONTENT_CLASS,
+  '[&_h1]:mt-8 [&_h1]:text-2xl [&_h1]:font-semibold [&_h1]:leading-9 [&_h1]:tracking-tight [&_h2]:leading-8',
+  '[&_li::marker]:text-muted-foreground [&_ul[data-type=taskList]]:list-none [&_ul[data-type=taskList]]:pl-0',
+  '[&_li[data-checked]]:flex [&_li[data-checked]]:gap-2 [&_li[data-checked]>div]:min-w-0 [&_li[data-checked]>div]:flex-1',
+  '[&_li[data-checked]_input]:size-4 [&_li[data-checked]_input]:align-middle [&_li[data-checked]_input]:accent-primary',
+  '[&_li[data-checked]>div>p:first-child]:mt-0 [&_li[data-checked]>div>p:last-child]:mb-0',
+  '[&_li[data-checked]>label]:pl-0.5 [&_li[data-checked]>label]:inline-flex [&_li[data-checked]>label]:items-center [&_li[data-checked]>label]:self-start [&_li[data-checked]>label]:h-7',
+  '[&_li[data-checked]_input:not(:checked)]:appearance-none [&_li[data-checked]_input:not(:checked)]:border [&_li[data-checked]_input:not(:checked)]:border-input [&_li[data-checked]_input:not(:checked)]:rounded-xs',
+  '[&_li[data-checked=true]>div>p]:text-muted-foreground [&_li[data-checked=true]>div>p]:line-through',
+  '[&_.tableWrapper]:my-3 [&_.tableWrapper]:overflow-x-auto [&_table]:w-full [&_table]:table-fixed [&_table]:border-collapse',
+  '[&_th]:bg-muted [&_th]:text-left [&_th]:font-medium [&_th]:border [&_td]:border [&_td]:p-2 [&_th]:p-2 [&_table_p]:my-0 [&_.selectedCell]:bg-accent',
+].join(' ')
+const titleStyle = 'text-2xl leading-9 font-semibold tracking-tight [overflow-wrap:anywhere]'
 
 function titleDoc(value: string) {
   return { type: 'doc', content: [{ type: 'heading', content: value ? [{ type: 'text', text: value }] : [] }] }
@@ -83,7 +100,8 @@ function DocumentTitle({ value, rename, body }: { value: string; rename: (title:
 }
 
 const actions = [
-  ['heading', '小标题', Heading2, { level: 2 }],
+  ['heading', '一级标题', Heading1, { level: 1 }],
+  ['heading', '二级标题', Heading2, { level: 2 }],
   ['heading', '三级标题', Heading3, { level: 3 }],
   ['bold', '粗体', Bold],
   ['italic', '斜体', Italic],
@@ -113,8 +131,6 @@ function Formats({ editor, close }: { editor: Editor; close?: () => void }) {
           onMouseDown={(e) => e.preventDefault()}
           onPressedChange={() => {
             const chain = editor.chain().focus()
-            const slash = !close && slashRange(editor.state)
-            if (slash) chain.deleteRange(slash)
             if (attrs) chain.toggleHeading(attrs).run()
             else if (key === 'bulletList' || key === 'orderedList') chain.toggleList(key, 'listItem').run()
             else if (key === 'blockquote') chain.toggleBlockquote().run()
@@ -175,16 +191,22 @@ function DocumentTools({ editor }: { editor: Editor }) {
 }
 
 function DocumentOutline({ editor, title, scroll }: { editor: Editor; title: string; scroll: HTMLElement }) {
-  const headings = useEditorState({
-    editor,
-    selector: ({ editor }) => {
-      const rows: { pos: number; label: string }[] = []
-      editor.state.doc.forEach((node, pos) => {
-        if (node.type.name === 'heading' && node.textContent.trim()) rows.push({ pos, label: node.textContent })
-      })
-      return rows
-    },
-  })
+  const headings = useHeadings(editor)
+  const [active, setActive] = useState(-1)
+  useEffect(() => {
+    function track() {
+      const line = scroll.getBoundingClientRect().top + scroll.clientHeight * 0.25
+      let current = -1
+      for (const { pos } of headings) {
+        const element = editor.view.nodeDOM(pos)
+        if (element instanceof HTMLElement && element.getBoundingClientRect().top <= line) current = pos
+      }
+      setActive(current)
+    }
+    track()
+    scroll.addEventListener('scroll', track)
+    return () => scroll.removeEventListener('scroll', track)
+  }, [headings, scroll, editor])
   if (!headings.length) return null
   return (
     <nav
@@ -199,6 +221,7 @@ function DocumentOutline({ editor, title, scroll }: { editor: Editor; title: str
               size="icon-xs"
               variant="ghost"
               aria-label={label}
+              aria-current={active === pos ? 'location' : undefined}
               onClick={() => {
                 if (pos === -1) scroll.scrollTop = 0
                 else {
@@ -207,7 +230,16 @@ function DocumentOutline({ editor, title, scroll }: { editor: Editor; title: str
                 }
               }}
             >
-              <Minus aria-hidden className={pos === -1 ? 'text-foreground' : 'text-muted-foreground'} />
+              <span
+                aria-hidden
+                className={
+                  active === pos
+                    ? 'h-0.5 w-5 rounded-full bg-foreground'
+                    : pos === -1
+                      ? 'h-0.5 w-4 rounded-full bg-muted-foreground/40'
+                      : 'h-0.5 w-3 rounded-full bg-muted-foreground/40'
+                }
+              />
             </Button>
           </TooltipTrigger>
           <TooltipContent side="left">{label}</TooltipContent>
@@ -235,9 +267,16 @@ export default function NoteDocument({
   const [scroll, setScroll] = useState<HTMLDivElement | null>(null)
   const editor = useEditor({
     extensions: [
-      Placeholder.configure({ placeholder: '开始输入，或输入 / 选择格式', showOnlyCurrent: true }),
+      TaskList,
+      TaskItem.configure({ nested: true, a11y: { checkboxLabel: (node) => '待办事项 ' + node.textContent } }),
+      TableKit.configure({ table: { renderWrapper: true } }),
+      NoteContents,
+      Placeholder.configure({
+        placeholder: ({ node }) => (node.type.name === 'paragraph' ? '开始输入，或输入 / 选择内容块' : ''),
+        showOnlyCurrent: true,
+      }),
       StarterKit.configure({
-        heading: { levels: [2, 3] },
+        heading: { levels: [1, 2, 3] },
         link: { openOnClick: 'whenNotEditable', isAllowedUri: (url) => isSafePostHref(url) },
       }),
     ],
@@ -259,14 +298,17 @@ export default function NoteDocument({
     <>
       {header(editable && editor && <DocumentTools editor={editor} />)}
       <div className="relative min-h-0 flex-1">
-        <div ref={setScroll} className="relative h-full overflow-y-auto scroll-pt-5">
-          <div className="mx-auto max-w-2xl px-5 pt-5 pb-24 sm:px-6">
+        <div ref={setScroll} data-note-scroll className="relative h-full overflow-y-auto scroll-pt-5">
+          <div className="mx-auto max-w-[43rem] px-5 pt-4 pb-24 sm:px-6">
             {editable && editor ? (
               <DocumentTitle value={title} rename={rename} body={editor} />
             ) : (
               <h1 className={titleStyle}>{title}</h1>
             )}
-            <EditorContent editor={editor} className={POST_CONTENT_CLASS} />
+            <DocumentName.Provider value={title}>
+              <EditorContent editor={editor} className={bodyStyle} />
+            </DocumentName.Provider>
+            {editable && editor && <SlashMenu editor={editor} />}
             {editable && editor && scroll && (
               <BubbleMenu
                 editor={editor}
@@ -275,7 +317,7 @@ export default function NoteDocument({
                 className="z-10 max-w-[calc(100%-1rem)]"
                 options={{ scrollTarget: scroll, offset: 6, shift: { padding: 8 }, flip: true }}
                 shouldShow={({ editor, view, from, to, state }) =>
-                  view.hasFocus() && editor.isEditable && (!!slashRange(state) || !!state.doc.textBetween(from, to))
+                  view.hasFocus() && editor.isEditable && from !== to && !!state.doc.textBetween(from, to)
                 }
               >
                 <Frame variant="inverse" spacing="xs" className="w-fit max-w-full">

@@ -32,22 +32,92 @@ export const templates: Record<TemplateId, [number, string, string]> = {
   'retro-summary': [3, '复盘总结', '回顾成果、经验和下一轮改进计划'],
 }
 
+function paragraph(text: string): PostBlock {
+  return { type: 'paragraph', content: [{ type: 'text', text }] }
+}
+
+function heading(text: string, level: 2 | 3 = 2): PostBlock {
+  return { type: 'heading', attrs: { level }, content: [{ type: 'text', text }] }
+}
+
+function point(text: string): PostBlock {
+  return { type: 'bulletList', content: [{ type: 'listItem', content: [paragraph(text)] }] }
+}
+
+function task(text: string): PostBlock {
+  return { type: 'taskList', content: [{ type: 'taskItem', attrs: { checked: false }, content: [paragraph(text)] }] }
+}
+
 const sections = {
-  'blank-doc': [],
-  'meeting-notes': ['会议时间与参会人', '议题', '讨论要点', '会议决定', '后续行动与负责人'],
-  'product-brief': ['背景与问题', '项目目标', '交付范围', '关键里程碑', '衡量标准'],
-  'research-synthesis': ['调研问题', '访谈对象与方法', '关键发现', '用户原话', '建议与下一步'],
-  'retro-summary': ['预期与结果', '做得好的地方', '遇到的困难', '经验与教训', '下一步行动'],
-} satisfies Record<{ [K in TemplateId]: (typeof noteKinds)[K] extends 'doc' ? K : never }[TemplateId], string[]>
+  'blank-doc': () => [],
+  'meeting-notes': () => [
+    paragraph('记录会议时间、参会人和本次讨论使用的白板。'),
+    heading('议程'),
+    point('按讨论顺序列出议题，每项一行。'),
+    heading('讨论要点'),
+    paragraph('按议题记录主要观点和分歧。'),
+    heading('会议决定'),
+    point('写下决定和决策人。'),
+    heading('后续行动'),
+    task('写下行动、负责人和截止时间。'),
+  ],
+  'product-brief': () => [
+    paragraph('用一两句话介绍项目和负责人。'),
+    heading('问题'),
+    paragraph('谁遇到了什么问题？这个问题带来了哪些影响？'),
+    heading('目标'),
+    point('列出一个可以衡量的目标和期望值。'),
+    heading('范围'),
+    heading('本期包含', 3),
+    point('列出首版要交付的内容。'),
+    heading('本期不包含', 3),
+    point('列出留到后续版本的内容。'),
+    heading('衡量标准'),
+    {
+      type: 'table',
+      content: [
+        ['指标', '目标值', '衡量方法'],
+        ['要衡量的内容', '期望达到的结果', '数据来源和统计周期'],
+      ].map((row, i) => ({
+        type: 'tableRow',
+        content: row.map((text) => ({ type: i === 0 ? 'tableHeader' : 'tableCell', content: [paragraph(text)] })),
+      })),
+    },
+    heading('时间安排'),
+    paragraph('从首次交付到正式上线，列出关键日期。'),
+    heading('风险'),
+    point('哪些情况会影响交付？如何及早发现？'),
+  ],
+  'research-synthesis': () => [
+    paragraph('记录调研主题、参与对象、时间和整理发现所用的白板。'),
+    heading('调研问题'),
+    point('这次希望了解什么？'),
+    heading('方法'),
+    paragraph('说明访谈场次、参与人数和调研方式。'),
+    heading('关键发现'),
+    point('写下一项发现，以及提到它的参与者人数。'),
+    heading('用户原话'),
+    { type: 'blockquote', content: [paragraph('引用一位参与者的原话。')] },
+    heading('下一步'),
+    task('写下后续行动和负责人。'),
+  ],
+  'retro-summary': () => [
+    paragraph('记录本次迭代或项目、起止日期、参与人和复盘使用的白板。'),
+    heading('做得好的地方'),
+    point('写下一件值得继续做的事。'),
+    heading('需要改进的地方'),
+    point('写下一件拖慢团队进度的事。'),
+    heading('行动项'),
+    task('写下行动、负责人和截止时间。'),
+  ],
+} satisfies Record<
+  { [K in TemplateId]: (typeof noteKinds)[K] extends 'doc' ? K : never }[TemplateId],
+  () => PostBlock[]
+>
 
 export function documentSeed(id: TemplateId): PostDoc {
   if (!Object.hasOwn(sections, id)) throw new Error('文档模板无效')
-  const headings = sections[id as keyof typeof sections]
-  const content: PostBlock[] = headings.flatMap<PostBlock>((text) => [
-    { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text }] },
-    { type: 'paragraph' },
-  ])
-  return { type: 'doc', content: content.length ? content : [{ type: 'paragraph' }] }
+  return { type: 'doc', content: [...sections[id as keyof typeof sections](), { type: 'paragraph' }] }
 }
 
 // 这些是白板文件的图形颜色，随用户编辑保存，不随平台皮肤变化。

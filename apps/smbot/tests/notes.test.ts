@@ -308,3 +308,39 @@ it("浏览器报告仅允许同源普通成员提交固定字段，按成员限�
   expect((await post(report, "2")).statusCode).toBe(204)
   expect(output.mock.calls[0]![0]).toContain('"source":"browser"')
 })
+
+it("文档支持一级标题、勾选状态、表格与目录，跨重启可搜索，拒绝非法结构和嵌套媒体", async () => {
+  const { send, restart } = setup()
+  const path = "/" + randomUUID()
+  const p = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] })
+  const tasks = { type: "taskList", content: [{ type: "taskItem", attrs: { checked: true }, content: [p("交接人")] }] }
+  const row = { type: "tableRow", content: [{ type: "tableCell", content: [p("表格指标")] }] }
+  const table = { type: "table", content: [row] }
+  const content = {
+    type: "doc",
+    content: [{ ...p("事项"), type: "heading", attrs: { level: 1 } }, { type: "noteContents" }, tasks, table],
+  }
+  expect((await send(1, path, { ...doc, content })).statusCode).toBe(200)
+  await restart()
+  expect((await send(1, path)).json().content).toEqual(content)
+  for (const word of ["交接人", "表格指标"]) expect((await send(1, "?q=" + word)).json().notes).toHaveLength(1)
+  for (const invalid of [
+    { ...tasks, content: [{ ...tasks.content[0], attrs: { checked: "true" } }] },
+    { ...table, content: [row, { ...row, content: [...row.content, ...row.content] }] },
+    {
+      ...table,
+      content: [
+        {
+          ...row,
+          content: [
+            { type: "tableCell", content: [{ type: "image", attrs: { src: "https://invalid.test/img.png" } }] },
+          ],
+        },
+      ],
+    },
+    { type: "noteContents", attrs: { html: "unexpected" } },
+  ])
+    expect(
+      (await send(1, path, { ...doc, revision: 1, content: { type: "doc", content: [invalid] } })).statusCode,
+    ).toBe(400)
+})

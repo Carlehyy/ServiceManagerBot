@@ -46,3 +46,17 @@ export const noteOperations = ["catalog", "archive", "detail", "save", "metadata
 export type NoteOperation = (typeof noteOperations)[number]
 export const noteResults = ["ok", "network", "http", "invalid_response", "unexpected"] as const
 export type NoteAttempt = { result: (typeof noteResults)[number]; status?: number; ms: number }
+
+/** 个人笔记扩展的正文块。表格只保存单元格内容，目录每次由标题计算。 */
+export type NoteTask<B> = { type: "taskItem"; attrs: { checked: boolean }; content: B[] }
+export type NoteCell<B> = { type: "tableCell" | "tableHeader"; content: B[] }
+export type NoteRowBlock<B> = { type: "tableRow"; content: NoteCell<B>[] }
+export interface NoteTable<B> {
+  type: "table"
+  content: NoteRowBlock<B>[]
+}
+export interface NoteTaskList<B> {
+  type: "taskList"
+  content: NoteTask<B>[]
+}
+export type NoteContents = { type: "noteContents" }
