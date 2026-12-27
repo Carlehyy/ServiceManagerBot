@@ -11,6 +11,7 @@ export interface PersonalLead {
   name: string
   fingerprint: string
   infer(prompt: string, signal: AbortSignal, topic: string): Promise<{ text: string }>
+  fallback?: { id: string; infer: PersonalLead["infer"] }
 }
 
 const agent = z.string().regex(ACP_AGENT_ID)

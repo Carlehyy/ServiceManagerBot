@@ -149,7 +149,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
   const retryPlan = "\n上轮格式无效，请重新输出单个合法 JSON，正文中的引号用中文引号。委派必须原样填写名单内的 agentId。"
 
   // 起草和预览使用同一组并发名额，但不写规则、事项或业务执行记录。
-  async function interactive(ownerId: number, agentId: string, prompt: string, preview?: { event: RoutingEvent; profile: AssistantSettings }): Promise<string> {
+  async function interactive(ownerId: number, agentId: string, prompt: string, preview?: { event?: RoutingEvent; profile: AssistantSettings }): Promise<string> {
     if (closed || activeOwners.has(ownerId) || active.size >= maxActive) {
       throw new RoutingError(429, "agent_busy", "智能路由正在处理其他请求，请稍后再试")
     }
@@ -165,13 +165,15 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     controllers.set(id, controller)
     const work = Promise.resolve().then(async () => {
       if (!("infer" in agent)) return executor.run({ agent, fingerprint: agent.fingerprint, prompt, signal })
-      if (!preview) return agent.infer(prompt, signal, "")
+      const authorize = () => {
+        if (preview) checkDraft(ownerId, preview.profile)
+        const checked = usableAgent({ ...request, fingerprint: agent.fingerprint })
+        if ("reason" in checked) throw new RoutingError(400, checked.reason, REASONS[checked.reason])
+        return checked.agent
+      }
+      if (!preview?.event) return inferToolFree(agent, prompt, signal, authorize, { phase: "draft", topic: "" })
       return inferPersonal({ event: preview.event, phase: "plan", context: "", rule: null }, agent,
-        prompt, signal, preview.profile.principles, () => {
-          checkDraft(ownerId, preview.profile)
-          const checked = usableAgent({ ...request, fingerprint: agent.fingerprint })
-          if ("reason" in checked) throw new RoutingError(400, checked.reason, REASONS[checked.reason])
-        })
+        prompt, signal, preview.profile.principles, authorize)
     })
     const tracked = work.then(() => {}, () => {})
     pending.add(tracked)
@@ -230,11 +232,12 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     if (invalid) throw new RoutingError(409, invalid, REASONS[invalid])
     const checked = usableAgent(run)
     if ("reason" in checked) throw new RoutingError(409, checked.reason, REASONS[checked.reason])
+    return checked.agent
   }
 
   // Only the personal model is tool-free. A retry must never replay a delegated action.
   async function inferPersonal(run: Pick<PendingRun, "event" | "phase" | "context" | "rule"> & { id?: string }, agent: PersonalLead,
-    prompt: string, signal: AbortSignal, principles: string, authorize: () => void) {
+    prompt: string, signal: AbortSignal, principles: string, authorize: () => Worker) {
     const history: Array<{ kind: string; text: string }> = JSON.parse(run.context || "[]")
     const source = [run.event.title, run.event.body, run.event.summary, JSON.stringify(run.event.data),
       ...history.filter(h => h.kind === "event" || h.kind === "answer").map(h => h.text),
@@ -244,41 +247,60 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       .match(/(?:今|明|昨|后|前)(?:天|日)?(?:凌晨|早上?|上午|中午|下午|傍晚|晚上?|夜)|(?:[01]?\d|2[0-3]):[0-5]\d|\d{1,2}月\d{1,2}日|(?:下下|上上|下|上|本|这)?(?:周|星期)[一二三四五六日天末]|\d+(?:\.\d+)?(?:%|万元|元)/gu) ?? []
     const allowed = new Set(facts(source))
     const constraint = "\n草稿只用外部原文和本人决定已明确的事实。诉求没有说明原因时写原因待核实，不要自行补上事故类型、故障、服务中断等背景。依据中用“本人决定”，不要写字段名 answer。选项和建议也不得自行提出减免比例、金额、具体日期或承诺。时间只可照录原消息与本人决定。未确认的时间写待确认，不改写相对日期或凭空补充时刻。回执中的 evidence 只写简短来源和事实，控制在 100 字内，不重复草稿或自评。历史安排和助手提议均不能作为事实依据。"
+    return inferToolFree(agent, prompt + constraint, signal, authorize, {
+      id: run.id, phase: run.phase, topic: run.event.title,
+      review(text, last) {
+        if (run.phase !== "execute" && planNeedsRetry(text)) return last ? { text } : { correction: retryPlan }
+        if (facts(text).every(t => allowed.has(t))) return { text }
+        if (!last) return { correction: "\n上轮有无依据的时间、金额或比例，请删去推断，改为先核实或提请审批，重新按协议输出。" }
+        return { text: run.phase === "execute"
+          ? JSON.stringify({ status: "blocked", summary: "无法核实时间或费用，请核对原消息并补充要求。" })
+          : JSON.stringify({ action: "ask", reason: "时间或费用存在不确定信息，是否先整理已知事实？", options: ["仅整理已确认的事实", "列出需要核实的信息"] }) }
+      },
+    })
+  }
+
+  // One extra inference in total, whether for failover, recovery or correction.
+  // The current member must still have the same primary, revision and fallback
+  // before any event data can be passed to the secondary model.
+  async function inferToolFree(agent: PersonalLead, prompt: string, signal: AbortSignal, authorize: () => Worker,
+    job: { id?: string; phase: string; topic: string; review?: (text: string, last: boolean) => { text: string } | { correction: string } }) {
     let correction = ""
+    let switched: "fallback_rate" | "fallback_busy" | undefined
     for (let attempt = 0; attempt < 2; attempt++) {
       signal.throwIfAborted()
-      authorize()
-      // Transport recovery and format correction share one extra inference and
-      // the original deadline. Never restart the run or replay a delegated action.
+      const current = authorize()
+      let model: Pick<PersonalLead, "infer"> = agent
+      if (switched) {
+        if (!("infer" in current) || !current.fallback || current.fallback.id !== agent.fallback?.id)
+          throw new RoutingError(409, "agent_changed", REASONS.agent_changed)
+        model = current.fallback
+      }
       const started = Date.now()
       let result
       try {
-        result = await agent.infer(prompt + constraint + correction, signal, run.event.title)
+        result = await model.infer(prompt + correction, signal, job.topic)
       } catch (error) {
         signal.throwIfAborted()
         const reason = reasonCode(error)
-        const retry = !attempt && error instanceof InferenceError && error.retryable
-        const status = error instanceof InferenceError && error.status ? " http=" + error.status : ""
-        log("智能路由", `运行 ${run.id ?? "preview"} 阶段=${run.phase} 次数=${attempt + 1} 耗时=${Date.now() - started}ms 原因=${reason}${status} 补试=${retry}`)
+        const status = error instanceof InferenceError ? error.status : undefined
+        const fallback = !attempt && agent.fallback && (reason === "model_rate" || reason === "model_busy")
+        const retry = !attempt && error instanceof InferenceError && (error.retryable || !!fallback)
+        log("智能路由", `运行 ${job.id ?? "preview"} 阶段=${job.phase} 次数=${attempt + 1} 耗时=${Date.now() - started}ms 原因=${reason} http=${status ?? "-"} 补试=${retry} 切换=${!!fallback}`)
         if (!retry) throw error
-        if (reason === "model_output_limit") {
+        if (fallback) switched = reason === "model_rate" ? "fallback_rate" : "fallback_busy"
+        else if (reason === "model_output_limit")
           correction = "\n上次回复达到输出上限。请精简表述，直接返回完整 JSON，保留必要字段和本人的限制，不加说明。"
-        } else {
-          await delay(500, undefined, { signal })
-        }
+        else await delay(500, undefined, { signal })
         continue
       }
-      if (run.phase !== "execute" && planNeedsRetry(result.text)) {
-        if (attempt) return result // parsePlan rejects invalid replies. Never infer the target ourselves.
-        correction = retryPlan
-        continue
-      }
-      if (facts(result.text).every(t => allowed.has(t))) return result
-      correction = "\n上轮有无依据的时间、金额或比例，请删去推断，改为先核实或提请审批，重新按协议输出。"
+      signal.throwIfAborted()
+      if (switched && job.id) store.recordFallback(job.id, switched)
+      const reviewed = job.review?.(result.text, attempt === 1) ?? result
+      if ("text" in reviewed) return reviewed
+      correction = reviewed.correction
     }
-    return { text: run.phase === "execute"
-      ? JSON.stringify({ status: "blocked", summary: "无法核实时间或费用，请核对原消息并补充要求。" })
-      : JSON.stringify({ action: "ask", reason: "时间或费用存在不确定信息，是否先整理已知事实？", options: ["仅整理已确认的事实", "列出需要核实的信息"] }) }
+    throw new RoutingError(422, "invalid_plan", REASONS.invalid_plan)
   }
 
   function runAssistant(run: PendingRun, agent: Worker, prompt: string, signal: AbortSignal) {
@@ -393,7 +415,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     async optimize(ownerId, profile) {
       checkDraft(ownerId, profile)
       const prompt = optimizePrompt(profile.principles, delegatesFor(ownerId, profile))
-      const text = await interactive(ownerId, profile.agentId, prompt)
+      const text = await interactive(ownerId, profile.agentId, prompt, { profile })
       checkDraft(ownerId, profile)
       return parseOptimized(text)
     },

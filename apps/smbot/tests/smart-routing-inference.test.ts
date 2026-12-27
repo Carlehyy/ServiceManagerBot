@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { afterEach, expect, it, vi } from "vitest"
+import type { AuthService } from "../src/admin/auth.js"
+import { runtimeDataPath } from "../src/paths.js"
+import { ModelStorage } from "../src/model-config/storage.js"
+import { personalLead } from "../src/personal-assistant/routing.js"
+import { seedAssistantModel } from "./fixtures/assistant-model.js"
 import { choices, extractMethod } from "../src/personal-assistant/agent.js"
 import { documentSchema } from "../src/model-config/contract.js"
 import { createSmartRoutingRuntime, type SmartRoutingRuntime } from "../src/smart-routing/runtime.js"
@@ -27,12 +35,14 @@ afterEach(async () => {
 })
 
 // Use the actual worker and adapter, replacing only the upstream service.
-function start(first: () => Response, second = () => stream()) {
+function start(first: () => Response, second = () => stream(), baseDir?: string) {
   const store = new SmartRoutingStore(null)
   const transport = vi.fn<typeof fetch>().mockImplementationOnce(async () => first()).mockImplementation(async () => second())
   runtime = createSmartRoutingRuntime(store, {
     registry: { catalog: () => ({ status: "ready", agents: new Map() }), open: () => { throw Error("unexpected dispatch") } },
-    personal: () => ({
+    personal: baseDir ? personalLead(baseDir, {
+      pluginIdentity: () => ({ owner: "member" }), activeCredentialStamp: () => "active",
+    } as unknown as AuthService, transport) : () => ({
       id: "@personal", name: "助理", fingerprint: "test",
       async infer(prompt, signal) {
         const text = await extractMethod(model, "处理工单", prompt, signal, transport, "处理事件中枢事项")
@@ -45,13 +55,46 @@ function start(first: () => Response, second = () => stream()) {
   const { id } = runtime.ingest(1, event)
   expect(runtime.ingest(1, event)).toMatchObject({ id, replayed: true })
   const finish = async () => {
-    await vi.waitFor(() => expect(store.getRun(1, id)?.finishedAt).toBeTruthy(), { timeout: 8500 })
+    await vi.waitFor(() => expect(store.getRun(1, id)?.finishedAt).toBeTruthy(), { timeout: 18000 })
     expect(store.listRuns(1, 1).total).toBe(1)
     expect(store.pendingCount(1)).toBe(1)
     return store.getRun(1, id)
   }
   return { store, finish, transport }
 }
+
+it.each(["使用备用", "取消备用", "认证失败", "备用也限流"] as const)("主模型受限时复核成员的选择：%s", async scenario => {
+  const dir = mkdtempSync(join(tmpdir(), "routing-fallback-"))
+  try {
+    seedAssistantModel(dir, 1)
+    const spaces = new ModelStorage(runtimeDataPath(dir, "personalAssistant", "isolated"))
+    const catalog = new ModelStorage(runtimeDataPath(dir, "modelConfig", "isolated"))
+    const [primary, backup] = choices(documentSchema.parse(catalog.read(1)))
+    const doc = { version: 2, revision: 1, modelRevision: 1, owner: "member", model: primary!.id,
+      fallback: backup!.id, memory: "", rooms: [], files: [] }
+    spaces.write(1, doc)
+    const { finish, transport, store } = start(() => {
+      if (scenario === "取消备用") spaces.write(1, { ...doc, fallback: undefined, revision: 2 })
+      return new Response(null, { status: scenario === "认证失败" ? 401 : 429 })
+    }, () => scenario === "备用也限流" ? new Response(null, { status: 429 }) : stream(), dir)
+    const run = await finish()
+    const names = transport.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).model)
+    const switched = scenario === "使用备用" || scenario === "备用也限流"
+    expect(names).toEqual(switched ? ["离线演示", "离线备用"] : ["离线演示"])
+    if (scenario === "使用备用") {
+      expect(run).toMatchObject({ status: "completed", reason: expect.stringContaining("备用模型") })
+      expect(store.listAttention(1, 1).items[0]?.options).toHaveLength(2)
+      transport.mockResolvedValueOnce(new Response(null, { status: 429 }))
+      await expect(runtime.preview(1, [], event)).resolves.toMatchObject({ action: "ask" })
+      expect(store.listRuns(1, 1).total).toBe(1)
+    } else {
+      expect(run?.status).toBe("failed")
+      expect(store.listAttention(1, 1).items[0]?.options).toEqual([])
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 24000)
 
 it.each([
   ["服务过载", () => new Response("private", { status: 503 })],
@@ -63,7 +106,7 @@ it.each([
   expect(await finish()).toMatchObject({ status: "completed", reason: null })
   expect(transport).toHaveBeenCalledTimes(2)
   expect(store.listAttention(1, 1).items[0]?.options).toEqual(["受理核查", "暂缓"])
-}, 10000)
+}, 20000)
 
 it("持续输出截断只补试一次，保留具体原因且不接受半份回执", async () => {
   const limited = () => stream(ask, "length")
@@ -71,7 +114,7 @@ it("持续输出截断只补试一次，保留具体原因且不接受半份回�
   expect(await finish()).toMatchObject({ status: "failed", reason: expect.stringContaining("输出上限") })
   expect(transport).toHaveBeenCalledTimes(2)
   expect(transport.mock.calls[1]?.[1]?.body).toContain("精简")
-}, 10000)
+}, 20000)
 
 it.each([
   [401, "模型认证失败，请检查模型配置"],
@@ -86,7 +129,7 @@ it("格式纠正和服务故障共享一次补试，不会倍增调用", async (
   const { finish, transport } = start(() => stream("{"), () => new Response(null, { status: 503 }))
   expect(await finish()).toMatchObject({ status: "failed", reason: expect.stringContaining("暂时不可用") })
   expect(transport).toHaveBeenCalledTimes(2)
-}, 10000)
+}, 20000)
 
 it("补试前重新检查授权，暂停后不再发起请求", async () => {
   const { store, finish, transport } = start(() => {

@@ -486,6 +486,11 @@ export class SmartRoutingStore {
     this.transaction(() => this.items.planResult(run.id, summary, target, options))
   }
 
+  // Retained on success. A terminal error or interruption replaces this reason.
+  recordFallback(id: string, reason: "fallback_rate" | "fallback_busy") {
+    statement(this.db, "UPDATE smart_routing_runs SET reason=? WHERE id=? AND status='running'").run(reason, id)
+  }
+
   /** 排队太久的受理记录不再执行，在同一事务内更新事项并按策略提醒。 */
   expireStale(): ExpiredRun[] {
     const cutoff = this.now() - QUEUE_TTL_MS

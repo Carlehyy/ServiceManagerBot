@@ -100,6 +100,8 @@ export class RoutingError extends Error {
 /** 执行记录里的原因：落库只存稳定代码，对外一律换成这里的中文，不把底层错误或路径露给用户。 */
 export const REASONS = {
   ...inferenceReasons,
+  fallback_rate: "主模型请求受限，本轮由备用模型处理",
+  fallback_busy: "主模型暂时不可用，本轮由备用模型处理",
   merged: "已并入同一事项",
   key_revoked: "接入密钥已失效",
   routing_disabled: "智能路由已暂停，未执行",
