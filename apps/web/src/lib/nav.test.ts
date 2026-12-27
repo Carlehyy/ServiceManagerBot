@@ -17,7 +17,7 @@ describe('侧栏导航结构', () => {
       { label: '账号管理', paths: ['/admin/users'] },
       { label: '反馈管理', paths: ['/admin/feedback'] },
       { label: '知识管理', paths: ['/admin/knowledge'] },
-      { label: '团队配置', paths: ['/admin/team/login', '/admin/team/map', '/admin/team/practices', '/admin/team/materials', '/admin/team/plugins'] },
+      { label: '团队配置', paths: ['/admin/team/login', '/admin/team/map', '/admin/team/hot-topics', '/admin/team/practices', '/admin/team/materials', '/admin/team/plugins'] },
     ])
     const platformPaths = NAV_GROUPS.flatMap(group => group.paths)
     const managementPaths = USER_MANAGEMENT_NAV_GROUPS.flatMap(group => group.paths)
@@ -29,7 +29,7 @@ describe('侧栏导航结构', () => {
   })
 
   it('管理员工作区判断覆盖全部管理页面，平台页面一律不算', () => {
-    expect(ADMIN_WORKSPACE_PATHS).toEqual(['/admin/users', '/admin/feedback', '/admin/knowledge', '/admin/team/login', '/admin/team/map', '/admin/team/practices', '/admin/team/materials', '/admin/team/plugins'])
+    expect(ADMIN_WORKSPACE_PATHS).toEqual(['/admin/users', '/admin/feedback', '/admin/knowledge', '/admin/team/login', '/admin/team/map', '/admin/team/hot-topics', '/admin/team/practices', '/admin/team/materials', '/admin/team/plugins'])
     for (const [path] of USER_MANAGEMENT_TABS) expect(isAdminWorkspaceRoute(path)).toBe(true)
     for (const [path] of ADMIN_TABS) expect(isAdminWorkspaceRoute(path)).toBe(false)
   })
@@ -69,7 +69,7 @@ describe('侧栏导航结构', () => {
     expect(searchableTabs()).toEqual(ADMIN_TABS)
     expect(searchableTabs('admin')).toEqual([...ADMIN_TABS, ...USER_MANAGEMENT_TABS])
     expect(searchableTabs('user').map(([path]) => path)).not.toContain('/admin/feedback')
-    expect(searchableTabs('admin').map(([path]) => path)).toEqual(expect.arrayContaining(['/admin/users', '/admin/feedback', '/admin/knowledge', '/admin/team/login', '/admin/team/map', '/admin/team/practices', '/admin/team/materials', '/admin/team/plugins']))
+    expect(searchableTabs('admin').map(([path]) => path)).toEqual(expect.arrayContaining(['/admin/users', '/admin/feedback', '/admin/knowledge', '/admin/team/login', '/admin/team/map', '/admin/team/hot-topics', '/admin/team/practices', '/admin/team/materials', '/admin/team/plugins']))
   })
 
   it('管理员的共享知识库与管理员工作区之外的「知识治理」是两个页面：入口名不混用', () => {

@@ -176,3 +176,5 @@ Desktop.ini
 
 apps/assistant-runtime/.runtime/
 data/personal-assistant/
+
+data/smbot_topics.db*
