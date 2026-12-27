@@ -27,7 +27,7 @@ import { cn } from '@/lib/utils'
 import { AskForm } from './AskForm'
 import { EmployeeSteps } from './EmployeeSteps'
 import { EmployeeMarkdown } from './EmployeeMarkdown'
-import { EmployeeAvatar, employeeTone } from './EmployeeAvatar'
+import { EmployeeAvatar, EmployeeContactAvatar, employeeTone } from './EmployeeAvatar'
 import { isImage, MessageFile } from './MessageFile'
 import type { DigitalEmployeeAgent, DigitalEmployeeAsk, DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 import { CONVERSATION_STATUS_LABELS, EMPLOYEE_INTERRUPT_NOTICES, conversationStatusVariant, employeeAnsweredEntries, isConversationActive, retryablePrompt } from './digitalEmployeeFlow'
@@ -260,7 +260,8 @@ function StarterButtons({ disabled, onSuggestion }: { disabled: boolean; onSugge
     disabled={disabled} onClick={() => onSuggestion(text)}>{text}</Button>)
 }
 
-function ConversationIntro({ agent, block, showStarters, disabled, onSuggestion }: { agent: DigitalEmployeeAgent | null; block: EmployeeAgentBlock | null; showStarters: boolean; disabled: boolean; onSuggestion: (text: string) => void }) {
+function ConversationIntro({ agent, block, showStarters, disabled, onSuggestion, welcome = false }: { welcome?: boolean; agent: DigitalEmployeeAgent | null; block: EmployeeAgentBlock | null; showStarters: boolean; disabled: boolean; onSuggestion: (text: string) => void }) {
+  const IntroAvatar = welcome ? EmployeeContactAvatar : EmployeeAvatar
   const description = !agent
     ? '选择助手后可以开始聊天或查看会话记录'
     : block === 'host_offline'
@@ -271,7 +272,7 @@ function ConversationIntro({ agent, block, showStarters, disabled, onSuggestion 
   return <Empty>
     <EmptyHeader>
       <EmptyMedia variant={agent ? 'default' : 'icon'}>
-        {agent ? <EmployeeAvatar agent={agent} size="lg" /> : <MessagesSquare aria-hidden />}
+        {agent ? <IntroAvatar agent={agent} size="lg" /> : <MessagesSquare aria-hidden />}
       </EmptyMedia>
       <EmptyTitle>{agent ? `我是 ${agent.name}` : '选择一位助手开始对话'}</EmptyTitle>
       <EmptyDescription>{description}</EmptyDescription>
@@ -654,7 +655,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
     )}>
       <div className={cn('flex min-w-0 flex-1 items-center gap-2', !island && !stacked && '@max-[480px]:flex-none', !island && stacked && '@max-[560px]:w-full @max-[560px]:flex-none')}>
         {!island && backButton}
-        {agent && !welcome && <EmployeeAvatar agent={agent} mood={waiting ? 'waiting' : active ? 'working' : conversation?.lastFailed ? 'failed' : 'idle'} size="default" />}
+        {agent && !welcome && <EmployeeContactAvatar agent={agent} mood={waiting ? 'waiting' : active ? 'working' : conversation?.lastFailed ? 'failed' : 'idle'} size="default" />}
         <div className="flex min-w-0 flex-col gap-0.5">
           <div className="flex min-w-0 items-center gap-2">
             <h2 ref={headingRef} tabIndex={-1} title={agent?.name} className="truncate text-sm font-semibold">{welcome ? conversation?.title || '新对话' : agent?.name ?? '数字员工'}</h2>
@@ -786,7 +787,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
         </Alert>
       </div>
       : <form className="flex shrink-0 flex-col gap-2 border-t border-border bg-background px-3 py-2 sm:px-4" onSubmit={submit} aria-label="发送消息">
-      {welcome && <ConversationIntro agent={agent} block={agentBlock} showStarters={false} disabled={composerLocked} onSuggestion={onSuggestion} />}
+      {welcome && <ConversationIntro welcome agent={agent} block={agentBlock} showStarters={false} disabled={composerLocked} onSuggestion={onSuggestion} />}
       {sendError && <Alert variant="destructive">
         <AlertTitle>消息发送失败</AlertTitle><AlertDescription>{sendError}</AlertDescription>
         <AlertAction><Button type="button" variant="outline" size="sm" disabled={!canSend} onClick={() => { composerRef.current?.focus(); onSend() }}>重试</Button></AlertAction>

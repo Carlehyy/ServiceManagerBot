@@ -1,3 +1,4 @@
+import { PresenceContext } from './EmployeeAvatar'
 import { EmployeeBranches } from './EmployeeBranches'
 import { EmployeeSearch, type SearchTarget } from './EmployeeSearch'
 import { EmployeeCatalogContext, useEmployeeCatalog } from './useEmployeeCatalog'
@@ -264,6 +265,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
   <div className="employee-desk flex h-full min-h-0 min-w-0 flex-col bg-background">
     <h1 className="sr-only">数字员工</h1>
     {stream.operationError && <Alert variant="destructive" className="shrink-0"><AlertTitle>操作失败</AlertTitle><AlertDescription>{stream.operationError}</AlertDescription></Alert>}
+    <PresenceContext.Provider value={workspaceLoading ? 'checking' : workspaceError || refreshError ? 'unknown' : null}>
     <EmployeeColumns mobileChatOpen={mobileChatOpen} collapsed={collapsed} history={wide ? history : null}
       roster={
         <DigitalEmployeeSidebar
@@ -351,6 +353,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
         />
       </div>
     </EmployeeColumns>
+    </PresenceContext.Provider>
     {settings.confirmation}
     {!wide && <Sheet open={historyOpen} onOpenChange={open => {
       if (open) setHistoryOpen(true)

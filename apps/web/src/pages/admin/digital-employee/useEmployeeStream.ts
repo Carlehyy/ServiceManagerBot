@@ -224,6 +224,8 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     // 切离一个运行中的会话时立即取一次列表；有其它活动会话时后续每 5 秒刷新。
     schedule(runningElsewhere || island ? 0 : BACKGROUND_REFRESH_MS)
     refreshWorkspace.current = refresh
+    const onOffline = () => setRefreshError('网络已断开，恢复连接后将自动刷新')
+    window.addEventListener('offline', onOffline)
     window.addEventListener('online', refresh)
     // The always-on-top island stays visible while the user edits assistants in the browser.
     if (island) window.addEventListener('focus', refresh)
@@ -232,6 +234,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       disposed = true
       if (timer !== undefined) window.clearTimeout(timer)
       refreshWorkspace.current = null
+      window.removeEventListener('offline', onOffline)
       window.removeEventListener('online', refresh)
       if (island) window.removeEventListener('focus', refresh)
       requestController?.abort()

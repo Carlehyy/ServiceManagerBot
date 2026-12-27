@@ -1,4 +1,5 @@
 .employee-avatar[data-mood="asleep"] { opacity: .55; filter: grayscale(1); }
+[data-presence] > .employee-avatar[data-mood="asleep"] { opacity: .8; filter: saturate(.35); }
 .employee-avatar .employee-eyes { transform-origin: center; transform-box: fill-box; }
 .employee-avatar[data-mood="asleep"] .employee-eyes { transform: scaleY(.2); }
 .employee-ink { color: color-mix(in srgb, currentColor 48%, var(--foreground)); }

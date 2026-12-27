@@ -5,7 +5,9 @@ import { DropdownMenu } from 'radix-ui'
 import { ModelItems } from './EmployeeTools'
 import { EmployeeCatalogContext } from './useEmployeeCatalog'
 import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderToStaticMarkup as render } from 'react-dom/server'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { PresenceContext } from './EmployeeAvatar'
 import { describe, expect, it, vi } from 'vitest'
 import appSource from '../../../App.tsx?raw'
 import pageSource from './DigitalEmployeePage.tsx?raw'
@@ -17,6 +19,7 @@ import { employeeSetupGuide } from './employeeSetup'
 import { ConversationView, canReportVisibleMessages, hasVisibleMessageRect, observeInitialScrollArea, resolveOpenFocusTarget, selectVisibleReadCandidate, shouldQueueComposerKey, shouldSubmitComposerKey } from './DigitalEmployeeView'
 import type { DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 
+const renderToStaticMarkup = (node: Parameters<typeof render>[0]) => render(createElement(TooltipProvider, null, node))
 const noop = () => {}
 const fsModule = 'node:fs'
 const { readFileSync } = await import(/* @vite-ignore */ fsModule) as { readFileSync: (path: URL, encoding: 'utf8') => string }
@@ -407,6 +410,39 @@ describe('对话区', () => {
     answeringAskId: null, askError: null, onRetry: noop, onRetryPolling: noop, onDraftChange: noop,
     onSend: noop, onCancel: noop, onAnswerAsk: noop, onSuggestion: noop,
   }
+  it('名册与会话头同步指示可用性，不将上一轮失败当作掉线，历史消息不重复显示状态点', () => {
+    for (const [agent, label] of [
+      [{ ...agents[0], enabled: true, online: true }, '可用'],
+      [{ ...agents[0], enabled: true, online: false }, '助手所在电脑离线'],
+      [{ ...agents[0], shared: true, online: true }, '可用'],
+      [agents[0], '暂时无法确认连接状态'],
+    ] as const) {
+      const roster = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
+        agents: [agent], conversations, selectedAgentId: agent.id, loading: false, error: null,
+        onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
+      }))
+      const chat = renderToStaticMarkup(createElement(ConversationView, {
+        ...base, agent, conversation: { ...conversations[0], lastFailed: true }, messages, asks: [], askHistory: [], notice: null, draft: '',
+      }))
+      for (const html of [roster, chat]) {
+        expect(html.match(/data-slot="avatar-badge"/g)).toHaveLength(1)
+        expect(html).toContain(`aria-label="${label}"`)
+      }
+    }
+  })
+
+  it('刷新中或失败时不沿用绿色，停用优先于电脑离线和刷新状态', () => {
+    const chat = (state: 'checking' | 'unknown' | null, patch: { enabled?: boolean; online?: boolean; offline?: boolean }) =>
+      renderToStaticMarkup(createElement(PresenceContext.Provider, { value: state }, createElement(ConversationView, {
+        ...base, agent: { ...agents[0], online: true, ...patch }, conversation: conversations[0], messages,
+        asks: [], askHistory: [], notice: null, draft: '',
+      })))
+    expect(chat('checking', {})).toContain('aria-label="正在检测连接状态"')
+    expect(chat('unknown', {})).toContain('aria-label="暂时无法确认连接状态"')
+    expect(chat('unknown', { enabled: false, online: false })).toContain('aria-label="助手已停用"')
+    expect(chat(null, { offline: true })).toContain('aria-label="助手已停用"')
+  })
+
   it('引用与提问分开呈现，普通 Markdown 引用仍可编辑', () => {
     const render = (draft: string) => renderToStaticMarkup(createElement(ConversationView, {
       ...base, conversation: conversations[0], messages: [user, reply], asks: [], askHistory: [], notice: null, draft,
@@ -509,6 +545,8 @@ describe('对话区', () => {
     // 电脑没连上：记录照常显示，输入框暂不可用，恢复后接着聊。
     const offline = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: null, agent: { ...agents[0], online: false }, messages: [], asks: [], notice: null, askHistory: [], draft: '' }))
     expect(offline).toContain('>离线</span>')
+    expect(offline.match(/data-slot="avatar-badge"/g)).toHaveLength(1)
+    expect(online.match(/data-slot="avatar-badge"/g)).toHaveLength(1)
     expect(offline).toContain('恢复连接后即可对话')
     expect(offline).toMatch(/<textarea[^>]*id="employee-message"[^>]*disabled=""/)
   })

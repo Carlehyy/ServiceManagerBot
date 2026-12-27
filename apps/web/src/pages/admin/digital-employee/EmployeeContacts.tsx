@@ -22,7 +22,7 @@ import { employeeSetupGuide, employeeSetupStatusText, type EmployeeSetupGuide, t
 import type { AcpWorkspaceView } from '../users/acpWorkspace'
 import { botApi } from '@/lib/botApi'
 
-import { EmployeeAvatar } from './EmployeeAvatar'
+import { EmployeeContactAvatar } from './EmployeeAvatar'
 export { EmployeeAvatar } from './EmployeeAvatar'
 /** 名册里的两类行：助手行（头像、名称、状态、最近一句）和它下面的会话行（标题、状态、时间）。高度都由内容决定。 */
 const AGENT_ROW_BUTTON = 'h-auto min-h-16 w-full items-center justify-start gap-2.5 whitespace-normal text-left'
@@ -130,7 +130,7 @@ function RosterAgentRow({ groups, reload, create, edit, item, target, selectedAg
         >
           {island && selectedAgent && <span aria-hidden="true" className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-primary" />}
           <span className="relative shrink-0">
-            <EmployeeAvatar agent={agent} mood={item.waiting ? 'waiting' : item.running ? 'working' : target?.lastFailed ? 'failed' : unread.length ? 'happy' : 'idle'} />
+            <EmployeeContactAvatar agent={agent} mood={item.waiting ? 'waiting' : item.running ? 'working' : target?.lastFailed ? 'failed' : unread.length ? 'happy' : 'idle'} />
             {unread.length > 0 && <Badge
               variant="invert"
               radius="full"

@@ -1,5 +1,7 @@
-import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
-import { useRef, useState } from 'react'
+import { Avatar, AvatarBadge, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
+import { createContext, useContext, useRef, useState } from 'react'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { employeeAgentBlock } from './employeeRoster'
 import { toast } from 'sonner'
 import { Check, ImagePlus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -30,12 +32,43 @@ export function employeeTone(agent: DigitalEmployeeAgent) {
   return tones[tone as keyof typeof tones]?.[1] ?? tones.ocean[1]
 }
 
+// Refreshes keep the previous roster visible. Don't advertise stale connections as available.
+export const PresenceContext = createContext<'checking' | 'unknown' | null>(null)
+
+const presenceLabels = {
+  available: '可用',
+  host_offline: '助手所在电脑离线',
+  disabled: '助手已停用',
+  checking: '正在检测连接状态',
+  unknown: '暂时无法确认连接状态',
+}
+
+export function EmployeeContactAvatar({ agent, mood, size }: {
+  agent: DigitalEmployeeAgent; mood?: Mood; size?: 'default' | 'lg'
+}) {
+  const refresh = useContext(PresenceContext)
+  const block = employeeAgentBlock(agent)
+  const presence = block === 'disabled' ? block : refresh ?? block ?? (agent.online === true ? 'available' : 'unknown')
+  const label = presence === 'disabled' && agent.shared ? '助手已被所有者停用' : presenceLabels[presence]
+  return <Tooltip disableHoverableContent>
+    <TooltipTrigger asChild>
+      <span className="relative inline-flex shrink-0" title="" role="img" aria-label={label} data-presence={presence}>
+        <EmployeeAvatar agent={agent} mood={mood} size={size} />
+        <AvatarBadge aria-hidden className={cn('size-2.5', presence === 'available' ? 'bg-success' : 'bg-muted-foreground',
+          presence === 'checking' && 'motion-safe:animate-pulse',
+          size === 'lg' && agent.avatar?.image && 'right-2 bottom-2')} />
+      </span>
+    </TooltipTrigger>
+    <TooltipContent side="right" sideOffset={6} className="pointer-events-none">{label}</TooltipContent>
+  </Tooltip>
+}
+
 export function EmployeeAvatar({ agent, size = 'default', mood = 'idle', photo }: {
   agent: DigitalEmployeeAgent; size?: 'sm' | 'default' | 'lg'; mood?: Mood; photo?: string
 }) {
   const shape = agent.avatar?.shape
   const src = photo || (agent.avatar?.image && path(agent.id) + '/avatar?v=' + agent.avatar.revision)
-  const asleep = agent.online === false || agent.enabled === false
+  const asleep = employeeAgentBlock(agent) !== null
   return <span aria-hidden="true" data-mood={asleep ? 'asleep' : mood}
     className={cn('employee-avatar relative inline-flex shrink-0 items-center justify-center', employeeTone(agent),
       size === 'sm' ? 'size-8' : size === 'lg' ? 'size-14' : 'size-10')}>
