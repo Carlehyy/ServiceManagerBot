@@ -34,4 +34,8 @@ export function readDecisionBrief(value: unknown): DecisionBrief | undefined {
 }
 
 export const DECISION_EXAMPLE = '{"question":"请决定的具体问题","background":"触发事件和背景","analysis":"已做的排查及尚待核实的事实","whyYou":"实际授权限制或需要本人取舍的原因","defer":"已知时限和暂缓的影响","recommendation":"助理建议及理由","recommended":0,"evidence":[],"options":[{"label":"方案一","benefit":"收益","tradeoff":"代价或风险","scope":"本次明确同意的动作和边界"},{"label":"方案二","benefit":"收益","tradeoff":"代价或风险","scope":"本次明确同意的动作和边界"}]}'
-export const DECISION_GUIDANCE = "请示时将背景、已做工作、请示原因及暂缓影响分别填写。只有已知时限和已配置的规则才能写成事实。给出 2 至 5 个不同方案，逐项写明收益、代价和本次批准的具体动作及边界。recommended 从 0 开始。evidence 最多 4 条，每条 4 至 200 字，必须逐字摘自外部事件标题、摘要、正文或历史助手反馈，不加省略号或改写；没有原文就传空数组。不要引用凭据、内部路径或敏感信息。"
+export const DECISION_GUIDANCE = [
+  "请示时用短句分别写明背景、已做工作、请示原因和暂缓影响，避免重复。只有已知时限和已配置的规则才能写成事实。",
+  "优先给出两个实质不同的方案，最多五个。逐项写明收益、代价和本次批准的具体动作及边界，每项尽量在 40 字内。recommended 从 0 开始。",
+  "evidence 优先给出一至两条关键原文，最多四条，每条 4 至 200 字，必须逐字摘自外部事件标题、摘要、正文或历史助手反馈，不加省略号或改写。没有原文就传空数组。不要引用凭据、内部路径或敏感信息。",
+].join("\n")

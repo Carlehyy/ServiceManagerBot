@@ -108,6 +108,27 @@ it.each([
   expect(store.listAttention(1, 1).items[0]?.options).toEqual(["受理核查", "暂缓"])
 }, 20000)
 
+it.each([
+  ["默认", {}, [4096, 8192]],
+  ["已设上限", { maxTokens: 4096 }, [4096, 4096]],
+  ["窗口不足", { contextWindow: 10240 }, [4096, 4096]],
+] as const)("后台请示被截断，只在有余量且未指定上限时扩大补试输出：%s", async (_, params, expected) => {
+  const dir = mkdtempSync(join(tmpdir(), "routing-budget-"))
+  try {
+    seedAssistantModel(dir, 1)
+    const catalog = new ModelStorage(runtimeDataPath(dir, "modelConfig", "isolated"))
+    const config = documentSchema.parse(catalog.read(1))
+    Object.assign(config.providers[0]!.models[0]!, params)
+    catalog.write(1, config)
+    const { finish, transport } = start(() => stream(ask, "length"), () => stream(), dir)
+    expect(await finish()).toMatchObject({ status: "completed" })
+    expect(transport.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).max_completion_tokens)).toEqual(expected)
+    expect(catalog.read(1)).toEqual(config)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 20000)
+
 it("持续输出截断只补试一次，保留具体原因且不接受半份回执", async () => {
   const limited = () => stream(ask, "length")
   const { finish, transport } = start(limited, limited)

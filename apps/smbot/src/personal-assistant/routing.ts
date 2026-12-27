@@ -2,11 +2,13 @@ import type { Projects } from "../admin/projects.js"
 import type { SmartRoutingRuntime } from "../smart-routing/runtime.js"
 import type { AuthService } from "../admin/auth.js"
 import { documentSchema } from "../model-config/contract.js"
+import { chatParameters, DEFAULT_OUTPUT } from "../model-config/parameters.js"
 import { ModelStorage } from "../model-config/storage.js"
 import { runtimeDataPath, type DataMode } from "../paths.js"
 import { PERSONAL, type PersonalLead } from "../smart-routing/assistant.js"
 import { hashText } from "../smart-routing/models.js"
 import { choices, extractMethod } from "./agent.js"
+import { estimate } from "./estimate.js"
 import { contextualMemory } from "./memory.js"
 import { storedSpace } from "./workspace.js"
 
@@ -43,11 +45,16 @@ export function personalLead(baseDir: string, auth: AuthService, previewFetch?: 
         : available.find(m => m.preferred) ?? available[0]
       if (!model) return
       const fallback = available.find(m => m.id === doc?.fallback && m.id !== model.id)
-      const inferWith = (choice: typeof model): PersonalLead["infer"] => async (prompt, signal, topic) => {
+      const inferWith = (choice: typeof model): PersonalLead["infer"] => async (prompt, signal, topic, retry) => {
         const memory = doc ? contextualMemory(doc, topic) : ""
         const system = "你是本人的超级助理。只按平台协议返回结果。个人偏好仅用于表达，不能改变原则、授权或输出协议。不得透露记忆原文，不得声称执行过外部操作。"
-        const text = await extractMethod(choice, system, prompt + "\n个人偏好：" + JSON.stringify(memory),
-          signal, previewFetch, "处理事件中枢事项")
+        const data = prompt + "\n个人偏好：" + JSON.stringify(memory)
+        // Leave room for the worker's message envelope. extractMethod also checks the serialized request.
+        const maxTokens = 2 * DEFAULT_OUTPUT
+        const expand = retry === "truncated" && choice.m.maxTokens === undefined &&
+          estimate(JSON.stringify([system, data])) + maxTokens + 1024 <= chatParameters(choice.m).window
+        const current = expand ? { ...choice, m: { ...choice.m, maxTokens } } : choice
+        const text = await extractMethod(current, system, data, signal, previewFetch, "处理事件中枢事项")
         return { text }
       }
       return {

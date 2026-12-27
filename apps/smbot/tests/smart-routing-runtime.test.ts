@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ManagedAgent } from "../src/agent/acp/registry.js"
 import type { RoutingExecutor, RoutingExecutorInput } from "../src/smart-routing/executor.js"
 import type { RoutingEvent, RoutingRule } from "../src/smart-routing/models.js"
@@ -354,6 +354,32 @@ describe("智能路由运行时", () => {
     await settle(w.store, first.id)
     await settle(w.store, second.id)
     expect(w.executor.calls).toHaveLength(2)
+  })
+
+  it("后台个人助理超过模拟时限仍能完成请示，超过后台时限则受阻且不采纳迟到方案", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      const w = world({ personal: () => ({
+        id: "@personal", name: "个人助理", fingerprint: "test",
+        async infer(_prompt, _signal, topic) {
+          await new Promise(resolve => setTimeout(resolve, topic === "整理方案" ? 105_000 : 245_000))
+          return { text: JSON.stringify({ action: "ask", reason: "确认复测范围", options: ["全量复测", "仅复测失败项"] }) }
+        },
+      }) })
+      enable(w, [])
+      w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled: true, agentId: "@personal" })
+      const first = w.runtime.ingest(OWNER, { ...event("first"), title: "整理方案" })
+      await vi.advanceTimersByTimeAsync(105_000)
+      expect(w.store.getRun(OWNER, first.id)?.status).toBe("completed")
+      expect(w.store.listAttention(OWNER, 1).items[0]?.options).toEqual(["全量复测", "仅复测失败项"])
+
+      const late = w.runtime.ingest(OWNER, { ...event("late"), title: "迟到方案" })
+      await vi.advanceTimersByTimeAsync(245_000)
+      expect(w.store.getRun(OWNER, late.id)).toMatchObject({ status: "failed", reason: "助手响应超时" })
+      expect(w.store.listAttention(OWNER, 1).items.filter(item => item.runId === late.id)).toMatchObject([{ options: [] }])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("回执提交后释放时限，真正超时的下一单只报受阻一次", async () => {

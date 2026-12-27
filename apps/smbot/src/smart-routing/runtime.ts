@@ -56,6 +56,9 @@ export interface SmartRoutingRuntime {
 
 const DEFAULT_MAX_ACTIVE = 2
 const DEFAULT_RUN_TIMEOUT_MS = 10 * 60_000
+const INTERACTIVE_TIMEOUT_MS = 90_000
+// The personal model may need a second pass to correct an ungrounded or malformed decision.
+const PERSONAL_PLAN_TIMEOUT_MS = 4 * 60_000
 
 function reasonCode(error: unknown): ReasonCode {
   if (error instanceof InferenceError) return error.code
@@ -159,7 +162,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     if ("reason" in usable) throw new RoutingError(400, usable.reason, REASONS[usable.reason])
     const { agent } = usable
     const id = "interactive-" + ownerId
-    const { controller, clear } = deadline(Math.min(runTimeoutMs, 90_000))
+    const { controller, clear } = deadline(Math.min(runTimeoutMs, INTERACTIVE_TIMEOUT_MS))
     const { signal } = controller
     active.add(id)
     activeOwners.add(ownerId)
@@ -267,6 +270,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
   async function inferToolFree(agent: PersonalLead, prompt: string, signal: AbortSignal, authorize: () => Worker,
     job: { id?: string; phase: string; topic: string; review?: (text: string, last: boolean) => { text: string } | { correction: string } }) {
     let correction = ""
+    let retryMode: "truncated" | undefined
     let switched: "fallback_rate" | "fallback_busy" | undefined
     for (let attempt = 0; attempt < 2; attempt++) {
       signal.throwIfAborted()
@@ -280,7 +284,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       const started = Date.now()
       let result
       try {
-        result = await model.infer(prompt + correction, signal, job.topic)
+        result = await model.infer(prompt + correction, signal, job.topic, retryMode)
       } catch (error) {
         signal.throwIfAborted()
         const reason = reasonCode(error)
@@ -290,9 +294,11 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
         log("智能路由", `运行 ${job.id ?? "preview"} 阶段=${job.phase} 次数=${attempt + 1} 耗时=${Date.now() - started}ms 原因=${reason} http=${status ?? "-"} 补试=${retry} 切换=${!!fallback}`)
         if (!retry) throw error
         if (fallback) switched = reason === "model_rate" ? "fallback_rate" : "fallback_busy"
-        else if (reason === "model_output_limit")
-          correction = "\n上次回复达到输出上限。请精简表述，直接返回完整 JSON，保留必要字段和本人的限制，不加说明。"
-        else await delay(500, undefined, { signal })
+        else if (reason === "model_output_limit") {
+          if (job.id) retryMode = "truncated"
+          correction = "\n上次回复达到输出上限。精简表述，保留必要字段和本人的限制。直接给出所选动作的完整 JSON，不复述推理过程。"
+            + (job.phase === "execute" ? "本人已经决定的事项只按批准范围给出结果。除非本人要求详细内容，优先用简短清单。" : "")
+        } else await delay(500, undefined, { signal })
         continue
       }
       signal.throwIfAborted()
@@ -359,7 +365,8 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     if (!store.startRun(run.id, agent.fingerprint)) return
     active.add(run.id)
     activeOwners.add(run.ownerId)
-    const { controller, clear } = deadline(run.phase !== "execute" ? Math.min(runTimeoutMs, 90_000) : runTimeoutMs)
+    const planTimeout = run.agentId === PERSONAL ? PERSONAL_PLAN_TIMEOUT_MS : INTERACTIVE_TIMEOUT_MS
+    const { controller, clear } = deadline(run.phase === "execute" ? runTimeoutMs : Math.min(runTimeoutMs, planTimeout))
     controllers.set(run.id, controller)
     let done!: Promise<void>
     done = execute(run, agent, controller.signal)

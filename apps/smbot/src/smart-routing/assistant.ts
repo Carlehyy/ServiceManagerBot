@@ -10,7 +10,7 @@ export interface PersonalLead {
   id: typeof PERSONAL
   name: string
   fingerprint: string
-  infer(prompt: string, signal: AbortSignal, topic: string): Promise<{ text: string }>
+  infer(prompt: string, signal: AbortSignal, topic: string, retry?: "truncated"): Promise<{ text: string }>
   fallback?: { id: string; infer: PersonalLead["infer"] }
 }
 
