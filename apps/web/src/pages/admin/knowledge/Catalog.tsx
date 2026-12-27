@@ -343,7 +343,7 @@ export function Share({ library, refresh, compact }: { library: KnowledgeLibrary
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="搜索姓名或账号"
               />
-              <div className="flex max-h-72 flex-col gap-3 overflow-y-auto">
+              <div className="-mx-1 flex max-h-72 flex-col gap-3 overflow-y-auto overscroll-contain px-1 py-1">
                 {members?.map((m) => (
                   <div key={m.id} className="flex items-center justify-between gap-2">
                     <span className="truncate">

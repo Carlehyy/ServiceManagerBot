@@ -46,7 +46,7 @@ export function IntegrationPanel({ open, configured, returnFocusTo, onOpenChange
           </div>
         </div>
       </DialogHeader>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="-mx-1 min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 py-1">
         <div className="flex flex-col gap-6">{children}</div>
       </div>
     </DialogContent>

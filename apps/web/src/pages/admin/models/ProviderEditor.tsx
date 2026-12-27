@@ -223,7 +223,7 @@ export function ProviderEditor({
         </DialogHeader>
         <form
           id="model-form"
-          className="min-h-0 overflow-y-auto overscroll-contain"
+          className="-mx-1 min-h-0 overflow-y-auto overscroll-contain px-1 py-1"
           onSubmit={(e) => {
             e.preventDefault()
             void submit()

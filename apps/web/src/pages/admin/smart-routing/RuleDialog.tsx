@@ -45,7 +45,7 @@ export function RuleDialog({ open, draft, agents, note, returnFocusTo, onOpenCha
         <DialogTitle>{note !== undefined ? '核对草稿' : draft?.id ? '编辑规则' : '新建规则'}</DialogTitle>
         <DialogDescription>来源、类型或关键词至少填一项，所有已填条件都满足时才匹配。</DialogDescription>
       </DialogHeader>
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+      <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-1 py-1">
         {note && <p className="text-sm break-all text-muted-foreground">{note}</p>}
         <Field data-invalid={Boolean(error) && !form.name.trim()}>
           <FieldLabel htmlFor="rule-name">规则名称<RequiredMark /></FieldLabel>

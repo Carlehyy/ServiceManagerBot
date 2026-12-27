@@ -120,7 +120,7 @@ export function WikiManager({ operation, folders, path, lost, close, done }: {
         <DialogTitle>{labels[action]}</DialogTitle>
         <DialogDescription className="truncate">{page ? page.title + ' · 版本 ' + version : folder || 'Wiki 根目录'}</DialogDescription>
       </DialogHeader>
-      <div className="flex max-h-[60dvh] min-w-0 flex-col gap-3 overflow-auto">
+      <div className="-mx-1 flex max-h-[60dvh] min-w-0 flex-col gap-3 overflow-auto px-1 py-1">
         {history ? !list ? !error && '正在加载…' : target ? <>
           <Button size="sm" variant="outline" className="self-start" onClick={() => select(undefined)}>返回版本列表</Button>
           <h3 className="font-medium wrap-anywhere">{list.revisions[0]?.title} · 版本 {target}</h3>

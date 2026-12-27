@@ -325,7 +325,6 @@
 - 行操作用 `variant="ghost" size="sm"` 的文字按钮或 `size="icon-xs"` 的图标按钮，对齐行尾；超过两个操作收进 `DropdownMenu`。
 - 状态列用徽章；ID、密钥列用 `font-mono text-xs`；数值列右对齐并 `tabular-nums`。
 - 表格在 `Frame` 内横向滚动，永远不让整页横向滚动。账号列表在 1024px 以下逐行重排，同一组操作按钮只渲染一次。电脑与助手表无数据时隐藏表头与横滑提示。
-- 长表单需要固定标题和操作区时，外层用 `overflow-clip`，正文用 `min-h-0 overflow-y-auto overscroll-contain`。校验失败时焦点回到首个错误控件，错误文字与控件一同滚入视野。
 - 助手管理、事件中枢和消息推送使用 `WorkspaceTabs`。首次加载跟随页面入场，切换时仅活动面板播放 200ms 过渡，遵循系统减少动效。
 
 ### 表单
@@ -340,7 +339,9 @@
 - 表单与设置用 `Dialog`（点遮罩可关）；必须回答的确认用 `AlertDialog`；侧滑用 `Sheet`；轻量选择用 `DropdownMenu` / `Popover`。
 - `DialogContent` 的宽度用 `className` 上的 `sm:max-w-*` 表达，不改圆角与内边距；登记过的例外只有作战地图详情（通栏表头、正文贴边滚动）。
 - 没有 `DialogTrigger` 的受控对话框，`DialogContent` / `AlertDialogContent` 从 `@/components/dialog-content` 取：它在安装版之上补了“关闭后把焦点交还给打开它的元素”，即使首个字段带 `autoFocus` 也记得住触发元素。触发元素不可用时（深链直接打开，或触发它的那一行已经不在页面里）交给 `returnFocusTo` 返回的元素。只有要自己决定焦点去向时才直接用安装版，并写出 `onCloseAutoFocus`。
-- 对话框默认限制在视口内（最高 `100dvh - 2rem`），内容超出时整体滚动。内容很长的对话框写成“标题固定、正文滚动”：`DialogContent` 写 `flex flex-col overflow-hidden`，标题区 `shrink-0`，正文 `min-h-0 flex-1 overflow-y-auto`（作战地图详情、助手配置）。
+- 对话框默认限制在视口内（最高 `100dvh - 2rem`），内容超出时整体滚动。长表单需要固定标题和操作区时，`DialogContent` 用 `flex flex-col overflow-hidden`，头尾放在滚动区外，正文用 `min-h-0 flex-1 overflow-y-auto overscroll-contain`。
+- 含表单控件的独立滚动正文给焦点环和错误环预留至少 4px。正文与标题、页脚同栏对齐时，在正文容器上用 `-mx-1 px-1 py-1`。用 `FieldGroup` 作正文时同时写 `w-auto`，让滚动区向两侧等量展开。已有足量内边距的正文沿用原间距。滚动容器会裁切越界的 3px 焦点环，控件的宽度、焦点和错误样式由原组件提供。
+- 在桌面和 390px 窄屏用 Tab 走到首尾控件，检查两侧、首尾的焦点环和错误环是否完整，底部操作是否可见。校验失败时焦点回到首个错误控件，错误文字与控件一同滚入视野。
 - 所有可关闭的弹层支持 `Esc`；打开时焦点进入首个字段或标题，关闭后回到触发元素。
 
 助手管理的详情抽屉顶部放对象和当前状态，正文独立滚动，操作固定在底部。助手先显示待答、失败会话和本人统计，电脑先显示影响范围和设备采样，通道按来源接入、消息处理分组。详情打开时聚焦标题，避免图表自动弹出提示或手机键盘遮挡。编辑有改动时，退出前允许返回继续填写。

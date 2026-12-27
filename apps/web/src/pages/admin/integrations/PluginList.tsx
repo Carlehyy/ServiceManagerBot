@@ -573,7 +573,7 @@ export function PluginList({ username }: { username: string }) {
               </div>
             </DialogHeader>
             <Separator />
-            <div className="flex min-h-0 flex-col gap-4 overflow-y-auto wrap-anywhere">
+            <div className="-mx-1 flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain px-1 py-1 wrap-anywhere">
               <PluginDetails manifest={item.manifest} writes={item.capabilities.some((c) => c.effect === 'write')} />
               {item.manifest.kind !== 'octop' && (
                 <p className="text-muted-foreground">

@@ -281,7 +281,7 @@ export function GrantsDialog({ session, members, returnFocusTo, onOpenChange, on
         <DialogTitle>成员授权</DialogTitle>
         <DialogDescription className="wrap-anywhere">{session.libraryName}</DialogDescription>
       </DialogHeader>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain">
+      <div className="-mx-1 flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-1 py-1">
         {session.phase === 'loading' && <div role="status" aria-live="polite" className="flex flex-col gap-3">
           <span className="sr-only">正在读取最新授权…</span>
           {[0, 1, 2].map(row => <Skeleton key={row} className="h-8 w-full max-w-sm" />)}

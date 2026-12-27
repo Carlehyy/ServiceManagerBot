@@ -243,7 +243,7 @@ export function ConfigureDialog({ agent, profile, ctx, close, contact, returnFoc
       </DialogHeader>
       <form className="flex min-h-0 min-w-0 flex-1 flex-col gap-5" onSubmit={event => { event.preventDefault(); void submit() }} onChange={() => setError('')}>
         {/* 表单正文单独滚动：手机上整张表单比屏幕高，标题与保存按钮要一直够得着。 */}
-        <FieldGroup className="-my-1 min-h-0 flex-1 gap-5 overflow-y-auto py-1 overscroll-contain">
+        <FieldGroup className="-mx-1 -my-1 min-h-0 w-auto flex-1 gap-5 overflow-y-auto overscroll-contain px-1 py-1">
           <div className="flex flex-col gap-3">
             {contact && <AvatarField value={avatar} change={setAvatar} agent={contact} disabled={saving} />}
             <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-name">助手名称</FieldLabel>
