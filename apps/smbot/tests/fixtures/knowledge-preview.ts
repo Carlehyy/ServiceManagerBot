@@ -118,6 +118,7 @@ interface StubKnowledgeBase {
   name: string
   description: string
   embeddingModelId: string
+  summaryModelId: string
   createdAt: string
 }
 
@@ -377,7 +378,7 @@ class WeKnoraStub {
     const parts = url.pathname.split("/")
     if (method === "GET" && url.pathname === "/api/v1/knowledge-bases") {
       sendJson(res, 200, { success: true, data: [...this.kbs.values()].filter(k => k.tenantId === tenantId).map(k => ({
-        id: k.id, indexing_strategy: { wiki_enabled: true }, updated_at: k.createdAt, knowledge_count: [...this.docs.values()].filter(d => d.kbId === k.id).length,
+        id: k.id, embedding_model_id: k.embeddingModelId, summary_model_id: k.summaryModelId, indexing_strategy: { wiki_enabled: true }, updated_at: k.createdAt, knowledge_count: [...this.docs.values()].filter(d => d.kbId === k.id).length,
       })) })
       return 200
     }
@@ -577,7 +578,7 @@ class WeKnoraStub {
 
     if (method === "POST" && url.pathname === "/api/v1/knowledge-bases") {
       const raw = await readBody(req, 64 * 1024)
-      let body: { name?: unknown; description?: unknown; embedding_model_id?: unknown }
+      let body: { name?: unknown; description?: unknown; embedding_model_id?: unknown; summary_model_id?: unknown }
       try { body = JSON.parse((raw ?? Buffer.alloc(0)).toString("utf8")) as typeof body } catch { body = {} }
       const name = typeof body.name === "string" ? body.name.trim() : ""
       if (!name || name.length > 200) {
@@ -589,6 +590,7 @@ class WeKnoraStub {
         tenantId,
         name,
         description: typeof body.description === "string" ? body.description : "",
+        summaryModelId: typeof body.summary_model_id === "string" ? body.summary_model_id : "",
         embeddingModelId: typeof body.embedding_model_id === "string" ? body.embedding_model_id : "",
         createdAt: now(),
       }
@@ -597,7 +599,7 @@ class WeKnoraStub {
         success: true,
         data: {
           id: kb.id, name: kb.name, description: kb.description, type: "document",
-          embedding_model_id: kb.embeddingModelId, tenant_id: kb.tenantId,
+          embedding_model_id: kb.embeddingModelId, summary_model_id: kb.summaryModelId, tenant_id: kb.tenantId,
           created_at: kb.createdAt, updated_at: kb.createdAt, capabilities: {},
         },
       })
@@ -970,6 +972,7 @@ async function main(): Promise<void> {
       SMBOT_WEKNORA_SUMMARY_MODEL_ID: "preview-generation",
       SMBOT_WEKNORA_SHARED_API_KEY: SHARED_API_KEY,
       SMBOT_WEKNORA_PRIVATE_EMBEDDING_MODEL_ID: PRIVATE_EMBEDDING_MODEL,
+      SMBOT_WEKNORA_SHARED_SUMMARY_MODEL_ID: "preview-shared-generation",
       SMBOT_WEKNORA_SHARED_EMBEDDING_MODEL_ID: SHARED_EMBEDDING_MODEL,
     }
 

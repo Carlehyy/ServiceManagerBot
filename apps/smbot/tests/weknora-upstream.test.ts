@@ -40,6 +40,7 @@ function envFor(baseUrl: string, patch: Record<string, string> = {}): NodeJS.Pro
     [WEKNORA_ENV_KEYS.sharedApiKey]: SHARED_KEY,
     [WEKNORA_ENV_KEYS.privateEmbeddingModelId]: PRIVATE_MODEL,
     [WEKNORA_ENV_KEYS.sharedEmbeddingModelId]: SHARED_MODEL,
+    SMBOT_WEKNORA_SHARED_SUMMARY_MODEL_ID: "shared-generation",
     ...patch,
   }
 }
@@ -159,7 +160,7 @@ const v091: FakeHandler = (req, res, state) => {
     return
   }
   if (req.method === "POST" && req.path === "/api/v1/knowledge-bases") {
-    const body = JSON.parse(req.body.toString("utf8")) as { name?: string; type?: string; embedding_model_id?: string }
+    const body = JSON.parse(req.body.toString("utf8")) as { name?: string; type?: string; embedding_model_id?: string; summary_model_id?: string }
     if (!body.name?.trim()) {
       sendJson(res, 400, { success: false, error: { code: "BadRequest", message: "name cannot be empty" } })
       return
@@ -169,7 +170,7 @@ const v091: FakeHandler = (req, res, state) => {
       success: true,
       data: {
         id, name: body.name, type: body.type ?? "document", description: "", tenant_id: tenantId, embedding_model_id: body.embedding_model_id,
-        summary_model_id: "", created_at: NOW, updated_at: NOW, knowledge_count: 0, chunk_count: 0, is_processing: false,
+        summary_model_id: body.summary_model_id ?? "", created_at: NOW, updated_at: NOW, knowledge_count: 0, chunk_count: 0, is_processing: false,
         capabilities: { document: true, faq: false, wiki: false },
       },
     })
@@ -632,7 +633,43 @@ describe("作用域与请求头", () => {
     await expectCode(up.chunks!("private", uid(1), uid(3), 1), "knowledge_unavailable")
   })
 
-  it("建库：POST /api/v1/knowledge-bases，请求体只有 name、type=document 与该作用域的向量模型", async () => {
+  it("双工作区对照各自的摘要模型核对绑定，旧共享库不启用 Wiki", async () => {
+    const fake = await startFake(undefined, (req, res) => {
+      const shared = req.headers["x-api-key"] === SHARED_KEY
+      if (req.method === "GET") return sendJson(res, 200, { success: true, data: [
+        { id: uid(1), updated_at: NOW, knowledge_count: 1, summary_model_id: "shared-generation" },
+      ] })
+      sendJson(res, 201, { success: true, data: { id: uid(2), type: "document",
+        embedding_model_id: shared ? SHARED_MODEL : PRIVATE_MODEL, summary_model_id: "shared-generation" } })
+    })
+    const up = createWeKnoraUpstream(envFor(fake.baseUrl, { SMBOT_WEKNORA_SUMMARY_MODEL_ID: "personal-generation" }), "isolated")!
+    await up.createLibrary("shared", "SMBot-1")
+    expect(JSON.parse(fake.seen[0]!.body.toString())).toEqual({
+      name: "SMBot-1", type: "document", embedding_model_id: SHARED_MODEL, summary_model_id: "shared-generation",
+    })
+    expect((await up.stats!("shared")).get(uid(1))?.generationBound).toBe(true)
+    expect((await up.stats!("private")).get(uid(1))?.generationBound).toBe(false)
+  })
+
+  it("双工作区共享模型缺失、非法或误填个人模型时拒绝建库，旧库仍可读", async () => {
+    const fake = await startFake()
+    for (const model of ["", "bad id", "personal-generation"]) {
+      const up = createWeKnoraUpstream(envFor(fake.baseUrl, { SMBOT_WEKNORA_SUMMARY_MODEL_ID: "personal-generation",
+        SMBOT_WEKNORA_SHARED_SUMMARY_MODEL_ID: model }), "isolated")!
+      await expectCode(up.createLibrary("shared", "SMBot-1"), "creation_rejected")
+      await up.listDocuments("shared", uid(1))
+    }
+    expect(fake.seen.map(r => r.method)).toEqual(["GET", "GET", "GET"])
+  })
+
+  it("共享库回包缺少请求的摘要模型时不确认创建", async () => {
+    const fake = await startFake(undefined, (_req, res) => sendJson(res, 201, { success: true, data: {
+      id: uid(1), type: "document", embedding_model_id: SHARED_MODEL, summary_model_id: "",
+    } }))
+    await expectCode(client(fake).createLibrary("shared", "SMBot-1"), "knowledge_unavailable")
+  })
+
+  it("建库使用对应工作区的模型", async () => {
     const fake = await startFake()
     const upstream = client(fake)
     expect(await upstream.createLibrary("private", "  SMBot-个人库  ")).toBe(uid(1))
@@ -642,9 +679,8 @@ describe("作用域与请求头", () => {
     expect(personal!.path).toBe("/api/v1/knowledge-bases")
     expect(personal!.headers["content-type"]).toBe("application/json")
     expect(personal!.headers["content-length"]).toBe(String(personal!.body.length))
-    // 名称两端空白被裁掉；请求体里没有描述、摘要模型或其他可被上游默认改写的字段。
     expect(JSON.parse(personal!.body.toString("utf8"))).toEqual({ name: "SMBot-个人库", type: "document", embedding_model_id: PRIVATE_MODEL })
-    expect(JSON.parse(shared!.body.toString("utf8"))).toEqual({ name: "SMBot-共享库", type: "document", embedding_model_id: SHARED_MODEL })
+    expect(JSON.parse(shared!.body.toString("utf8"))).toEqual({ name: "SMBot-共享库", type: "document", embedding_model_id: SHARED_MODEL, summary_model_id: "shared-generation" })
   })
 
   it("文档列表：GET /knowledge-bases/{kb}/knowledge?page=1&page_size=51，不带其他查询参数", async () => {
@@ -967,7 +1003,7 @@ describe("严格投影：建库、上传、检索、删除、下载", () => {
   })
 
   it("建库回 200 但结构完整时同样接受（以正文为准）", async () => {
-    const fake = await startFake(undefined, (_req, res) => sendJson(res, 200, { success: true, data: { id: uid(1), type: "document", embedding_model_id: SHARED_MODEL } }))
+    const fake = await startFake(undefined, (_req, res) => sendJson(res, 200, { success: true, data: { id: uid(1), type: "document", embedding_model_id: SHARED_MODEL, summary_model_id: "shared-generation" } }))
     expect(await client(fake).createLibrary("shared", "SMBot-1")).toBe(uid(1))
   })
 

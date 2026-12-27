@@ -254,7 +254,8 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 | `SMBOT_WEKNORA_BASE_URL` | 不设 | 上游 origin（协议、主机、可选端口），不带路径、查询串、片段或用户信息。`SMBOT_DATA_MODE=shared`（现网）只接受 `https`，校验证书与主机名；`isolated` 另外接受回环地址（`127.0.0.0/8`、`[::1]`）上的 `http`，只用于本机自测 |
 | `SMBOT_WEKNORA_API_KEY` | 不设 | 专属工作区密钥。设置后启用统一模式，不回退到旧密钥 |
 | `SMBOT_WEKNORA_EMBEDDING_MODEL_ID` | 不设 | 统一工作区内的向量模型 ID |
-| `SMBOT_WEKNORA_SUMMARY_MODEL_ID` | 不设 | 新建个人库必需的生成模型 ID。旧部署填个人工作区内的 ID。缺失时可读取旧库 |
+| `SMBOT_WEKNORA_SUMMARY_MODEL_ID` | 不设 | 统一工作区新建库所需的生成模型 ID。双工作区部署填个人工作区内的 ID。缺失时仍可读取旧库 |
+| `SMBOT_WEKNORA_SHARED_SUMMARY_MODEL_ID` | 不设 | 仅双工作区新建平台共享库需要，填写在共享工作区单独登记的生成模型 ID。缺失或与个人模型 ID 相同时停止新建共享库，已有库仍可读取。存量库需在上游单独绑定 |
 | `SMBOT_WEKNORA_WIKI_GRANULARITY` | `exhaustive` | 新建并启用自动 Wiki 的库使用的提取粒度。可选 `focused`、`standard`、`exhaustive`。较低粒度可能减少生成耗时和页面数量，不保证时限。无效值使用缺省值 |
 | `SMBOT_WEKNORA_GENERATE_QUESTIONS` | 不设 | 仅 `1` 为绑定生成模型的新库开启每块生成一个问题。增加推理和索引量，可绕开 v0.9.1 的特定 BM25 查询问题。不会修改旧库。见[排查步骤](knowledge.md#bm25-与-wiki-收尾) |
 | `SMBOT_WEKNORA_VLM_MODEL_ID` | 不设 | 统一工作区内可选的视觉模型 ID。填入后新库开启图片解析，新上传的文件继承所在库设置。未填时上传固定关闭图片解析。旧库和旧文件不会自动重解析。手动选择「图片描述与 OCR」时优先用此模型，未配置则尝试同工作区生成模型。旧双工作区的共享库不复用个人模型。模型需能接受图片输入 |

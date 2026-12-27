@@ -104,6 +104,7 @@ export interface KnowledgeUpstream {
   chunks?(kind: KnowledgeKind, kb: string, id: string, page: number, includeImages?: boolean): Promise<{ content: string; more: boolean; blocks?: ArticleChunk[] }>
   readonly unified?: boolean
   readonly missingModel?: boolean
+  readonly missingSharedModel?: boolean
   article?(kind: KnowledgeKind, kb: string, id: string): Promise<{ content: string; revision: number }>
   publish?(kind: KnowledgeKind, kb: string, title: string, content: string, id?: string): Promise<string | void>
   imageModelAvailable?(kind: KnowledgeKind): boolean
@@ -218,6 +219,7 @@ interface Origin {
 interface Scope {
   apiKey: string
   embeddingModelId: string
+  summaryModelId: string
 }
 
 interface TransportRequest {
@@ -425,11 +427,12 @@ function projectDocumentList(value: unknown, kbId: string): UpstreamDocument[] |
   return docs
 }
 
-function projectCreatedLibrary(value: unknown, embeddingModelId: string): string | null {
+function projectCreatedLibrary(value: unknown, scope: Scope): string | null {
   if (!isRecord(value) || value.success !== true || !isRecord(value.data)) return null
   const { id, type, embedding_model_id: model } = value.data
-  // 建出来的库必须是文档库、用的是指定的向量模型，否则这份映射不能用。
-  if (typeof id !== "string" || !ID_TOKEN.test(id) || type !== "document" || model !== embeddingModelId) return null
+  // 只确认已按请求绑定当前工作区模型的文档库。
+  if (typeof id !== "string" || !ID_TOKEN.test(id) || type !== "document" || model !== scope.embeddingModelId) return null
+  if (scope.summaryModelId && value.data.summary_model_id !== scope.summaryModelId) return null
   return id
 }
 
@@ -583,7 +586,7 @@ class WeKnoraClient implements KnowledgeUpstream {
   private readonly scopes: Record<KnowledgeKind, Scope>
   private readonly timeouts: { requestMs: number; downloadMs: number }
 
-  constructor(readonly unified: boolean, private readonly summary: string, private readonly vision: string, private readonly questions: boolean, private readonly granularity: string, origin: Origin, scopes: Record<KnowledgeKind, Scope>, timeouts: { requestMs: number; downloadMs: number }) {
+  constructor(readonly unified: boolean, private readonly vision: string, private readonly questions: boolean, private readonly granularity: string, origin: Origin, scopes: Record<KnowledgeKind, Scope>, timeouts: { requestMs: number; downloadMs: number }) {
     this.origin = origin
     this.workspaceOrigin = origin.canonical
     this.scopes = scopes
@@ -621,7 +624,8 @@ class WeKnoraClient implements KnowledgeUpstream {
     }
   }
 
-  get missingModel() { return !this.summary }
+  get missingModel() { return !this.scopes.private.summaryModelId }
+  get missingSharedModel() { return !this.scopes.shared.summaryModelId }
 
   private async request(kind: KnowledgeKind, spec: CallSpec) {
     const response = await this.transmit(this.scope(kind).apiKey, spec)
@@ -633,6 +637,7 @@ class WeKnoraClient implements KnowledgeUpstream {
   async stats(kind: KnowledgeKind) {
     const { success, data } = await this.request(kind, { method: "GET", path: "/api/v1/knowledge-bases" })
     if (success !== true || !Array.isArray(data)) throw new UpstreamError("knowledge_unavailable")
+    const scope = this.scope(kind)
     const stats = new Map<string, LibraryStats>()
     for (const item of data) {
       if (!isRecord(item) || typeof item.id !== "string" || !isCount(item.knowledge_count)
@@ -641,8 +646,8 @@ class WeKnoraClient implements KnowledgeUpstream {
         ...(isRecord(item.indexing_strategy) && typeof item.indexing_strategy.wiki_enabled === "boolean"
           ? { wikiEnabled: item.indexing_strategy.wiki_enabled } : {}),
         count: item.knowledge_count, updated: new Date(item.updated_at).toISOString(),
-        embeddingBound: item.embedding_model_id === this.scope(kind).embeddingModelId,
-        generationBound: !!this.summary && item.summary_model_id === this.summary,
+        embeddingBound: item.embedding_model_id === scope.embeddingModelId,
+        generationBound: !!scope.summaryModelId && item.summary_model_id === scope.summaryModelId,
       })
     }
     return stats
@@ -658,7 +663,7 @@ class WeKnoraClient implements KnowledgeUpstream {
     const { success, data } = await this.request("private", { method: "GET", path: "/api/v1/models" })
     if (success !== true || !Array.isArray(data)) throw new UpstreamError("knowledge_unavailable")
     const has = (id: string, type: string) => !!id && data.some(m => isRecord(m) && m.id === id && m.type === type)
-    return { embedding: has(this.scopes.private.embeddingModelId, "Embedding"), generation: has(this.summary, "KnowledgeQA") }
+    return { embedding: has(this.scopes.private.embeddingModelId, "Embedding"), generation: has(this.scopes.private.summaryModelId, "KnowledgeQA") }
   }
 
   async chunks(kind: KnowledgeKind, kb: string, id: string, page: number, includeImages = false) {
@@ -701,9 +706,9 @@ class WeKnoraClient implements KnowledgeUpstream {
   }
 
   // Only an explicit per-file request may try the workspace generation model.
-  // In legacy dual-workspace installs it belongs to the private tenant only.
+  // Legacy shared libraries only opt into summaries, not image analysis.
   imageModelAvailable(kind: KnowledgeKind) {
-    return (this.unified || kind === "private") && !!(this.vision || this.summary)
+    return (this.unified || kind === "private") && !!(this.vision || this.scope(kind).summaryModelId)
   }
 
   async quality(kind: KnowledgeKind, kb: string, id: string, command: QualityCommand) {
@@ -726,7 +731,7 @@ class WeKnoraClient implements KnowledgeUpstream {
     if (images && !this.imageModelAvailable(kind)) throw new UpstreamError("knowledge_unavailable")
     const json = images ? JSON.stringify({ process_config: {
       enable_multimodel: true,
-      vlm_config: { enabled: true, model_id: this.vision || this.summary, description_language: "zh-CN" },
+      vlm_config: { enabled: true, model_id: this.vision || this.scope(kind).summaryModelId, description_language: "zh-CN" },
       image_pipeline: "default",
       image_pipeline_params: { "default.caption_enabled": true, "default.ocr_enabled": true },
     } }) : "{}"
@@ -936,22 +941,23 @@ class WeKnoraClient implements KnowledgeUpstream {
   async createLibrary(kind: KnowledgeKind, name: string): Promise<string> {
     const scope = this.scope(kind)
     const title = requireTitle(name)
+    if (kind === "shared" && !scope.summaryModelId) throw new UpstreamError("creation_rejected")
     const response = await this.transmit(scope.apiKey, {
       method: "POST",
       path: "/api/v1/knowledge-bases",
       json: JSON.stringify({ name: title, type: "document", embedding_model_id: scope.embeddingModelId,
         ...(this.vision ? { vlm_config: { enabled: true, model_id: this.vision } } : {}),
-        ...(this.summary && (kind === "private" || this.unified) ? {
-          summary_model_id: this.summary,
+        ...(scope.summaryModelId ? { summary_model_id: scope.summaryModelId } : {}),
+        ...(scope.summaryModelId && (kind === "private" || this.unified) ? {
           indexing_strategy: { vector_enabled: true, keyword_enabled: true, wiki_enabled: true, graph_enabled: false },
           ...(this.questions ? { question_generation_config: { enabled: true, question_count: 1 } } : {}),
-          wiki_config: { auto_generate: true, extraction_granularity: this.granularity, synthesis_model_id: this.summary },
+          wiki_config: { auto_generate: true, extraction_granularity: this.granularity, synthesis_model_id: scope.summaryModelId },
         } : {}),
       }),
     })
     // 401/403 出自鉴权中间件与密钥能力闸门，先于建库处理执行：远端一定没有写入，是明确的拒绝。
     if (response.status === 401 || response.status === 403) throw new UpstreamError("creation_rejected")
-    const kbId = isSuccess(response.status) ? projectCreatedLibrary(parseJsonBody(response.body), scope.embeddingModelId) : null
+    const kbId = isSuccess(response.status) ? projectCreatedLibrary(parseJsonBody(response.body), scope) : null
     // 其余状态（含 3xx、400、409、5xx）与结构不符都说不清远端是否已建库：保持未确认，由调用方保留预留。
     if (kbId === null) throw new UpstreamError("knowledge_unavailable")
     return kbId
@@ -1055,12 +1061,15 @@ export function createWeKnoraUpstream(
   if (origin === null) return null
   const unified = source.SMBOT_WEKNORA_API_KEY !== undefined
   const summary = parseModelId(source.SMBOT_WEKNORA_SUMMARY_MODEL_ID)
+  const sharedSummary = parseModelId(source.SMBOT_WEKNORA_SHARED_SUMMARY_MODEL_ID)
   const scopes: Record<KnowledgeKind, Scope> = {
     private: {
+      summaryModelId: summary,
       apiKey: parseSecret(unified ? source.SMBOT_WEKNORA_API_KEY : source[WEKNORA_ENV_KEYS.privateApiKey]),
       embeddingModelId: parseModelId(unified ? source.SMBOT_WEKNORA_EMBEDDING_MODEL_ID : source[WEKNORA_ENV_KEYS.privateEmbeddingModelId]),
     },
     shared: {
+      summaryModelId: sharedSummary === summary ? "" : sharedSummary,
       apiKey: parseSecret(source[WEKNORA_ENV_KEYS.sharedApiKey]),
       embeddingModelId: parseModelId(source[WEKNORA_ENV_KEYS.sharedEmbeddingModelId]),
     },
@@ -1073,7 +1082,7 @@ export function createWeKnoraUpstream(
   const vision = unified ? parseModelId(source.SMBOT_WEKNORA_VLM_MODEL_ID) : ""
   const level = source.SMBOT_WEKNORA_WIKI_GRANULARITY
   const granularity = level === "standard" || level === "focused" ? level : "exhaustive"
-  return new WeKnoraClient(unified, summary, vision, source.SMBOT_WEKNORA_GENERATE_QUESTIONS === "1", granularity, origin, scopes, {
+  return new WeKnoraClient(unified, vision, source.SMBOT_WEKNORA_GENERATE_QUESTIONS === "1", granularity, origin, scopes, {
     requestMs: timeoutFrom(settings.requestTimeoutMs, REQUEST_TIMEOUT_MS),
     downloadMs: timeoutFrom(settings.downloadTimeoutMs, DOWNLOAD_TIMEOUT_MS),
   })

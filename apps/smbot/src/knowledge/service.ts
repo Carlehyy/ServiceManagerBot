@@ -392,6 +392,7 @@ export class KnowledgeService {
     await this.operate(async () => {
       this.admin(actor)
       this.validateMembers(grants)
+      if (this.upstream.missingSharedModel) unavailable()
       await this.create(this.store.reserveShared(name, description, grants))
       this.admin(actor)
     })

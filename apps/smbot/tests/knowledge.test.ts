@@ -876,6 +876,14 @@ describe("knowledge governance on the platform session boundary", () => {
     expect(readFileSync(file, "utf8")).toContain('"kind":"shared"')
   })
 
+  it("blocks shared creation before reserving a library when its generation model is missing", async () => {
+    const upstream = Object.assign(new FakeWeKnora(), { missingSharedModel: true })
+    const { admin, req } = await setup({ upstream })
+    expect((await req("POST", A, admin, { name: "团队沙盒", description: "", grants: [] })).statusCode).toBe(503)
+    expect(upstream.calls).toHaveLength(0)
+    expect((await req("GET", A, admin)).json().libraries).toEqual([])
+  })
+
   it("requires two different upstream workspaces and does not retry an uncertain create", async () => {
     const { admin, req, upstream } = await setup()
     const body = { name: "团队沙盒", description: "", grants: [] }
