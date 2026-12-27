@@ -72,6 +72,7 @@ async function start() {
     executor: {
       async run(input) {
         calls.push(input)
+        if (input.prompt.startsWith("事件处理策略优化")) return { text: JSON.stringify({ principles: "先调查，涉及费用须本人确认。" }) }
         if (input.prompt.startsWith("智能路由规则草稿")) {
           const { id, enabled, ...fields } = rule({ keyword:"投诉" })
           return {text:JSON.stringify({rule:{...fields,instruction:"分析",completion:"列出原因"},note:"明确条件"})}
@@ -317,6 +318,51 @@ describe("智能路由执行记录与待办", () => {
 })
 
 describe("事项续办", () => {
+  it("项目关联复核事项版本和归属，重复确认只建一次，进度从项目读取", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER), other = await w.login(OTHER)
+    const token = await w.ready(owner, [rule()])
+    const first = await w.send(token, event({ thread_id: "INC-17", body: "个人消息不写入项目" }))
+    await w.settled(owner, first.json().run.id)
+    const item = w.store.items.list(OWNER.id, 1).items[0]!
+    const url = ADMIN_PATH + "/items/" + item.id
+    const body = { updatedAt: item.updatedAt, eventCount: item.eventCount, target: {
+      name: "客户验收", title: "整体复测", description: "本人确认的摘要", due: "",
+    } }
+    const link = (payload: object) => w.call("POST", url + "/task", owner, payload)
+    expect((await w.call("POST", url + "/task", other, body)).statusCode).toBe(404)
+    expect((await link({ ...body, updatedAt: 0 })).statusCode).toBe(409)
+    expect((await Promise.all([link(body), link(body)])).map(r => r.statusCode)).toEqual([200,200])
+    const projects = "/api/admin/projects"
+    const space = (await w.call("GET", projects, owner)).json()
+    expect(space.projects).toHaveLength(1)
+    expect(space.projects[0].tasks).toHaveLength(1)
+    expect(JSON.stringify(space)).not.toContain("个人消息")
+    const task = space.projects[0].tasks[0]
+    expect((await link({ ...body, target:{ ...body.target, title:"另一个" } })).statusCode).toBe(409)
+    expect((await w.call("GET", projects, other)).json().projects).toEqual([])
+    expect((await w.call("PATCH", projects + "/tasks/" + task.id + "/progress", owner, {revision:task.revision, progress:70})).statusCode).toBe(200)
+    expect((await w.call("GET", url, owner)).json().projectTask).toMatchObject({taskId:task.id,progress:70})
+    expect((await w.call("GET", ADMIN_PATH + "/items?tasks=1", owner)).json().items[0].task.progress).toBe(70)
+    const target = { projectId:space.projects[0].id, projectRevision:space.projects[0].revision, taskId:task.id, taskRevision:task.revision }
+    const second = await w.send(token, event({ event_id:"two", thread_id:"INC-18" }))
+    await w.settled(owner, second.json().run.id)
+    const next = w.store.items.list(OWNER.id, 1).items.find(i => i.threadId === "INC-18")!
+    const attach = (taskRevision: number) => w.call("POST", ADMIN_PATH + "/items/" + next.id + "/task", owner, {
+      updatedAt:next.updatedAt, eventCount:next.eventCount, target:{...target, taskRevision},
+    })
+    expect((await attach(task.revision)).statusCode).toBe(409)
+    expect((await attach(task.revision + 1)).statusCode).toBe(200)
+    expect((await w.call("GET", projects, owner)).json().projects[0].tasks).toHaveLength(1)
+    const secondKey = await w.ready(other, [rule({agentId:"agent-22"})])
+    const foreign = await w.send(secondKey, event({event_id:"foreign"}))
+    await w.settled(other,foreign.json().run.id)
+    const own = w.store.items.list(OTHER.id,1).items[0]!
+    expect((await w.call("POST", ADMIN_PATH + "/items/" + own.id + "/task", other, {
+      updatedAt:own.updatedAt, eventCount:own.eventCount, target:{...target,taskRevision:task.revision + 1},
+    })).statusCode).toBe(409)
+  })
+
   it("同一工单在待决期间只补上下文，答案仅本人可提交一次，新一轮收到最新消息和决定", async () => {
     const w = await start()
     const owner = await w.login(OWNER)
@@ -335,7 +381,7 @@ describe("事项续办", () => {
       total: 0, overview: { all: 0, sources: [], nextWakeAt: null, recent: [], hours: [], messages: 0 },
     })
     expect((await w.call("GET", `${ADMIN_PATH}/items?filter=decision`, owner)).json()).toMatchObject({
-      total: 1, overview: { all: 1, messages: 2, hours: [{ decision: 1 }], counts: { decision: 1 }, sources: [{ source: "tickets", count: 1 }] },
+      total: 1, overview: { intake: { received: 2, sources: 1 }, all: 1, messages: 2, hours: [{ decision: 1 }], counts: { decision: 1 }, sources: [{ source: "tickets", count: 1 }] },
     })
     expect((await w.call("GET", `${ADMIN_PATH}/items?search=unmatched`, owner)).json()).toMatchObject({ total: 0, overview: { all: 1 } })
     expect((await w.call("GET", `${ADMIN_PATH}/items?search=${"a".repeat(101)}`, owner)).statusCode).toBe(400)
@@ -347,7 +393,9 @@ describe("事项续办", () => {
     }
     expect((await w.call("POST", answer, other, {answer:"今天"})).statusCode).toBe(404)
     expect((await w.call("POST", answer, owner, {answer:"  "})).statusCode).toBe(400)
-    expect((await w.call("GET", path, owner)).json().item).toMatchObject({eventCount:2,status:"decision"})
+    expect((await w.call("GET", path, owner)).json()).toMatchObject({
+      item: { eventCount: 2, status: "decision" }, decision: card,
+    })
     expect(w.calls).toHaveLength(1)
     const responses = await Promise.all(["今天","今天"].map(value => w.call("POST", answer, owner, {answer:value})))
     expect(responses.map(r => r.statusCode).sort()).toEqual([200,404])
@@ -355,6 +403,8 @@ describe("事项续办", () => {
     expect(w.calls[1]!.prompt).toContain('"kind":"answer","text":"今天"')
     expect(w.calls[1]!.prompt).toContain("网络已恢复")
     const detail = (await w.call("GET", path, owner)).json()
+    expect(detail.decision.id).not.toBe(card.id)
+    expect(detail.decision).toEqual((await w.call("GET", ADMIN_PATH + "/attention", owner)).json().items[0])
     expect(detail.history.map((h:{kind:string}) => h.kind)).toEqual(["event","result","event","answer","result"])
     expect((await w.call("POST", path+"/close", other, {updatedAt:detail.item.updatedAt})).statusCode).toBe(409)
     expect((await w.call("POST", path+"/close", owner, {updatedAt:0})).statusCode).toBe(409)
@@ -400,4 +450,105 @@ it("自然语言起草及超级助理预览只读，身份、助手和规则范�
   expect(w.store.settings(OWNER.id).rules).toEqual([])
   expect(w.store.listRuns(OWNER.id,1).total).toBe(0)
   expect(w.store.items.list(OWNER.id,1).total).toBe(0)
+})
+
+it("通道验证不产生业务事件，暂停只拒绝该通道新投递，状态变更检查归属与版本", async () => {
+  const w = await start()
+  const owner = await w.login(OWNER)
+  const other = await w.login(OTHER)
+  const token = await w.ready(owner)
+  const key = async () => (await w.call("GET", ADMIN_PATH, owner)).json().keys[0]
+  const { id } = await key()
+  const path = ADMIN_PATH + "/keys/" + id
+  expect((await w.send(token, { probe: "wrong" })).statusCode).toBe(400)
+  expect((await w.send(token, { probe: id })).statusCode).toBe(200)
+  expect(await key()).toMatchObject({ verifiedAt: expect.any(Number), lastUsedAt: null, revision: 0 })
+  expect(w.store.listRuns(OWNER.id, 1).total).toBe(0)
+  expect(w.calls).toHaveLength(0)
+  const pause = { active: false, revision: 0 }
+  expect((await w.call("PATCH", path, other, pause)).statusCode).toBe(404)
+  expect((await w.call("PATCH", path, owner, { active: false })).statusCode).toBe(400)
+  expect((await w.call("PATCH", path, owner, pause)).statusCode).toBe(200)
+  expect(await key()).toMatchObject({ active: false, revision: 1 })
+  expect((await w.call("PATCH", path, owner, pause)).statusCode).toBe(409)
+  expect((await w.send(token, event())).statusCode).toBe(403)
+  expect((await w.send(token, { probe: id })).statusCode).toBe(403)
+  expect(w.store.listRuns(OWNER.id, 1).total).toBe(0)
+  expect((await w.call("PATCH", path, owner, { active: true, revision: 1 })).statusCode).toBe(200)
+  expect((await w.send(token, event())).statusCode).toBe(202)
+  expect(await key()).toMatchObject({ active: true, lastUsedAt: expect.any(Number) })
+})
+
+it("按事件编号、工单、标题或状态追溯本人执行，不搜索正文，不跨账号", async () => {
+  const w = await start()
+  const owner = await w.login(OWNER)
+  const other = await w.login(OTHER)
+  const token = await w.ready(owner)
+  const run = (await w.send(token, event({ thread_id: "INC-99", body: "hiddenbody" }))).json().run
+  await w.settled(owner, run.id)
+  await w.send(token, event({ source: "other", event_id: "unmatched" }))
+  const runs = async (q: string, who = owner) => (await w.call("GET", ADMIN_PATH + "/runs?" + q, who)).json()
+  for (const q of ["ticket-17", "inc-99", "待跟进", "tickets", "检查新工单"]) {
+    const found = await runs("search=" + encodeURIComponent(q) + "&status=completed")
+    expect(found).toMatchObject({ total: 1, pendingCount: 1, items: [{ id: run.id, status: "completed", itemStatus: "decision", itemId: expect.any(String), threadId: "INC-99" }] })
+    expect(found.items[0]).not.toHaveProperty("body")
+  }
+  expect((await runs("status=ignored")).total).toBe(1)
+  expect((await runs("search=hiddenbody")).total).toBe(0)
+  expect((await runs("search=inc-99", other)).total).toBe(0)
+  expect((await w.call("GET", ADMIN_PATH + "/runs?status=bogus", owner)).statusCode).toBe(400)
+})
+
+it("按真实收件关联通道和来源，暂停自动处理仍计入，验证、跨通道重放和他人消息不混入", async () => {
+  const w = await start()
+  const owner = await w.login(OWNER)
+  const other = await w.login(OTHER)
+  const create = async (name: string) => (await w.call("POST", ADMIN_PATH + "/keys", owner, { name })).json()
+  const a = await create("客户服务")
+  const b = await create("监控")
+  await w.send(a.token, { probe: a.key.id })
+  await w.send(a.token, event())
+  await w.send(b.token, event())
+  await w.send(a.token, event({ source: "noc", event_id: "2" }))
+  await w.send(b.token, event({ source: "noc", event_id: "3" }))
+  const listed = async () => (await w.call("GET", ADMIN_PATH, owner)).json().keys
+  expect(await listed()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: a.key.id, received24h: 2, sources: expect.arrayContaining(["tickets", "noc"]) }),
+    expect.objectContaining({ id: b.key.id, received24h: 1, sources: ["noc"] }),
+  ]))
+  expect((await w.call("GET", ADMIN_PATH, other)).json().keys).toEqual([])
+  await w.call("DELETE", ADMIN_PATH + "/keys/" + a.key.id, owner)
+  expect(await listed()).toMatchObject([{ id: b.key.id, sources: ["noc"] }])
+  expect(w.store.listRuns(OWNER.id, 1).total).toBe(3)
+})
+
+it("未保存策略先模拟，规则优先且不写入事项、授权或记录", async () => {
+  const w = await start()
+  const owner = await w.login(OWNER)
+  const path = ADMIN_PATH + "/preview"
+  const optimize = ADMIN_PATH + "/optimize"
+  const saved = w.store.assistant(OWNER.id)
+  const assistant = { ...saved, enabled: true, agentId: "agent-11", principles: "先调查，再决定" }
+  const sample = { source: "tickets", type: "created", title: "费用调整", rules: [], assistant }
+  expect((await w.call("POST", optimize, {}, assistant)).statusCode).toBe(401)
+  for (const bad of [{ agentId: "agent-22" }, { delegates: [{ agentId: "agent-22", capability: "分析" }] },
+    { principles: "字".repeat(4001) }, { extra: true }]) {
+    expect((await w.call("POST", path, owner, { ...sample, assistant: { ...assistant, ...bad } })).statusCode).toBe(400)
+    expect((await w.call("POST", optimize, owner, { ...assistant, ...bad })).statusCode).toBe(400)
+  }
+  expect((await w.call("POST", path, owner, { ...sample, rules: [rule()] })).json()).toMatchObject({ index: 0, mode: "direct" })
+  expect((await w.call("POST", path, owner, { ...sample, assistant: saved })).json()).toMatchObject({ mode: "none" })
+  expect(w.calls).toHaveLength(0)
+  expect((await w.call("POST", path, owner, sample)).json()).toMatchObject({ action: "handle", instruction: "分析原因" })
+  expect(w.calls[0]?.prompt).toContain('处理原则："先调查，再决定"')
+  expect((await w.call("POST", optimize, owner, assistant)).json()).toEqual({ principles: "先调查，涉及费用须本人确认。" })
+  expect(w.calls[1]?.prompt).toContain("先调查，再决定")
+  expect(w.store.assistant(OWNER.id)).toEqual(saved)
+  expect(w.store.listRuns(OWNER.id, 1).total).toBe(0)
+  expect(w.store.items.list(OWNER.id, 1).total).toBe(0)
+  expect(w.store.pendingCount(OWNER.id)).toBe(0)
+  w.store.saveAssistant(OWNER.id, assistant)
+  expect((await w.call("POST", path, owner, sample)).statusCode).toBe(409)
+  expect((await w.call("POST", optimize, owner, assistant)).statusCode).toBe(409)
+  expect(w.calls).toHaveLength(2)
 })

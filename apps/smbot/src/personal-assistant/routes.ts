@@ -1,3 +1,6 @@
+import { DailyBriefs, briefAction, briefQuery } from "./briefs.js"
+import { assistantAccess, eventBrief } from "./routing.js"
+import type { SmartRoutingRuntime } from "../smart-routing/runtime.js"
 import { activate, conversations, cursor as listCursor, lookup, rotate } from "./conversations.js"
 import { PracticeReview } from "./practice-review.js"
 import { attribution, trackDelivery, followUpEffect } from "./attribution.js"
@@ -124,13 +127,22 @@ export function registerAssistant(
   directory?: DigitalEmployeeRuntime["delegates"],
   extensions: Extensions = {},
   hindsight = new Hindsight(undefined),
+  routing?: SmartRoutingRuntime | null,
+  access = assistantAccess("isolated")!,
 ) {
-  const projects = projectAccess(app, auth, runtimeDataPath(baseDir, "projects", "isolated"), "超级助理")
+  const projects = projectAccess(app, auth, runtimeDataPath(baseDir, "projects", access.mode), "超级助理")
+  const briefs = routing && new DailyBriefs(routing.store.db, projects,
+    id => access.allows(id) ? auth.pluginIdentity(id)?.owner : undefined)
+  const capture = () => {
+    try { briefs?.tick() } catch { /* Keep chat available when the routing database is offline. */ }
+  }
+  const timer = briefs && setInterval(capture, 60_000).unref()
+  if (briefs) app.addHook("onReady", async () => capture())
   const reviews = new PracticeReview(projects, (id) => auth.pluginIdentity?.(id)?.owner)
-  const directoryPath = runtimeDataPath(baseDir, "personalAssistant", "isolated")
+  const directoryPath = runtimeDataPath(baseDir, "personalAssistant", access.mode)
   const spaces = new ModelStorage(directoryPath)
   const activity = new AssistantActivity(directoryPath)
-  const models = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated"))
+  const models = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", access.mode))
   // Cache the name separately from daily counts. Avoid decrypting the entire space on every poll.
   const names = new Map<number, string>()
   const attempts = new Map<number, number[]>()
@@ -144,6 +156,7 @@ export function registerAssistant(
 
   const training = trainingQueue(read, catalog, spaces, busy, previewFetch)
   app.addHook("preClose", async () => {
+    if (timer) clearInterval(timer)
     reviews.close()
     scheduler.shutdown()
     training.close()
@@ -168,6 +181,7 @@ export function registerAssistant(
         !token ||
         !user ||
         user.role !== "user" ||
+        !access.allows(user.id) ||
         user.mustChangePassword ||
         req.headers.authorization ||
         req.adminBearer ||
@@ -178,25 +192,39 @@ export function registerAssistant(
       const id = user.id
       const valid = () => {
         const current = auth.userBySession(token)
-        return current?.id === id && current.role === "user" && !current.mustChangePassword
+        return current?.id === id && access.allows(id) && current.role === "user" && !current.mustChangePassword
       }
       const owner = auth.pluginIdentity?.(id)?.owner
       if (req.method === "GET") {
         if (!names.has(id)) {
           const doc = read(id)
+          if (doc?.owner && doc.owner !== owner) return deny(403, "账号归属已变化")
           names.set(id, doc?.version === 2 ? (doc.assistantName ?? "") : "")
         }
+        let routingCount: number | undefined
+        try { routingCount = routing?.store.pendingCount(id) } catch { /* Chat remains available during a routing outage. */ }
         return {
           pluginCalls: extensions
             .activity?.(id)
             .filter((e) => e.status === "running" || e.requestId === scheduler.status(id)?.id),
           username: user.username,
           assistantName: names.get(id),
+          routingCount,
           activity: activity.read(id),
           executor: executing.get(id),
           fallbackLabel: switched.get(id),
           run: scheduler.status(id),
         }
+      }
+      if ((req.body as { action?: unknown } | null)?.action === "briefs") {
+        const request = z.strictObject({ action: z.literal("briefs"), username: z.string(),
+          day: z.iso.date().optional(), change: briefAction.optional() }).safeParse(req.body)
+        if (!request.success) return deny(400, "请检查简报日期与设置")
+        if (request.data.username !== user.username || !owner) return deny(403, "请重新登录")
+        if (!briefs) return deny(503, "工作简报暂不可用")
+        const { change, day } = request.data
+        if (change && !briefs.apply(id, change)) return deny(409, "日期或设置已变化，请刷新简报后再试")
+        return briefs.view(id, day)
       }
       const parsed = command.safeParse(req.body)
       if (!parsed.success) return deny(400, "检查输入、文件名和大小后再试")
@@ -215,7 +243,7 @@ export function registerAssistant(
         return deny(429, "有任务正在执行，请稍后重试")
       }
       if (!reading && !replay) busy.add(id)
-      const history = new History(runtimeDataPath(baseDir, "personalAssistant", "isolated"), id)
+      const history = new History(directoryPath, id)
       const providers: Provider[] = []
       let qrCode: string | undefined
       let snapshot: ReturnType<NonNullable<Extensions["forMember"]>> | undefined
@@ -718,6 +746,8 @@ export function registerAssistant(
                   switched: (label) => switched.set(id, label),
                   ...history.workingSet(current),
                   text: main,
+                  eventBrief: routing && !selected && !file && !continuation && !cmd.simulateRateLimit
+                    ? (briefs && briefQuery(briefs, id, main)) ?? eventBrief(routing, projects(id), id, main) : undefined,
                   file,
                   signal,
                   check,

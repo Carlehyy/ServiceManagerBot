@@ -9,11 +9,12 @@ import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import type { SmartRoutingAgent, SmartRoutingAttentionPolicy } from './smartRoutingApi'
+import type { SmartRoutingAgent, SmartRoutingKey, SmartRoutingAttentionPolicy } from './smartRoutingApi'
 import { emptyRuleDraft, ruleDraftError, type RuleDraft } from './smartRoutingFlow'
 
 /** 规则编辑弹窗：结构化条件用于匹配，处理要求与完成条件交给命中的助手。 */
-export function RuleDialog({ open, draft, agents, note, returnFocusTo, onOpenChange, onSubmit }: {
+export function RuleDialog({ open, channels = [], draft, agents, note, returnFocusTo, onOpenChange, onSubmit }: {
+  channels?: readonly SmartRoutingKey[]
   open: boolean
   note?: string
   draft: RuleDraft | null
@@ -22,6 +23,7 @@ export function RuleDialog({ open, draft, agents, note, returnFocusTo, onOpenCha
   onOpenChange: (open: boolean) => void
   onSubmit: (draft: RuleDraft) => void
 }) {
+  const observed = channels.flatMap(key => (key.sources ?? []).map(source => ({ source, key })))
   const [form, setForm] = useState<RuleDraft>(() => draft ?? emptyRuleDraft(agents[0]?.id ?? ''))
   const [error, setError] = useState('')
 
@@ -52,12 +54,26 @@ export function RuleDialog({ open, draft, agents, note, returnFocusTo, onOpenCha
           <Input id="rule-name" value={form.name} maxLength={64} autoComplete="off"
             placeholder="例如：新工单先让助手看一眼" onChange={event => setForm({ ...form, name: event.target.value })} />
         </Field>
+        {observed.length > 0 && <Field>
+          <FieldLabel htmlFor="rule-channel">从通道选择来源</FieldLabel>
+          <Select value="" onValueChange={value => {
+            const selected = observed[Number(value)]
+            if (selected) setForm(current => ({ ...current, source: selected.source }))
+          }}>
+            <SelectTrigger id="rule-channel" className="w-full"><SelectValue placeholder="选择近期收到的来源，或在下方填写" /></SelectTrigger>
+            <SelectContent>
+              {observed.map(({ key, source }, index) => <SelectItem key={key.id + source} value={String(index)}>
+                <span className="break-all">{key.name} · {source}{key.active ? '' : '（已停收）'}</span>
+              </SelectItem>)}
+            </SelectContent>
+          </Select>
+        </Field>}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field>
             <FieldLabel htmlFor="rule-source">来源</FieldLabel>
             <Input id="rule-source" value={form.source} maxLength={64} autoComplete="off" spellCheck={false}
               placeholder="例如：tickets" onChange={event => setForm({ ...form, source: event.target.value })} />
-            <FieldDescription>对应 source，留空不限。</FieldDescription>
+            <FieldDescription>匹配所有通道的相同来源，留空不限。</FieldDescription>
           </Field>
           <Field>
             <FieldLabel htmlFor="rule-type">类型</FieldLabel>
@@ -106,7 +122,7 @@ export function RuleDialog({ open, draft, agents, note, returnFocusTo, onOpenCha
             </SelectGroup></SelectContent>
           </Select>
           <FieldDescription>{form.attention === 'silent'
-            ? '即使助手受阻也不会生成待办，进展仍可在工作台查看。'
+            ? '即使助手受阻也不会生成待办，进展仍可在事件总览查看。'
             : '正常完成不提醒，需要你决定或处理受阻时生成待办。'}</FieldDescription>
         </Field>
         <div className="flex items-center gap-2">

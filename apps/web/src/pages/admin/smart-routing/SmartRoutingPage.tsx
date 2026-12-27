@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Bot, Ellipsis, LayoutDashboard, History, ListChecks, Webhook } from 'lucide-react'
+import { Bot, FlaskConical, Settings2, LayoutDashboard, History, ListChecks, Webhook } from 'lucide-react'
 import { toast } from 'sonner'
 import { WorkspaceTabs } from '@/components/workspace-tabs'
-import { Spinner } from '@/components/spinner'
+import { DialogContent } from '@/components/dialog-content'
+import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { IconTile } from '@/components/reui/icon-tile'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
-  SMART_ROUTING_CHANGED_EVENT, getSmartRouting, saveAssistant, saveSmartRoutingEnabled, saveSmartRoutingRules, smartRoutingErrorMessage,
+  SMART_ROUTING_CHANGED_EVENT, getSmartRouting, onAssistantSaved, saveAssistant, saveSmartRoutingEnabled, saveSmartRoutingRules, smartRoutingErrorMessage,
   type AssistantSettings, type SmartRoutingRule, type SmartRoutingView,
 } from './smartRoutingApi'
 import { sameRules } from './smartRoutingFlow'
@@ -24,11 +25,10 @@ import { RunsPanel } from './RunsPanel'
 import { WebhookPanel } from './WebhookPanel'
 
 const TABS = [
-  { id: 'workbench', label: '工作台', icon: LayoutDashboard },
-  { id: 'assistant', label: '超级助理', icon: Bot },
-  { id: 'rules', label: '规则', icon: ListChecks },
+  { id: 'overview', label: '事件总览', icon: LayoutDashboard },
+  { id: 'rules', label: '路由规则', icon: ListChecks },
+  { id: 'channels', label: '事件通道', icon: Webhook },
   { id: 'runs', label: '执行记录', icon: History },
-  { id: 'webhook', label: 'Webhook 接入', icon: Webhook },
 ] as const
 type TabId = (typeof TABS)[number]['id']
 
@@ -48,7 +48,20 @@ export function SmartRoutingPage() {
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState(false)
   const [pending, setPending] = useState<'save' | 'toggle' | 'assistant' | null>(null)
-  const [tab, setTab] = useState<TabId>('workbench')
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [focusTest, setFocusTest] = useState(false)
+  const openStrategy = (test = false) => { setFocusTest(test); setSettingsOpen(true) }
+  const [tab, changeTab] = useState<TabId>(() =>
+    TABS.find(item => typeof location !== 'undefined' && location.hash === '#' + item.id)?.id ?? 'overview')
+  const [ruleSource, setRuleSource] = useState('')
+  const setTab = (id: TabId, source = '') => {
+    if ((id === 'channels' || id === 'rules') && !error && !pending) reload('keys')
+    setRuleSource(source)
+    changeTab(id)
+    const url = new URL(location.href)
+    url.hash = id === 'overview' ? '' : id
+    history.replaceState(history.state, '', url)
+  }
   const [reloadToken, setReloadToken] = useState(0)
   const reloadScope = useRef<'all' | 'keys' | 'rules' | 'assistant'>('all')
   const [retryScope, setRetryScope] = useState<'all' | 'keys' | 'rules' | 'assistant'>('all')
@@ -68,7 +81,7 @@ export function SmartRoutingPage() {
         if (request !== sequence.current) return
         // 更新密钥不应把另一个窗口的新规则版本赋给本地旧草稿。
         if (scope === 'assistant') {
-          setView(current => current && { ...current, assistant: next.assistant, agents: next.agents })
+          setView(current => current && { ...current, assistant: next.assistant, previousAgentId: next.previousAgentId, personal: next.personal, agents: next.agents })
           setAssistant(next.assistant)
         } else if (scope === 'rules') {
           setView(current => current && { ...current, enabled: next.enabled, rules: next.rules, revision: next.revision, agents: next.agents })
@@ -93,6 +106,16 @@ export function SmartRoutingPage() {
     return () => { controller.abort() }
   }, [reloadToken])
 
+  useEffect(() => onAssistantSaved(next => {
+    // Keep unfinished edits. A conflicting save still has to pass the server revision check.
+    if (pending || !view || assistant !== view.assistant) return
+    setView(current => current && { ...current, assistant: next.assistant, previousAgentId: next.previousAgentId, personal: next.personal, agents: next.agents })
+    setAssistant(next.assistant)
+  }), [assistant, pending, view])
+
+  const fallback = view?.assistant
+  const lead = fallback?.agentId === '@personal' ? view?.personal && { name: view.personal.name, online: view.personal.ready }
+    : view?.agents.find(a => a.id === fallback?.agentId)
   const dirty = view !== null && !sameRules(draft, view.rules)
 
   const onCount = useCallback((total: number) => {
@@ -126,7 +149,7 @@ export function SmartRoutingPage() {
   const appendPrinciple = (text: string) => {
     if (!assistant) return
     setAssistant({ ...assistant, principles: [assistant.principles.trimEnd(), text].filter(Boolean).join('\n') })
-    setTab('assistant')
+    openStrategy()
     toast.success('已加入处理原则，请核对后保存设置')
   }
 
@@ -135,11 +158,12 @@ export function SmartRoutingPage() {
     setPending('assistant')
     try {
       const next = await saveAssistant(assistant)
-      setView(current => current && { ...current, assistant: next.assistant })
+      setView(current => current && { ...current, assistant: next.assistant, previousAgentId: next.previousAgentId, personal: next.personal, agents: next.agents })
       setAssistant(next.assistant)
       setError('')
       setConflict(false)
-      toast.success('超级助理设置已保存')
+      setSettingsOpen(false)
+      toast.success('处理设置已保存')
     } catch (caught) {
       const message = smartRoutingErrorMessage(caught, '助理设置未保存，请稍后重试')
       setRetryScope('assistant')
@@ -191,31 +215,19 @@ export function SmartRoutingPage() {
       </Frame>
     </>}
     {view && <WorkspaceTabs value={tab} onValueChange={value => setTab(value as TabId)} className="min-w-0 gap-4">
-      <div className="@container flex min-w-0 items-center justify-between gap-2 border-b">
+      <div className="@container flex min-w-0 flex-wrap items-center justify-between gap-2 border-b">
         <div className="flex min-w-0 items-center gap-1 overflow-x-auto pb-1">
           <TabsList variant="line" aria-label="事件中枢视图">
-            {TABS.map(({ id, label, icon: Icon }) => <TabsTrigger key={id} value={id}
-              className={id === 'workbench' || id === tab ? undefined : 'hidden @min-[42rem]:inline-flex'}>
+            {TABS.map(({ id, label, icon: Icon }) => <TabsTrigger key={id} value={id}>
               <Icon data-icon="inline-start" aria-hidden className="hidden @min-[42rem]:block" />
-              {id === 'webhook' ? <span><span className="@max-[42rem]:sr-only">Webhook </span>接入</span> : label}
-              {id === 'workbench' && view.pendingCount > 0 && <Badge variant="warning-light" radius="full"
-                className={tab === 'workbench' ? 'tabular-nums' : 'hidden tabular-nums @min-[42rem]:inline-flex'}>
+              {label}
+              {id === 'overview' && view.pendingCount > 0 && <Badge variant="warning-light" radius="full"
+                className="hidden tabular-nums @min-[42rem]:inline-flex">
                 <span className="sr-only">待处理 {view.pendingCount} 条</span>
                 <span aria-hidden>{view.pendingCount > 99 ? '99+' : view.pendingCount}</span>
               </Badge>}
             </TabsTrigger>)}
           </TabsList>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button type="button" size="icon-sm" variant="ghost" aria-label="更多视图" className="@min-[42rem]:hidden">
-                <Ellipsis aria-hidden />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              {TABS.filter(({ id }) => id !== 'workbench' && id !== tab).map(({ id, label, icon: Icon }) =>
-                <DropdownMenuItem key={id} onSelect={() => setTab(id)}><Icon aria-hidden />{label}</DropdownMenuItem>)}
-            </DropdownMenuContent>
-          </DropdownMenu>
         </div>
         <div className="flex shrink-0 items-center gap-2 pb-1">
           <Badge variant={view.enabled ? 'success-light' : 'outline'}>{view.enabled ? '已启用' : '已暂停'}</Badge>
@@ -224,29 +236,72 @@ export function SmartRoutingPage() {
             aria-label="事件中枢总开关" onCheckedChange={checked => void toggle(checked)} />
         </div>
       </div>
-      {view.agents.length === 0 && tab !== 'workbench' && <Alert variant="info">
+      {!view.personal && view.agents.length === 0 && tab === 'rules' && <Alert variant="info">
         <AlertTitle>还没有可用的助手</AlertTitle>
         <AlertDescription>事件中枢只能把事件交给你名下已启用的助手。先到助手管理启用一个，再回来配置。</AlertDescription>
         <AlertAction><Button asChild variant="outline" size="sm"><a href="/assistants">去助手管理</a></Button></AlertAction>
       </Alert>}
-      <TabsContent value="workbench" className="min-w-0">
+      <TabsContent value="overview" className="min-w-0">
         <Workbench view={view} onCount={onCount} go={setTab} />
-      </TabsContent>
-      <TabsContent value="assistant" className="min-w-0">
-        {assistant && <AssistantPanel view={view} rules={draft} draft={assistant} pending={pending !== null}
-          saving={pending === 'assistant'} onChange={setAssistant} onSave={() => void saveSettings()} onAppend={appendPrinciple} />}
       </TabsContent>
       <TabsContent value="rules" className="min-w-0">
         <div className="flex min-w-0 flex-col gap-4">
-          <RulesPanel rules={draft} assistantId={view.assistant.enabled ? view.assistant.agentId : undefined}
+          <Frame spacing="sm">
+            <FramePanel className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 flex-1 basis-72 items-start gap-2">
+                <IconTile variant="frame" size="sm" aria-hidden><Bot /></IconTile>
+                <div className="flex min-w-0 flex-col gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <FrameTitle role="heading" aria-level={2}>超级助理处理策略</FrameTitle>
+                    {JSON.stringify(assistant) !== JSON.stringify(view.assistant) ? <Badge variant="warning-light">草稿未保存</Badge>
+                      : fallback?.enabled && !lead?.online ? <Badge variant="warning-light">请检查助手连接</Badge>
+                      : <Badge variant={fallback?.enabled && view.enabled ? 'success-light' : 'outline'}>
+                        {!view.enabled ? '自动处理已暂停' : fallback?.enabled ? '已启用' : '未启用'}
+                      </Badge>}
+                  </div>
+                  <p className="break-all text-sm text-muted-foreground">{fallback?.enabled
+                    ? '规则未命中时，由' + (lead?.name || '已绑定的助手') + '判断。需要你决定的事项会出现在事件总览。'
+                    : '未命中的消息只留记录。开启后，可由助理判断哪些事值得跟进。'}</p>
+                  {fallback?.enabled && fallback.principles && <p className="line-clamp-2 break-all text-sm">
+                    {fallback.principles}
+                  </p>}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="outline" onClick={() => openStrategy()}>
+                  <Settings2 aria-hidden data-icon="inline-start" />编辑策略
+                </Button>
+                <Button type="button" variant="outline" onClick={() => openStrategy(true)}>
+                  <FlaskConical aria-hidden data-icon="inline-start" />模拟测试
+                </Button>
+              </div>
+            </FramePanel>
+          </Frame>
+          <RulesPanel channels={view.keys} initialSource={ruleSource} rules={draft} assistant={assistant ?? undefined}
             onPrinciple={appendPrinciple} agents={view.agents} dirty={dirty} pending={pending !== null}
             onChange={setDraft} onSave={() => void save()} onReset={() => setDraft(view.rules)} />
+          <Dialog open={settingsOpen} onOpenChange={open => { if (!pending) setSettingsOpen(open) }}>
+            <DialogContent className="flex flex-col overflow-hidden sm:max-w-5xl">
+              <DialogHeader>
+                <DialogTitle>超级助理处理策略</DialogTitle>
+                <DialogDescription>未命中规则时由助理判断，规则任务受阻时协助跟进。保存后与「工作事项」同步。</DialogDescription>
+              </DialogHeader>
+              <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+                {error && retryScope === 'assistant' && <Alert variant="destructive">
+                  <AlertTitle>设置未保存</AlertTitle><AlertDescription>{error}</AlertDescription>
+                  <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => reload('assistant')}>重新读取</Button></AlertAction>
+                </Alert>}
+                {assistant && <AssistantPanel focusTest={focusTest} view={view} rules={draft} draft={assistant} pending={pending !== null}
+                  saving={pending === 'assistant'} onChange={setAssistant} onSave={() => void saveSettings()} onAppend={appendPrinciple} />}
+              </div>
+            </DialogContent>
+          </Dialog>
         </div>
       </TabsContent>
-      <TabsContent value="webhook">
-        <WebhookPanel endpoint={view.endpoint} keys={view.keys} onChanged={() => { reload('keys'); notifyChanged() }} />
+      <TabsContent value="channels" className="min-w-0">
+        <WebhookPanel onRules={source => setTab('rules', source)} endpoint={view.endpoint} keys={view.keys} onChanged={() => { reload('keys'); notifyChanged() }} />
       </TabsContent>
-      <TabsContent value="runs"><RunsPanel /></TabsContent>
+      <TabsContent value="runs" className="min-w-0"><RunsPanel onCount={onCount} /></TabsContent>
     </WorkspaceTabs>}
   </div>
 }

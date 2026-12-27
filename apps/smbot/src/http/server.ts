@@ -1,4 +1,5 @@
 import { Hindsight, configuration as hindsightConfig } from "../personal-assistant/hindsight.js"
+import { assistantAccess, personalLead } from "../personal-assistant/routing.js"
 import { registerAssistant } from "../personal-assistant/routes.js"
 import { registerIsland } from "./island.js"
 import Fastify, { type FastifyRequest } from "fastify"
@@ -105,6 +106,7 @@ export async function startServers(opts: HttpOptions) {
     dir: path.join(opts.admin.baseDir, CONFIG_DIR_NAME),
     env: opts.admin.env,
   })
+  const access = assistantAccess(opts.admin.dataMode, (opts.admin.env ?? process.env).SMBOT_PERSONAL_ASSISTANT_MEMBER_IDS)
   const registry = opts.admin.loader.acpRegistry
   registry.isAdminOwner = (ownerId: number) => auth.isAdminOwner(ownerId)
   const secrets = new AcpSecretStore(registry.configDir)
@@ -164,7 +166,9 @@ export async function startServers(opts: HttpOptions) {
   try {
     smartRouting = opts.admin.smartRouting !== undefined ? opts.admin.smartRouting : createSmartRoutingRuntime(
       new SmartRoutingStore(runtimeDataPath(opts.admin.baseDir, "smart_routing", opts.admin.dataMode ?? "isolated")),
-      { registry, presence: hosts => acpDaemon?.nodeViews(hosts) ?? {}, credentialVersion: id => auth.activeCredentialStamp(id)?.credentialsVersion },
+      { registry, personal: access ? personalLead(opts.admin.baseDir, auth, opts.assistantPreviewFetch, access) : undefined,
+        allowsPersonal: access?.allows,
+        presence: hosts => acpDaemon?.nodeViews(hosts) ?? {}, credentialVersion: id => auth.activeCredentialStamp(id)?.credentialsVersion },
     )
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
@@ -267,6 +271,11 @@ export async function startServers(opts: HttpOptions) {
   const messagePushMcpEnabled = !!push && ["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())
   await uiApp.register(async (instance) => {
     await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled })
+    // A shared pilot has the member's own workspace and projects. Development plugins stay isolated.
+    if (access?.mode === "shared") await instance.register(async child => {
+      registerAssistant(child, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates,
+        {}, new Hindsight(undefined), smartRouting, access)
+    })
     if (admin.dataMode === "isolated") await instance.register(async child => {
       const env = admin.env ?? process.env
       const plugins = new Plugins(
@@ -278,7 +287,7 @@ export async function startServers(opts: HttpOptions) {
       registerPlugins(child, auth, admin.baseDir, plugins)
       await child.register(async assistant => {
         registerAssistant(assistant, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates,
-          pluginExtensions(plugins, opts.assistantExtensions), new Hindsight(hindsightConfig(env)))
+          pluginExtensions(plugins, opts.assistantExtensions), new Hindsight(hindsightConfig(env)), smartRouting)
       })
     })
   })

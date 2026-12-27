@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { smartRoutingErrorMessage } from './smartRoutingApi'
 
-/** 只在工作台可见时刷新。轮询保留上次内容，切换页码或详情时清空。 */
+/** 只在页面可见时刷新。轮询保留上次内容，切换页码或详情时清空。 */
 export function useLiveQuery<K, T>(load: (key: K, signal: AbortSignal) => Promise<T>, key: K, epoch: number) {
   const [result, setResult] = useState<{ key: K; data: T }>()
   const [error, setError] = useState('')

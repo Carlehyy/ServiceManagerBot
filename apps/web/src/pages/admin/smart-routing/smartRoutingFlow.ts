@@ -42,6 +42,7 @@ export function conditionParts(rule: Pick<SmartRoutingRule, 'source' | 'eventTyp
 }
 
 export function agentNameOf(agents: readonly SmartRoutingAgent[], agentId: string): string {
+  if (agentId === '@personal') return '我的超级助理'
   return agents.find(agent => agent.id === agentId)?.name ?? '（助手已不可用）'
 }
 

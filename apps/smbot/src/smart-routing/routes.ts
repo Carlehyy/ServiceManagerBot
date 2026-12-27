@@ -9,7 +9,7 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import { ITEM_FILTERS } from "./items.js"
-import { assistantRequest } from "./assistant.js"
+import { assistantRequest, type AssistantSettings } from "./assistant.js"
 import { z } from "zod"
 import { randomUUID } from "node:crypto"
 import type { AuthService } from "../admin/auth.js"
@@ -19,9 +19,12 @@ import { hashToken, tokenFromHeader } from "./keys.js"
 import {
   ADMIN_PATH, BODY_LIMIT, INGEST_PATH, RoutingError, draftRulesSchema, eventSchema, label, revisionSchema, rulesSchema,
 } from "./models.js"
+import { isSameOriginRequest } from "../admin/auth.js"
+import { projectAccess, ProjectError, routingTarget } from "../admin/projects.js"
+import { PERSONAL } from "./assistant.js"
 import type { SmartRoutingRuntime } from "./runtime.js"
 
-interface RoutingRoutesDeps { baseDir: string; auth: AuthService }
+interface RoutingRoutesDeps { projectFile?: string; baseDir: string; auth: AuthService }
 
 function fail(reply: FastifyReply, status: number, code: string, error: string) {
   return reply.code(status).send({ ok: false, code, error })
@@ -45,6 +48,7 @@ async function guarded(reply: FastifyReply, work: () => unknown | Promise<unknow
   try {
     return await work()
   } catch (error) {
+    if (error instanceof ProjectError) return fail(reply, error.status, "project_error", error.message)
     if (error instanceof RoutingError) return fail(reply, error.status, error.code, error.message)
     return fail(reply, 500, "routing_failed", "操作未完成，请稍后重试")
   }
@@ -53,6 +57,7 @@ async function guarded(reply: FastifyReply, work: () => unknown | Promise<unknow
 export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRoutesDeps, runtime: SmartRoutingRuntime | null): void {
   if (!app.hasRequestDecorator("authUser")) app.decorateRequest("authUser", null)
 
+  const projects = deps.projectFile ? projectAccess(app, deps.auth, deps.projectFile, "超级助理") : undefined
   const requireRuntime = (reply: FastifyReply): SmartRoutingRuntime | null => {
     if (!runtime) fail(reply, 503, "routing_unavailable", "智能路由暂时不可用，请稍后重试")
     return runtime
@@ -68,16 +73,20 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     return { userId: stamp.id, version: stamp.credentialsVersion, username: user.username }
   }
 
-  const view = (active: SmartRoutingRuntime, userId: number) => {
+  const view = (active: SmartRoutingRuntime, userId: number, version: number) => {
     const settings = active.store.settings(userId)
+    const assistant = active.store.assistant(userId)
+    const transition = active.store.transition(userId)
     return {
       enabled: settings.enabled,
       revision: settings.revision,
       rules: settings.rules.filter(rule => !rule.semantic),
-      assistant: active.store.assistant(userId),
+      assistant,
+      previousAgentId: assistant.agentId === PERSONAL ? transition?.legacyId : undefined,
+      personal: active.personal(userId),
       legacyRules: active.store.legacyRules(userId),
       agents: active.agents(userId),
-      keys: active.store.listKeys(userId),
+      keys: active.store.listKeys(userId, version),
       endpoint: INGEST_PATH,
       pendingCount: active.store.pendingCount(userId),
     }
@@ -91,7 +100,37 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     if (!who) return reply
     const active = requireRuntime(reply)
     if (!active) return reply
-    return guarded(reply, () => view(active, who.userId))
+    return guarded(reply, () => view(active, who.userId, who.version))
+  })
+
+  function validateProfile(active: SmartRoutingRuntime, owner: number, profile: AssistantSettings) {
+    const own = new Set(active.agents(owner).map(agent => agent.id))
+    const saved = active.store.assistant(owner)
+    if (profile.agentId === PERSONAL && saved.agentId !== PERSONAL) {
+      // Never turn the former coordinator or an unapproved account into a background delegate.
+      if (profile.delegates.some(d => d.agentId === saved.agentId))
+        throw new RoutingError(400, "agent_unavailable", "切换后请单独确认是否授权原助手协作")
+    }
+    if (profile.agentId === PERSONAL && profile.enabled && !active.personal(owner)?.ready) {
+      throw new RoutingError(400, "agent_unavailable", "请先在超级助理设置中选择可用模型")
+    }
+    if ((profile.agentId && profile.agentId !== PERSONAL && !own.has(profile.agentId)) || profile.delegates.some(entry => !own.has(entry.agentId))) {
+      throw new RoutingError(400, "agent_unavailable", "只能选择本人名下已启用的助手")
+    }
+  }
+
+  app.post(`${ADMIN_PATH}/optimize`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    const parsed = assistantRequest.safeParse(req.body)
+    if (!parsed.success || !parsed.data.agentId || !parsed.data.principles)
+      return fail(reply, 400, "invalid_assistant", "请先选择助理，填写处理习惯并核对协作名单")
+    return guarded(reply, () => {
+      validateProfile(active, who.userId, parsed.data)
+      return active.optimize(who.userId, parsed.data)
+    })
   })
 
   app.put(`${ADMIN_PATH}/assistant`, async (req, reply) => {
@@ -102,14 +141,11 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     const parsed = assistantRequest.safeParse(req.body)
     if (!parsed.success) return fail(reply, 400, "invalid_assistant", "请检查超级助理、工作原则与委派名单")
     return guarded(reply, () => {
-      const own = new Set(active.agents(who.userId).map(agent => agent.id))
       const profile = parsed.data
-      if ((profile.agentId && !own.has(profile.agentId)) || profile.delegates.some(entry => !own.has(entry.agentId))) {
-        throw new RoutingError(400, "agent_unavailable", "只能选择本人名下已启用的助手")
-      }
+      validateProfile(active, who.userId, profile)
       active.store.saveAssistant(who.userId, profile)
       audit(who.username, "名单与策略", "smart-routing-assistant", "smart-routing", profile.enabled ? "已启用" : "已停用", true)
-      return view(active, who.userId)
+      return view(active, who.userId, who.version)
     })
   })
 
@@ -118,7 +154,7 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     description: z.string().trim().min(1).max(1500).refine(value => !value.includes("\0")),
   })
   const previewRequest = eventSchema.pick({ source: true, type: true, title: true, body: true })
-    .extend({ rules: draftRulesSchema })
+    .extend({ rules: draftRulesSchema, assistant: assistantRequest.optional() })
 
   app.post(`${ADMIN_PATH}/draft`, async (req, reply) => {
     const who = operator(req, reply)
@@ -137,8 +173,11 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     if (!active) return reply
     const parsed = previewRequest.safeParse(req.body)
     if (!parsed.success) return fail(reply, 400, "invalid_request", "请检查规则和样例消息")
-    const { rules, ...sample } = parsed.data
-    return guarded(reply, () => active.preview(who.userId, rules, { ...sample, event_id: "preview" }))
+    const { rules, assistant, ...sample } = parsed.data
+    return guarded(reply, () => {
+      if (assistant) validateProfile(active, who.userId, assistant)
+      return active.preview(who.userId, rules, { ...sample, event_id: "preview" }, assistant)
+    })
   })
 
   app.put(`${ADMIN_PATH}/settings`, async (req, reply) => {
@@ -153,7 +192,7 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     return guarded(reply, () => {
       active.store.saveEnabled(who.userId, body.enabled as boolean, body.revision as string)
       audit(who.username, "名单与策略", "smart-routing-toggle", "smart-routing", body.enabled ? "已启用" : "已暂停", true)
-      return view(active, who.userId)
+      return view(active, who.userId, who.version)
     })
   })
 
@@ -180,7 +219,7 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
       }
       active.store.saveRules(who.userId, parsed.data, body.revision as string)
       audit(who.username, "名单与策略", "smart-routing-rules-save", "smart-routing", `${parsed.data.length} 条规则`, true)
-      return view(active, who.userId)
+      return view(active, who.userId, who.version)
     })
   })
 
@@ -196,6 +235,20 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
       const created = active.store.createKey(who.userId, name.data, who.version)
       audit(who.username, "外部集成", "smart-routing-key-create", created.key.id, "webhook", true)
       return reply.code(201).send(created)
+    })
+  })
+
+  app.patch<{ Params: { id: string } }>(`${ADMIN_PATH}/keys/:id`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    const state = z.object({ active: z.boolean(), revision: z.number().int().nonnegative() }).strict().safeParse(req.body)
+    if (!state.success) return fail(reply, 400, "invalid_channel", "通道状态或版本无效")
+    return guarded(reply, () => {
+      active.store.setChannel(who.userId, who.version, req.params.id, state.data.active, state.data.revision)
+      audit(who.username, "外部集成", state.data.active ? "smart-routing-resume" : "smart-routing-pause", req.params.id, "webhook", true)
+      return { ok: true }
     })
   })
 
@@ -222,7 +275,17 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     if (!filter.success) return fail(reply, 400, "invalid_filter", "事项筛选条件无效")
     const search = z.string().max(100).trim().default("").safeParse((req.query as { search?: unknown }).search)
     if (!search.success) return fail(reply, 400, "invalid_search", "搜索内容不能超过 100 个字符")
-    return guarded(reply, () => active.store.items.list(who.userId, page, filter.data, search.data))
+    return guarded(reply, () => {
+      const result = active.store.items.list(who.userId, page, filter.data, search.data)
+      if (!projects || req.authUser?.role !== "user" || !result.items.length || (req.query as { tasks?: string }).tasks !== "1") return result
+      try {
+        const linked = projects(who.userId).itemTasks(result.items.map(i => String(i.id)))
+        return { ...result, items: result.items.map(i => {
+          const task = linked.get(String(i.id))
+          return task ? { ...i, task: { title: task.title, progress: task.progress, cancelled: task.cancelled, blocked: task.blocked } } : i
+        }) }
+      } catch { return result }
+    })
   })
 
   app.get<{ Params: { id: string } }>(`${ADMIN_PATH}/items/:id`, async (req, reply) => {
@@ -230,7 +293,33 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     if (!who) return reply
     const active = requireRuntime(reply)
     if (!active) return reply
-    return guarded(reply, () => active.store.items.detail(who.userId, req.params.id))
+    return guarded(reply, () => {
+      const detail = { ...active.store.items.detail(who.userId, req.params.id),
+        decision: active.store.pendingForItem(who.userId, req.params.id) }
+      if (!projects || req.authUser?.role !== "user") return detail
+      try {
+        return { ...detail, projectTask: projects(who.userId).itemTasks([req.params.id]).get(req.params.id), canLink: true }
+      } catch { return { ...detail, projectUnavailable: true } }
+    })
+  })
+
+  const link = z.strictObject({ updatedAt: z.int(), eventCount: z.int().positive(), target: routingTarget })
+  app.post<{ Params: { id: string } }>(`${ADMIN_PATH}/items/:id/task`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    if (!projects || req.authUser?.role !== "user" || !isSameOriginRequest(req))
+      return fail(reply, 403, "forbidden", "请使用成员账号登录")
+    const parsed = link.safeParse(req.body)
+    if (!parsed.success) return fail(reply, 400, "invalid_target", "请检查项目和任务信息")
+    return guarded(reply, () => {
+      const { item } = active.store.items.detail(who.userId, req.params.id)
+      if (item.updatedAt !== parsed.data.updatedAt || item.eventCount !== parsed.data.eventCount)
+        return fail(reply, 409, "item_changed", "事项已有更新，请重新核对进展")
+      projects(who.userId).linkItem(req.params.id, parsed.data.target)
+      return { ok: true }
+    })
   })
 
   app.post<{ Params: { id: string } }>(`${ADMIN_PATH}/items/:id/close`, async (req, reply) => {
@@ -268,7 +357,15 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     if (!active) return reply
     const page = pageOf(req)
     if (page === null) return fail(reply, 400, "invalid_page", "页码无效")
-    return guarded(reply, () => active.store.listRuns(who.userId, page))
+    const query = z.object({
+      search: z.string().max(100).trim().default(""),
+      status: z.enum(["accepted", "running", "completed", "failed", "cancelled", "interrupted", "ignored"]).optional(),
+    }).safeParse(req.query)
+    if (!query.success) return fail(reply, 400, "invalid_filter", "搜索词过长或执行状态无效")
+    return guarded(reply, () => ({
+      ...active.store.listRuns(who.userId, page, query.data.search, query.data.status),
+      pendingCount: active.store.pendingCount(who.userId),
+    }))
   })
 
   app.get<{ Params: { id: string } }>(`${ADMIN_PATH}/runs/:id`, async (req, reply) => {
@@ -343,10 +440,18 @@ export function registerSmartRoutingIngest(app: FastifyInstance, deps: Pick<Rout
     // 改密或停用会推进凭据版本，旧密钥随之失效；密钥存储不可读时同样拒绝。
     if (!key || !stamp || stamp.credentialsVersion !== key.version) return fail(reply, 401, "unauthorized", "Webhook 密钥无效")
     if (keyLimiter.hit(key.id) > 0) return fail(reply, 429, "rate_limited", "请求过于频繁，请稍后再试")
+    if (!runtime.store.channelOpen(key.id)) return fail(reply, 403, "channel_paused", "事件通道已暂停")
+    const probe = exactBody(req.body, ["probe"])
+    if (probe) {
+      if (probe.probe !== key.id) return fail(reply, 400, "wrong_channel", "密钥与通道不匹配")
+      return guarded(reply, () => {
+        runtime.store.verifyChannel(key.id)
+        return { verified: true }
+      })
+    }
     const event = eventSchema.safeParse(req.body)
     if (!event.success) return fail(reply, 400, "invalid_event", "事件格式不正确")
     return guarded(reply, () => {
-      runtime.store.touchKey(key.id)
       const accepted = runtime.ingest(key.ownerId, event.data, key.id)
       return reply.code(202).send({ ok: true, run: { id: accepted.id, status: accepted.status, replayed: accepted.replayed } })
     })

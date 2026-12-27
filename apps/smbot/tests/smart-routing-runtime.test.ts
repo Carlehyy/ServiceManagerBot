@@ -47,13 +47,15 @@ class FakeExecutor implements RoutingExecutor {
 const done = (summary = "已处理") => async () => ({ text: JSON.stringify({ status: "completed", summary }) })
 const needsAttention = async () => ({ text: JSON.stringify({ status: "needs_attention", summary: "需要选值班人", options: ["今天", "明天"] }) })
 
-function world(options: { agents?: ManagedAgent[]; behavior?: (input: RoutingExecutorInput) => Promise<{ text: string }>; presence?: (hosts: readonly ManagedAgent["host"][]) => HostPresence } = {}) {
+function world(options: { runTimeoutMs?: number; personal?: import("../src/smart-routing/runtime.js").SmartRoutingRuntimeOptions["personal"]; agents?: ManagedAgent[]; behavior?: (input: RoutingExecutorInput) => Promise<{ text: string }>; presence?: (hosts: readonly ManagedAgent["host"][]) => HostPresence } = {}) {
   const agents = new Map((options.agents ?? [makeAgent(OWNER)]).map(agent => [agent.id, agent]))
   const store = new SmartRoutingStore(null)
   const executor = new FakeExecutor(options.behavior ?? done())
   const runtime = createSmartRoutingRuntime(store, {
     registry: { catalog: () => ({ status: "ready" as const, agents }), open: () => { throw new Error("测试里不应打开真实连接") } },
     executor,
+    personal: options.personal,
+    runTimeoutMs: options.runTimeoutMs,
     presence: options.presence,
   })
   runtimes.push(runtime)
@@ -82,6 +84,110 @@ async function settle(store: SmartRoutingStore, id: string): Promise<ReturnType<
 }
 
 describe("智能路由运行时", () => {
+  it("切换只影响新事项，原工单继续合并并由原助手续办，回退保留个人助理在途事项", async () => {
+    const question = { text: JSON.stringify({ action: "ask", reason: "调整日期？", options: ["改期", "不改"] }) }
+    const finish = { text: JSON.stringify({ action: "handle", reason: "本人决定", instruction: "整理" }) }
+    const response = async (prompt: string) => prompt.startsWith("智能路由超级助手")
+      ? prompt.includes('"kind":"answer"') ? finish : question : done()()
+    const personal: string[] = []
+    const w = world({
+      behavior: ({ prompt }) => response(prompt),
+      personal: () => ({ id: "@personal", name: "小李", fingerprint: "m",
+        async infer(prompt) { personal.push(prompt); return response(prompt) } }),
+    })
+    enable(w, [])
+    const old = w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled:true, agentId:w.agent.id, principles:"改期先问我" })
+    const initial = { ...event(), thread_id:"one" }
+    await settle(w.store, w.runtime.ingest(OWNER, initial).id)
+    const before = w.store.listAttention(OWNER,1).items[0]!
+    const next = w.store.saveAssistant(OWNER, { ...old, agentId:"@personal" })
+    expect(w.runtime.ingest(OWNER, { ...initial, event_id:"more", body:"客户只接受整体验收" }).status).toBe("ignored")
+    const after = w.store.listAttention(OWNER,1).items[0]!
+    expect(after.itemId).toBe(before.itemId)
+    expect(after.options).toEqual([])
+    expect(() => w.runtime.answer(OWNER,before.id,"改期")).toThrow()
+    w.runtime.answer(OWNER,after.id,"不改")
+    await new Promise(resolve => setImmediate(resolve))
+    expect(w.executor.calls).toHaveLength(3)
+    expect(personal).toHaveLength(0)
+    await settle(w.store,w.runtime.ingest(OWNER,{ ...event("new"),thread_id:"two" }).id)
+    const pending = w.store.listAttention(OWNER,1).items[0]!
+    w.store.saveAssistant(OWNER, { ...next, agentId:w.agent.id })
+    w.runtime.answer(OWNER,pending.id,"改期")
+    await new Promise(resolve => setImmediate(resolve))
+    expect(personal).toHaveLength(3)
+    expect(w.store.pendingCount(OWNER)).toBe(0)
+    expect(w.store.items.list(OWNER,1,"completed").total).toBe(2)
+    expect(w.runtime.ingest(OWNER, initial).replayed).toBe(true)
+  })
+
+  it("切换时移除失效委派，回退后仍可处理原助手未结的请示", async () => {
+    const w = world({ behavior: async () => ({ text: JSON.stringify({
+      action: "ask", reason: "是否复验？", options: ["复验", "不复验"],
+    }) }) })
+    enable(w, [])
+    const old = w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled: true,
+      agentId: w.agent.id, delegates: [{ agentId: "disabled", capability: "已停用" }] })
+    const initial = { ...event(), thread_id: "one" }
+    await settle(w.store, w.runtime.ingest(OWNER, initial).id)
+    const before = w.store.listAttention(OWNER, 1).items[0]!
+    const next = w.store.saveAssistant(OWNER, { ...old, agentId: "@personal", delegates: [] })
+    w.store.saveAssistant(OWNER, { ...next, agentId: w.agent.id })
+    const update = w.runtime.ingest(OWNER, { ...initial, event_id: "more", body: "要求周六到场" })
+    expect(update.status).toBe("ignored")
+    const after = w.store.listAttention(OWNER, 1).items[0]!
+    expect(after.itemId).toBe(before.itemId)
+    expect(after.id).not.toBe(before.id)
+    expect(w.store.assistant(OWNER).delegates).toEqual([])
+  })
+
+  it.each([true, false])("巡检判断格式损坏只纠正一次，纠正成功=%s", async valid => {
+    const calls: string[] = []
+    const w = world({ personal: () => ({
+      id: "@personal", name: "小李", fingerprint: "model",
+      async infer(prompt) {
+        calls.push(prompt)
+        return { text: valid && calls.length === 2
+          ? JSON.stringify({ action: "ignore", reason: "正常巡检" })
+          : '{"action":"ignore","reason":"符合"正常巡检忽略"的约定"}' }
+      },
+    }) })
+    enable(w, [])
+    w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled: true, agentId: "@personal" })
+    const result = await settle(w.store, w.runtime.ingest(OWNER, event()).id)
+    expect(calls).toHaveLength(2)
+    if (valid) {
+      expect(result?.itemId).toBeUndefined()
+      expect(w.store.listRuns(OWNER, 1).items[0]?.itemId).toBeUndefined()
+    }
+    expect(result?.reason).toEqual(valid ? null : expect.stringContaining("停止派发"))
+    expect(w.store.pendingCount(OWNER)).toBe(valid ? 0 : 1)
+    expect(w.executor.calls).toHaveLength(0)
+  })
+
+  it("规则优先，个人助理不占用 ACP；不把自行推断的到货时间传给执行者", async () => {
+    const prompts: string[] = []
+    const replies = [
+      { action: "handle", reason: "本人要求", instruction: "今夜备件到货后复验" },
+      { action: "handle", reason: "本人要求", instruction: "明早备件到货后复验" },
+      { status: "completed", summary: "按明早到货起草" },
+    ]
+    const w = world({ personal: id => id !== OWNER ? undefined : {
+      id: "@personal", name: "小李", fingerprint: "model1",
+      async infer(prompt) { prompts.push(prompt); return { text: JSON.stringify(replies.shift()) } },
+    } })
+    enable(w, [rule({keyword:"直达"})])
+    w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled:true, agentId:"@personal" })
+    await settle(w.store, w.runtime.ingest(OWNER, { ...event("direct"), title:"直达" }).id)
+    expect(prompts).toHaveLength(0)
+    await settle(w.store, w.runtime.ingest(OWNER, { ...event(), body:"备件明早到货" }).id)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(prompts).toHaveLength(3)
+    expect(prompts[2]).not.toContain("今夜")
+    expect(w.store.items.list(OWNER, 1).items).toContainEqual(expect.objectContaining({ agentName:"小李", summary:"按明早到货起草" }))
+    expect(w.executor.calls).toHaveLength(1)
+  })
+
   it("命中规则后异步执行：结果只进执行记录，普通完成不生成待办", async () => {
     const w = world()
     enable(w, [rule()])
@@ -250,6 +356,22 @@ describe("智能路由运行时", () => {
     expect(w.executor.calls).toHaveLength(2)
   })
 
+  it("回执提交后释放时限，真正超时的下一单只报受阻一次", async () => {
+    const w = world({ runTimeoutMs: 1000, behavior: async input => {
+      if (input.prompt.includes("准时回执")) return done()()
+      return new Promise((_resolve, reject) => {
+        input.signal.addEventListener("abort", () => reject(new Error("expired")), { once: true })
+      })
+    } })
+    enable(w, [rule()])
+    const first = w.runtime.ingest(OWNER, { ...event(), title: "准时回执" })
+    const second = w.runtime.ingest(OWNER, event("late"))
+    await settle(w.store, first.id)
+    expect(await settle(w.store, second.id)).toMatchObject({ status: "failed", reason: "助手响应超时" })
+    expect(w.executor.calls[0]!.signal.aborted).toBe(false)
+    expect(w.store.listAttention(OWNER, 1).items.map(row => row.runId)).toEqual([second.id])
+  })
+
   it("服务停止时在途运行记为中断，不自动重试", async () => {
     const w = world({ behavior: input => new Promise((_resolve, reject) => {
       input.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
@@ -307,8 +429,14 @@ describe("超级助理", () => {
     const initial = w.runtime.ingest(OWNER, thread())
     expect(w.runtime.ingest(OWNER, thread())).toMatchObject({id:initial.id,replayed:true})
     await at(w,"decision")
+    const original = w.store.listAttention(OWNER,1).items[0]!
+    const update = {...thread("msg-2"),body:"客户补充"}
+    w.runtime.ingest(OWNER,update)
+    expect(() => w.runtime.answer(OWNER,original.id,"继续")).toThrow()
     const card = w.store.listAttention(OWNER,1).items[0]!
-    w.runtime.ingest(OWNER,{...thread("msg-2"),body:"客户补充"})
+    expect(card).toMatchObject({itemId:original.itemId,options:[],summary:expect.stringContaining("进展")})
+    expect(w.runtime.ingest(OWNER,update).replayed).toBe(true)
+    expect(w.store.listAttention(OWNER,1).items).toEqual([card])
     expect(() => w.runtime.answer(OTHER,card.id,"继续")).toThrow()
     w.runtime.answer(OWNER,card.id,"继续")
     expect(() => w.runtime.answer(OWNER,card.id,"继续")).toThrow()
@@ -323,12 +451,32 @@ describe("超级助理", () => {
     const prompts = w.executor.calls.map(call => call.prompt)
     expect(prompts[0]).toContain("网络排查")
     expect(prompts[0]).not.toContain("agent-22")
-    expect(prompts[1]).toContain("客户补充")
+    expect(prompts[1]?.match(/客户补充/g)).toHaveLength(1)
+    expect(prompts[3]?.match(/客户补充/g)).toHaveLength(1)
+    expect(result.history.filter(h => String(h.text).includes("客户补充"))).toHaveLength(1)
     expect(prompts[1]).toContain('"kind":"answer","text":"继续"')
     expect(prompts[3]).toContain("分析网络")
     expect(prompts[3]).toContain('"kind":"answer","text":"明天"')
     expect(result.history.filter(h => h.kind === "answer")).toHaveLength(2)
     expect(w.store.pendingCount(OWNER)).toBe(0)
+  })
+
+  it("执行者提问前已收到更新，旧选项只能回查，不能直接采用", async () => {
+    let release!: (value: unknown) => void
+    const w = scenario([new Promise(resolve => { release = resolve }),complete],[rule()])
+    w.runtime.ingest(OWNER,thread())
+    expect(w.executor.calls).toHaveLength(1)
+    w.runtime.ingest(OWNER,{...thread("update"),body:"客户拒绝分批"})
+    release({status:"needs_attention",summary:"是否分批？",options:["分批","延期"]})
+    const detail = await at(w,"decision")
+    expect(detail.history.some(h=>String(h.text).includes("是否分批"))).toBe(true)
+    const [card] = w.store.listAttention(OWNER,1).items
+    expect(card).toMatchObject({options:[],summary:expect.stringContaining("进展")})
+    expect(detail.item.summary).toBe(card!.summary)
+    expect(w.executor.calls).toHaveLength(1)
+    w.runtime.answer(OWNER,card!.id,"改为延期")
+    await at(w,"completed")
+    expect(w.executor.calls[1]!.prompt).toContain("客户拒绝分批")
   })
 
   it("首次忽略只留投递记录，本人选择暂不处理时保留原决定", async () => {
@@ -413,7 +561,10 @@ describe("超级助理", () => {
     const after = new FakeExecutor(done())
     const runtime = createSmartRoutingRuntime(next,{registry,executor:after})
     runtimes.push(runtime)
-    runtime.answer(OWNER,card.id,"先查第二个")
+    expect(() => runtime.answer(OWNER,card.id,"先查第二个")).toThrow()
+    const [updated] = next.listAttention(OWNER,1).items
+    expect(updated).toMatchObject({itemId:card.itemId,options:[]})
+    runtime.answer(OWNER,updated!.id,"先查第二个")
     expect(after.calls).toHaveLength(1)
     expect(after.calls[0]!.agent.id).toBe(worker.id)
     expect(after.calls[0]!.prompt).toContain("总部网络")
@@ -453,4 +604,37 @@ describe("超级助理", () => {
     expect(store.listAttention(OWNER,1).items[0]?.summary).toContain("授权已变化")
   })
 
+})
+
+it.each(["减免10%", "下周五交付", "减免300元"])("模拟和实际处理都拦截无依据的方案 %s", async invented => {
+  const prompts: string[] = []
+  const w = world({ personal: () => ({
+    id: "@personal", name: "小李", fingerprint: "model",
+    async infer(prompt) {
+      prompts.push(prompt)
+      return { text: JSON.stringify({ action: "ask", reason: "请确认", options: [invented, "先核实"] }) }
+    },
+  }) })
+  const draft = { ...w.store.assistant(OWNER), enabled: true, agentId: "@personal", principles: "先确认" }
+  const sample = { ...event(), body: "客户要求减免20%。备件周五到，下周交付。" }
+  const result = await w.runtime.preview(OWNER, [], sample, draft)
+  expect(result.action).toBe("ask")
+  expect(result.options).not.toContain(invented)
+  expect(w.store.listRuns(OWNER, 1).total).toBe(0)
+  enable(w, [])
+  w.store.saveAssistant(OWNER, draft)
+  await settle(w.store, w.runtime.ingest(OWNER, sample).id)
+  expect(prompts).toHaveLength(4)
+  expect(w.store.listAttention(OWNER, 1).items[0]?.options).toEqual(result.options)
+})
+
+it("策略优化拒绝无效回复，模型返回多余权限字段时不写回", async () => {
+  const w = world({ personal: () => ({
+    id: "@personal", name: "小李", fingerprint: "model",
+    async infer() { return { text: '{"principles":"先调查","enabled":true}' } },
+  }) })
+  const saved = w.store.assistant(OWNER)
+  await expect(w.runtime.optimize(OWNER, { ...saved, agentId: "@personal", principles: "请我确认" }))
+    .rejects.toMatchObject({ code: "invalid_strategy" })
+  expect(w.store.assistant(OWNER)).toEqual(saved)
 })

@@ -26,7 +26,7 @@ export interface SmartRoutingRule {
 }
 
 export interface SmartRoutingAgent { id: string; name: string; online: boolean }
-export interface SmartRoutingKey { id: string; name: string; createdAt: number; lastUsedAt: number | null; active: boolean }
+export interface SmartRoutingKey { sources?: string[]; received24h?: number; revision?: number; verifiedAt?: number | null; expired?: boolean; id: string; name: string; createdAt: number; lastUsedAt: number | null; active: boolean }
 
 export interface AssistantSettings {
   enabled: boolean
@@ -37,6 +37,8 @@ export interface AssistantSettings {
 }
 
 export interface SmartRoutingView {
+  previousAgentId?: string
+  personal?: { name: string; ready: boolean }
   assistant: AssistantSettings
   legacyRules: SmartRoutingRule[]
   enabled: boolean
@@ -49,6 +51,10 @@ export interface SmartRoutingView {
 }
 
 export interface SmartRoutingRun {
+  itemStatus?: RoutingItem['status']
+  merged?: boolean
+  itemId?: string
+  threadId?: string
   id: string
   source: string
   eventId: string
@@ -98,12 +104,32 @@ export function createSmartRoutingKey(name: string): Promise<{ key: SmartRouting
   return api<{ key: SmartRoutingKey; token: string }>('POST', `${SMART_ROUTING_PATH}/keys`, { name })
 }
 
+export function setChannelActive(key: SmartRoutingKey, active: boolean) {
+  return api<{ ok: true }>('PATCH', `${SMART_ROUTING_PATH}/keys/${encodeURIComponent(key.id)}`, { active, revision: key.revision })
+}
+
+export async function verifyChannel(id: string, token: string) {
+  // Same-origin Webhook only. Never forward a pasted secret to a configured URL or a redirect.
+  const response = await fetch('/api/smart-routing/ingest', {
+    method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    body: JSON.stringify({ probe: id }),
+  })
+  if (response.status === 429) return '验证过于频繁，请稍后再试'
+  if (response.status === 403) return '通道已暂停，请先恢复接收'
+  if (response.status === 400 || response.status === 401) return '密钥无效或与此通道不匹配，请检查后重试'
+  return response.ok && (await response.json()).verified === true ? '' : '无法验证通道，请稍后重试'
+}
+
 export function revokeSmartRoutingKey(id: string): Promise<{ ok: true }> {
   return api<{ ok: true }>('DELETE', `${SMART_ROUTING_PATH}/keys/${encodeURIComponent(id)}`)
 }
 
-export function listSmartRoutingRuns(page: number, signal?: AbortSignal): Promise<SmartRoutingPage<SmartRoutingRun>> {
-  return api<SmartRoutingPage<SmartRoutingRun>>('GET', `${SMART_ROUTING_PATH}/runs?${new URLSearchParams({ page: String(page) })}`, undefined, { signal })
+export function listSmartRoutingRuns(page: number, signal?: AbortSignal, search = '', status = ''): Promise<SmartRoutingPage<SmartRoutingRun> & { pendingCount: number }> {
+  const params = new URLSearchParams({ page: String(page) })
+  if (search) params.set('search', search)
+  if (status) params.set('status', status)
+  return api<SmartRoutingPage<SmartRoutingRun> & { pendingCount: number }>('GET', `${SMART_ROUTING_PATH}/runs?${params}`, undefined, { signal })
 }
 
 export async function getSmartRoutingRun(id: string, signal?: AbortSignal): Promise<{ run: SmartRoutingRun } | null> {
@@ -145,6 +171,7 @@ export function smartRoutingErrorMessage(error: unknown, fallback: string): stri
 }
 
 export interface RoutingItem {
+  task?: { title: string; progress: number; cancelled: boolean; blocked: boolean }
   id: string
   title: string
   source: string
@@ -159,6 +186,13 @@ export interface RoutingItem {
 }
 
 export interface RoutingDetail {
+  decision?: SmartRoutingAttention
+  canLink?: boolean
+  projectUnavailable?: boolean
+  projectTask?: {
+    projectId: string; taskId: string; project: string; title: string; assignee: string
+    due: string; progress: number; blocked: boolean; cancelled: boolean; latest: string
+  } | null
   item: RoutingItem
   history: { kind: 'event' | 'answer' | 'result' | 'system'; text: string; at: number }[]
 }
@@ -166,6 +200,7 @@ export interface RoutingDetail {
 export type ItemFilter = 'all' | 'following' | 'decision' | 'blocked' | 'completed' | 'closed'
 export type ActivityCounts = Record<Exclude<ItemFilter, 'all'>, number>
 export interface ItemOverview {
+  intake?: { received: number; sources: number }
   asOf: number
   messages: number
   hours: (ActivityCounts & { age: number })[]
@@ -177,9 +212,10 @@ export interface ItemOverview {
   sources: { source: string; count: number }[]
 }
 
-export function listRoutingItems({ page, filter, search }: { page: number; filter: ItemFilter; search: string }, signal: AbortSignal) {
+export function listRoutingItems({ page, filter, search, tasks }: { tasks?: boolean; page: number; filter: ItemFilter; search: string }, signal: AbortSignal) {
   const query = new URLSearchParams({ page: String(page), filter })
   if (search) query.set('search', search)
+  if (tasks) query.set('tasks', '1')
   return api<SmartRoutingPage<RoutingItem> & { overview: ItemOverview }>('GET', `${SMART_ROUTING_PATH}/items?${query}`, undefined, { signal })
 }
 
@@ -189,6 +225,10 @@ export function getRoutingItem(id: string, signal?: AbortSignal) {
 
 export function answerRoutingAttention(id: string, answer: string) {
   return api<{ ok: true }>('POST', `${SMART_ROUTING_PATH}/attention/${encodeURIComponent(id)}/answer`, { answer })
+}
+
+export function linkRoutingItem({ id, updatedAt, eventCount }: RoutingItem, target: object) {
+  return api<{ ok: true }>('POST', `${SMART_ROUTING_PATH}/items/${encodeURIComponent(id)}/task`, { updatedAt, eventCount, target })
 }
 
 export function closeRoutingItem(id: string, updatedAt: number) {
@@ -203,6 +243,7 @@ export interface RoutingPreview {
   index: number | null
   reason: string
   mode: 'direct' | 'assistant' | 'none'
+  instruction?: string
   action?: 'ignore' | 'handle' | 'delegate' | 'ask'
   agentName?: string
   options?: string[]
@@ -210,10 +251,23 @@ export interface RoutingPreview {
 
 export function testRoutingSample(rules: readonly SmartRoutingRule[], sample: {
   source: string; type: string; title: string; body?: string
-}, signal?: AbortSignal) {
-  return api<RoutingPreview>('POST', `${SMART_ROUTING_PATH}/preview`, { rules, ...sample }, { signal })
+}, signal?: AbortSignal, assistant?: AssistantSettings) {
+  return api<RoutingPreview>('POST', `${SMART_ROUTING_PATH}/preview`, { rules, ...sample, ...(assistant && { assistant }) }, { signal })
 }
 
-export function saveAssistant(settings: AssistantSettings) {
-  return api<SmartRoutingView>('PUT', `${SMART_ROUTING_PATH}/assistant`, settings)
+export function optimizeStrategy(draft: AssistantSettings, signal: AbortSignal) {
+  return api<{ principles: string }>('POST', `${SMART_ROUTING_PATH}/optimize`, draft, { signal })
+}
+
+const assistantListeners = new Set<(view: SmartRoutingView) => void>()
+
+export function onAssistantSaved(listener: (view: SmartRoutingView) => void) {
+  assistantListeners.add(listener)
+  return () => { assistantListeners.delete(listener) }
+}
+
+export async function saveAssistant(settings: AssistantSettings) {
+  const view = await api<SmartRoutingView>('PUT', `${SMART_ROUTING_PATH}/assistant`, settings)
+  for (const listener of assistantListeners) listener(view)
+  return view
 }

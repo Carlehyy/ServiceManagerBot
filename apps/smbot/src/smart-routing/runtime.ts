@@ -10,8 +10,8 @@ import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
 import type { AcpRegistry, ManagedAgent } from "../agent/acp/registry.js"
 import { log } from "../logger.js"
 import { AcpRoutingExecutor, type RoutingExecutor } from "./executor.js"
-import type { AssistantSettings } from "./assistant.js"
-import { dataLine, draftPrompt, planPrompt, parseDraft, parsePlan, type Plan } from "./intelligence.js"
+import { PERSONAL, type PersonalLead, type AssistantSettings } from "./assistant.js"
+import { dataLine, draftPrompt, optimizePrompt, parseOptimized, planPrompt, parseDraft, parsePlan, planNeedsRetry, type Plan } from "./intelligence.js"
 import { matchRoutingRule } from "./matcher.js"
 import {
   REASONS, RoutingError, eventDigest, parseRoutingOutcome,
@@ -20,6 +20,7 @@ import {
 import type { PendingRun, SmartRoutingStore } from "./store.js"
 
 export type HostPresence = Readonly<Record<string, { state: "online" | "offline" | "revoked" }>>
+type Worker = ManagedAgent | PersonalLead
 type RegistryPort = Pick<AcpRegistry, "catalog" | "open">
 
 export interface SmartRoutingRuntimeOptions {
@@ -27,6 +28,8 @@ export interface SmartRoutingRuntimeOptions {
   registry: RegistryPort
   presence?: (hosts: readonly ManagedAgent["host"][]) => HostPresence
   /** 测试注入替身；缺省走真实 ACP 连接。 */
+  allowsPersonal?: (owner: number) => boolean
+  personal?: (owner: number) => PersonalLead | undefined
   executor?: RoutingExecutor
   now?: () => number
   maxActive?: number
@@ -34,10 +37,12 @@ export interface SmartRoutingRuntimeOptions {
 }
 
 export interface SmartRoutingRuntime {
+  personal(owner: number): { name: string; ready: boolean } | undefined
   draft(ownerId: number, agentId: string, description: string): Promise<ReturnType<typeof parseDraft>>
-  preview(ownerId: number, rules: RoutingRule[], event: RoutingEvent): Promise<{
+  optimize(ownerId: number, profile: AssistantSettings): Promise<{ principles: string }>
+  preview(ownerId: number, rules: RoutingRule[], event: RoutingEvent, draft?: AssistantSettings): Promise<{
     index: number | null; reason: string; mode: "direct" | "assistant" | "none"
-    action?: Plan["action"]; agentName?: string; options?: string[]
+    instruction?: string; action?: Plan["action"]; agentName?: string; options?: string[]
   }>
   readonly store: SmartRoutingStore
   answer(ownerId: number, id: string, answer: string): void
@@ -83,12 +88,24 @@ export function buildPrompt(event: RoutingEvent, ruleName: string, rule?: Routin
     "事项历史：" + (context || "[]").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029"),
     "标题：" + event.title,
     "外部事件：" + dataLine(event),
-    "只输出一个 JSON 对象，status 和 summary（简要中文结论）必填，其他字段按需提供。",
-    "completed 表示已满足完成条件，用 evidence 给出可核对的依据（1000 字以内）。",
-    "needs_attention 表示需要本人决定，说明建议及理由，用 options 给出最多 5 个可选答案，每项不超过 200 字。",
-    "waiting 表示有必要稍后复查，必须提供 checkAfterMinutes（1 到 1440 的整数），无需保持连接。",
-    "blocked 表示缺少必要信息或无法继续，说明原因和需要本人做什么。",
+    "从以下四种回执中选一种，只输出一个合法 JSON 对象。严格使用对应字段，不增加字段或输出示例占位文字。",
+    "summary 是用户看到的中文结果（最多 4000 字）。若任务是起草，summary 只写草稿正文，不加前言、标题、字数说明或自评，不另设 draft。本人最新决定若规定更短字数，优先遵守该上限，标点计入，不能沿用宽松的默认字数。依据只写业务来源和已确认事实，不猜测总量、日期或签收状态，不引用内部字段或推断投递次数。",
+    "满足本轮完成条件时提供可核对的依据（最多 1000 字）。完成起草不代表对外发送或实际交付。",
+    '{"status":"completed","summary":"结论或草稿正文","evidence":"可核对的依据"}',
+    "需要本人决定时提供最多 5 个不同的单行选项，每项不超过 200 字。",
+    '{"status":"needs_attention","summary":"问题、建议及理由","options":["建议方案","其他方案"]}',
+    "确有必要稍后复查时，checkAfterMinutes 填 1 到 1440 的整数。",
+    '{"status":"waiting","summary":"等待的结果和复查内容","checkAfterMinutes":30}',
+    "缺少必要信息或无法继续时说明原因。",
+    '{"status":"blocked","summary":"阻碍和需要本人补充的信息"}',
   ].join("\n")
+}
+
+// AbortSignal.timeout cannot be cancelled after an early reply. Keep a timer only while work is in flight.
+function deadline(ms: number) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new DOMException("Timeout", "TimeoutError")), ms).unref()
+  return { controller, clear: () => clearTimeout(timer) }
 }
 
 export function createSmartRoutingRuntime(store: SmartRoutingStore, options: SmartRoutingRuntimeOptions): SmartRoutingRuntime {
@@ -104,12 +121,19 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
   let closed = false
 
   /** 执行前复核：助手仍属于本人、仍启用、所在电脑仍连着；任一不满足就取消，不启动任何连接。 */
-  function usableAgent(run: Pick<PendingRun, "ownerId" | "agentId" | "fingerprint" | "keyId">): { agent: ManagedAgent } | { reason: ReasonCode } {
+  function usableAgent(run: Pick<PendingRun, "ownerId" | "agentId" | "fingerprint" | "keyId">): { agent: Worker } | { reason: ReasonCode } {
     if (run.keyId) {
       const version = options.credentialVersion?.(run.ownerId)
       if ((options.credentialVersion && version === undefined) || !store.keyActive(run.ownerId, run.keyId, version)) {
         return { reason: "key_revoked" }
       }
+    }
+    if (run.agentId === PERSONAL) {
+      if (options.allowsPersonal && !options.allowsPersonal(run.ownerId)) return { reason: "agent_unavailable" }
+      const agent = options.personal?.(run.ownerId)
+      if (!agent) return { reason: "agent_unavailable" }
+      if (run.fingerprint && agent.fingerprint !== run.fingerprint) return { reason: "agent_changed" }
+      return { agent }
     }
     const agent = registry.catalog().agents.get(run.agentId)
     if (!agent || agent.ownerId !== run.ownerId) return { reason: "agent_unavailable" }
@@ -119,8 +143,10 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     return state === "offline" || state === "revoked" ? { reason: "agent_host_offline" } : { agent }
   }
 
+  const retryPlan = "\n上轮格式无效，请重新输出单个合法 JSON，正文中的引号用中文引号。委派必须原样填写名单内的 agentId。"
+
   // 起草和预览使用同一组并发名额，但不写规则、事项或业务执行记录。
-  async function interactive(ownerId: number, agentId: string, prompt: string): Promise<string> {
+  async function interactive(ownerId: number, agentId: string, prompt: string, preview?: { event: RoutingEvent; profile: AssistantSettings }): Promise<string> {
     if (closed || activeOwners.has(ownerId) || active.size >= maxActive) {
       throw new RoutingError(429, "agent_busy", "智能路由正在处理其他请求，请稍后再试")
     }
@@ -129,12 +155,21 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     if ("reason" in usable) throw new RoutingError(400, usable.reason, REASONS[usable.reason])
     const { agent } = usable
     const id = "interactive-" + ownerId
-    const controller = new AbortController()
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(Math.min(runTimeoutMs, 90_000))])
+    const { controller, clear } = deadline(Math.min(runTimeoutMs, 90_000))
+    const { signal } = controller
     active.add(id)
     activeOwners.add(ownerId)
     controllers.set(id, controller)
-    const work = Promise.resolve().then(() => executor.run({ agent, fingerprint: agent.fingerprint, prompt, signal }))
+    const work = Promise.resolve().then(async () => {
+      if (!("infer" in agent)) return executor.run({ agent, fingerprint: agent.fingerprint, prompt, signal })
+      if (!preview) return agent.infer(prompt, signal, "")
+      return inferPersonal({ event: preview.event, phase: "plan", context: "", rule: null }, agent,
+        prompt, signal, preview.profile.principles, () => {
+          checkDraft(ownerId, preview.profile)
+          const checked = usableAgent({ ...request, fingerprint: agent.fingerprint })
+          if ("reason" in checked) throw new RoutingError(400, checked.reason, REASONS[checked.reason])
+        })
+    })
     const tracked = work.then(() => {}, () => {})
     pending.add(tracked)
     try {
@@ -147,6 +182,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       const code = signal.aborted ? "timeout" : reasonCode(error)
       throw new RoutingError(422, code, REASONS[code])
     } finally {
+      clear()
       pending.delete(tracked)
       controllers.delete(id)
       active.delete(id)
@@ -166,6 +202,11 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     })
   }
 
+  function checkDraft(owner: number, profile: AssistantSettings) {
+    if (store.assistant(owner).revision !== profile.revision)
+      throw new RoutingError(409, "assistant_changed", "处理策略已更新，请重新读取后再试")
+  }
+
   // 规则优先。只有明确配置过的超级助理可以承接未命中的消息或介入受阻事项。
   function validateRun(run: PendingRun) {
     const settings = store.settings(run.ownerId)
@@ -173,8 +214,8 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     if (settings.revision !== run.ruleRevision) return "rule_changed"
     if (run.rule?.semantic) return "legacy_rule"
     if (!run.assistantRevision) return run.rule?.agentId === run.agentId ? null : "rule_changed"
-    const profile = store.assistant(run.ownerId)
-    if (!profile.enabled || profile.agentId !== run.supervisorId || profile.revision !== run.assistantRevision) return "assistant_changed"
+    const profile = store.assignedAssistant(run.ownerId, run.assistantRevision)
+    if (!profile.enabled || profile.agentId !== run.supervisorId) return "assistant_changed"
     if (run.phase !== "execute") return profile.agentId === run.agentId ? null : "assistant_changed"
     if (!run.instruction) return run.rule?.agentId === run.agentId ? null : "rule_changed"
     return run.agentId === profile.agentId || profile.delegates.some(d => d.agentId === run.agentId) ? null : "assistant_changed"
@@ -188,12 +229,43 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     if ("reason" in checked) throw new RoutingError(409, checked.reason, REASONS[checked.reason])
   }
 
-  function runAssistant(run: PendingRun, agent: ManagedAgent, prompt: string, signal: AbortSignal) {
+  // Only the personal model is tool-free. A retry must never replay a delegated action.
+  async function inferPersonal(run: Pick<PendingRun, "event" | "phase" | "context" | "rule">, agent: PersonalLead,
+    prompt: string, signal: AbortSignal, principles: string, authorize: () => void) {
+    const history: Array<{ kind: string; text: string }> = JSON.parse(run.context || "[]")
+    const source = [run.event.title, run.event.body, run.event.summary, JSON.stringify(run.event.data),
+      ...history.filter(h => h.kind === "event" || h.kind === "answer").map(h => h.text),
+      run.rule?.instruction, principles].join("\n")
+    // Check whole expressions. A delivery "下周" and parts arriving "周五" do not imply delivery "下周五".
+    const facts = (text: string) => text.replaceAll("％", "%").replace(/(\d)\s+(?=%|万元|元)/gu, "$1")
+      .match(/(?:今|明|昨|后|前)(?:天|日)?(?:凌晨|早上?|上午|中午|下午|傍晚|晚上?|夜)|(?:[01]?\d|2[0-3]):[0-5]\d|\d{1,2}月\d{1,2}日|(?:下下|上上|下|上|本|这)?(?:周|星期)[一二三四五六日天末]|\d+(?:\.\d+)?(?:%|万元|元)/gu) ?? []
+    const allowed = new Set(facts(source))
+    const constraint = "\n草稿只用外部原文和本人决定已明确的事实。诉求没有说明原因时写原因待核实，不要自行补上事故类型、故障、服务中断等背景。依据中用“本人决定”，不要写字段名 answer。选项和建议也不得自行提出减免比例、金额、具体日期或承诺。时间只可照录原消息与本人决定。未确认的时间写待确认，不改写相对日期或凭空补充时刻。回执中的 evidence 只写简短来源和事实，控制在 100 字内，不重复草稿或自评。历史安排和助手提议均不能作为事实依据。"
+    let correction = ""
+    for (let attempt = 0; attempt < 2; attempt++) {
+      signal.throwIfAborted()
+      authorize()
+      const result = await agent.infer(prompt + constraint + correction, signal, run.event.title)
+      if (run.phase !== "execute" && planNeedsRetry(result.text)) {
+        if (attempt) return result // parsePlan rejects invalid replies. Never infer the target ourselves.
+        correction = retryPlan
+        continue
+      }
+      if (facts(result.text).every(t => allowed.has(t))) return result
+      correction = "\n上轮有无依据的时间、金额或比例，请删去推断，改为先核实或提请审批，重新按协议输出。"
+    }
+    return { text: run.phase === "execute"
+      ? JSON.stringify({ status: "blocked", summary: "无法核实时间或费用，请核对原消息并补充要求。" })
+      : JSON.stringify({ action: "ask", reason: "时间或费用存在不确定信息，是否先整理已知事实？", options: ["仅整理已确认的事实", "列出需要核实的信息"] }) }
+  }
+
+  function runAssistant(run: PendingRun, agent: Worker, prompt: string, signal: AbortSignal) {
+    if ("infer" in agent) return inferPersonal(run, agent, prompt, signal, store.assistant(run.ownerId).principles, () => assertAuthorized(run))
     return executor.run({ agent, fingerprint: agent.fingerprint, prompt, signal, beforePrompt: () => assertAuthorized(run) })
   }
 
-  async function coordinate(run: PendingRun, agent: ManagedAgent, signal: AbortSignal) {
-    const profile = store.assistant(run.ownerId)
+  async function coordinate(run: PendingRun, agent: Worker, signal: AbortSignal) {
+    const profile = store.assignedAssistant(run.ownerId, run.assistantRevision)
     const delegates = delegatesFor(run.ownerId, profile)
     const recovery = run.phase === "recover"
     const goal = recovery ? dataLine({ original: run.rule?.instruction, completion: run.rule?.completion, lastTask: run.instruction }) : ""
@@ -213,17 +285,20 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     })
   }
 
-  async function execute(run: PendingRun, agent: ManagedAgent, signal: AbortSignal, timeout: AbortSignal, controller: AbortController): Promise<void> {
+  async function execute(run: PendingRun, agent: Worker, signal: AbortSignal): Promise<void> {
     try {
       if (run.phase !== "execute") return await coordinate(run, agent, signal)
       const prompt = buildPrompt(run.event, run.ruleName, run.rule, run.context, run.instruction)
       const { text } = await runAssistant(run, agent, prompt, signal)
       signal.throwIfAborted()
+      // ACP may already have performed the work. Keep its receipt even if intake was paused.
+      if ("infer" in agent) assertAuthorized(run)
       store.settle(run.id, parseRoutingOutcome(text, run.rule?.completion))
     } catch (error) {
       // 服务停止或本次运行被中止归为「中断」，其余（含超时）归为「失败」；两种都不自动重试。
-      const stopped = closed || controller.signal.aborted
-      const reason: ReasonCode = stopped ? (closed ? "service_stopped" : "stopped") : timeout.aborted ? "timeout" : reasonCode(error)
+      const timedOut = signal.aborted && signal.reason?.name === "TimeoutError"
+      const stopped = closed || (signal.aborted && !timedOut)
+      const reason: ReasonCode = stopped ? (closed ? "service_stopped" : "stopped") : timedOut ? "timeout" : reasonCode(error)
       store.finishRun(run.id, stopped ? "interrupted" : "failed", reason, null)
     }
   }
@@ -239,13 +314,13 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     if (!store.startRun(run.id, agent.fingerprint)) return
     active.add(run.id)
     activeOwners.add(run.ownerId)
-    const controller = new AbortController()
+    const { controller, clear } = deadline(run.phase !== "execute" ? Math.min(runTimeoutMs, 90_000) : runTimeoutMs)
     controllers.set(run.id, controller)
-    const timeout = AbortSignal.timeout(run.phase !== "execute" ? Math.min(runTimeoutMs, 90_000) : runTimeoutMs)
     let done!: Promise<void>
-    done = execute(run, agent, AbortSignal.any([controller.signal, timeout]), timeout, controller)
+    done = execute(run, agent, controller.signal)
       .catch(() => { log("智能路由", `运行 ${run.id} 收尾异常`) })
       .finally(() => {
+        clear()
         active.delete(run.id)
         activeOwners.delete(run.ownerId)
         controllers.delete(run.id)
@@ -283,28 +358,43 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
 
   return {
     store,
+    personal(owner) {
+      if (!options.personal || (options.allowsPersonal && !options.allowsPersonal(owner))) return undefined
+      const lead = options.personal(owner)
+      return { name: lead?.name ?? "超级助理", ready: !!lead }
+    },
     async draft(ownerId, agentId, description) {
       const agents = this.agents(ownerId)
       const text = await interactive(ownerId, agentId, draftPrompt(description, agents))
       return parseDraft(text, this.agents(ownerId), agentId)
     },
-    async preview(ownerId, rules, event) {
+    async optimize(ownerId, profile) {
+      checkDraft(ownerId, profile)
+      const prompt = optimizePrompt(profile.principles, delegatesFor(ownerId, profile))
+      const text = await interactive(ownerId, profile.agentId, prompt)
+      checkDraft(ownerId, profile)
+      return parseOptimized(text)
+    },
+    async preview(ownerId, rules, event, draft) {
+      if (draft) checkDraft(ownerId, draft)
       const own = new Set(this.agents(ownerId).map(agent => agent.id))
       if (rules.some(rule => !own.has(rule.agentId))) {
         throw new RoutingError(400, "agent_unavailable", REASONS.agent_unavailable)
       }
       const direct = matchRoutingRule(rules, event)
       if (direct) return { index: rules.indexOf(direct), reason: "命中明确规则，直接交给指定助手", mode: "direct" }
-      const profile = store.assistant(ownerId)
+      const profile = draft ?? store.assistant(ownerId)
       if (!profile.enabled) return { index: null, reason: REASONS.no_rule_matched, mode: "none" }
       const delegates = delegatesFor(ownerId, profile)
       const prompt = planPrompt(event, profile.principles, delegates, "", false)
-      const text = await interactive(ownerId, profile.agentId, prompt)
-      if (store.assistant(ownerId).revision !== profile.revision) throw new RoutingError(409, "assistant_changed", REASONS.assistant_changed)
-      const plan = parsePlan(text, delegates, false)
+      const text = await interactive(ownerId, profile.agentId, prompt, { event, profile })
+      checkDraft(ownerId, profile)
+      const current = delegatesFor(ownerId, profile)
+      const plan = parsePlan(text, delegates.filter(d => current.some(a => a.agentId === d.agentId && a.fingerprint === d.fingerprint)), false)
       const target = plan.action === "delegate" ? plan.agentId : profile.agentId
       return { index: null, reason: plan.reason, mode: "assistant", action: plan.action,
-        agentName: this.agents(ownerId).find(a => a.id === target)?.name,
+        agentName: target === PERSONAL ? this.personal(ownerId)?.name : this.agents(ownerId).find(a => a.id === target)?.name,
+        instruction: "instruction" in plan ? plan.instruction : undefined,
         options: plan.action === "ask" ? plan.options : undefined }
     },
     answer(ownerId, id, answer) {
@@ -320,7 +410,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
         const candidate = catalog.agents.get(id)
         return candidate?.ownerId === ownerId ? candidate : undefined
       }
-      const lead = profile?.enabled ? own(profile.agentId) : undefined
+      const lead = profile?.enabled ? (profile.agentId === PERSONAL ? options.personal?.(ownerId) : own(profile.agentId)) : undefined
       const supervisor = profile?.enabled ? {
         revision: profile.revision, agentId: profile.agentId, name: lead?.name ?? "超级助理", fingerprint: lead?.fingerprint ?? null,
       } : undefined

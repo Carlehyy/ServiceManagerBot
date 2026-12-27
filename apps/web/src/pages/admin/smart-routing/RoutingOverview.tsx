@@ -13,7 +13,7 @@ import { activity, percentage } from './activitySeries'
 export const filters = {
   all: '全部', decision: '待决策', following: '跟进中', blocked: '受阻', completed: '已完成', closed: '已关闭',
 }
-export type RoutingDestination = 'assistant' | 'rules' | 'webhook' | 'runs'
+export type RoutingDestination = 'rules' | 'channels' | 'runs'
 
 function Key({ tone, children }: { tone: string; children: ReactNode }) {
   return <span className="inline-flex items-center gap-1"><span data-swatch={tone} className="h-2 w-0.5 rounded-full bg-current" />{children}</span>
@@ -153,7 +153,9 @@ function Shortcut({ icon: Icon, title, description, open, warning }: {
 
 export function RoutingSetup({ view, go }: { view: SmartRoutingView; go: (tab: RoutingDestination) => void }) {
   const { assistant, agents, keys, rules } = view
-  const lead = agents.find(agent => agent.id === assistant.agentId)
+  const lead = assistant.agentId === '@personal' && view.personal
+    ? view.personal.ready ? { name: view.personal.name, online: true } : undefined
+    : agents.find(agent => agent.id === assistant.agentId)
   const enabled = rules.filter(rule => rule.enabled).length
   const active = keys.filter(key => key.active).length
   return <Frame dense aria-label="路由配置">
@@ -163,13 +165,13 @@ export function RoutingSetup({ view, go }: { view: SmartRoutingView; go: (tab: R
     </FrameHeader>
     <FramePanel>
       <ul className="flex min-w-0 flex-col divide-y">
-        <Shortcut icon={Bot} title="超级助理" open={() => go('assistant')}
+        <Shortcut icon={Bot} title="未匹配时" open={() => go('rules')}
           warning={assistant.enabled ? !lead ? '不可用' : !lead.online ? '电脑离线' : undefined : '未启用'}
-          description={lead ? `${lead.name}，可委派 ${assistant.delegates.length} 位助手` : '选择助手接手未匹配的消息'} />
-        <Shortcut icon={ListChecks} title="直接规则" open={() => go('rules')}
+          description={!assistant.enabled ? '仅保留执行记录' : lead ? `${lead.name}，可委派 ${assistant.delegates.filter(d => agents.some(a => a.id === d.agentId && a.online)).length} 位助手` : '规则优先，未匹配的消息可交给助理'} />
+        <Shortcut icon={ListChecks} title="路由规则" open={() => go('rules')}
           description={rules.length ? `共 ${rules.length} 条，已启用 ${enabled} 条` : '指定哪些消息交给谁'} />
-        <Shortcut icon={Webhook} title="Webhook 接入" open={() => go('webhook')}
-          description={active ? `${active} 把有效密钥` : '签发密钥，接收外部消息'} />
+        <Shortcut icon={Webhook} title="事件通道" open={() => go('channels')}
+          description={active ? `${active} 个通道接收中` : keys.length ? '暂无通道接收消息' : '签发密钥，接收外部消息'} />
       </ul>
     </FramePanel>
   </Frame>

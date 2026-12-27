@@ -235,7 +235,15 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
     if(!tool)return "本轮未提供此插件工具"
     return {name:tool.function.name,args:kind==="小鲁班发送"?{text:title}:{title,text:body}}
   }
-  const step = text === "展示 Markdown 示例" ? [
+  const routing = () => {
+    if (text !== "处理事件中枢事项") return
+    const context = messages.find((message: {role:string}) => message.role === "user").content
+    if (!context.includes("智能路由超级助手")) return JSON.stringify({ status:"completed", summary:"离线演示已按决定整理安排，实际交付待核实。", evidence:"本人决定" })
+    return JSON.stringify(context.includes('"kind":"answer"')
+      ? { action:"handle", reason:"已收到决定", instruction:"整理安排" }
+      : { action:"ask", reason:"离线演示，请选择下一步。", options:["整理安排","列出待核实信息"] })
+  }
+  const step = routing() ?? (text === "展示 Markdown 示例" ? [
     "## 本周进展", "", "**已完成** 2 个事项。", "",
     "- 复核交付", "- 归档记录", "",
     "| 项目 | 进度 |", "| --- | --- |", "| 验收 | 100% |", "",
@@ -254,7 +262,7 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
                 messages.find((m: { role: string }) => m.role === "user").content,
                 result ? last.content : undefined,
               )
-  )
+  ))
   const delta =
     typeof step === "string"
       ? { role: "assistant", content: step }

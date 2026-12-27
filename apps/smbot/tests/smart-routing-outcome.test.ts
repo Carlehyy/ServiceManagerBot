@@ -33,8 +33,22 @@ describe("事项执行契约", () => {
     expect(parseRoutingOutcome(JSON.stringify(receipt)).status).toBe("completed")
     expect(parseRoutingOutcome(JSON.stringify(receipt), rule.completion).status).toBe("blocked")
     const completed = parseRoutingOutcome(JSON.stringify({ ...receipt, evidence: "已附三步排查说明" }), rule.completion)
+    expect(parseRoutingOutcome(JSON.stringify({ ...receipt, evidence: "依据：工单更新" })).summary)
+      .toBe("草稿已生成\n依据：工单更新")
+    expect(parseRoutingOutcome(JSON.stringify({ ...receipt, evidence: "依据：" }), rule.completion).status).toBe("blocked")
     expect(completed.status).toBe("completed")
     expect(completed.summary).toContain("已附三步排查说明")
+  })
+
+  it("给模型的四种回执样例能被平台直接读回，成稿与依据分开展示", () => {
+    const examples = buildPrompt(event, rule.name, ruleSchema.parse(rule)).split("\n")
+      .filter(line => line.startsWith('{"status":'))
+    const outcomes = examples.map(line => parseRoutingOutcome(line, rule.completion))
+    expect(outcomes.map(o => o.status)).toEqual(["completed", "decision", "waiting", "blocked"])
+    expect(outcomes[0]?.summary).toMatch(/草稿.*\n依据：.+/u)
+    expect(outcomes[1]?.options.length).toBeGreaterThanOrEqual(2)
+    expect(outcomes[2]?.checkAfterMinutes).toBeGreaterThan(0)
+    expect(parseRoutingOutcome(JSON.stringify({status:"completed",summary:"已起草",draft:"正文"})).status).toBe("blocked")
   })
 
   it("只接受有限期的复查，异常回执不能安排重跑或发布伪造的选项", () => {

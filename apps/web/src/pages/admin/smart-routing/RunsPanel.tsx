@@ -1,80 +1,118 @@
-import { useEffect, useRef, useState } from 'react'
-import { Bot, History, RefreshCw } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { History, RefreshCw, Search } from 'lucide-react'
 import { DialogContent } from '@/components/dialog-content'
 import { EmptyState } from '@/components/layout'
-import { Spinner } from '@/components/spinner'
-import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
-import { Frame, FrameDescription, FrameFooter, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Skeleton } from '@/components/ui/skeleton'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { getSmartRoutingRun, listSmartRoutingRuns, routingMessage, smartRoutingErrorMessage, type SmartRoutingPage, type SmartRoutingRun } from './smartRoutingApi'
-import { formatRoutingTime, runStatusView } from './smartRoutingFlow'
+import { Timeline } from './Workbench'
+import { ItemStatus } from './RoutingItems'
+import { QueryState, useLiveQuery } from './LiveList'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { useTable, type ColumnDef } from '@tanstack/react-table'
+import { DataGrid, dataGridFeatures, type DataGridFeatures } from '@/components/reui/data-grid/data-grid'
+import { DataGridTable } from '@/components/reui/data-grid/data-grid-table'
+import { DataGridScrollArea } from '@/components/reui/data-grid/data-grid-scroll-area'
+import { DataGridPagination } from '@/components/reui/data-grid/data-grid-pagination'
+import { getSmartRoutingRun, listSmartRoutingRuns, routingMessage, type SmartRoutingPage, type SmartRoutingRun } from './smartRoutingApi'
+import { describeConditions, formatRoutingTime, RUN_STATUS_VIEW, runStatusView } from './smartRoutingFlow'
 
-const EMPTY: SmartRoutingPage<SmartRoutingRun> = { items: [], total: 0, page: 1, pageSize: 20 }
+function Status({ run }: { run: SmartRoutingRun }) {
+  const { label, variant } = runStatusView(run.status)
+  const round = run.merged ? '已合并' : run.status === 'ignored' && run.result ? '仅记录'
+    : run.status === 'completed' && run.itemStatus && run.itemStatus !== 'completed' ? '本轮完成' : label
+  return <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
+    <Badge variant={variant}>{round}</Badge>
+    {run.itemStatus && run.itemStatus !== run.status && run.itemStatus !== 'completed' &&
+      <ItemStatus item={{ status: run.itemStatus }} />}
+  </span>
+}
 
-/** 执行记录：每条都说得清「哪条事件、命中了哪条规则、交给了谁、结果如何」。正文只在详情里给。 */
-export function RunsPanel() {
+function RunGrid({ data, open, go }: {
+  data: SmartRoutingPage<SmartRoutingRun>; open: (run: SmartRoutingRun, anchor?: HTMLElement) => void; go: (n: number) => void
+}) {
+  const { items, total, page, pageSize } = data
+  const columns = useMemo<ColumnDef<DataGridFeatures, SmartRoutingRun>[]>(() => [
+    { id: 'event', header: '事件', size: 250, cell: ({ row: { original: run } }) =>
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className="truncate font-medium" title={run.title}>{run.title}</span>
+        <span className="truncate text-xs text-muted-foreground">{run.source} · {run.threadId || run.eventId}</span>
+      </div> },
+    { id: 'time', header: '收到时间', size: 145, cell: ({ row }) =>
+      <span className="tabular-nums">{formatRoutingTime(row.original.receivedAt).slice(5)}</span> },
+    { id: 'route', header: '分派去向', size: 175, cell: ({ row: { original: run } }) =>
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className="truncate">{run.ruleName || '未分派'}</span>
+        {run.agentName && run.agentName !== run.ruleName && <span className="truncate text-xs text-muted-foreground">{run.agentName}</span>}
+      </div> },
+    { id: 'status', header: '执行状态', size: 205, cell: ({ row: { original: run } }) =>
+      <div className="flex min-w-0 flex-col items-start gap-1">
+        <Status run={run} />
+        <span className="w-full truncate text-xs text-muted-foreground">{run.reason ? routingMessage(run.reason) : run.result}</span>
+      </div> },
+    { id: 'actions', header: '操作', size: 75, meta: { headerClassName: 'text-right', cellClassName: 'text-right' },
+      cell: ({ row }) => <Button type="button" variant="ghost" size="sm" onClick={event => {
+        event.stopPropagation()
+        open(row.original, event.currentTarget)
+      }}>详情</Button> },
+  ], [open])
+  const pagination = { pageIndex: page - 1, pageSize }
+  const table = useTable({
+    features: dataGridFeatures, data: items, columns, getRowId: item => item.id,
+    manualPagination: true, enableSorting: false, autoResetPageIndex: false, rowCount: total,
+    state: { pagination }, onPaginationChange: update => {
+      const next = typeof update === 'function' ? update(pagination) : update
+      if (next.pageIndex !== page - 1) go(next.pageIndex + 1)
+    },
+  })
+  return <DataGrid table={table} recordCount={total} onRowClick={item => open(item)}
+    tableLayout={{ width: 'fixed' }} tableClassNames={{ base: 'min-w-[850px]' }}
+    i18n={{ labels: { rowsPerPage: '每页', nextPage: '下一页', previousPage: '上一页', goToPage: n => '第 ' + n + ' 页' } }}>
+    <div className="hidden lg:block">
+      <DataGridScrollArea orientation="horizontal" role="region" aria-label="执行记录"><DataGridTable /></DataGridScrollArea>
+    </div>
+    <ul className="divide-y lg:hidden" aria-label="执行记录">
+      {items.map(run => <li key={run.id} className="flex min-w-0 flex-col gap-2 p-4">
+        <div className="flex flex-wrap items-center gap-2"><Status run={run} /><span className="min-w-24 flex-1 truncate font-medium">{run.title}</span></div>
+        <p className="truncate text-xs text-muted-foreground">{Array.from(new Set([run.source, run.ruleName || '未分派', run.agentName].filter(Boolean))).join(' · ')}</p>
+        {run.reason && <p className="line-clamp-2 break-all">{routingMessage(run.reason)}</p>}
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground">{formatRoutingTime(run.receivedAt)}</span>
+          <Button type="button" size="sm" variant="outline" onClick={event => open(run, event.currentTarget)}>详情</Button>
+        </div>
+      </li>)}
+    </ul>
+    {total > pageSize && <div className="border-t p-3"><DataGridPagination sizes={[pageSize]} info="{from}–{to} / {count}" /></div>}
+  </DataGrid>
+}
+
+const loadRuns = ({ page, search, status }: { page: number; search: string; status: string }, signal: AbortSignal) =>
+  listSmartRoutingRuns(page, signal, search, status === 'all' ? '' : status)
+
+export function RunsPanel({ onCount }: { onCount?: (total: number) => void }) {
   const [page, setPage] = useState(1)
-  const [data, setData] = useState(EMPTY)
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [error, setError] = useState('')
-  const [reload, setReload] = useState(0)
-  const [detail, setDetail] = useState<SmartRoutingRun | null>(null)
-  const [detailState, setDetailState] = useState<'idle' | 'loading' | 'error'>('idle')
-  const [detailError, setDetailError] = useState('')
-  const trigger = useRef<HTMLElement | null>(null)
-  const sequence = useRef(0)
-  const detailRequest = useRef<AbortController | null>(null)
-
-  useEffect(() => () => detailRequest.current?.abort(), [])
-
+  const [text, setText] = useState('')
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState('all')
+  const [itemId, setItemId] = useState('')
+  const query = useMemo(() => ({ page, status, search }), [page, status, search])
+  const { data, error, retry } = useLiveQuery(loadRuns, query, 0)
   useEffect(() => {
-    const request = ++sequence.current
-    const controller = new AbortController()
-    setState('loading')
-    listSmartRoutingRuns(page, controller.signal)
-      .then(result => {
-        if (request !== sequence.current) return
-        setData(result)
-        setState('ready')
-      })
-      .catch(caught => {
-        if (request !== sequence.current || controller.signal.aborted) return
-        setError(smartRoutingErrorMessage(caught, '执行记录加载失败，请稍后重试'))
-        setState('error')
-      })
-    return () => { controller.abort() }
-  }, [page, reload])
-
-  const closeDetail = () => {
-    detailRequest.current?.abort()
-    setDetail(null)
-  }
-
-  const openDetail = async (run: SmartRoutingRun, element: HTMLElement) => {
-    detailRequest.current?.abort()
-    const controller = new AbortController()
-    detailRequest.current = controller
-    trigger.current = element
-    setDetail(run)
-    setDetailState('loading')
-    setDetailError('')
-    try {
-      const result = await getSmartRoutingRun(run.id, controller.signal)
-      if (!result) return
-      setDetail(result.run)
-      setDetailState('idle')
-    } catch (caught) {
-      setDetailError(smartRoutingErrorMessage(caught, '执行详情加载失败，请稍后重试'))
-      setDetailState('error')
-    }
-  }
-
-  const pages = Math.max(1, Math.ceil(data.total / Math.max(1, data.pageSize)))
+    if (data) onCount?.(data.pendingCount)
+  }, [data, onCount])
+  useEffect(() => {
+    if (text.trim() === search) return
+    const timer = setTimeout(() => { setSearch(text.trim()); setPage(1) }, 250)
+    return () => clearTimeout(timer)
+  }, [text, search])
+  useEffect(() => {
+    if (data && !data.items.length && page > 1) setPage(Math.max(1, Math.ceil(data.total / data.pageSize)))
+  }, [data, page])
+  const [selected, setSelected] = useState<{ id: string; anchor?: HTMLElement }>()
+  const openDetail = (run: SmartRoutingRun, anchor?: HTMLElement) => setSelected({ id: run.id, anchor })
 
   return <>
     <Frame spacing="sm">
@@ -83,120 +121,81 @@ export function RunsPanel() {
           <IconTile variant="frame" size="sm" aria-hidden><History /></IconTile>
           <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex min-h-8 items-center"><FrameTitle role="heading" aria-level={2}>执行记录</FrameTitle></div>
-            <FrameDescription>查看最近一周每轮执行的结果与未匹配原因。</FrameDescription>
+            <FrameDescription>同一事项可能有多轮执行，可在详情中查看完整进展。</FrameDescription>
           </div>
         </div>
-        <Button type="button" variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>
-          <RefreshCw data-icon="inline-start" aria-hidden />刷新
-        </Button>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <InputGroup className="w-full sm:w-60">
+            <InputGroupInput aria-label="搜索执行记录" placeholder="标题、编号、来源等" value={text} maxLength={100} onChange={e => setText(e.target.value)} />
+            <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
+          </InputGroup>
+          <Select value={status} onValueChange={value => { setStatus(value); setPage(1) }}>
+            <SelectTrigger aria-label="执行状态"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部状态</SelectItem>
+              {Object.entries(RUN_STATUS_VIEW).map(([key, view]) => <SelectItem key={key} value={key}>{key === 'ignored' ? '未执行或合并' : view.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Button type="button" variant="outline" onClick={retry}><RefreshCw data-icon="inline-start" aria-hidden />刷新</Button>
+        </div>
       </FrameHeader>
       <FramePanel className="p-0">
-        {state === 'error'
-          ? <div className="p-4"><Alert variant="destructive">
-            <AlertTitle>执行记录加载失败</AlertTitle>
-            <AlertDescription>{error}</AlertDescription>
-            <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>重试</Button></AlertAction>
-          </Alert></div>
-          : state === 'loading'
-            ? <div className="flex flex-col gap-3 p-4" role="status" aria-live="polite" aria-label="正在加载执行记录">
-              <span className="sr-only">正在加载执行记录</span>
-              {[0, 1, 2, 3].map(item => <Skeleton key={item} className="h-12 w-full" />)}
-            </div>
-            : data.items.length === 0
-              ? <EmptyState icon={<History />} title="还没有执行记录" desc="外部系统发来事件并命中规则后，这里会出现它的处理结果。" />
-              : <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>收到时间</TableHead>
-                      <TableHead>事件</TableHead>
-                      <TableHead>规则</TableHead>
-                      <TableHead>助手</TableHead>
-                      <TableHead>状态</TableHead>
-                      <TableHead className="text-right">操作</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {data.items.map(run => {
-                      const status = runStatusView(run.status)
-                      return <TableRow key={run.id}>
-                        <TableCell className="whitespace-normal tabular-nums">{formatRoutingTime(run.receivedAt)}</TableCell>
-                        <TableCell className="min-w-60 whitespace-normal">
-                          <div className="flex min-w-0 flex-col gap-1.5">
-                            <span className="font-medium break-words">{run.title}</span>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Badge variant="outline">{run.source}</Badge>
-                              <Badge variant="outline">{run.eventType}</Badge>
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell className="whitespace-normal">{run.rule?.name ?? run.ruleName ?? '（没有规则命中）'}</TableCell>
-                        <TableCell className="whitespace-normal">
-                          {run.agentName
-                            ? <div className="flex min-w-0 items-center gap-2">
-                              <IconTile variant="outline" size="xs" aria-hidden><Bot /></IconTile>
-                              <span className="text-sm break-words">{run.agentName}</span>
-                            </div>
-                            : '—'}
-                        </TableCell>
-                        <TableCell className="whitespace-normal">
-                          <div className="flex min-w-0 flex-col items-start gap-0.5">
-                            <Badge variant={status.variant}>{status.label}</Badge>
-                            {run.reason && <span className="text-xs text-muted-foreground break-words">{routingMessage(run.reason)}</span>}
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <Button type="button" variant="ghost" size="sm" onClick={event => void openDetail(run, event.currentTarget)}>详情</Button>
-                        </TableCell>
-                      </TableRow>
-                    })}
-                  </TableBody>
-                </Table>
-              </div>}
+        {error || !data ? <div className="p-4"><QueryState label="执行记录" error={error} retry={retry} /></div>
+          : data.items.length ? <RunGrid data={data} go={setPage} open={openDetail} />
+          : search || status !== 'all' ? <EmptyState icon={<History />} title="没有匹配的记录"
+            action={<Button type="button" variant="outline" onClick={() => { setStatus('all'); setText(''); setSearch(''); setPage(1) }}>清空筛选</Button>} />
+          : <EmptyState icon={<History />} title="还没有执行记录" desc="通道收到消息后，即使没有命中规则，也能在这里查到原因。" />}
       </FramePanel>
-      {data.total > 0 && <FrameFooter className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-muted-foreground tabular-nums">第 {data.page} / {pages} 页，共 {data.total} 条</span>
-        <div className="flex items-center gap-2">
-          <Button type="button" variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage(value => Math.max(1, value - 1))}>上一页</Button>
-          <Button type="button" variant="outline" size="sm" disabled={page >= pages} onClick={() => setPage(value => value + 1)}>下一页</Button>
-        </div>
-      </FrameFooter>}
     </Frame>
-    <Dialog open={detail !== null} onOpenChange={open => { if (!open) closeDetail() }}>
-      <DialogContent returnFocusTo={() => trigger.current} className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-xl">
-        <DialogHeader className="shrink-0">
-          <DialogTitle>{detail?.title ?? '执行详情'}</DialogTitle>
-          <DialogDescription>{detail ? `${detail.source} · ${detail.eventType} · ${formatRoutingTime(detail.receivedAt)}` : ''}</DialogDescription>
-        </DialogHeader>
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
-          {detailState === 'loading' && <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status"><Spinner />正在读取详情</p>}
-          {detailState === 'error' && <Alert variant="destructive"><AlertTitle>执行详情加载失败</AlertTitle><AlertDescription>{detailError}</AlertDescription></Alert>}
-          {detail && <>
-            <dl className="flex flex-col gap-3">
-              <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">命中规则</dt>
-                <dd className="text-sm break-words">{detail.rule?.name ?? detail.ruleName ?? '（没有规则命中）'}{detail.ruleRevision ? ` · 规则版本 ${detail.ruleRevision.slice(0, 8)}` : ''}</dd></div>
-              <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">助手</dt><dd className="text-sm break-words">{detail.agentName ?? '—'}</dd></div>
-              <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">状态</dt>
-                <dd className="flex flex-wrap items-center gap-2"><Badge variant={runStatusView(detail.status).variant}>{runStatusView(detail.status).label}</Badge>
-                  </dd></div>
-              {detail.reason && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">处理依据</dt>
-                <dd className="text-sm break-all">{routingMessage(detail.reason)}</dd></div>}
-              {detail.result && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">处理结果</dt>
-                <dd className="text-sm whitespace-pre-wrap break-words">{detail.result}</dd></div>}
-              {detail.summary && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">事件摘要</dt>
-                <dd className="text-sm whitespace-pre-wrap break-words">{detail.summary}</dd></div>}
-              {detail.body && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">事件正文（外部内容，仅供参考）</dt>
-                <dd className="text-sm whitespace-pre-wrap break-words">{detail.body}</dd></div>}
-              {detail.url && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">原始链接</dt>
-                <dd className="text-sm break-all"><a href={detail.url} target="_blank" rel="noopener noreferrer" className="underline">{detail.url}</a></dd></div>}
-              <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">事件编号</dt><dd className="font-mono text-xs break-all">{detail.eventId}</dd></div>
-            </dl>
-          </>}
-        </div>
-        <DialogFooter className="shrink-0">
-          <Button type="button" onClick={closeDetail}>关闭</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    {itemId && <Timeline id={itemId} close={() => setItemId('')} refresh={retry} />}
+    {selected && <RunDetail id={selected.id} anchor={selected.anchor} closeDetail={() => setSelected(undefined)} setItemId={setItemId} />}
   </>
+}
+
+function RunDetail({ id, anchor, closeDetail, setItemId }: {
+  id: string; anchor?: HTMLElement; closeDetail: () => void; setItemId: (id: string) => void
+}) {
+  const { data, error, retry } = useLiveQuery(getSmartRoutingRun, id, 0)
+  const detail = data?.run
+  const linked = detail?.itemId
+  return <Dialog open onOpenChange={open => { if (!open) closeDetail() }}>
+    <DialogContent returnFocusTo={() => anchor ?? null} className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-xl">
+      <DialogHeader className="shrink-0">
+        <DialogTitle className="line-clamp-2 break-all">{detail?.title ?? '执行详情'}</DialogTitle>
+        <DialogDescription className="break-all">{detail ? `${detail.source} · ${detail.eventType} · ${formatRoutingTime(detail.receivedAt)}` : ''}</DialogDescription>
+      </DialogHeader>
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+        {(error || !detail) && <QueryState label="执行详情" error={error} retry={retry} />}
+        {!error && detail && <>
+          <dl className="flex flex-col gap-3">
+            <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">分派方式</dt>
+              <dd className="text-sm break-words">{detail.rule?.name ?? detail.ruleName ?? '（没有规则命中）'}{detail.rule && <span className="block break-all">{describeConditions(detail.rule)}</span>}{detail.ruleRevision && detail.rule ? ` · 规则版本 ${detail.ruleRevision.slice(0, 8)}` : ''}</dd></div>
+            <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">助手</dt><dd className="text-sm break-words">{detail.agentName ?? '—'}</dd></div>
+            <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">本轮执行与当前事项</dt>
+              <dd className="flex flex-wrap items-center gap-2"><Status run={detail} />
+                </dd></div>
+            {detail.threadId && <div><dt className="text-xs text-muted-foreground">关联编号</dt>
+              <dd className="break-all">{detail.threadId}</dd></div>}
+            {detail.startedAt && <div><dt className="text-xs text-muted-foreground">执行时间</dt>
+              <dd className="text-sm">{formatRoutingTime(detail.startedAt)}{detail.finishedAt ? ` 至 ${formatRoutingTime(detail.finishedAt)}` : ' 开始'}</dd></div>}
+            {detail.reason && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">处理依据</dt>
+              <dd className="text-sm break-all">{routingMessage(detail.reason)}</dd></div>}
+            {detail.result && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">处理结果</dt>
+              <dd className="text-sm whitespace-pre-wrap break-all">{detail.result}</dd></div>}
+            {detail.summary && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">事件摘要</dt>
+              <dd className="text-sm whitespace-pre-wrap break-all">{detail.summary}</dd></div>}
+            {detail.body && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">事件正文（外部内容，仅供参考）</dt>
+              <dd className="text-sm whitespace-pre-wrap break-all">{detail.body}</dd></div>}
+            {detail.url && <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">原始链接</dt>
+              <dd className="text-sm break-all"><a href={detail.url} target="_blank" rel="noopener noreferrer" className="underline">{detail.url}</a></dd></div>}
+            <div className="flex flex-col gap-0.5"><dt className="text-xs text-muted-foreground">事件编号</dt><dd className="font-mono text-xs break-all">{detail.eventId}</dd></div>
+          </dl>
+        </>}
+      </div>
+      <DialogFooter className="shrink-0">
+        {!error && linked && <Button type="button" variant="outline" onClick={() => { closeDetail(); setItemId(linked) }}>事项进展</Button>}
+        <Button type="button" onClick={closeDetail}>关闭</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 }

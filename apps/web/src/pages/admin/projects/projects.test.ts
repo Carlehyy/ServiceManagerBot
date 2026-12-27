@@ -5,7 +5,7 @@ import { parseHashTab } from '@/hooks/use-hash-tabs'
 import { directoryGroups, lastSelection, taskTree } from './taskWorkspace'
 import { readView } from './TaskView'
 import ProjectsPage from './ProjectsPage'
-import { dateKey, performance, projectDay, schedule, scheduleChange, tabs, taskRows, type Project } from './model'
+import { detailTask, dateKey, performance, projectDay, schedule, scheduleChange, tabs, taskRows, type Project } from './model'
 
 const day = new Date('2028-02-29T23:59:00+08:00')
 const member = { name: '成员', username: 'user1' }
@@ -603,4 +603,12 @@ it('项目摘要区分未设目标、无任务与零进度，停用项目不再�
   expect(active).toContain('aria-valuetext="已完成 0/1"')
   expect(render({ ...scheduled, phase: 'paused' })).not.toContain('排期超出目标日')
   expect(render({ ...scheduled, tasks: [task] })).not.toContain('排期超出目标日')
+})
+
+it('从助理同页打开任务时，仅凭地址和最新项目数据可恢复详情，不能串项目或显示已取消任务', () => {
+  expect(detailTask([], undefined, '1', 'b')).toBeUndefined()
+  expect(detailTask([project], undefined, '1', 'b')?.progress).toBe(12)
+  expect(detailTask([project], undefined, '2', 'b')).toBeUndefined()
+  expect(detailTask([{ ...project, tasks: [{ ...task, cancelled: true }] }], undefined, '1', 'a')).toBeUndefined()
+  expect(detailTask([project], { type: 'task', project }, '1', 'b')).toBeUndefined()
 })

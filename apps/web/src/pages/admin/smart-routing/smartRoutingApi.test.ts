@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '@/lib/api'
 import {
-  SMART_ROUTING_PATH, routingMessage, saveAssistant, generateRoutingDraft, testRoutingSample, closeRoutingItem, answerRoutingAttention, createSmartRoutingKey, getSmartRouting, getSmartRoutingAttentionCount, getSmartRoutingRun,
+  SMART_ROUTING_PATH, routingMessage, saveAssistant, optimizeStrategy, generateRoutingDraft, testRoutingSample, closeRoutingItem, answerRoutingAttention, createSmartRoutingKey, getSmartRouting, getSmartRoutingAttentionCount, getSmartRoutingRun,
   listSmartRoutingAttention, listSmartRoutingRuns, revokeSmartRoutingKey, saveSmartRoutingEnabled,
   saveSmartRoutingRules, smartRoutingErrorMessage, updateSmartRoutingAttention, type SmartRoutingView,
 } from './smartRoutingApi'
@@ -121,6 +121,18 @@ it('生成和样例测试分别提交必要字段，不保存规则', async () =
   expect(mockedApi).toHaveBeenLastCalledWith('POST', '/api/admin/smart-routing/preview', {
     rules: [], ...sample,
   }, { signal })
+})
+
+it('模拟测试和优化传入未保存的处理原则、委派范围和版本，不走保存接口', async () => {
+  const signal = new AbortController().signal
+  const draft = { ...assistant, enabled: true, agentId: '@personal', principles: '涉及费用先请示' }
+  const sample = { source: 'tickets', type: 'update', title: '费用减免' }
+  await testRoutingSample([], sample, signal, draft)
+  await optimizeStrategy(draft, signal)
+  expect(mockedApi.mock.calls).toEqual([
+    ['POST', SMART_ROUTING_PATH + '/preview', { rules: [], ...sample, assistant: draft }, { signal }],
+    ['POST', SMART_ROUTING_PATH + '/optimize', draft, { signal }],
+  ])
 })
 
 it('助理独立携带其设置版本，保存时不附带规则或总开关', async () => {

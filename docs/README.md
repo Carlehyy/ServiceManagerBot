@@ -65,6 +65,7 @@
 | [超级助理百轮真实模型验证](guides/assistant-long-run.md) | 隔离实验 | 跨会话偏好、成稿对照、截断恢复与失败样本回放 |
 | [超级助理个性化评测](guides/assistant-evals.md) | 开发预览 | 七期写作示例、版本验证与自动纠正、指标口径和离线回归 |
 | [超级助理 Harness 总体架构](design/personal-assistant-harness.md) | 开发预览与目标设计 | 任务与执行边界、故障注入实测、结果核验、跨会话接续、学习与离线评测 |
+| [超级助理与事件中枢协作方案](design/personal-assistant-event-routing.md) | 分成员试用设计与隔离验证 | 助理切换和回退、晨报与晚报、真实模型对照、个人决策、项目进展与长期运行验收建议 |
 | [超级助理个性化与自动学习](design/personal-assistant-learning.md) | 开发预览与目标设计 | 跨会话跟进、按场景纠正偏好、从任务结果学习个人 Skill 与评估方法 |
 | [Hindsight 中文检索实验](design/personal-assistant-hindsight.md) | 隔离实验 | 27 个合成查询、范围过滤、更新删除、旧写重放与复现条件 |
 | [shared-web-apps.md](design/shared-web-apps.md) | 设计记录 | 轻量应用一期的行业调研、网页模板与上传、嵌入运行、共享和版本回退 |

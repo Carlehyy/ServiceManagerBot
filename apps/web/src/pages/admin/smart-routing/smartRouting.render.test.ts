@@ -99,6 +99,24 @@ describe('规则列表', () => {
     onChange: () => {}, onSave: () => {}, onReset: () => {}, ...extra,
   })
 
+  it('从通道进入时保留全来源规则、真实顺序和多通道归属', () => {
+    const channels = ['服务台', '交付系统'].map(name => ({ id: name, name, createdAt: 1, lastUsedAt: 2, active: true, sources: ['tickets'] }))
+    const rules = [{ ...rule, name: '仅告警', source: 'noc' }, { ...rule, name: '通用投诉', source: '', keyword: '投诉' }, rule]
+    const html = renderToStaticMarkup(createElement(RulesPanel, props({ rules, channels, initialSource: 'tickets' })))
+    expect(html).not.toContain('仅告警')
+    expect(html).toContain('通用投诉')
+    expect(html).toContain('第 3 条')
+    expect(html).toContain('服务台')
+    expect(html).toContain('交付系统')
+  })
+
+  it('筛选为零条时仍遵守全局规则数量上限', () => {
+    const rules = Array.from({ length: 30 }, (_, index) => ({ ...rule, id: String(index) }))
+    const html = renderToStaticMarkup(createElement(RulesPanel, props({ rules, initialSource: 'noc' })))
+    expect(html).toContain('规则已达上限')
+    expect(html).not.toContain('新建第一条规则')
+  })
+
   it('没有规则时说明价值，并给出新建入口', () => {
     const html = renderToStaticMarkup(createElement(RulesPanel, props()))
     expect(html).toContain('还没有规则')
@@ -116,7 +134,8 @@ describe('规则列表', () => {
     const html = renderToStaticMarkup(createElement(RulesPanel, props({ rules: [rule] })))
     expect(html).toContain('检查新工单')
     expect(html).toContain('来源是 tickets')
-    expect(html).toContain('来源 · tickets')
+    expect(html).toContain('信息来源')
+    expect(html).toContain('>tickets<')
     expect(html).toContain('值班助手')
     expect(html).toContain('需要时才提醒我')
     expect(html).toContain('aria-label="编辑规则：检查新工单"')
@@ -143,25 +162,25 @@ describe('Webhook 接入', () => {
   const render = (extra: { keys?: SmartRoutingKey[] } = {}) =>
     renderToStaticMarkup(createElement(WebhookPanel, { endpoint: '/api/smart-routing/ingest', keys: extra.keys ?? [], onChanged: () => {} }))
 
-  it('展示事件地址、占位密钥的请求示例与去重说明', () => {
+  it('默认只显示管理入口，地址和代码示例按需打开', () => {
     const html = render()
-    expect(html).toContain('/api/smart-routing/ingest')
-    expect(html).toContain('请求示例')
-    expect(html).toContain('&lt;你的 Webhook 密钥&gt;')
-    expect(html).toContain('同一个事件重复发送只会处理一次')
+    expect(html).toContain('接入说明')
+    expect(html).not.toContain('/api/smart-routing/ingest')
+    expect(html).not.toContain('curl -X POST')
   })
 
-  it('密钥列表只显示名称、签发与最近使用时间，不显示明文', () => {
+  it('未收件通道可验证、暂停和管理，不显示明文', () => {
     const html = render({ keys })
     expect(html).toContain('工单系统')
-    expect(html).toContain('签发于')
-    expect(html).toContain('最近使用')
-    expect(html).toContain('aria-label="撤销密钥：工单系统"')
+    expect(html).toContain('待验证')
+    expect(html).toContain('暂停接收')
+    expect(html).toContain('验证接入')
+    expect(html).toContain('aria-label="管理通道：工单系统"')
     expect(html).not.toContain('smrt_')
   })
 
   it('还没有密钥时给出空说明', () => {
-    expect(render()).toContain('还没有密钥')
+    expect(render()).toContain('还没有通道')
   })
 })
 
@@ -196,7 +215,11 @@ it('没有直接规则时仍可预览超级助理，旧语义规则仅供人工�
       revision: 'v2', enabled: true, keys: [], endpoint: '', pendingCount: 0 },
     draft: settings, rules: [], pending: false, saving: false, onChange: vi.fn(), onSave: vi.fn(), onAppend: vi.fn(),
   }))
-  expect(html).toContain('预览匹配')
+  expect(html).toContain('模拟测试')
+  expect(html).toContain('开始模拟')
+  expect(html).toContain('AI 优化')
+  expect(html).toContain('日常值守')
+  expect(html).toContain('费用减免')
   expect(html).toContain('旧规则 · 已停用')
   expect(html).toContain('确属投诉')
   expect(html).toContain('加入原则')

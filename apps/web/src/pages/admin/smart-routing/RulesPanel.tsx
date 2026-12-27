@@ -8,19 +8,22 @@ import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/
 import { IconTile } from '@/components/reui/icon-tile'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import type { SmartRoutingAgent, SmartRoutingRule } from './smartRoutingApi'
+import type { AssistantSettings, SmartRoutingAgent, SmartRoutingKey, SmartRoutingRule } from './smartRoutingApi'
 import { MAX_RULES, agentNameOf, attentionLabel, conditionParts, describeConditions, emptyRuleDraft, moveRule, type RuleDraft } from './smartRoutingFlow'
 import { DescribeRule } from './DescribeRule'
 import { RulePreview } from './RulePreview'
 import { RuleDialog } from './RuleDialog'
 
 /** 规则列表：顺序即优先级；改动先留在草稿里，点保存才写回服务端。 */
-export function RulesPanel({ rules, agents, assistantId, onPrinciple, dirty, pending, onChange, onSave, onReset }: {
+export function RulesPanel({ rules, channels = [], initialSource = '', agents, assistant, onPrinciple, dirty, pending, onChange, onSave, onReset }: {
+  channels?: readonly SmartRoutingKey[]
+  initialSource?: string
   rules: readonly SmartRoutingRule[]
   agents: readonly SmartRoutingAgent[]
-  assistantId?: string
+  assistant?: AssistantSettings
   onPrinciple?: (text: string) => void
   dirty: boolean
   pending: boolean
@@ -32,15 +35,23 @@ export function RulesPanel({ rules, agents, assistantId, onPrinciple, dirty, pen
   const [editing, setEditing] = useState<{ index: number; draft: RuleDraft; note?: string } | null>(null)
   const [deleting, setDeleting] = useState<number | null>(null)
   const trigger = useRef<HTMLElement | null>(null)
+  const [source, setSource] = useState(initialSource)
+  const sources = [...new Set([...channels.flatMap(key => key.sources ?? []), ...rules.map(rule => rule.source), source].filter(Boolean))]
+  const channelsFor = (value: string) => channels.filter(key => key.sources?.includes(value))
+    .map(key => key.name + (key.expired ? '（已失效）' : !key.active ? '（已暂停）' : '')).join('、')
+  // Keep original indexes for edit, delete and first-match precedence, including cross-source rules.
+  const visible = rules.map((rule, index) => ({ rule, index }))
+    .filter(({ rule }) => !source || !rule.source || rule.source === source)
   const canCreate = agents.length > 0 && rules.length < MAX_RULES
 
   const openEditor = (index: number | null, element: HTMLElement) => {
     trigger.current = element
-    setEditing(index === null ? { index: -1, draft: emptyRuleDraft(agents[0]?.id ?? '') } : { index, draft: { ...rules[index]! } })
+    setEditing(index === null ? { index: -1, draft: { ...emptyRuleDraft(agents[0]?.id ?? ''), source } } : { index, draft: { ...rules[index]! } })
   }
 
   const submit = (next: RuleDraft) => {
     if (!editing) return
+    if (source && next.source && next.source !== source) setSource('')
     onChange(editing.index < 0 ? [...rules, next] : rules.map((item, index) => index === editing.index ? next : item))
     setEditing(null)
   }
@@ -51,12 +62,23 @@ export function RulesPanel({ rules, agents, assistantId, onPrinciple, dirty, pen
         <div className="flex min-w-0 items-start gap-2">
           <IconTile variant="frame" size="sm" aria-hidden><ListChecks /></IconTile>
           <div className="flex min-w-0 flex-col gap-0.5">
-            <div className="flex min-h-8 items-center"><FrameTitle role="heading" aria-level={2}>规则</FrameTitle></div>
-            <FrameDescription>按顺序匹配第一条启用的规则，未命中时由已启用的超级助理判断。</FrameDescription>
+            <div className="flex min-h-8 items-center"><FrameTitle role="heading" aria-level={2}>分派顺序</FrameTitle></div>
+            <FrameDescription>按来源和条件从上往下匹配，只执行第一条命中的启用规则。</FrameDescription>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {(rules.length > 0 || assistantId) && <RulePreview rules={rules} agents={agents} assistantId={assistantId} />}
+          {sources.length > 0 && <Select value={source || '*'} onValueChange={value => setSource(value === '*' ? '' : value)}>
+            <SelectTrigger aria-label="按来源查看规则" className="max-w-full sm:max-w-56">
+              <SelectValue>{source || '全部来源'}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="*">全部来源</SelectItem>
+              {sources.map(value => <SelectItem value={value} key={value}>
+                <span className="break-all">{[channelsFor(value), value].filter(Boolean).join(' · ')}</span>
+              </SelectItem>)}
+            </SelectContent>
+          </Select>}
+          {(rules.length > 0 || assistant?.enabled) && <RulePreview key={source} initialSource={source} rules={rules} agents={agents} assistant={assistant} />}
           <Button type="button" variant="outline" disabled={!canCreate || pending}
             onClick={event => { trigger.current = event.currentTarget; setDescribing(true) }}>
             <WandSparkles data-icon="inline-start" aria-hidden />描述需求
@@ -74,59 +96,78 @@ export function RulesPanel({ rules, agents, assistantId, onPrinciple, dirty, pen
         </div>
       </FrameHeader>
       <FramePanel className="p-0">
-        {rules.length === 0
-          ? <EmptyState icon={<Waypoints />} title="还没有规则"
-            desc={agents.length ? '建一条规则，外部事件就会按它交给你的助手处理。' : '先到助手管理启用一个助手，再回来建规则。'}
-            action={agents.length ? <Button type="button" disabled={pending} onClick={event => openEditor(null, event.currentTarget)}>
+        {source && <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+          <span className="text-xs text-muted-foreground">显示 {visible.length} 条相关规则，包含不限来源的规则。查看全部后可调整顺序。</span>
+          <Button type="button" size="sm" variant="ghost" onClick={() => setSource('')}>查看全部</Button>
+        </div>}
+        {visible.length === 0
+          ? <EmptyState icon={<Waypoints />} title={source ? '该来源还没有规则' : '还没有规则'}
+            desc={rules.length >= MAX_RULES ? '规则已达上限，请查看全部并整理现有规则。'
+              : assistant?.enabled ? '启用自动处理后，未匹配的消息交给超级助理判断。'
+              : agents.length ? '建一条规则，外部事件就会按它交给你的助手处理。' : '先到助手管理启用一个助手，再回来建规则。'}
+            action={canCreate ? <Button type="button" disabled={pending} onClick={event => openEditor(null, event.currentTarget)}>
               <Plus data-icon="inline-start" aria-hidden />新建第一条规则
             </Button> : undefined} />
-          : <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
+          : <div className="@container min-w-0">
+            <Table className="@max-[52rem]:block">
+              <TableHeader className="@max-[52rem]:sr-only">
                 <TableRow>
                   <TableHead>顺序</TableHead>
+                  <TableHead>信息来源</TableHead>
                   <TableHead>规则与条件</TableHead>
-                  <TableHead>助手</TableHead>
+                  <TableHead>交给谁</TableHead>
                   <TableHead>提醒方式</TableHead>
                   <TableHead>启用</TableHead>
                   <TableHead className="text-right">操作</TableHead>
                 </TableRow>
               </TableHeader>
-              <TableBody>
-                {rules.map((rule, index) => <TableRow key={rule.id ?? `draft-${index}`}>
-                  <TableCell>
+              <TableBody className="@max-[52rem]:block">
+                {visible.map(({ rule, index }) => <TableRow className="@max-[52rem]:grid @max-[52rem]:grid-cols-[auto_minmax(0,1fr)] @max-[52rem]:items-center" key={rule.id ?? `draft-${index}`}>
+                  <TableCell className="@max-[52rem]:col-span-2">
                     <div className="flex items-center gap-1">
                       <Badge variant="outline" radius="full" className="tabular-nums" aria-label={`第 ${index + 1} 条`}>{index + 1}</Badge>
-                      <Button type="button" variant="ghost" size="icon-xs" aria-label={`上移规则：${rule.name}`} disabled={pending || index === 0}
+                      <Button type="button" variant="ghost" size="icon-xs" aria-label={`上移规则：${rule.name}`} disabled={pending || index === 0 || !!source}
                         onClick={() => onChange(moveRule(rules, index, -1))}><ChevronUp aria-hidden /></Button>
-                      <Button type="button" variant="ghost" size="icon-xs" aria-label={`下移规则：${rule.name}`} disabled={pending || index === rules.length - 1}
+                      <Button type="button" variant="ghost" size="icon-xs" aria-label={`下移规则：${rule.name}`} disabled={pending || index === rules.length - 1 || !!source}
                         onClick={() => onChange(moveRule(rules, index, 1))}><ChevronDown aria-hidden /></Button>
                     </div>
                   </TableCell>
-                  <TableCell className="min-w-64 whitespace-normal">
+                  <TableCell className="whitespace-normal @max-[52rem]:col-span-2 @min-[52rem]:w-44">
+                    <div className="flex min-w-0 flex-col gap-1">
+                      <span className="break-all font-medium">{rule.source ? channelsFor(rule.source) || rule.source : '所有来源'}</span>
+                      {rule.source && <span className="break-all text-xs text-muted-foreground">
+                        {channelsFor(rule.source) ? rule.source : '未在近期来源中找到'}
+                      </span>}
+                    </div>
+                  </TableCell>
+                  <TableCell className="whitespace-normal @max-[52rem]:col-span-2 @min-[52rem]:min-w-52">
                     <div className="flex min-w-0 flex-col gap-1.5">
-                      <span className="font-medium break-words">{rule.name}</span>
+                      <span className="font-medium break-all">{rule.name}</span>
                       {rule.instruction && <span className="line-clamp-2 max-w-md text-xs break-all text-muted-foreground">{rule.instruction}</span>}
                       <div className="flex flex-wrap items-center gap-1.5" aria-label={describeConditions(rule)}>
-                        {conditionParts(rule).map(part => <Badge key={part} variant="outline">{part}</Badge>)}
+                        {!rule.eventType && !rule.keyword && <Badge variant="outline">此来源全部消息</Badge>}
+                        {conditionParts({ ...rule, source: '' }).map(part => <Badge key={part} variant="outline" className="max-w-full"><span className="truncate" title={part}>{part}</span></Badge>)}
                       </div>
                     </div>
                   </TableCell>
-                  <TableCell className="whitespace-normal">
+                  <TableCell className="whitespace-normal @max-[52rem]:col-span-2">
                     <div className="flex min-w-0 items-center gap-2">
                       <IconTile variant="outline" size="xs" aria-hidden><Bot /></IconTile>
                       <span className="text-sm break-words">{agentNameOf(agents, rule.agentId)}</span>
                     </div>
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="@max-[52rem]:col-span-2">
                     <Badge variant="outline">
                       {rule.attention === 'needed' ? <BellRing aria-hidden /> : <BellOff aria-hidden />}
                       {attentionLabel(rule.attention)}
                     </Badge>
                   </TableCell>
                   <TableCell>
-                    <Switch checked={rule.enabled} disabled={pending} aria-label={`启用规则：${rule.name}`}
-                      onCheckedChange={checked => onChange(rules.map((item, position) => position === index ? { ...item, enabled: checked } : item))} />
+                    <div className="flex items-center gap-2">
+                      <span className="@min-[52rem]:hidden">启用</span>
+                      <Switch checked={rule.enabled} disabled={pending} aria-label={`启用规则：${rule.name}`}
+                        onCheckedChange={checked => onChange(rules.map((item, position) => position === index ? { ...item, enabled: checked } : item))} />
+                    </div>
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex justify-end gap-1">
@@ -143,11 +184,11 @@ export function RulesPanel({ rules, agents, assistantId, onPrinciple, dirty, pen
       </FramePanel>
     </Frame>
     <p className="text-xs text-muted-foreground">
-      最多 {MAX_RULES} 条规则；改完点「保存规则」才会生效，停用的规则不会接手任何事件。
+      {dirty ? '草稿尚未生效，请点击「保存规则」。' : `全部规则中已启用 ${rules.filter(rule => rule.enabled).length} 条，最多可建 ${MAX_RULES} 条。`}
     </p>
     {describing && <DescribeRule agents={agents} onPrinciple={onPrinciple} onClose={() => setDescribing(false)}
       onReview={({ rule, note }) => { setDescribing(false); setEditing({ index: -1, draft: rule, note }) }} />}
-    <RuleDialog open={editing !== null} draft={editing?.draft ?? null} agents={agents}
+    <RuleDialog channels={channels} open={editing !== null} draft={editing?.draft ?? null} agents={agents}
       note={editing?.note}
       returnFocusTo={() => trigger.current} onOpenChange={open => { if (!open) setEditing(null) }} onSubmit={submit} />
     <AlertDialog open={deleting !== null} onOpenChange={open => { if (!open) setDeleting(null) }}>

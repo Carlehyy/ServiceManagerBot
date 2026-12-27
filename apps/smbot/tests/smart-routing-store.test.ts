@@ -35,6 +35,24 @@ const rule: RoutingRule = {
 }
 
 describe("智能路由设置与规则", () => {
+  it("重启后保留原经办权限交集，策略变更、其他成员和旧版保存不能沿用授权", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "handoff-"))
+    dirs.push(dir)
+    const file = path.join(dir, "routing.db")
+    const db = open(file)
+    const valid = { agentId: "network", capability: "网络" }
+    const old = db.saveAssistant(OWNER, { ...db.assistant(OWNER), enabled: true, agentId: "lead",
+      principles: "承诺先问", delegates: [valid, { agentId: "removed", capability: "已停用" }] })
+    const current = db.saveAssistant(OWNER, { ...old, agentId: "@personal", delegates: [valid] })
+    stores.pop()!.close()
+    const restored = open(file)
+    expect(restored.assignedAssistant(OWNER, old.revision)).toEqual({ ...old, delegates: [valid] })
+    expect(() => restored.assignedAssistant(OTHER, old.revision)).toThrow(RoutingError)
+    expect(() => restored.saveAssistant(OWNER, old)).toThrow(RoutingError)
+    restored.saveAssistant(OWNER, { ...current, principles: "只整理资料" })
+    expect(() => restored.assignedAssistant(OWNER, old.revision)).toThrow(RoutingError)
+  })
+
   it("没有设置时默认暂停且规则为空，保存规则后 revision 变化", () => {
     const store = open()
     const empty = store.settings(OWNER)
@@ -100,6 +118,74 @@ describe("事件受理与投递", () => {
       rule: input.rule === undefined ? rule : input.rule, revision: "r1", agentName: "助手",
     })
   }
+
+  it("本人决定可越过近期后台投递，不能挤掉等了一分钟的旧消息或绕过成员串行", () => {
+    let now = 1_800_000_000_000
+    const store = open(null, () => now)
+    const saved = store.saveRules(OWNER, [rule], store.settings(OWNER).revision)
+    store.saveEnabled(OWNER, true, saved.revision)
+    const send = (name: string) => {
+      const e = { ...event, event_id: name }
+      return store.accept({ ownerId: OWNER, event: e, digest: eventDigest(e), enabled: true,
+        rule, revision: saved.revision, agentName: "助手" }).id
+    }
+    const request = send("request")
+    store.startRun(request, "fp")
+    store.settle(request, { status: "decision", summary: "批准？", options: ["先核对", "批准"] })
+    const old = send("older")
+    now += 45_000
+    const recent = send("recent")
+    now += 15_000
+    store.answer(OWNER, store.listAttention(OWNER, 1).items[0]!.id, "先核对")
+    expect(store.nextAccepted([OWNER])).toBeNull()
+    expect(store.nextAccepted([])?.id).toBe(old)
+    store.startRun(old, "fp")
+    store.settle(old, { status: "completed", summary: "核对", options: [] })
+    const resumed = store.nextAccepted([])!
+    expect(resumed.event.event_id).toBe("request")
+    expect(resumed.context).toContain("先核对")
+    store.startRun(resumed.id, "fp")
+    store.settle(resumed.id, { status: "completed", summary: "已处理", options: [] })
+    expect(store.nextAccepted([])?.id).toBe(recent)
+  })
+
+  it("清理正文后跨重启仍能识别 30 天内的重放，不延长有效期、不串成员或来源", () => {
+    let now = 1_800_000_000_000
+    const day = 86400000
+    const dir = mkdtempSync(path.join(tmpdir(), "routing-replay-"))
+    dirs.push(dir)
+    const file = path.join(dir, "routing.db")
+    const store = open(file, () => now)
+    const { id } = accept(store)
+    store.startRun(id, "fp")
+    store.settle(id, { status: "completed", summary: "已核对", options: [] })
+    now += 8 * day
+    accept(store, { event: { ...event, event_id: "cleanup" } })
+    expect(store.getRun(OWNER, id)).toBeNull()
+    store.close()
+    const restored = open(file, () => now)
+    for (let i = 0; i < 100; i++) expect(accept(restored)).toEqual({ id, status: "ignored", replayed: true })
+    expect(() => accept(restored, { event: { ...event, title: "变更" } })).toThrow(/内容已变化/)
+    expect(restored.items.list(OWNER, 1, "all").total).toBe(1)
+    expect(accept(restored, { ownerId: OTHER }).replayed).toBe(false)
+    expect(accept(restored, { event: { ...event, source: "alerts" } }).replayed).toBe(false)
+    now += 23 * day
+    expect(accept(restored).replayed).toBe(false)
+  })
+
+  it("百条跟进后进展仍可核对原始要求、最近问答与最新消息", () => {
+    const store = open()
+    accept(store)
+    const id = String(store.items.list(OWNER, 1, "all").items[0]!.id)
+    store.items.log(id, "result", "改期？")
+    store.items.log(id, "answer", "同意改期")
+    store.items.log(id, "result", "草稿已备好")
+    for (let i = 0; i < 110; i++) store.items.log(id, "event", "复测" + i)
+    const rows = store.items.detail(OWNER, id).history
+    expect(rows[0]?.text).toContain(event.title)
+    expect(rows.slice(1, 4).map(r => r.text)).toEqual(["改期？", "同意改期", "草稿已备好"])
+    expect(rows.at(-1)?.text).toBe("复测109")
+  })
 
   it("先按本人事项汇总，筛选后再分页，最近复查时间跨页有效", () => {
     const store = open(null, () => 1_000_000)
@@ -221,6 +307,26 @@ describe("事件受理与投递", () => {
     expect(second.nextAccepted([])?.id).toBe(queued.id)
   })
 
+  it("重开旧库时撤下已被同毫秒新消息覆盖的方案，后续重启不重复更换待办", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sr-decision-"))
+    dirs.push(dir)
+    const file = path.join(dir, "routing.db")
+    const first = new SmartRoutingStore(file, () => 12345)
+    const { id } = accept(first)
+    first.startRun(id, "fp")
+    first.settle(id, { status: "decision", summary: "分批吗？", options: ["分批", "延期"] })
+    const original = first.listAttention(OWNER, 1).items[0]!
+    // 旧版本只追加进展，保留原卡。
+    first.items.log(original.itemId!, "event", "客户拒绝分批")
+    first.close()
+    const second = new SmartRoutingStore(file)
+    const updated = second.listAttention(OWNER, 1).items[0]!
+    second.close()
+    expect(updated.id).not.toBe(original.id)
+    expect(updated).toMatchObject({ itemId: original.itemId, options: [] })
+    expect(open(file).listAttention(OWNER, 1).items).toEqual([updated])
+  })
+
   it("投递状态只能前进一次：结束后不会被迟到的收尾改写", () => {
     const store = open()
     const { id } = accept(store)
@@ -272,7 +378,11 @@ describe("持续跟进", () => {
     store.settle(first.id, { status:"completed", summary:"首轮分析", options:[] })
     const next = store.nextAccepted([])!
     expect(next.context).toContain("补充2")
-    expect(next.context).toContain("补充3")
+    expect(next.event.title).toBe("补充3")
+    expect(next.context).not.toContain("补充3")
+    const item = store.items.list(OWNER, 1).items[0]!
+    expect(store.items.detail(OWNER, String(item.id)).history.filter(h => h.kind === "event").map(h => h.text))
+      .toEqual(["补充1", "补充2", "补充3"])
     store.startRun(next.id, "fp")
     expect(store.nextAccepted([])).toBeNull()
     submit(store, 4, "two")
@@ -378,4 +488,22 @@ it("第二版库升级保留规则与开关，第三版语义规则只读归档�
   expect(store.legacyRules(OTHER)).toEqual([])
   store.saveRules(OWNER,[rule],saved.revision)
   expect(store.legacyRules(OWNER)).toEqual([semantic])
+})
+
+it("通道最近十个来源不截断日收件量，日统计和周来源分别过期", () => {
+  let now = 1_800_000_000_000
+  const store = open(null, () => now)
+  const { key } = store.createKey(OWNER, "告警", 1)
+  for (let i = 0; i < 12; i++) {
+    now += 1000
+    const target = { ...event, source: "source-" + i }
+    store.accept({ ownerId: OWNER, keyId: key.id, event: target, digest: eventDigest(target),
+      enabled: false, rule: null, revision: store.settings(OWNER).revision, agentName: null })
+  }
+  const latest = Array.from({ length: 10 }, (_, i) => "source-" + (11 - i))
+  expect(store.listKeys(OWNER)[0]).toMatchObject({ sources: latest, received24h: 12 })
+  now += 86_400_000
+  expect(store.listKeys(OWNER)[0]).toMatchObject({ sources: latest, received24h: 0 })
+  now += 6 * 86_400_000
+  expect(store.listKeys(OWNER)[0]).toMatchObject({ sources: [], received24h: 0 })
 })

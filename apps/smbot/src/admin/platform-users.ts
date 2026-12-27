@@ -94,6 +94,7 @@ export const MEMBER_ROUTE_TEMPLATES: readonly string[] = [
   "/api/models/probe",
   "/api/admin/smart-routing",
   "/api/admin/smart-routing/settings",
+  "/api/admin/smart-routing/items/:id/task",
   "/api/admin/smart-routing/rules",
   "/api/admin/smart-routing/keys",
   "/api/admin/smart-routing/keys/:id",

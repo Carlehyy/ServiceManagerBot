@@ -42,6 +42,11 @@ export const taskInput = z.strictObject({
   due: date,
   priority: z.enum(["low", "normal", "high", "urgent"]),
 })
+export const routingTarget = z.union([
+  z.strictObject({ projectId: z.uuid(), projectRevision: revision, taskId: z.uuid(), taskRevision: revision }),
+  z.strictObject({ projectId: z.uuid(), projectRevision: revision, title: taskInput.shape.title, due: date, description: taskInput.shape.description }),
+  z.strictObject({ name: projectName, title: taskInput.shape.title, due: date, description: taskInput.shape.description }),
+])
 const progressInput = z.strictObject({ revision, progress: z.int().min(0).max(100) })
 const projectRow = z.object({
   ...projectInfo,
@@ -109,6 +114,10 @@ function open(file: string) {
         description TEXT NOT NULL, start TEXT NOT NULL, assignee INTEGER NOT NULL, due TEXT NOT NULL, priority TEXT NOT NULL,
         progress INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL, completedAt INTEGER,
         revision INTEGER NOT NULL DEFAULT 1
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS routing_tasks (
+        owner INTEGER NOT NULL, item TEXT NOT NULL, task TEXT NOT NULL, digest TEXT NOT NULL,
+        PRIMARY KEY(owner,item)
       ) STRICT;
       CREATE TABLE IF NOT EXISTS assistant_receipts (
         owner INTEGER NOT NULL, operation TEXT NOT NULL, digest TEXT NOT NULL,
@@ -274,6 +283,81 @@ export function projectAccess(
             grouped = false
           }
         })
+      },
+      // The binding stays private. Only fields confirmed for a new task enter shared project data.
+      linkItem(item: string, target: z.infer<typeof routingTarget>) {
+        return write((db, me) => {
+          const digest = createHash("sha256").update(JSON.stringify(target)).digest("hex")
+          const previous = db.prepare("SELECT digest FROM routing_tasks WHERE owner=? AND item=?").get(me.id, item)
+          if (previous) {
+            if (previous.digest !== digest) conflict()
+            return
+          }
+          if (grouped) throw Error("nested_link")
+          grouped = true
+          try {
+            let taskId: string
+            if ("taskId" in target) {
+              const row = db.prepare(`SELECT t.id FROM tasks t JOIN projects p ON p.id=t.project
+                WHERE t.id=? AND t.project=? AND t.isGroup=0 AND t.cancelled=0
+                AND p.revision=? AND t.revision=? AND p.id IN (SELECT id FROM projects WHERE ${visibleSQL})`)
+                .get(target.taskId, target.projectId, target.projectRevision, target.taskRevision, me.id, me.id)
+              if (!row) conflict()
+              taskId = target.taskId
+            } else {
+              if ("name" in target && db.prepare("SELECT 1 FROM projects WHERE owner=? AND name=? COLLATE NOCASE").get(me.id, target.name))
+                throw new ProjectError(409, "已有同名项目，请选择已有项目")
+              const id = "name" in target ? this.create({ name: target.name }).id : target.projectId
+              const result = this.saveTask("POST", id, {
+                title: target.title, description: target.description, assignee: me.username, start: "", due: target.due,
+                priority: "normal", projectRevision: "name" in target ? 1 : target.projectRevision,
+              })
+              if (!result.id) throw Error("missing_task")
+              taskId = result.id
+            }
+            db.prepare("INSERT INTO routing_tasks VALUES (?,?,?,?)").run(me.id, item, taskId, digest)
+          } finally {
+            grouped = false
+          }
+        })
+      },
+      itemTasks(items: string[]) {
+        const { me, members } = account()
+        const names = new Map(members.map(m => [m.id, member(m).name]))
+        const rows = store().prepare(`SELECT r.item,p.name,p.id project,t.id,t.title,t.due,t.progress,t.assignee,t.blockedAt,t.reason,t.cancelled,
+          (SELECT detail FROM project_events WHERE task=t.id ORDER BY id DESC LIMIT 1) latest
+          FROM routing_tasks r LEFT JOIN tasks t ON t.id=r.task AND t.project IN (SELECT id FROM projects WHERE ${visibleSQL})
+          LEFT JOIN projects p ON p.id=t.project WHERE r.owner=? AND r.item IN (SELECT value FROM json_each(?))`)
+          .all(me.id, me.id, me.id, JSON.stringify(items))
+        return new Map(rows.map(r => [String(r.item), r.id == null ? null : {
+          projectId: String(r.project), project: String(r.name), taskId: String(r.id), title: String(r.title),
+          assignee: names.get(Number(r.assignee)) ?? "成员已停用", progress: Number(r.progress), due: String(r.due),
+          cancelled: !!r.cancelled, blocked: !!r.blockedAt, reason: String(r.reason), latest: String(r.latest ?? "").slice(0, 500),
+        }]))
+      },
+      // A personal report may include explicit item links, plus assigned tasks only after opt-in.
+      briefTasks(items: string[], includeMine: boolean) {
+        const { me, members } = account()
+        const names = new Map(members.map(m => [m.id, member(m).name]))
+        const rows = store().prepare(`WITH links AS (
+            SELECT item,task FROM routing_tasks WHERE owner=? AND item IN (SELECT value FROM json_each(?))
+          )
+          SELECT t.id,t.title,t.due,t.start,t.progress,t.createdAt,t.assignee,t.blockedAt,t.reason,t.cancelled,t.milestone,
+            p.id project,p.name,p.phase,l.item,e.at,e.detail
+          FROM tasks t JOIN projects p ON p.id=t.project LEFT JOIN links l ON l.task=t.id
+          LEFT JOIN project_events e ON e.id=(SELECT max(id) FROM project_events WHERE task=t.id
+            AND action NOT IN ('下载资料','预览资料'))
+          WHERE t.isGroup=0 AND (l.item IS NOT NULL OR (? AND t.assignee=?))
+            AND p.id IN (SELECT id FROM projects WHERE ${visibleSQL})`)
+          .all(me.id, JSON.stringify(items), Number(includeMine), me.id, me.id, me.id)
+        return rows.map(r => ({
+          taskId: String(r.id), title: String(r.title), projectId: String(r.project), project: String(r.name),
+          item: r.item ? String(r.item) : "", assignee: names.get(Number(r.assignee)) ?? "成员已停用",
+          progress: Number(r.progress), due: String(r.due), start: String(r.start), milestone: !!r.milestone,
+          blocked: !!r.blockedAt, cancelled: !!r.cancelled, phase: String(r.phase), created: Number(r.createdAt),
+          updated: Number(r.at ?? r.createdAt), reason: String(r.reason || "").slice(0, 180),
+          latest: String(r.detail ?? "").slice(0, 200),
+        }))
       },
       practiceVersion() {
         // data_version covers other connections (the project page), while

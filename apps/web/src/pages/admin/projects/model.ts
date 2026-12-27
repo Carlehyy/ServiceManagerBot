@@ -24,6 +24,17 @@ export function taskRows(projects: Project[], mine = false): Row[] {
   )
 }
 
+// Browser history can emit both popstate and hashchange for the same task.
+// Resolve it from the latest authorized workspace even if the editor was reset.
+export function detailTask(projects: Project[], editor: Editor | undefined, projectId: string, taskId?: string) {
+  if (editor && editor.type !== 'detail') return
+  if (editor) {
+    projectId = editor.task.project.id
+    taskId = editor.task.id
+  }
+  if (taskId) return taskRows(projects.filter(p => p.id === projectId)).find(t => t.id === taskId)
+}
+
 export function taskMatches(row: Row, filter: string, today: string) {
   switch (filter) {
     case '全部':

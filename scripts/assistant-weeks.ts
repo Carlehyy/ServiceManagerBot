@@ -86,7 +86,9 @@ try {
       },
     }),
   )
-  const { rows, report } = process.argv.includes("--projects")
+  const { rows, report } = process.argv.includes("--routing")
+    ? await (await import("../apps/smbot/tests/fixtures/routing-comparison.js")).compareRouting(generate)
+    : process.argv.includes("--projects")
     ? await (await import("../apps/smbot/tests/fixtures/assistant-projects.js")).simulateProjects(model, generate)
     : await simulateWeeks(model, generate).then((rows) => ({ rows, report: scoreWeeks(rows) }))
   console.log(JSON.stringify({ model, calls, tokens, report, rows }))

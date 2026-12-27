@@ -150,7 +150,7 @@ export function RoutingActivity({ overview, refresh, showRuns, showItems }: {
           <SelectTrigger aria-label="统计时段" className="sm:w-40"><CalendarDays aria-hidden /><SelectValue /></SelectTrigger>
           <SelectContent>{Object.entries(periods).map(([key, item]) => <SelectItem key={key} value={key}>{item.label}</SelectItem>)}</SelectContent>
         </Select>
-        <Button size="icon" variant="outline" type="button" aria-label="刷新工作台" onClick={refresh}><RefreshCw aria-hidden /></Button>
+        <Button size="icon" variant="outline" type="button" aria-label="刷新事件总览" onClick={refresh}><RefreshCw aria-hidden /></Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button type="button" variant="outline" size="icon" aria-label="更多操作"><Ellipsis aria-hidden /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">

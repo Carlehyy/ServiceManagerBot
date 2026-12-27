@@ -12,6 +12,9 @@ import { documentSchema } from "../src/model-config/contract.js"
 import { AssistantActivity, calendar } from "../src/personal-assistant/activity.js"
 import { History, type room } from "../src/personal-assistant/history.js"
 import type { z } from "zod"
+import { assistantAccess, personalLead } from "../src/personal-assistant/routing.js"
+import { SmartRoutingStore } from "../src/smart-routing/store.js"
+import { createSmartRoutingRuntime } from "../src/smart-routing/runtime.js"
 import { registerAssistant } from "../src/personal-assistant/routes.js"
 import { breakdown } from "../src/personal-assistant/context.js"
 import { runScript } from "../src/personal-assistant/agent.js"
@@ -93,6 +96,50 @@ beforeAll(async () => {
 afterAll(async () => {
   await app.close()
   rmSync(baseDir, { recursive: true, force: true })
+})
+
+it("enrolls only listed members and keeps shared model and workspace data separate", async () => {
+  for (const raw of [undefined, "", "1,*", "0", "1,", "2.5", "9007199254740992"]) {
+    expect(assistantAccess("shared", raw)).toBeUndefined()
+  }
+  const access = assistantAccess("shared", String(ownerId))!
+  const pilot = Fastify()
+  const routing = createSmartRoutingRuntime(new SmartRoutingStore(), {
+    registry: { catalog: () => ({ status: "ready", agents: new Map() }), open() { throw Error("unexpected_acp") } },
+  })
+  onTestFinished(async () => { await pilot.close(); await routing.close(); routing.store.close() })
+  pilot.addHook("onRequest", async req => {
+    req.sessionToken = req.headers.cookie?.slice(SESSION_COOKIE.length + 1) ?? null
+    req.authUser = auth.userBySession(req.sessionToken)
+  })
+  registerAssistant(pilot, baseDir, auth, assistantPreviewFetch, undefined, {}, undefined, routing, access)
+  const report = (cookie: string, username: string, change?: object) => pilot.inject({
+    method: "POST", url, headers: { cookie }, payload: { action: "briefs", username, change },
+  })
+  expect((await report(other, "t00900012")).statusCode).toBe(403)
+  expect((await report(owner, "t00900012")).statusCode).toBe(403)
+  const change = { action: "settings", mine: true, automatic: false, revision: 0 }
+  expect((await report(owner, "t00900011", { ...change, member: ownerId })).statusCode).toBe(400)
+  const view = (await report(owner, "t00900011", change)).json()
+  expect(view).toMatchObject({ mine: true, automatic: false, revision: 1 })
+  expect((await report(owner, "t00900011", change)).statusCode).toBe(409)
+  const saved = await report(owner, "t00900011", { action: "save", day: view.today, kind: "evening", revision: 1 })
+  expect(saved.json()).toMatchObject({ evening: { rows: [] } })
+  expect(saved.headers["cache-control"]).toBe("no-store")
+  const lead = personalLead(baseDir, auth, assistantPreviewFetch, access)
+  expect(lead(ownerId)).toBeUndefined()
+  expect((await pilot.inject({ url, headers: { cookie: other } })).statusCode).toBe(403)
+  const models = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "shared"))
+  models.write(ownerId, new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated")).read(ownerId))
+  const opened = await pilot.inject({ method: "POST", url, headers: { cookie: owner },
+    payload: { username: "t00900011", action: "open" } })
+  expect(opened.statusCode).toBe(200)
+  const missing = await pilot.inject({ method: "POST", url, headers: { cookie: owner },
+    payload: { ...send(opened.json()), username: "t00900011", text: "请解读昨天的晚报，昨日有哪些进展？" } })
+  expect(missing.json().rooms[0].messages.at(-1).text).toContain("没有找到")
+  expect(lead(ownerId)?.id).toBe("@personal")
+  expect(new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "shared")).read(ownerId)).toBeDefined()
+  expect(new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated")).read(ownerId)).toBeUndefined()
 })
 
 it("denies non-member sessions, mixed bearer and cross-origin requests", async () => {
@@ -183,8 +230,11 @@ it("serializes one member while allowing another and discards a cancelled reply"
     await block
     return assistantPreviewFetch(...args)
   })
+  transport.mockClear()
   const running = post(send(a)).then((result) => result.statusCode)
-  await vi.waitFor(() => expect(transport).toHaveBeenCalled())
+  // The worker starts a child process. Always release the gate, even on a slow CI host.
+  onTestFinished(async () => { resume(); await running })
+  await vi.waitFor(() => expect(transport).toHaveBeenCalled(), { timeout: 5000 })
   expect((await post(send(a))).statusCode).toBe(429)
   expect((await post(send(b), other)).statusCode).toBe(200)
   expect(String(transport.mock.calls[0]?.[1]?.body)).not.toContain("1,2,3")
@@ -322,6 +372,7 @@ it("exposes running attribution only to the caller and clears it at completion",
   try {
     await vi.waitFor(async () =>
       expect((await get(owner)).executor).toMatchObject({ name: "共享测试助手", shared: true }),
+      { timeout: 5000 },
     )
     expect((await get(other)).executor).toBeUndefined()
     expect((await activityOf(owner)).counts.at(-1)).toBe(start)
@@ -329,6 +380,8 @@ it("exposes running attribution only to the caller and clears it at completion",
     expect((await post({ ...request, requestId: randomUUID() })).statusCode).toBe(429)
   } finally {
     resume("完成")
+    // Even a failed assertion must release this member's in-flight request before the next test.
+    await running
   }
   expect(await running).toBe(200)
   expect((await get(owner)).executor).toBeUndefined()

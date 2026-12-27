@@ -19,9 +19,9 @@ const stages = {
 }
 type Recent = ItemOverview['recent'][number]
 
-export function ItemStatus({ item }: { item: Pick<RoutingItem, 'status'> }) {
+export function ItemStatus({ item, processing }: { processing?: boolean; item: Pick<RoutingItem, 'status'> }) {
   const variant = item.status === 'blocked' ? 'destructive-light' : item.status === 'decision' ? 'warning-light' : 'outline'
-  return <Badge variant={variant}>{stages[item.status]}</Badge>
+  return <Badge variant={variant}>{processing && item.status === 'completed' ? '已处理' : stages[item.status]}</Badge>
 }
 
 function ItemIcon({ status }: Pick<RoutingItem, 'status'>) {
@@ -62,6 +62,11 @@ export function RecentItems({ overview, open, showAll }: { overview: ItemOvervie
   </Frame>
 }
 
+function taskProgress(task: NonNullable<RoutingItem['task']>) {
+  const progress = task.cancelled ? '已取消' : (task.blocked ? '受阻 · ' : '') + task.progress + '%'
+  return `${task.title} · ${progress}`
+}
+
 export function ItemGrid({ data, open, go }: { data: SmartRoutingPage<RoutingItem>; open: (id: string) => void; go: (page: number) => void }) {
   const { items, total, page, pageSize } = data
   const columns = useMemo<ColumnDef<DataGridFeatures, RoutingItem>[]>(() => [
@@ -70,7 +75,9 @@ export function ItemGrid({ data, open, go }: { data: SmartRoutingPage<RoutingIte
         <ItemIcon status={item.status} />
         <div className="flex min-w-0 flex-col gap-0.5">
           <span className="truncate font-medium" title={item.title}>{item.title}</span>
-          <span className="truncate text-xs text-muted-foreground" title={item.summary ?? item.ruleName}>{item.summary || item.ruleName}</span>
+          <span className="truncate text-xs text-muted-foreground" title={item.task ? taskProgress(item.task) : item.summary ?? item.ruleName}>
+            {item.task ? taskProgress(item.task) : item.summary || item.ruleName}
+          </span>
         </div>
       </div> },
     { id: 'source', header: '来源', size: 145, cell: ({ row: { original: item } }) =>
@@ -107,6 +114,7 @@ export function ItemGrid({ data, open, go }: { data: SmartRoutingPage<RoutingIte
     <ul className="divide-y lg:hidden" aria-label="跟进与结果">
       {items.map(item => <li key={item.id} className="flex min-w-0 flex-col gap-2 p-4">
         <div className="flex items-center gap-2"><ItemStatus item={item} /><span className="truncate font-medium">{item.title}</span></div>
+        {item.task && <p className="truncate text-xs text-muted-foreground">{taskProgress(item.task)}</p>}
         {item.summary && <p className="line-clamp-2 break-all text-muted-foreground">{item.summary}</p>}
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">

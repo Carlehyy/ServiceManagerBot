@@ -50,7 +50,13 @@ describe("超级助手方案", () => {
     }
   })
 
+  it("请示中多出的空 instruction 不应让用户漏掉决定，非空内容仍拒绝", () => {
+    expect(parsePlan(JSON.stringify({ ...ask, instruction: "" }), [], false)).toEqual(ask)
+    rejected(() => parsePlan(JSON.stringify({ ...ask, instruction: "代替本人执行" }), [], false))
+  })
+
   it("拒绝越权委派、多个方案、额外指令、无效选项和超限文本", () => {
+    rejected(() => parsePlan(JSON.stringify({ ...delegate, agentId: undefined }), delegates, false))
     rejected(() => parsePlan(JSON.stringify(delegate), [], false))
     rejected(() => parsePlan(JSON.stringify(delegate) + JSON.stringify(handle), delegates, false))
     for (const plan of [{ ...delegate, agentId: "PRIVATE" }, { ...delegate, action: "handle" }, { ...ask, options: ["a", " a"] },

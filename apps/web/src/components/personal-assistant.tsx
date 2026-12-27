@@ -1,3 +1,4 @@
+import { AssistantItems } from './assistant-items'
 import { AssistantCat } from '@/components/assistant-cat'
 import { type Activity, AssistantLauncher, assistantState, DEFAULT_ASSISTANT_NAME } from '@/components/assistant-launcher'
 import { useAssistantEntrance, useAssistantWindow, type LaunchOrigin, type WindowMode } from '@/components/assistant-window'
@@ -36,7 +37,7 @@ import { PluginCall, Receipt, type Call } from './plugin-call'
 
 const url = '/api/personal-assistant'
 type Run = { id: string; state: 'queued' | 'running'; text?: string; room?: string }
-type Status = { pluginCalls?:Call[]; activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor']; fallbackLabel?: string }
+type Status = { routingCount?: number; pluginCalls?:Call[]; activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor']; fallbackLabel?: string }
 type Space = PersonalLearning & {
   plugins?:{id:string;name:string}[]
   pluginCalls?:Call[]
@@ -232,6 +233,8 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
   const [file, setFile] = useState('')
   const [drafts, setDrafts] = useState(() => readDrafts(username))
   const [pane, setPane] = useState('对话')
+  const [itemCount, setItemCount] = useState<number>()
+  useEffect(() => { setItemCount(status?.routingCount) }, [status?.routingCount])
   const [error, setError] = useState('')
   const [task, setTask] = useState('')
   const active = useRef<AbortController | null>(null)
@@ -520,13 +523,13 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     setPane(next)
     title.current?.focus()
   }
-  function send() {
-    if (!space?.model || busy || active.current || !draft.trim()) return
+  function send(message = draft) {
+    if (!space?.model || busy || active.current || !message.trim()) return
     setEarlier(undefined)
     const turn = { id: requestId(), room: current?.id, stopping: false }
     sending.current = turn
     setDrafts(previous => ({ ...previous, pending: { ...turn } }))
-    void submit('send', { taskId: !file && !plugin ? following?.id : undefined, installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: draft, room: turn.room, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
+    void submit('send', { taskId: !file && !plugin ? following?.id : undefined, installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: message, room: turn.room, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
   }
 
   function toggleFull() {
@@ -734,7 +737,10 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     {/* Keep the workspace mounted while collapsed so requests and drafts survive. */}
     <div className={minimized ? 'hidden' : 'flex min-h-0 flex-1 flex-col gap-3'}>
       {!settings && alert}
-      <div className={'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + (full ? 'lg:grid-cols-[clamp(15rem,21vw,21rem)_minmax(0,1fr)_clamp(14rem,20vw,20rem)]' : '')}>
+      {pane === '事项' && <AssistantItems username={username}
+        ask={busy || !space.model || draft || file || plugin || following ? undefined : message => { changePane('对话'); send(message) }}
+        back={() => changePane('对话')} onCount={setItemCount} navigate={() => setMode('minimized')} />}
+      <div className={pane === '事项' ? 'hidden' : 'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + (full ? 'lg:grid-cols-[clamp(15rem,21vw,21rem)_minmax(0,1fr)_clamp(14rem,20vw,20rem)]' : '')}>
         <section aria-label="历史对话" className={layout('历史') + (full ? ' lg:border-r lg:pr-4' : '')}>
           {back}
           <FollowUps tasks={space.tasks} busy={busy} submit={submit}
@@ -747,6 +753,11 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
             select={openConversation} forget={id => void submit('forget', { room: id })} />
         </section>
         <section aria-label="当前对话" className={layout('对话')}>
+          {itemCount !== undefined && <div className="flex items-center gap-2">
+            <Button type="button" size="sm" variant="outline" aria-label="工作事项" onClick={() => changePane('事项')}>
+              工作事项{itemCount > 0 && <Badge variant="warning-light">{itemCount} 待处理</Badge>}<ChevronRight data-icon="inline-end" />
+            </Button>
+          </div>}
           {space.tasks.some(t => !t.done) && !following && <div className={'flex items-center gap-2 ' + (full ? 'lg:hidden' : '')}>
             <Button type="button" variant="ghost" size="sm" className="min-w-0 max-w-full" onClick={() => changePane('历史')}>
               待跟进 {space.tasks.filter(t => !t.done).length}
@@ -843,7 +854,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
                   <Square aria-hidden="true" className="scale-50 fill-current" />
                 </InputGroupButton>
                   : <InputGroupButton type="button" variant="default" size="icon-sm" aria-label="发送"
-                    aria-disabled={busy || !draft.trim() || !space.model} onClick={send}><ArrowUp /></InputGroupButton>}
+                    aria-disabled={busy || !draft.trim() || !space.model} onClick={() => send()}><ArrowUp /></InputGroupButton>}
               </InputGroupAddon>
             </InputGroup>
             {!space.model && <p role="status" className="text-center text-xs text-muted-foreground">请先在顶部的超级助理设置中选择对话模型</p>}

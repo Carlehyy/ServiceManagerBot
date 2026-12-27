@@ -188,12 +188,13 @@ export interface RoutingOutcome {
 export function parseRoutingOutcome(text: string, completion?: string): RoutingOutcome {
   const receipt = readReceipt(text)
   if (!receipt) return { status: "blocked", summary: "助手回执格式异常，请核实处理结果后再决定是否继续。", options: [] }
-  if (receipt.status === "completed" && completion?.trim() && !receipt.evidence) {
+  const evidence = receipt.evidence?.replace(/^依据[：:]\s*/u, "").trim()
+  if (receipt.status === "completed" && completion?.trim() && !evidence) {
     return { status: "blocked", summary: "缺少完成依据，请核实助手的处理结果。\n" + receipt.summary, options: [] }
   }
   return {
     status: receipt.status === "needs_attention" ? "decision" : receipt.status,
-    summary: receipt.evidence ? receipt.summary + "\n依据：" + receipt.evidence : receipt.summary,
+    summary: evidence ? receipt.summary + "\n依据：" + evidence : receipt.summary,
     options: [...new Set(receipt.options ?? [])],
     checkAfterMinutes: receipt.checkAfterMinutes,
     ...(receipt.status === "blocked" ? { recoverable: true } : {}),

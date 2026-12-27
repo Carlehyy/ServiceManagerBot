@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { BellRing, ChevronLeft, ChevronRight } from 'lucide-react'
 import { toast } from 'sonner'
+import { ApiError } from '@/lib/api'
 import { Spinner } from '@/components/spinner'
 import { Badge } from '@/components/reui/badge'
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
@@ -27,6 +28,7 @@ function Decision({ item, onChanged, onOpen, reply, setReply }: {
       onChanged()
     } catch (caught) {
       toast.error(smartRoutingErrorMessage(caught, '未能提交，请核对进展后重试'))
+      if (caught instanceof ApiError && (caught.status === 404 || caught.status === 409)) onChanged()
       setPending(false)
     }
   }
@@ -57,13 +59,21 @@ function Decision({ item, onChanged, onOpen, reply, setReply }: {
           <Button type="button" size="sm" disabled={pending || !reply.trim()} onClick={() => void act('answer', reply)}>继续处理</Button>
           <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={() => setReply(null)}>取消</Button>
         </>)}
-      {item.itemId && <Button type="button" variant="ghost" size="sm" onClick={() => onOpen?.(item.itemId!)}>进展</Button>}
+      {item.itemId && onOpen && <Button type="button" variant="ghost" size="sm" onClick={() => onOpen?.(item.itemId!)}>进展</Button>}
       {!item.itemId && <>
         <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => void act('handled')}>已处理</Button>
         <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={() => void act('ignored')}>忽略</Button>
       </>}
     </div>
   </FramePanel>
+}
+
+export function CurrentDecision({ item, onChanged }: { item: SmartRoutingAttention; onChanged: () => void }) {
+  const [reply, setReply] = useState<string | null>(null)
+  return <Frame dense>
+    <FrameHeader><FrameTitle>当前待办</FrameTitle></FrameHeader>
+    <Decision item={item} onChanged={onChanged} reply={reply} setReply={setReply} />
+  </Frame>
 }
 
 export function AttentionPanel({ onChanged, onOpen, epoch = 0, onCount }: {
@@ -116,7 +126,7 @@ export function AttentionPanel({ onChanged, onOpen, epoch = 0, onCount }: {
       </div>}
     </FrameHeader>
     {!current || error ? <FramePanel><QueryState label="待办" error={error} retry={retry} /></FramePanel> :
-      <Decision key={current.id} item={current} onChanged={onChanged} onOpen={onOpen}
+      <Decision key={current.id} item={current} onChanged={() => { retry(); onChanged() }} onOpen={onOpen}
         reply={drafts[current.id] ?? null} setReply={value => updateDraft(current.id, value)} />}
   </Frame>
 }

@@ -117,6 +117,7 @@ import { W3_COOKIE_FILE, W3EmployeeDirectory } from "../../src/message-push/w3-d
 import { W3DirectoryLogin } from "../../src/message-push/w3-login.js"
 import { CONFIG_DIR_NAME, runtimeDataPath } from "../../src/paths.js"
 import { SmartRoutingStore } from "../../src/smart-routing/store.js"
+import { personalLead } from "../../src/personal-assistant/routing.js"
 import { createSmartRoutingRuntime } from "../../src/smart-routing/runtime.js"
 import { STUB_COOKIE, W3DirectoryStub } from "../w3-directory-stub.js"
 
@@ -689,7 +690,7 @@ async function main(): Promise<void> {
   })
   const smartRouting = DIGITAL_MODE ? createSmartRoutingRuntime(
     new SmartRoutingStore(runtimeDataPath(baseDir, "smart_routing", "isolated")),
-    { registry, presence: previewOnlinePresence as never },
+    { registry, presence: previewOnlinePresence as never, personal: ASSISTANT_MODE ? personalLead(baseDir, auth, assistantPreviewFetch) : undefined },
   ) : undefined
 
   if (ASSISTANT_MODE && member && member2) {

@@ -666,7 +666,9 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   if (deps.sharedApps) registerSharedAppRoutes(app, deps, { store: deps.sharedApps, auth })
   else registerSharedAppUnavailableRoutes(app)
   if (deps.channels !== undefined) registerChannels(app, deps.baseDir, deps.channels)
-  if (deps.smartRouting !== undefined) registerSmartRoutingRoutes(app, { baseDir: deps.baseDir, auth }, deps.smartRouting)
+  if (deps.smartRouting !== undefined) registerSmartRoutingRoutes(app, {
+    baseDir: deps.baseDir, auth, projectFile: runtimeDataPath(deps.baseDir, "projects", deps.dataMode ?? dataMode(deps.env ?? process.env)),
+  }, deps.smartRouting)
   app.get("/api/admin/roles", async (_req, reply) =>
     reply.code(410).send({ ok: false, error: "旧角色接口已停用，请使用新版消息路由（/api/admin/access-policy）" }))
   app.put("/api/admin/roles", async (_req, reply) =>

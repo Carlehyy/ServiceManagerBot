@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ProjectDialog } from './ProjectDialog'
 import { lastSelection } from './taskWorkspace'
-import { editable, root, tabs, taskRows, type Editor, type ProjectWorkspace, type Row, type Tab } from './model'
+import { detailTask, editable, root, tabs, type Editor, type ProjectWorkspace, type Row, type Tab } from './model'
 
 import { WorkspaceProjectIds } from './timeline'
 import { Projects } from './Workspace'
@@ -148,11 +148,6 @@ export default function ProjectsPage() {
     },
     [refresh],
   )
-  useEffect(() => {
-    if (!linkedTask || !data) return
-    const task = taskRows(data.projects).find((t) => t.id === linkedTask && t.project.id === selected)
-    if (task) setEditor((old) => old ?? { type: 'detail', task })
-  }, [linkedTask, selected, !!data])
   const projectIds = useMemo(() => data?.projects.map((p) => p.id) ?? [], [data])
   const go = useCallback((id: string) => {
     document.getElementById('admin-main')?.scrollTo({ top: 0 })
@@ -164,8 +159,7 @@ export default function ProjectsPage() {
     document.getElementById('admin-main')?.scrollTo({ top: 0 })
   }
   const props = { refresh, edit, complete, pending, go }
-  const current =
-    editor?.type === 'detail' ? taskRows(data?.projects ?? []).find((t) => t.id === editor.task.id) : undefined
+  const current = detailTask(data?.projects ?? [], editor, selected, linkedTask)
   return (
     <WorkspaceProjectIds.Provider value={projectIds}>
       <h1 className="sr-only">项目管理</h1>
