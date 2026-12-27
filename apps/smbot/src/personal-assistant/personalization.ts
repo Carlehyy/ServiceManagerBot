@@ -18,6 +18,9 @@ export function personalization(
   const memory = recall.source === "recall" && hits.length ? contextualMemory(state, query, hits) : local
   return {
     memory,
+    // Scope labels added for the model include “优先”. They are not
+    // user-authored style instructions and must not suppress learned cues.
+    memoryText: allowed.map(item => item.text).join("\n"),
     ranked: memory !== local,
     matched: hits.length,
     method: ordinary ? matchingMethod(state.learned ?? [], text) : undefined,

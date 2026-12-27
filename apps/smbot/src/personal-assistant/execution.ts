@@ -27,12 +27,12 @@ export async function executeTurn(
       : { source: "local" as const, hits: [] }
   turn.check()
   const elapsed = Math.round(performance.now() - started)
-  const { method, memory, matched, ranked } = personalization(state, turn.text, task?.text, recall, ordinary)
+  const { method, memory, memoryText, matched, ranked } = personalization(state, turn.text, task?.text, recall, ordinary)
   const canAdvise = work && ordinary && !state.reflectionOff && !task && !method && !memory && !turn.skills.length
   const advice = canAdvise && !intentOf(turn.text).mutation ? practiceHint(work.report, turn.text) : undefined
   const suggestions =
     !advice && ordinary && !task && !method && !turn.skills.length && !intentOf(turn.text).mutation
-      ? styleDeliveries(state, turn.text, memory, turn.roomId)
+      ? styleDeliveries(state, turn.text, memoryText, turn.roomId)
       : []
   const inferredLead = suggestions.find((s) => s.item.cue === "risk" || s.item.cue === "conclusion")?.item.cue
   const lead = method && !memory && !turn.skills.length ? leadOf(method) : inferredLead

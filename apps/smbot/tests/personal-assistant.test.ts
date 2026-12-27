@@ -1058,7 +1058,17 @@ it("reuses the member worker for implicit preferences, scopes them to the owner 
   expect((await openSpace()).json().insights).toEqual(baseline)
   const update = { change: "pause", id }
   expect((await post({ action: "reflection", revision: first.revision, update }, other)).statusCode).toBe(409)
+  const original = second.memories.map(({ text, scope, paused }: { text: string; scope?: string; paused: boolean }) =>
+    ({ text, scope, paused }))
+  const remember = async (text?: string) => {
+    const memories = text ? [...original, { text, scope: "回访", paused: false }] : original
+    expect((await post({ action: "memory", revision: (await view()).revision, memories }, other)).statusCode).toBe(200)
+  }
+  await remember("回访代号为青禾")
   expect((await ask("怎样做好回访？")).rooms[0].messages.at(-1).text).toContain("先说结论")
+  await remember("回访时先列风险")
+  expect((await ask("怎样做好回访？")).rooms[0].messages.at(-1).outcome.experience).toBeUndefined()
+  await remember()
   const removed = await post({ action: "forget", room: first.rooms[0].id, revision: (await view()).revision }, other)
   expect(removed.json().insights[0]).toMatchObject({ active: false })
   expect((await ask("如何安排复盘？")).rooms[0].messages.at(-1).text).not.toContain("先说结论")
