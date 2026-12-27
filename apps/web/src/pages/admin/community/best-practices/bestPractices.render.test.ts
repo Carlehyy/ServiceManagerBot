@@ -139,6 +139,18 @@ describe('阅读页与列表的首载', () => {
     expect(out).not.toContain('data-slot="card"')
   })
 
+  it.each([
+    ['mine', '我的创作', 'mine'],
+    ['saved', '我的收藏', 'saved'],
+    ['savedFiles', '我的收藏', 'saved/materials'],
+    ['materials', '实用资料', 'materials'],
+  ] as const)('从 %s 进入详情，加载时只提供对应的返回入口', (source, text, path) => {
+    const out = html(h(PostDetail, { id: ID, source }))
+    expect(out).toContain('href="#best-practices/' + path + '"')
+    expect(out).toContain('aria-label="返回' + text + '"')
+    expect(out).not.toMatch(/复制链接|写评论|编辑|继续写/)
+  })
+
   it('加载时保留排序、搜索、场景与视图切换，不重复社区标签和页面操作', () => {
     const all = html(h(PostListPanel, { scope: 'all' }))
     expect(all).not.toContain('<h1')

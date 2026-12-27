@@ -126,7 +126,11 @@ describe('开放社区标签页', () => {
     expect(reader).toMatch(selected)
     expect(reader).not.toContain('aria-label="帖子范围"')
     expect(reader).toContain('正在加载帖子')
-    expect(reader).toContain('返回列表')
+    const tabs = reader.indexOf('aria-label="开放社区模块"')
+    const actions = reader.indexOf('aria-label="案例操作"')
+    expect(actions).toBeGreaterThan(tabs)
+    expect(actions).toBeLessThan(reader.indexOf('正在加载帖子'))
+    expect(reader).not.toContain('max-w-[68rem]')
 
     const editor = html(`#best-practices/post/${POST}/edit`)
     expect(editor).toMatch(selected)
@@ -138,12 +142,12 @@ describe('开放社区标签页', () => {
     expect(html('#best-practices/nonsense')).toContain('分享案例')
   })
 
-  it('进入撰写、编辑及周话题分享时保持社区标签的宽度和外层对齐', () => {
+  it('进入阅读、撰写、编辑及周话题分享时保持社区标签的宽度和外层对齐', () => {
     const header = (hash: string) => html(hash).split('aria-label="开放社区模块"')[0]
       .match(/class="[^"]*"/g)?.filter(c => c.includes('@container/community') || c.includes('group/tabs-list'))
     const home = header('#best-practices')
     expect(home).toHaveLength(2)
-    for (const route of ['new', 'weekly', 'post/3f6c1b2a-9c4e-4f5a-8b7d-2e1c0a9b8d7e/edit'])
+    for (const route of ['new', 'weekly', 'post/3f6c1b2a-9c4e-4f5a-8b7d-2e1c0a9b8d7e', 'post/3f6c1b2a-9c4e-4f5a-8b7d-2e1c0a9b8d7e/edit'])
       expect(header('#best-practices/' + route)).toEqual(home)
   })
 

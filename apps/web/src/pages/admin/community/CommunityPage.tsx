@@ -43,7 +43,7 @@ export const TAB_PANEL_REVEAL = [
 export function CommunityPage() {
   const [tab, selectTab] = useHashTabs(TAB_IDS, DEFAULT_TAB)
   const practice = useBestPracticesRoute()
-  const [editorActions, setEditorActions] = useState<HTMLDivElement | null>(null)
+  const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null)
   const directory = ['list', 'mine', 'saved', 'savedFiles', 'materials'].includes(practice.view)
   // 首次进入面板不带动画类；标签一旦变过（点击、后退、侧栏回到默认标签都算），此后进来的面板都播揭示动效。
   const [initialTab] = useState(tab)
@@ -74,15 +74,20 @@ export function CommunityPage() {
           </TabsTrigger>)}
         </TabsList>
         {tab === 'best-practices' && directory && <PracticeActions view={practice.view === 'savedFiles' ? 'saved' : practice.view} />}
-        {tab === 'best-practices' && !directory && practice.view !== 'post' && (
-          <div ref={setEditorActions} className="flex min-w-0 basis-full justify-end @min-[54rem]/community:basis-auto" />
+        {tab === 'best-practices' && !directory && (
+          <div
+            ref={setToolbarHost}
+            role="group"
+            aria-label={practice.view === 'post' ? '案例操作' : '编辑操作'}
+            className={cn('ml-auto flex min-w-0 justify-end', practice.view !== 'post' && 'basis-full @min-[54rem]/community:basis-auto')}
+          />
         )}
       </div>
       <TabsContent value="hot-topics" className={cn(switched && TAB_PANEL_REVEAL)}>
         <HotTopicsPanel />
       </TabsContent>
       <TabsContent value="best-practices" className={cn(switched && TAB_PANEL_REVEAL)}>
-        <BestPracticesPanel route={practice} editorActions={editorActions} />
+        <BestPracticesPanel route={practice} toolbarHost={toolbarHost} />
       </TabsContent>
     </Tabs>
   </>

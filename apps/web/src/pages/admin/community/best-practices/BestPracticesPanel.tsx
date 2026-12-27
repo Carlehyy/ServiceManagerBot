@@ -65,7 +65,7 @@ export function PracticeActions({ view }: { view: BestPracticesRoute['view'] }) 
   )
 }
 
-export function BestPracticesPanel({ route, editorActions }: { route: BestPracticesRoute; editorActions?: HTMLElement | null }) {
+export function BestPracticesPanel({ route, toolbarHost }: { route: BestPracticesRoute; toolbarHost?: HTMLElement | null }) {
   // 切换视图时内容区回到顶部，不让上一个视图的滚动位置带过来；首次进入交给壳层。
   const [memory] = useState<Partial<Record<PostListScope, ListPosition>>>({})
   const materials = useRef<MaterialQuery | null>(null)
@@ -99,15 +99,15 @@ export function BestPracticesPanel({ route, editorActions }: { route: BestPracti
     case 'saved':
       return <PostListPanel memory={memory} key="saved" scope="saved" />
     case 'weekly':
-      return <PostEditorPage toolbarHost={editorActions} key="weekly" postId={null} weekly />
+      return <PostEditorPage toolbarHost={toolbarHost} key="weekly" postId={null} weekly />
     case 'mine':
       return <PostListPanel memory={memory} key="mine" scope="mine" />
     case 'new':
-      return <PostEditorPage toolbarHost={editorActions} key="new" postId={null} />
+      return <PostEditorPage toolbarHost={toolbarHost} key="new" postId={null} />
     case 'post':
-      return <PostDetail source={source.current} key={route.id} id={route.id} />
+      return <PostDetail toolbarHost={toolbarHost} source={source.current} key={route.id} id={route.id} />
     case 'edit':
-      return <PostEditorPage toolbarHost={editorActions} key={`edit-${route.id}`} postId={route.id} />
+      return <PostEditorPage toolbarHost={toolbarHost} key={`edit-${route.id}`} postId={route.id} />
     default:
       return <PostListPanel memory={memory} key="all" scope="all" />
   }

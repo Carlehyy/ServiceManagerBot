@@ -3,6 +3,7 @@
  * 地址 #best-practices/post/<id> 可以刷新、分享；别人看不到的帖子（草稿、已下线、不存在）在这里都是「不存在」。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { ArrowLeft, BookOpen, Copy, MessageCircle, Reply, Trash2, X, PenLine, Send, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -27,8 +28,10 @@ type LoadError = { message: string; missing: boolean }
 export function PostDetail({
   id,
   source = 'list',
+  toolbarHost,
 }: {
   id: string
+  toolbarHost?: HTMLElement | null
   source?: 'list' | 'mine' | 'saved' | 'savedFiles' | 'materials'
 }) {
   const backHash = bestPracticesHash({ view: source })
@@ -96,18 +99,46 @@ export function PostDetail({
   const mine = post !== null && post.draft !== null
   const badge = post ? postBadge(post.status, post.hasUnpublishedChanges) : null
 
-  const back = (
-    <Button type="button" variant="ghost" asChild>
-      <a href={backHash}>
-        <ArrowLeft data-icon="inline-start" />
-        {backText}
-      </a>
-    </Button>
+  const toolbar = (
+    <div className="flex items-center gap-0 @min-[24rem]/community:gap-1 @min-[40rem]/community:gap-2">
+      <Button variant="ghost" asChild>
+        <a href={backHash} aria-label={backText} title={backText}>
+          <ArrowLeft data-icon="inline-start" />
+          <span className="hidden @min-[28rem]/community:inline">{backText}</span>
+        </a>
+      </Button>
+      {post?.status === 'published' && (
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            aria-label="写评论"
+            title="写评论"
+            onClick={() => document.getElementById('practice-comment')?.focus()}
+          >
+            <MessageCircle data-icon="inline-start" />
+            <span className="hidden @min-[40rem]/community:inline">写评论</span>
+          </Button>
+          <Button type="button" variant="outline" aria-label="复制链接" title="复制链接" onClick={() => void copyLink()}>
+            <Copy data-icon="inline-start" />
+            <span className="hidden @min-[40rem]/community:inline">复制链接</span>
+          </Button>
+        </>
+      )}
+      {mine && (
+        <Button asChild>
+          <a href={editPostHash(post.id)} title={post.status === 'draft' ? '继续写' : '编辑'}>
+            <PenLine data-icon="inline-start" />
+            <span className="sr-only @min-[28rem]/community:not-sr-only">{post.status === 'draft' ? '继续写' : '编辑'}</span>
+          </a>
+        </Button>
+      )}
+    </div>
   )
 
   return (
-    <div className={cn(column, 'mx-auto w-full max-w-[68rem]')}>
-      {!post && <div>{back}</div>}
+    <div className={column}>
+      {toolbarHost ? createPortal(toolbar, toolbarHost) : toolbarHost === undefined && toolbar}
       <p role="status" className="sr-only">
         {loading ? '正在加载帖子' : error ? '帖子加载失败' : post ? '帖子已加载' : ''}
       </p>
@@ -132,11 +163,6 @@ export function PostDetail({
             icon={<BookOpen aria-hidden="true" />}
             title="帖子不存在或你没有权限查看"
             desc="它可能已被作者删除或下线，链接也可能不对"
-            action={
-              <Button asChild variant="outline">
-                <a href={backHash}>{backText}</a>
-              </Button>
-            }
           />
         ) : (
           <div ref={errorRef} tabIndex={-1} className="outline-none">
@@ -160,38 +186,6 @@ export function PostDetail({
             <div className="relative min-w-0">
               <ReadingProgress />
               <Frame dense spacing="default">
-                <FrameHeader>
-                  <div className={row}>
-                    {back}
-                    <div className={cn(line, 'ml-auto')}>
-                      {post.status === 'published' && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          aria-label="写评论"
-                          onClick={() => document.getElementById('practice-comment')?.focus()}
-                        >
-                          <MessageCircle />
-                          <span className="hidden @sm/community:inline">写评论</span>
-                        </Button>
-                      )}
-                      {post.status === 'published' && (
-                        <Button type="button" aria-label="复制链接" variant="outline" onClick={() => void copyLink()}>
-                          <Copy />
-                          <span className="hidden @sm/community:inline">复制链接</span>
-                        </Button>
-                      )}
-                      {mine && (
-                        <Button asChild>
-                          <a href={editPostHash(post.id)}>
-                            <PenLine data-icon="inline-start" />
-                            {post.status === 'draft' ? '继续写' : '编辑'}
-                          </a>
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                </FrameHeader>
                 <FramePanel>
                   <CaseArticle
                     title={post.title}

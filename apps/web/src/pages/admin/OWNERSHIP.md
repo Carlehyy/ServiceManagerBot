@@ -78,7 +78,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 | 文件 | 职责 |
 |---|---|
-| `community/CommunityPage.tsx` | 页内标签、地址栏锚点联动、切换标签的揭示动效；热点话题标签下挂 `HotTopicsPanel`，优秀实践标签与列表导航或编辑操作共用一行，下面挂 `BestPracticesPanel` |
+| `community/CommunityPage.tsx` | 页内标签、地址栏锚点联动、切换标签的揭示动效；热点话题标签下挂 `HotTopicsPanel`，优秀实践标签与列表导航、案例操作或编辑操作共用一行，下面挂 `BestPracticesPanel` |
 | `community/hot-topics/HotTopicsPanel.tsx` | 热点话题数据区域的容器：请求、翻页与每页条数状态、三态切换、过期请求丢弃、翻页后回到顶部并移交焦点、读屏状态文案 |
 | `community/hot-topics/HotTopicsList.tsx` | 列表与分页的展示组件（无状态）：按日期分组后的整体版式、单条动态卡片与整卡外链、空页与分页 |
 | `community/hot-topics/HotTopicsTimeline.tsx` | 时间轴布局：左侧日期轴、右侧按浏览器本地日期分组的卡片流 |
