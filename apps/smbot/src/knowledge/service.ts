@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { WikiAction } from "./wiki.js"
 import { createHash } from "node:crypto"
 import type { AuthService, AuthUser } from "../admin/auth.js"
-import { KnowledgeStore, KnowledgeStoreError, type Grant, type Library, type ReadyLibrary } from "./store.js"
+import { KnowledgeStore, KnowledgeStoreError, validCatalogPreferences, type Grant, type Library, type ReadyLibrary } from "./store.js"
 import { UpstreamError, WEKNORA_MAX_DOCUMENTS, WEKNORA_MAX_SEARCH_HITS, type GalleryQuery, type KnowledgeUpstream, type UpstreamDocument } from "./upstream.js"
 
 const WORKSPACE_TTL_MS = 60_000
@@ -181,7 +181,23 @@ export class KnowledgeService {
       const grant = row.grants.find(g => g.userId === actor.user.id)
       return grant ? [{ ...displayStats(row), id: row.id, name: row.name, description: row.description, kind: "shared", canManage: grant.access === "manage" }] : []
     })
-    return { owned, shared, private: owned.length ? { state: "ready", library: owned[0] } : { state: "unavailable" } }
+    let preferences = null
+    try {
+      preferences = this.store.preferences(actor.user.id, new Set([...owned, ...shared].map(row => row.id)))
+    } catch { /* The catalog remains available in session-only mode. */ }
+    return { preferences, owned, shared, private: owned.length ? { state: "ready", library: owned[0] } : { state: "unavailable" } }
+  }
+
+  saveCatalogPreferences(actor: KnowledgeActor, input: unknown) {
+    this.member(actor)
+    if (!validCatalogPreferences(input)) throw new KnowledgeError("invalid_request")
+    // Also reject a stale tab if the browser's session has switched to another account.
+    if (input.accountId !== actor.user.id) throw new KnowledgeError("role_required")
+    this.charge("catalog:" + actor.user.id, 180, 60_000)
+    const visible = new Set(this.store.read().filter(row => row.upstreamId && (
+      (row.kind === "private" && row.ownerId === actor.user.id) || row.grants.some(g => g.userId === actor.user.id)
+    )).map(row => row.id))
+    return this.store.savePreferences(input, visible)
   }
 
   async createPersonal(actor: KnowledgeActor, name: string, description: string) {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react'
+import { CatalogSession } from './catalogSession'
 import { Catalog, Share } from './Catalog'
 import { Reader } from './Reader'
 import { accessibleLibraries, initialCatalog } from './catalogFlow'
@@ -28,7 +29,7 @@ import { RemoveDocumentDialog } from './MemberDialogs'
  * 内容隔离靠三条规则：
  * 1. 每条数据道（知识库列表、资料、检索）带代次：新请求顶掉旧请求，切库、退出登录后在途的一律作废；
  * 2. 服务端不再放行当前库（撤权、内容不存在、登录态失效）时，内容立刻清空；
- * 3. 检索词和内容只在内存里：不写浏览器存储，不进地址栏，离开页面即清。
+ * 3. 文档全文检索词和内容只在内存里：不写浏览器存储，不进地址栏，离开页面即清。
  */
 
 type CloseAutoFocus = ComponentProps<typeof DialogContent>['onCloseAutoFocus']
@@ -134,6 +135,7 @@ function createRuntime(): Runtime {
 export function KnowledgePage() {
   const [libraries, setLibraries] = useState<LibrariesView>(LIBRARIES_INITIAL)
   const [catalog, setCatalog] = useState(initialCatalog)
+  const [preferenceIssue, setPreferenceIssue] = useState('')
   const [readerVersion, refreshReader] = useState(0)
   const [librariesReload, setLibrariesReload] = useState(0)
   const [selection, setSelection] = useState<string | null>(null)
@@ -150,6 +152,8 @@ export function KnowledgePage() {
 
   /** 请求知识库列表重新同步。经状态触发，回调之间不互相引用，避免闭包成环。 */
   const requestLibrariesReload = useCallback(() => { setLibrariesReload(value => value + 1) }, [])
+
+  const [preferences] = useState(() => new CatalogSession(setCatalog, setPreferenceIssue, requestLibrariesReload))
 
   const focusElement = useCallback((id: string) => {
     // 等这一帧提交完再看：原来的焦点元素被清掉了（按钮随内容消失）才接住焦点，落回页面顶部；
@@ -287,13 +291,14 @@ export function KnowledgePage() {
   const applyLibraries = useCallback((result: KnowledgeLibrariesResult) => {
     const plan = resolveLibrariesApply(rt.selection, result)
     rt.librariesData = result
+    preferences.restore(result)
     setLibraries({ data: result, loading: false, refreshing: false, error: '' })
     if (plan.type === 'drop') {
       // 服务端不再承认这个选择（授权被撤或库不可用）：不保留它，内容随之清空。
       dropSelection()
       return
     }
-  }, [dropSelection, rt])
+  }, [dropSelection, preferences, rt])
 
   const loadLibraries = useCallback(async () => {
     if (!rt.mounted) return
@@ -363,9 +368,11 @@ export function KnowledgePage() {
     setSelection(null)
     setPending(null)
     setNotice(null)
+    preferences.reset()
+    setPreferenceIssue('')
     setCatalog(initialCatalog)
     setLibraries(LIBRARIES_INITIAL)
-  }, [clearContent, rt])
+  }, [clearContent, preferences, rt])
 
   useEffect(() => {
     rt.mounted = true
@@ -374,6 +381,8 @@ export function KnowledgePage() {
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted && rt.mounted) void loadLibraries()
     }
+    const flushPreferences = () => { void preferences.flush() }
+    window.addEventListener('pagehide', flushPreferences)
     window.addEventListener('pagehide', destroySensitiveState)
     window.addEventListener('pageshow', onPageShow)
     window.addEventListener('smbot:unauthorized', destroySensitiveState)
@@ -383,11 +392,14 @@ export function KnowledgePage() {
       rt.libraries.invalidate()
       rt.librariesAbort?.abort()
       rt.librariesAbort = null
+      window.removeEventListener('pagehide', flushPreferences)
+      flushPreferences()
+      preferences.reset()
       window.removeEventListener('pagehide', destroySensitiveState)
       window.removeEventListener('pageshow', onPageShow)
       window.removeEventListener('smbot:unauthorized', destroySensitiveState)
     }
-  }, [destroySensitiveState, loadLibraries, rt])
+  }, [destroySensitiveState, loadLibraries, preferences, rt])
 
   useEffect(() => {
     if (librariesReload > 0) void loadLibraries()
@@ -550,7 +562,14 @@ export function KnowledgePage() {
       <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => setNotice(null)}>关闭</Button></AlertAction>
     </Alert>}
 
-    {!selected && <Catalog view={catalog} update={setCatalog} refreshing={libraries.refreshing}
+    {!selected && preferenceIssue && <Alert variant="warning">
+      <AlertTitle>{preferenceIssue}</AlertTitle>
+      <AlertAction><Button type="button" size="sm" variant="outline" onClick={() => {
+        if (libraries.data?.preferences) void preferences.flush()
+        else void loadLibraries()
+      }}>重试</Button></AlertAction>
+    </Alert>}
+    {!selected && <Catalog view={catalog} update={view => preferences.update(view)} refreshing={libraries.refreshing}
       data={data} error={libraries.error} refresh={loadLibraries} open={selectLibrary} />}
 
     {selected && <Reader key={selected.id} library={selected}

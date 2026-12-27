@@ -4,10 +4,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenu
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Spinner } from '@/components/spinner'
 
-export function NameSearch({ label, value, change }: { label: string; value: string; change: (value: string) => void }) {
+export function NameSearch({ label, value, change, maxLength }: { label: string; value: string; maxLength?: number; change: (value: string) => void }) {
   return <InputGroup>
     <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
-    <InputGroupInput aria-label={label} placeholder={label} value={value} onChange={event => change(event.target.value)} />
+    <InputGroupInput aria-label={label} placeholder={label} maxLength={maxLength} value={value} onChange={event => change(event.target.value)} />
     {value && <InputGroupAddon align="inline-end">
       <InputGroupButton type="button" size="icon-xs" aria-label="清除搜索" onClick={() => change('')}><X aria-hidden /></InputGroupButton>
     </InputGroupAddon>}

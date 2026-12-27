@@ -117,6 +117,7 @@ data/feedback-images/
 data/profile-avatars/
 data/community-media/
 data/smbot_knowledge.json
+data/smbot_knowledge.json.preferences/
 deploy/cloud/knowledge/credentials/
 data/smbot_knowledge.json.*.tmp
 
