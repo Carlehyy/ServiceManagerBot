@@ -1,5 +1,5 @@
 import { defineConfig, type Plugin } from 'vite'
-import { readFile, writeFile } from 'node:fs/promises'
+import { cp, readFile, writeFile } from 'node:fs/promises'
 import { gzip } from 'node:zlib'
 import { promisify } from 'node:util'
 import react from '@vitejs/plugin-react'
@@ -26,9 +26,30 @@ function compressedAssets(): Plugin {
   }
 }
 
+// 白板编辑器按文件名动态加载字体，内网运行时从本机静态目录提供。
+function boardFonts(): Plugin {
+  const fonts = resolve(root, 'node_modules/@excalidraw/excalidraw/dist/prod/fonts')
+  return {
+    name: 'board-fonts',
+    configureServer(server) {
+      server.middlewares.use('/note-assets/fonts', (req, res, next) => {
+        const path = req.url?.slice(1)
+        if (!path || !/^[\w-]+\/[\w.-]+\.woff2$/.test(path)) return next()
+        void readFile(resolve(fonts, path)).then(data => {
+          res.setHeader('Content-Type', 'font/woff2')
+          res.end(data)
+        }, () => next())
+      })
+    },
+    async writeBundle(options) {
+      if (options.dir) await cp(fonts, resolve(options.dir, 'note-assets/fonts'), { recursive: true })
+    },
+  }
+}
+
 export default defineConfig({
   root: resolve(root, 'apps/web'),
-  plugins: [react(), tailwindcss(), compressedAssets()],
+  plugins: [react(), tailwindcss(), boardFonts(), compressedAssets()],
   resolve: {
     alias: { '@': resolve(root, 'apps/web/src') },
   },

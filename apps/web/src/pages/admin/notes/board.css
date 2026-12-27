@@ -1,0 +1,40 @@
+/* 仅适配个人笔记中 Excalidraw 的工具岛与视口，保留绘图引擎的键盘和触摸行为。 */
+.note-board[data-grid='true'] .excalidraw__canvas.static {
+  --grid-stroke: color-mix(in srgb, var(--foreground) 4%, transparent);
+  background-image:
+    linear-gradient(to right, var(--grid-stroke) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-stroke) 1px, transparent 1px);
+  background-position: var(--grid-origin, 0 0);
+  background-size: var(--grid-spacing, 20px) var(--grid-spacing, 20px);
+}
+.note-board .excalidraw:not(.excalidraw--mobile) {
+  --lg-button-size: 2rem;
+  --default-button-size: 2rem;
+  --lg-icon-size: 1rem;
+  --island-bg-color: var(--background);
+  --color-primary-light: var(--muted);
+  --color-surface-low: var(--background);
+  --color-surface-mid: var(--muted);
+  --color-on-primary-container: var(--foreground);
+}
+.note-board .excalidraw:not(.excalidraw--mobile) .App-toolbar {
+  --lg-button-size: 1.75rem;
+  padding: 0.125rem;
+}
+.note-board .excalidraw :is(.HintViewer, .ToolIcon__keybinding, .sidebar-trigger__label) {
+  display: none;
+}
+.note-board
+  .excalidraw:not(.excalidraw--mobile)
+  :is(.App-toolbar, .default-sidebar-trigger, .main-menu-trigger, .zoom-actions, .undo-redo-buttons) {
+  background-color: var(--background);
+  box-shadow:
+    0 0 0 1px var(--border),
+    0 1px 3px color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+.note-board:has(.board-steps) .excalidraw:not(.excalidraw--mobile) .help-icon {
+  display: none;
+}
+.note-board:has(.excalidraw--mobile, .excalidraw .Modal, .excalidraw .sidebar) :is(.board-steps, .board-views) {
+  display: none;
+}

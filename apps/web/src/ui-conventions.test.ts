@@ -24,7 +24,7 @@ const DARK_VARIANT_ALLOWLIST = new Set(['./components/theme-toggle.tsx'])
  * 所以只有这些文件里的 Button 允许 h-auto 加 min-h-*（最小高度与同尺寸按钮相当）；圆角、字号、阴影照旧由风格拥有。
  * 新增这类按钮先在 DESIGN.md「最高优先级约束」登记理由，再把文件加进来。
  */
-const CONTENT_BLOCK_BUTTONS = new Set(['./pages/admin/map/components/MapRows.tsx', './pages/admin/map/components/bits.tsx', './pages/admin/digital-employee/EmployeeContacts.tsx', './pages/admin/projects/ProjectHome.tsx'])
+const CONTENT_BLOCK_BUTTONS = new Set(['./pages/admin/notes/BoardPanel.tsx', './pages/admin/map/components/MapRows.tsx', './pages/admin/map/components/bits.tsx', './pages/admin/digital-employee/EmployeeContacts.tsx', './pages/admin/projects/ProjectHome.tsx'])
 /** 通栏表头的对话框：正文要贴着对话框边缘滚动，所以内容区不写内边距，页眉与正文各自留白。 */
 const EDGE_TO_EDGE_DIALOGS = new Set(['./pages/admin/map/components/DetailDialog.tsx'])
 /** 受控对话框的内容部件：只有 dialog-content 这一处会在关闭后把焦点交还给触发元素。 */

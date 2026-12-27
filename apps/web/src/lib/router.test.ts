@@ -12,6 +12,7 @@ describe('管理后台最小路由', () => {
       '/map 运营看板',
       '/digital-employee 数字员工',
       '/todo 项目管理',
+      '/notes 个人笔记',
       '/community 开放社区',
       '/knowledge 知识治理',
       '/apps 轻量应用',

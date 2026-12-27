@@ -50,6 +50,7 @@ import { registerAcpDaemonRoutes } from "./acp-daemon.js"
 import type { AcpDaemonService } from "../agent/acp/daemon-service.js"
 import type { FeedbackStore } from "./feedback-store.js"
 import { registerModelRoutes } from "../model-config/routes.js"
+import { registerNoteRoutes } from "./notes.js"
 import { registerProjectRoutes } from "./projects.js"
 import { registerFeedbackRoutes } from "./feedback.js"
 import { registerTeamRoutes } from "./team.js"
@@ -441,6 +442,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   })
 
   await app.register(async instance => {
+    registerNoteRoutes(instance, runtimeDataPath(deps.baseDir, "notes", deps.dataMode ?? dataMode(deps.env ?? process.env)))
     registerProjectRoutes(instance, auth, runtimeDataPath(deps.baseDir, "projects", deps.dataMode ?? dataMode(deps.env ?? process.env)))
   })
 

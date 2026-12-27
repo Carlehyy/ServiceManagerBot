@@ -7,6 +7,7 @@ import {
   Boxes,
   Library,
   ListTodo,
+  NotebookPen,
   LayoutDashboard,
   Megaphone,
   MessageSquareText,
@@ -41,6 +42,7 @@ export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
   '/map': LayoutDashboard,
   '/digital-employee': Cpu,
   '/todo': ListTodo,
+  '/notes': NotebookPen,
   '/community': Megaphone,
   '/knowledge': BookOpen,
   '/apps': Blocks,
@@ -66,7 +68,7 @@ export interface NavGroup {
 
 /** 平台工作区侧栏分组与页面顺序，保持原有入口与 Ctrl+K 页面范围。 */
 export const NAV_GROUPS: NavGroup[] = [
-  { label: '服务', paths: ['/map', '/digital-employee', '/todo'] },
+  { label: '服务', paths: ['/map', '/digital-employee', '/todo', '/notes'] },
   { label: '共享', paths: ['/community', '/knowledge', '/apps'] },
   { label: '配置', paths: ['/smart-routing', '/assistants', '/models', '/integrations'] },
 ]

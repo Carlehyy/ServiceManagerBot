@@ -1,0 +1,361 @@
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  CalendarDays,
+  Goal,
+  LayoutGrid,
+  Lightbulb,
+  NotebookPen,
+  Plus,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Waypoints,
+} from 'lucide-react'
+import { api } from '@/lib/api'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardTitle } from '@/components/ui/card'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { Empty, EmptyHeader, EmptyTitle, EmptyMedia, EmptyDescription } from '@/components/ui/empty'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Dialog, DialogTitle, DialogDescription } from '@/components/ui/dialog'
+import { DialogContent } from '@/components/dialog-content'
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
+import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Badge } from '@/components/reui/badge'
+import { categories, templates, noteKinds, type TemplateId, type NoteRow } from './templates'
+import { Preview } from './Preview'
+
+const icons = [LayoutGrid, Lightbulb, CalendarDays, RefreshCw, Search, Goal, Waypoints]
+const choices = Object.keys(templates) as TemplateId[]
+
+export function Loading() {
+  return (
+    <div role="status" aria-label="正在加载笔记" className="flex flex-col gap-3">
+      {[1, 2, 3].map((i) => (
+        <Skeleton className="h-24" key={i} />
+      ))}
+    </div>
+  )
+}
+
+export function Retry({ retry, message }: { retry: () => void; message: string }) {
+  return (
+    <Alert variant="destructive">
+      <AlertTitle>{message}</AlertTitle>
+      <AlertDescription>
+        <Button type="button" variant="outline" size="sm" onClick={retry}>
+          重试
+        </Button>
+      </AlertDescription>
+    </Alert>
+  )
+}
+
+function SearchBox({ value, change, label }: { value: string; change: (value: string) => void; label: string }) {
+  return (
+    <InputGroup className="min-w-0 max-w-72 flex-1">
+      <InputGroupInput
+        type="search"
+        aria-label={label}
+        placeholder={label === '搜索标题和内容' ? label : '搜索模板'}
+        maxLength={120}
+        value={value}
+        onChange={(e) => change(e.target.value)}
+      />
+      <InputGroupAddon>
+        <Search aria-hidden />
+      </InputGroupAddon>
+    </InputGroup>
+  )
+}
+
+const Entry = memo(function Entry({ id, note }: { id: TemplateId; note: NoteRow }) {
+  const doc = noteKinds[id] === 'doc'
+  const title = note.title
+  const time = new Date(note.updated).toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+  return (
+    <a href={'#note/' + note.id} className="group block min-w-0 focus-visible:ring-2 focus-visible:ring-ring">
+      <Card size="sm" className="transition-colors group-hover:bg-muted/40">
+        <CardContent className="flex min-w-0 items-center gap-3">
+          <Preview id={id} doc={doc} preview={note.preview} excerpt={note.excerpt} />
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex items-start justify-between gap-2">
+              <CardTitle className="truncate">{title}</CardTitle>
+              <span className="hidden shrink-0 text-xs text-muted-foreground tabular-nums sm:inline">{time}</span>
+            </div>
+            <p className="truncate text-sm text-muted-foreground">{note.excerpt || templates[id][1]}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant={doc ? 'outline' : 'secondary'}>{doc ? '文档' : '白板'}</Badge>
+              <span className="text-xs text-muted-foreground tabular-nums sm:hidden">{time}</span>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+    </a>
+  )
+})
+
+function NoMatch({ reset }: { reset: () => void }) {
+  return (
+    <Empty>
+      <EmptyHeader>
+        <EmptyTitle>没有找到匹配的内容</EmptyTitle>
+      </EmptyHeader>
+      <Button type="button" variant="outline" onClick={reset}>
+        清除筛选
+      </Button>
+    </Empty>
+  )
+}
+
+function TemplateCard({ id }: { id: TemplateId }) {
+  const [, title, hint] = templates[id]
+  const doc = noteKinds[id] === 'doc'
+  return (
+    <a href={'#new/' + id} className="group flex min-w-0 rounded-xl focus-visible:ring-2 focus-visible:ring-ring">
+      <Card size="sm" className="min-w-0 flex-1 transition-colors group-hover:bg-muted/40">
+        <CardContent className="flex min-w-0 flex-col gap-2">
+          <Preview id={id} doc={doc} large />
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <CardTitle>{title}</CardTitle>
+            <Badge variant={doc ? 'outline' : 'secondary'}>{doc ? '文档' : '白板'}</Badge>
+          </div>
+          <p className="text-xs text-muted-foreground">{hint}</p>
+        </CardContent>
+      </Card>
+    </a>
+  )
+}
+
+export function TemplateDialog({ open }: { open: boolean }) {
+  const [keyword, setKeyword] = useState('')
+  const [category, setCategory] = useState(0)
+  const search = keyword.trim().toLowerCase()
+  const matches = choices.filter((id) => {
+    const [index, title, hint] = templates[id]
+    return (
+      (!category || category === index) &&
+      [title, hint, categories[index][0], noteKinds[id] === 'doc' ? '文档' : '白板'].some((t) => t.includes(search))
+    )
+  })
+  function choose(index: number) {
+    setCategory(index)
+    setKeyword('')
+  }
+  function close() {
+    if (location.hash !== '#templates') return
+    choose(0)
+    history.replaceState(history.state, '', '/notes')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  }
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(show) => {
+        if (!show) close()
+      }}
+    >
+      <DialogContent
+        className="top-[max(7.5dvh,calc(50dvh-26rem))] flex max-h-[min(85dvh,52rem)] translate-y-0 min-w-0 flex-col overflow-hidden sm:max-w-[min(64rem,94vw)]"
+        returnFocusTo={() => document.getElementById('new-note')}
+        onOpenAutoFocus={(event) => {
+          const active =
+            event.currentTarget instanceof HTMLElement &&
+            event.currentTarget.querySelector<HTMLElement>('[role=tab][aria-selected=true]')
+          if (active) {
+            event.preventDefault()
+            active.focus()
+          }
+        }}
+      >
+        <div className="flex items-center gap-4 pr-8">
+          <DialogTitle className="shrink-0">新建笔记</DialogTitle>
+          <DialogDescription className="sr-only">选择一个模板开始编辑文档或白板</DialogDescription>
+          <div className="ml-auto flex min-w-0 max-w-60 flex-1">
+            <SearchBox value={keyword} change={setKeyword} label="搜索模板、类型或分类" />
+          </div>
+        </div>
+        <Tabs value={String(category)} onValueChange={(v) => choose(Number(v))} className="min-h-0 gap-3">
+          <div className="shrink-0 overflow-x-auto">
+            <TabsList aria-label="模板分类" className="min-w-full">
+              {categories.map(([name], i) => {
+                const Icon = icons[i]
+                return (
+                  <TabsTrigger
+                    value={String(i)}
+                    key={name}
+                    onFocus={(e) => e.currentTarget.scrollIntoView({ inline: 'nearest', block: 'nearest' })}
+                  >
+                    <Icon aria-hidden />
+                    {name}
+                  </TabsTrigger>
+                )
+              })}
+            </TabsList>
+          </div>
+          {categories.map(([name], i) => (
+            <TabsContent key={name} value={String(i)} className="min-h-0 overflow-y-auto">
+              {matches.length ? (
+                <div key={search} className="grid grid-cols-2 gap-3 p-1 md:grid-cols-3 lg:grid-cols-4">
+                  {matches.map((id) => (
+                    <TemplateCard key={id} id={id} />
+                  ))}
+                </div>
+              ) : (
+                <NoMatch reset={() => choose(0)} />
+              )}
+            </TabsContent>
+          ))}
+        </Tabs>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function Catalog({ hidden }: { hidden: boolean }) {
+  const [keyword, setKeyword] = useState('')
+  const [kind, setKind] = useState('all')
+  const [notes, setNotes] = useState<NoteRow[]>([])
+  const [offset, setOffset] = useState(0)
+  const [retry, setRetry] = useState(0)
+  const [state, setState] = useState<'loading' | 'error' | 'more' | 'end'>('loading')
+  const list = useRef<HTMLDivElement>(null)
+  const scroll = useRef(0)
+  const refresh = useRef(true)
+  const search = keyword.trim().toLowerCase()
+  function filter(value: string, type = kind) {
+    setKeyword(value)
+    setKind(type)
+    setOffset(0)
+    scroll.current = 0
+    if (list.current) list.current.scrollTop = 0
+  }
+  useEffect(() => {
+    if (hidden) {
+      refresh.current = true
+      return
+    }
+    const controller = new AbortController()
+    const signal = controller.signal
+    const params = new URLSearchParams({ q: search, kind })
+    setState('loading')
+    const timer = setTimeout(
+      async () => {
+        try {
+          // 返回目录时已编辑的条目会上移，需要一起刷新前面的页，避免重复或遗漏。
+          const start = refresh.current ? 0 : offset
+          const rows: NoteRow[] = []
+          let more = true
+          while (more && start + rows.length <= offset) {
+            params.set('offset', String(start + rows.length))
+            const result = await api<{ notes: NoteRow[]; more: boolean }>('GET', '/api/notes?' + params, undefined, {
+              signal,
+            })
+            if (signal.aborted) return
+            rows.push(...result.notes)
+            more = result.more && result.notes.length > 0
+          }
+          refresh.current = false
+          setNotes((prev) => (start ? [...prev.slice(0, start), ...rows] : rows))
+          setState(more ? 'more' : 'end')
+        } catch {
+          if (!signal.aborted) setState('error')
+        }
+      },
+      search ? 180 : 0,
+    )
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [hidden, search, kind, offset, retry])
+  useEffect(() => {
+    if (!hidden && list.current && (state === 'end' || state === 'more')) list.current.scrollTop = scroll.current
+  }, [hidden, state])
+  if (hidden) return null
+  const empty = !notes.length && !keyword && kind === 'all' && state === 'end'
+  const create = (
+    <Button asChild type="button" className={empty ? undefined : 'ml-auto'}>
+      <a id="new-note" href="#templates">
+        <Plus />
+        新建笔记
+      </a>
+    </Button>
+  )
+  let content: ReactNode
+  if (empty)
+    content = (
+      <Empty className="flex-1">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <NotebookPen />
+          </EmptyMedia>
+          <EmptyTitle>还没有笔记</EmptyTitle>
+          <EmptyDescription>写一篇文档，或在白板上整理想法</EmptyDescription>
+        </EmptyHeader>
+        {create}
+      </Empty>
+    )
+  else
+    content = (
+      <>
+        {(offset > 0 || state === 'end' || state === 'more') &&
+          notes.map((note) => <Entry key={note.id} id={note.template} note={note} />)}
+        {state === 'loading' ? (
+          <Loading />
+        ) : state === 'error' ? (
+          <Retry message="未能加载笔记" retry={() => setRetry((v) => v + 1)} />
+        ) : !notes.length ? (
+          <NoMatch reset={() => filter('', 'all')} />
+        ) : (
+          state === 'more' && (
+            <Button type="button" variant="outline" onClick={() => setOffset(notes.length)}>
+              加载更多
+            </Button>
+          )
+        )}
+      </>
+    )
+  return (
+    <div className="mx-auto flex h-full w-full max-w-6xl min-w-0 flex-col lg:flex-row">
+      <section aria-label="全部笔记" className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 p-4 sm:p-6 lg:px-8">
+        {!empty && (
+          <div className="flex items-center gap-2 px-0.5">
+            <SearchBox value={keyword} change={(v) => filter(v)} label="搜索标题和内容" />
+
+            <Select value={kind} onValueChange={(v) => filter(keyword, v)}>
+              <SelectTrigger aria-label="笔记类型" className="shrink-0">
+                {kind === 'all' && <SlidersHorizontal aria-hidden className="sm:hidden" />}
+                <span className={kind === 'all' ? 'max-sm:sr-only' : undefined}>
+                  <SelectValue />
+                </span>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部类型</SelectItem>
+                <SelectItem value="doc">文档</SelectItem>
+                <SelectItem value="board">白板</SelectItem>
+              </SelectContent>
+            </Select>
+            {create}
+          </div>
+        )}
+        <div
+          ref={list}
+          onScroll={(e) => {
+            if (!hidden && state !== 'loading') scroll.current = e.currentTarget.scrollTop
+          }}
+          className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-0.5 [&>*]:shrink-0"
+        >
+          {content}
+        </div>
+      </section>
+    </div>
+  )
+}

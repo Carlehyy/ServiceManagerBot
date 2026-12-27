@@ -21,6 +21,7 @@ export const ADMIN_TABS = [
   ['/map', '运营看板'],
   ['/digital-employee', '数字员工'],
   ['/todo', '项目管理'],
+  ['/notes', '个人笔记'],
   ['/community', '开放社区'],
   ['/knowledge', '知识治理'],
   ['/apps', '轻量应用'],
@@ -133,6 +134,9 @@ export function resolveAuthorizedLocation(target: LocationLike, role?: AuthRole)
     : path === route ? target.hash : ''
   return { route, url: `${route}${target.search}${hash}`, section: hash.slice(1) }
 }
+
+/** 个人笔记离开前可取消本次跳转，等到最后一次写入成功再继续。 */
+export const BEFORE_PAGE_CHANGE = 'smbot:before-page-change'
 
 /**
  * 程序跳转到页内锚点（如全局搜索命中作战地图的小类）后通知页面落点。

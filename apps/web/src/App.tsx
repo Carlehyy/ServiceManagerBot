@@ -4,7 +4,7 @@ import { IslandDesk } from '@/components/IslandDesk'
 import { island, closeIslandStream } from '@/lib/island'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ElementType } from 'react'
 import { api, type AuthRole, type AuthUserView } from '@/lib/api'
-import { isManagedPath, needsAnchorNotify, normalizeRoute, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath } from '@/lib/router'
+import { isManagedPath, needsAnchorNotify, normalizeRoute, BEFORE_PAGE_CHANGE, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath } from '@/lib/router'
 import { FEEDBACK_CHANGED_EVENT } from '@/lib/feedback'
 import { fetchPendingFeedbackCount } from '@/lib/feedbackApi'
 import { SMART_ROUTING_CHANGED_EVENT, getSmartRoutingAttentionCount } from '@/pages/admin/smart-routing/smartRoutingApi'
@@ -37,6 +37,7 @@ const DashboardPage = lazy(() => import('@/pages/admin/dashboard/DashboardPage')
   </Alert>,
 })))
 const DigitalEmployeePage = lazy(() => import('@/pages/admin/digital-employee/DigitalEmployeePage').then(m => ({ default: m.DigitalEmployeePage })))
+const NotesPage = lazy(() => import('@/pages/admin/notes/NotesPage'))
 const ProjectsPage = lazy(() => import('@/pages/admin/projects/ProjectsPage'))
 const CommunityPage = lazy(() => import('@/pages/admin/community/CommunityPage').then(m => ({ default: m.CommunityPage })))
 const ModelsPage = lazy(() => import('@/pages/admin/models/ModelsPage'))
@@ -63,6 +64,7 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/map': DashboardPage,
   '/digital-employee': DigitalEmployeePage,
   '/todo': ProjectsPage,
+  '/notes': NotesPage,
   '/community': CommunityPage,
   '/knowledge': KnowledgePage,
   '/apps': SharedAppsPage,
@@ -188,6 +190,7 @@ export function App() {
 
   /** 程序导航改写地址并同步壳层分区状态；落点仍是当前页时通知页面跟上（pushState 不触发 hashchange）。 */
   const commitNavigation = useCallback((outcome: Extract<NavOutcome, { type: 'push' }>, current: LocationLike) => {
+    if (current.pathname === '/notes' && !window.dispatchEvent(new CustomEvent(BEFORE_PAGE_CHANGE, { cancelable: true, detail: outcome.url }))) return
     window.history.pushState({}, '', outcome.url)
     setRoute(outcome.route)
     setSection(outcome.section)
@@ -320,7 +323,7 @@ export function App() {
   const RoutePage = ROUTE_PAGES[route] ?? DashboardPage
   const isChat = route === '/digital-employee'
   const activeWebTitle = route === '/apps' ? webTitle : ''
-  const fillsWorkspace = isChat || Boolean(activeWebTitle)
+  const fillsWorkspace = isChat || route === '/notes' || Boolean(activeWebTitle)
   const pageLayout = fillsWorkspace ? 'h-full min-w-0' : route === '/map'
     ? 'min-h-full w-full min-w-0 bg-background'
     : route === '/smart-routing' ? 'mx-auto w-full min-w-0 max-w-[1560px] px-4 pb-6 pt-3 sm:px-5'
@@ -370,12 +373,13 @@ export function App() {
               {user.role === 'user' && <MapLauncher key={user.username} route={route} section={route === '/map' ? section : undefined} setSection={setSection} />}
               <ThemeToggle labeled />
             </WorkspaceHeader>
-            {/* 聊天和嵌入网页占满顶栏下方的剩余空间，联系人与消息各自滚动。其他页面仍由 admin-main 滚动。 */}
+            {/* 聊天、个人笔记和嵌入网页占满顶栏下方的剩余空间，联系人与消息各自滚动。其他页面仍由 admin-main 滚动。 */}
             <div id="admin-main" tabIndex={-1} className={fillsWorkspace ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]'}>
               <div className={pageLayout}>
                 {/* 用户管理页要知道当前登录账号：自己所在的一行不给重置密码与停用（规则见 PlatformUsersTable 的 accountActions）。 */}
                 <div key={route} className={fillsWorkspace ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
                   {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
+                    : route === '/notes' ? <NotesPage key={user.username} username={user.username} />
                     : route === '/integrations' ? <IntegrationsPage key={user.username} username={user.username} />
                     : isChat ? <DigitalEmployeePage key={user.username} username={user.username} /> : route === '/apps' ? <SharedAppsPage key={user.username} onWebTitle={setWebTitle} /> : <RoutePage />}
                 </Suspense></div>
