@@ -2,7 +2,7 @@ import { differenceInCalendarDays, parseISO } from 'date-fns'
 import { lazy, Suspense, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
-  ArrowUpRight,
+  Check,
   ChevronRight,
   CirclePlay,
   Diamond,
@@ -16,7 +16,6 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { EmptyState } from '@/components/layout'
 import { DialogContent } from '@/components/dialog-content'
 import { Dialog, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -41,13 +40,13 @@ type Props = {
 type Portfolio = ReturnType<typeof portfolio>
 type Open = Pick<Props, 'go' | 'edit'>
 
-function select(owned: boolean, filter: Filter) {
-  const key = selection(owned, filter)
+function select(filter: Filter) {
+  const key = selection(filter)
   window.location.hash = 'overview' + (key ? '/' + key : '')
 }
 
 function Metrics({ view }: { view: Portfolio }) {
-  const { owned, filter, groups } = view
+  const { filter, groups } = view
   const metrics = [
     { key: 'all', Icon: FolderKanban },
     { key: 'active', Icon: CirclePlay },
@@ -60,32 +59,24 @@ function Metrics({ view }: { view: Portfolio }) {
         {metrics.map(({ key, Icon }) => {
           const active = filter === key
           return (
-            <div
+            <Button
               key={key}
-              className={
-                'relative flex min-w-0 flex-col justify-center gap-1 rounded-lg px-3 py-1 ' +
-                (active ? 'bg-accent text-accent-foreground' : 'hover:bg-muted')
-              }
+              type="button"
+              variant="ghost"
+              className="h-auto min-h-16 min-w-0 cursor-pointer flex-col items-stretch gap-1 whitespace-normal aria-pressed:bg-accent aria-pressed:text-accent-foreground"
+              aria-pressed={active}
+              aria-label={labels[key] + '，' + groups[key].length + ' 个项目'}
+              onClick={() => select(active ? 'all' : key)}
             >
-              <div className="flex items-center gap-1.5 text-sm font-medium">
-                <Icon aria-hidden className="size-4" />
+              <span className="flex items-center gap-1.5">
+                <Icon aria-hidden />
                 {labels[key]}
-              </div>
-              <div className="flex items-center justify-between gap-1">
+              </span>
+              <span className="flex items-center justify-between gap-1">
                 <span className="text-2xl font-semibold tracking-tight tabular-nums">{groups[key].length}</span>
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  className="after:absolute after:inset-0 after:cursor-pointer"
-                  aria-pressed={active}
-                  aria-label={labels[key] + '，' + groups[key].length + ' 个项目'}
-                  onClick={() => select(owned, active ? 'all' : key)}
-                >
-                  <ArrowUpRight />
-                </Button>
-              </div>
-            </div>
+                {active && <Check aria-hidden />}
+              </span>
+            </Button>
           )
         })}
       </CardContent>
@@ -164,8 +155,7 @@ function ProgressList({
   go,
   ...tasks
 }: { view: Portfolio; mine: Row[] } & Pick<Props, 'go' | 'edit' | 'complete' | 'pending'>) {
-  const { items, groups, owned, filter } = view
-  const noOwnedProjects = owned && !groups.all.length
+  const { items, groups, filter } = view
   const list = useRef<HTMLDivElement>(null)
   function showPageStart() {
     const container = document.getElementById('admin-main')
@@ -188,12 +178,12 @@ function ProgressList({
             </FrameTitle>
             {filter === 'all' && items.length > 1 && <span className="text-xs text-muted-foreground">风险优先</span>}
             {!!groups.late.length && (filter === 'all' || filter === 'risk') && (
-              <Button type="button" size="xs" variant="outline" onClick={() => select(owned, 'late')}>
+              <Button type="button" size="xs" variant="outline" onClick={() => select('late')}>
                 有逾期 · {groups.late.length}
               </Button>
             )}
             {!!items.length && filter !== 'all' && (
-              <Button type="button" size="xs" variant="ghost" onClick={() => select(owned, 'all')}>
+              <Button type="button" size="xs" variant="ghost" onClick={() => select('all')}>
                 清除筛选
               </Button>
             )}
@@ -205,6 +195,10 @@ function ProgressList({
             <Button type="button" size="sm" variant="outline" disabled={!mine.length} onClick={() => setPanel('mine')}>
               我的待办 · {mine.length}
             </Button>
+            <Button type="button" size="sm" onClick={() => tasks.edit({ type: 'project' })}>
+              <Plus />
+              新建项目
+            </Button>
           </div>
         </div>
       </FrameHeader>
@@ -213,10 +207,10 @@ function ProgressList({
           <ProjectGrid items={items} go={go} edit={tasks.edit} risks={setPanel} onPageChange={showPageStart} />
         ) : (
           <EmptyState
-            title={noOwnedProjects ? '你还没有创建项目' : '暂无符合筛选条件的项目'}
+            title="暂无符合筛选条件的项目"
             action={
-              <Button type="button" variant="outline" onClick={() => select(owned && !noOwnedProjects, 'all')}>
-                {noOwnedProjects ? '查看全部项目' : '清除筛选'}
+              <Button type="button" variant="outline" onClick={() => select('all')}>
+                清除筛选
               </Button>
             }
           />
@@ -260,24 +254,12 @@ function ProgressList({
 export function Home({ data, selected, edit, go, complete, pending }: Props) {
   const today = projectDay()
   const view = useMemo(() => portfolio(data.projects, selected, today), [data.projects, selected, today])
-  const { owned, filter, items } = view
-  const key = selection(owned, filter)
+  const { filter, items } = view
+  const key = selection(filter)
   const projects = items.map((x) => x.project)
   const week = agenda(projects, today)
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Tabs value={owned ? 'owned' : 'all'} onValueChange={(v) => select(v === 'owned', 'all')}>
-          <TabsList aria-label="项目范围">
-            <TabsTrigger value="all">全部项目</TabsTrigger>
-            <TabsTrigger value="owned">我创建的</TabsTrigger>
-          </TabsList>
-        </Tabs>
-        <Button type="button" size="sm" onClick={() => edit({ type: 'project' })}>
-          <Plus />
-          新建项目
-        </Button>
-      </div>
       <div className="@container">
         <div className="grid min-w-0 gap-3 @min-[36rem]:grid-cols-2 @min-[54rem]:grid-cols-[minmax(0,1.2fr)_repeat(2,minmax(0,1fr))]">
           <Metrics view={view} />

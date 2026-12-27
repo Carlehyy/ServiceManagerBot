@@ -222,6 +222,16 @@ it('总览按筛选范围联动跟进、交付和完成趋势，分页不截断�
     return html
   }
   const all = await render('')
+  expect(all).not.toContain('项目范围')
+  expect(all).not.toContain('我创建的')
+  expect(all).not.toContain('全部项目')
+  expect(all.indexOf('新建项目')).toBeGreaterThan(all.indexOf('我的待办 · 4'))
+  const buttons = all.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? []
+  for (const [label, total] of [['项目总数', 4], ['进行中', 0], ['风险项目', 1], ['需我介入', 1]]) {
+    const metric = buttons.find((html) => html.includes('aria-label="' + label + '，' + total + ' 个项目"'))
+    expect(metric).toContain('>' + label + '<')
+    expect(metric).toContain('>' + total + '<')
+  }
   expect(all).toContain('近期交付')
   expect(all).toContain(due + ' 截止 4 项，含 1 个里程碑')
   expect(all).toContain('我的待办 · 4')
@@ -239,9 +249,9 @@ it('总览按筛选范围联动跟进、交付和完成趋势，分页不截断�
   expect(history).not.toContain('往期项目')
   expect(history).toContain('近 7 天完成 1 项')
   expect(history).not.toContain('执行概况')
-  const owned = await render('owned', withHistory)
-  expect(owned).toContain('近 7 天完成 0 项')
-  expect(owned).not.toContain('下一页')
+  const legacy = await render('owned', withHistory)
+  expect(legacy).toContain('近 7 天完成 1 项')
+  expect(legacy).toContain('下一页')
   const quiet = await render('', [{ ...project, tasks: [] }])
   expect(quiet).toContain('暂无任务')
   expect(quiet).not.toContain('按截止日期查看任务')
@@ -259,9 +269,9 @@ it('总览按筛选范围联动跟进、交付和完成趋势，分页不截断�
   expect(empty).toContain('近 7 天完成 0 项')
   expect(empty).not.toContain('按截止日期查看任务')
   const shared = await render('owned', projects.slice(1))
-  expect(shared).toContain('查看全部项目')
-  expect(shared).not.toContain('协作项目')
-  expect(shared).toContain('我的待办 · 0')
+  expect(shared).toContain('协作项目二')
+  expect(shared).toContain('我的待办 · 3')
+  expect(shared).toContain('新建项目')
 })
 
 it('仅一天有交付也保留七天图和可操作日期，无交付时收起图表', async () => {
@@ -387,8 +397,8 @@ it('项目范围和个人责任分开，能看见同事的风险不会变成我�
   const risk = portfolio(projects, 'risk', '2028-02-29')
   expect(risk.items).toHaveLength(3)
   expect(risk.groups.follow.map((x) => x.project.id).sort()).toEqual(['1', 'mine'])
-  expect(portfolio(projects, 'owned-risk', '2028-02-29').items.map((x) => x.project.id)).toEqual(['1'])
-  expect(portfolio([other], 'owned', '2028-02-29').items).toEqual([])
+  expect(portfolio(projects, 'owned-risk', '2028-02-29').items).toEqual(risk.items)
+  expect(portfolio([other], 'owned', '2028-02-29').items).toHaveLength(1)
   expect(portfolio(projects, 'follow', '2028-02-29').items).toHaveLength(2)
 })
 
@@ -406,8 +416,9 @@ it('暂停、已结束、已取消和今天截止不报逾期，解除风险后�
 
 it('总览筛选与日历共享范围，多个跟进事项只计一个需介入项目', async () => {
   const { portfolio, selection, scopeFromKey } = await import('./portfolio')
-  const key = selection(true, 'follow')
-  expect(scopeFromKey(key).title).toBe('我创建的 · 需我介入')
+  const key = selection('follow')
+  expect(key).toBe('follow')
+  expect(scopeFromKey('owned-follow').title).toBe('需我介入')
   const p = { ...project, tasks: [project.tasks[1], { ...project.tasks[1], id: 'z', blockedAt: 1, due: '' }] }
   const { items } = portfolio([p, { ...p, id: 'shared', owned: false }], key, '2028-02-29')
   expect(items).toHaveLength(1)
