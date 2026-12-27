@@ -19,8 +19,10 @@ import { posixLaunch } from "./posix.js"
 import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs"
 import { macDesktop } from "./mac-adapters.js"
+import { macBackground } from "./mac-background.js"
 import path from "node:path"
 import { constants, setPriority } from "node:os"
+import { setTimeout as delay } from "node:timers/promises"
 import type { WindowsRuntimeId } from "./agent-scripts.js"
 import { isWindowsRuntimeId } from "./agent-scripts.js"
 import type { Logger } from "./log.js"
@@ -42,6 +44,9 @@ const DRAIN_GRACE_MS = 250
 const EMPTY = Buffer.alloc(0)
 
 export interface StreamLaunch {
+  /** Set only by the local Mac runtime resolver, never by a wire request. */
+  macHome?: string
+  harnessRunner?: string
   dshDesktopCli?: string
   /** Local ZCode application bundle only. Never taken from the ACP request. */
   zcodePackages?: string
@@ -50,7 +55,7 @@ export interface StreamLaunch {
   env: Record<string, string>
 }
 
-export type StreamLauncher = (preset: WindowsRuntimeId) => Promise<StreamLaunch>
+export type StreamLauncher = (preset: WindowsRuntimeId, request?: { probe: boolean; native: boolean; signal: AbortSignal }) => Promise<StreamLaunch>
 
 export interface StreamSink {
   spawned(streamId: string, pid: number): void
@@ -121,28 +126,42 @@ class AcpStream {
   constructor(
     readonly streamId: string,
     readonly preset: WindowsRuntimeId,
+    readonly probe: boolean,
     private readonly cwd: string,
     private readonly options: StreamManagerOptions,
     private readonly onDone: (streamId: string) => void,
   ) {}
 
   /** 不与调用方竞争：定位与启动都在后台完成，期间的 stdin 先进缓存。 */
-  private pendingLaunch?: AbortController
+  private readonly pendingLaunch = new AbortController()
 
-  start(probe = false, storage?: string): void {
-    void this.options.launch(this.preset).then(
+  start(storage?: string): void {
+    const probe = this.probe
+    const { signal } = this.pendingLaunch
+    void this.options.launch(this.preset, { probe, native: storage !== undefined, signal }).then(
       async (launch) => {
         if (this.finished) return
         try {
-          this.pendingLaunch = new AbortController()
-          const prepared = await prepareLaunch(this.preset, launch, this.pendingLaunch.signal, probe, storage, this.options.daemonHome)
-          this.spawn(prepared.launch)
-          if (this.child) this.child.once("close", () => {
+          const prepared = await prepareLaunch(this.preset, launch, signal, probe, storage, this.options.daemonHome)
+          let isolated: Awaited<ReturnType<typeof macBackground>> | undefined
+          const release = () => {
+            isolated?.release()
             prepared.release()
             if (this.preset === "zcode" && !probe && storage && storage !== "desktop")
               this.options.onZcodeClosed?.(storage)
-          })
-          else prepared.release()
+          }
+          try {
+            if (launch.macHome && this.preset !== "codeagent" && (probe || storage !== "desktop")) {
+              if (!prepared.home) throw Error("缺少隔离目录")
+              isolated = await macBackground(prepared.launch, {
+                daemon: launch.macHome, home: prepared.home, cwd: this.cwd, probe,
+              })
+            }
+            this.spawn(isolated?.launch ?? prepared.launch, !!isolated)
+          } finally {
+            if (this.child) this.child.once("close", release)
+            else release()
+          }
         } catch {
           this.fail("spawn_failed", "无法安全初始化助手环境")
         }
@@ -153,13 +172,13 @@ class AcpStream {
     )
   }
 
-  private spawn(launch: StreamLaunch): void {
+  private spawn(launch: StreamLaunch, isolated: boolean): void {
     if (this.finished) return
     let child: ChildProcess
     try {
       child = spawn(launch.file, [...launch.args], {
         cwd: this.cwd,
-        env: { ...process.env, ...launch.env },
+        env: isolated ? launch.env : { ...process.env, ...launch.env },
         stdio: ["pipe", "pipe", "pipe"],
         shell: false,
         detached: process.platform !== "win32",
@@ -288,7 +307,7 @@ class AcpStream {
   }
 
   private stopPendingWork(): void {
-    this.pendingLaunch?.abort()
+    this.pendingLaunch.abort()
     if (this.stderrTimer !== null) clearInterval(this.stderrTimer)
     if (this.drainTimer !== null) clearTimeout(this.drainTimer)
     this.stderrTimer = null
@@ -443,6 +462,44 @@ export class StreamManager {
     return this.streams.size
   }
 
+  get tasks(): number {
+    let n = 0
+    for (const stream of this.streams.values()) if (!stream.probe) n++
+    return n
+  }
+
+  get probes(): number {
+    return this.size - this.tasks
+  }
+
+  // Older platforms omit the flag for ephemeral Codex catalogs. Only a
+  // native turn may wait on these streams. They must never be killed.
+  get unmarkedCodex(): number {
+    let n = 0
+    for (const stream of this.streams.values()) if (!stream.probe && stream.preset === "codex") n++
+    return n
+  }
+
+  // Give an in-flight catalog request time to finish. Only retire surplus
+  // probes, and wait for their actual exit before spawning a replacement.
+  async yieldProbes(keep: number, signal: AbortSignal, native = false, graceMs = 10_000): Promise<boolean> {
+    const deadline = performance.now() + graceMs
+    let retired = false
+    while (this.probes + (native ? this.unmarkedCodex : 0) > keep) {
+      signal.throwIfAborted()
+      if (performance.now() >= deadline) {
+        if (performance.now() >= deadline + 2000) return false
+        if (!retired) {
+          retired = true
+          const probes = [...this.streams.values()].filter(s => s.probe)
+          for (const stream of probes.slice(keep)) stream.kill(true)
+        }
+      }
+      await delay(50, undefined, { signal })
+    }
+    return true
+  }
+
   has(streamId: string): boolean {
     return this.streams.has(streamId)
   }
@@ -473,11 +530,11 @@ export class StreamManager {
       this.options.sink.failed(streamId, "too_many_streams", `同时最多 ${this.maxStreams} 个 ACP 流`)
       return
     }
-    const stream = new AcpStream(streamId, preset, cwd, this.options, (id) => {
+    const stream = new AcpStream(streamId, preset, frame.probe === true, cwd, this.options, (id) => {
       this.streams.delete(id)
     })
     this.streams.set(streamId, stream)
-    stream.start(frame.probe, storage)
+    stream.start(storage)
   }
 
   write(streamId: string, data: string): void {
@@ -531,10 +588,13 @@ export function createRuntimeLauncher(options: RuntimeLauncherOptions): StreamLa
   return async (preset) => {
     const platform = options.platform ?? process.platform
     if (platform === "linux") return posixLaunch(preset)
-    if (platform === "darwin") return posixLaunch(preset, process.env, macDesktop(() => {
-      ensureElectronShim(options.home)
-      return electronShimPath(options.home)
-    }, options.home))
+    if (platform === "darwin") {
+      const launch = posixLaunch(preset, process.env, macDesktop(() => {
+        ensureElectronShim(options.home)
+        return electronShimPath(options.home)
+      }, options.home))
+      return { ...launch, macHome: options.home }
+    }
     if (platform !== "win32") {
       throw new RpcError("daemon_not_supported", "当前平台不支持启动 ACP 运行时")
     }

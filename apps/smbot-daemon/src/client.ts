@@ -121,10 +121,24 @@ export class DaemonClient {
   // Both managers reserve their stream synchronously before invoking launch.
   // Capture the position before awaiting so simultaneous starts cannot all
   // claim the last slot (or all reject one another).
-  private readonly launch: StreamLauncher = async preset => {
-    const position = this.streams.size + (this.turns?.size ?? 0)
-    if (this.options.loadLimit && position > await this.options.loadLimit())
-      throw new RpcError(DAEMON_RPC_ERROR.HOST_BUSY, "电脑正忙，请稍后重试")
+  private readonly launch: StreamLauncher = async (preset, request) => {
+    const { loadLimit, maxStreams = DAEMON_MAX_STREAMS } = this.options
+    if (loadLimit && request) {
+      const { signal, probe, native } = request
+      const waiting = () => this.streams.probes + (native ? this.streams.unmarkedCodex : 0)
+      const position = (this.turns?.size ?? 0) + this.streams.size - (probe ? 0 : waiting())
+      const limit = Math.min(maxStreams, await loadLimit())
+      signal.throwIfAborted()
+      const busy = () => new RpcError(DAEMON_RPC_ERROR.HOST_BUSY, "电脑正忙，请稍后重试")
+      if (!Number.isInteger(limit) || position > limit) throw busy()
+      if (!probe && waiting() > limit - position) {
+        if (!await this.streams.yieldProbes(limit - position, signal, native)) throw busy()
+        // The laptop may have become busy while we waited for the catalog.
+        const current = Math.min(maxStreams, await loadLimit())
+        signal.throwIfAborted()
+        if (!Number.isInteger(current) || position + waiting() > current) throw busy()
+      }
+    }
     return this.options.launch(preset)
   }
 
@@ -146,7 +160,9 @@ export class DaemonClient {
         failed: (streamId, code, message) => this.send({ t: "stream.failed", streamId, error: message === undefined ? { code } : { code, message } }),
       },
       log: options.log,
-      maxStreams: options.maxStreams ?? DAEMON_MAX_STREAMS,
+      // Count queued streams separately from running processes. dispatch caps
+      // task reservations; launch enforces the physical limit before spawning.
+      maxStreams: options.loadLimit ? DAEMON_MAX_STREAMS : options.maxStreams ?? DAEMON_MAX_STREAMS,
       ...(options.isDirectory === undefined ? {} : { isDirectory: options.isDirectory }),
     })
   }
@@ -174,7 +190,8 @@ export class DaemonClient {
         if (this.online && this.settingsEnabled && this.socket && this.socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES)
           this.send({ t: "codex.changed", scope })
       },
-      capacity: () => (options.maxStreams ?? DAEMON_MAX_STREAMS) - this.streams.size,
+      capacity: () => (options.maxStreams ?? DAEMON_MAX_STREAMS) -
+        (options.loadLimit ? this.streams.tasks - this.streams.unmarkedCodex : this.streams.size),
       send: state => {
         if (this.online && this.negotiated && this.socket && this.socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES) this.send(state)
       },
@@ -277,6 +294,7 @@ export class DaemonClient {
           ...(this.turns?.desktopAvailable ? { desktopSettings: true } : {}),
           ...(this.turns && desktopMode("codex") !== "off" ? { codexSettings: true, personalSettings: true } : {}),
           t: "hello", ...(this.turns ? { turns: true, sessionGuards: true, sessionControls: true, isolatedSelection: true } : {}),
+          ...(this.options.loadLimit ? { taskPriority: true } : {}),
           ...(this.options.maxStreams ? { maxStreams: this.options.maxStreams } : {}),
           protocol: DAEMON_PROTOCOL_VERSION,
           daemonVersion: this.options.version,
@@ -426,13 +444,15 @@ export class DaemonClient {
       case "rpc":
         void this.onRpc(frame)
         return
-      case "stream.open":
-        if (this.turns && this.streams.size + this.turns.size >= (this.options.maxStreams ?? DAEMON_MAX_STREAMS)) {
+      case "stream.open": {
+        const used = this.options.loadLimit && frame.probe !== true ? this.streams.tasks : this.streams.size
+        if (used + (this.turns?.size ?? 0) >= (this.options.maxStreams ?? DAEMON_MAX_STREAMS)) {
           this.send({t:"stream.failed",streamId:String(frame.streamId),error:{code:"too_many_streams"}})
           return
         }
         this.streams.open({ streamId: String(frame.streamId ?? ""), preset: String(frame.preset ?? ""), cwd: String(frame.cwd ?? ""), probe: frame.probe === true })
         return
+      }
       case "stream.stdin":
         this.streams.write(String(frame.streamId ?? ""), typeof frame.data === "string" ? frame.data : "")
         return

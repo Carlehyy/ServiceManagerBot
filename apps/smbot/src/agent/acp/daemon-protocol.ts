@@ -315,6 +315,8 @@ export type DaemonStreamErrorCode = (typeof DAEMON_STREAM_ERROR)[keyof typeof DA
 export interface DaemonHelloFrame {
   /** 目标机的本地并发上限，缺省使用协议上限。 */
   maxStreams?: number
+  /** 节点能让正式任务等待探测退出，且仍会限制实际并发。 */
+  taskPriority?: true
   personalSettings?: true
   isolatedZcodeProbe?: true
   isolatedSelection?: true

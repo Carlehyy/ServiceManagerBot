@@ -10,6 +10,7 @@ import { parse } from "yaml"
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml"
 import { type AcpPresetId } from "../../smbot/src/agent/acp/presets.js"
 import { AcpError, ACP_ERROR, type AcpConnection } from "../../smbot/src/agent/acp/stdio.js"
+import { harnessRunner } from "./mac-harness.js"
 import type { StreamLaunch } from "./streams.js"
 
 function aliasDirectory() {
@@ -283,7 +284,7 @@ export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, s
   try {
     if (preset === "deepseek") {
       const dsh = prepareHarness({ ...launch, env: base }, probe, linked, dir, daemonHome)
-      return { launch: dsh.launch, release() { dsh.release(); lease.release() } }
+      return { home: dir, launch: dsh.launch, release() { dsh.release(); lease.release() } }
     }
     const env: Record<string, string> = { ...base }
     let clear: () => void
@@ -319,7 +320,7 @@ export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, s
       clear = snapshot(join(zcodeSource({ ...process.env, ...launch.env }), "v2"),
         privateDirectory(local, "v2"), zcodeInputs)
     }
-    return { launch: { ...launch, env }, release() { clear(); clearDefaults?.(); lease.release() } }
+    return { home: dir, launch: { ...launch, env }, release() { clear(); clearDefaults?.(); lease.release() } }
   } catch {
     clearDefaults?.()
     lease.release()
@@ -356,6 +357,9 @@ function prepareHarness(launch: StreamLaunch, probe: boolean, linked: boolean, s
       patches.push({ id: "session-persistence-jsonl", config: { root } })
     }
     if (profile?.providers) patches.push({ id: "llm-pi-ai", config: { providers: profile.providers } })
+    const runner = !linked && !probe && launch.macHome && process.platform === "darwin"
+      ? join(local, "smbot-command.cjs") : undefined
+    if (runner) patches.push(harnessRunner(runner))
     if (profile?.choice) patches.push({ id: "agent-default-model", config: profile.choice })
     if (profile?.choice && launch.dshDesktopCli) {
       const folder = join(local, "profiles", "acp")
@@ -368,12 +372,12 @@ function prepareHarness(launch: StreamLaunch, probe: boolean, linked: boolean, s
         { id: "acp", inject: ["acpAppStartup", "smbotStartup"], config: { provider: choice.provider, model: choice.model } },
       )
       writeFileSync(join(folder, "cordis.patch.yml"), JSON.stringify(patches), { mode: 0o600, flag: "wx" })
-      return { launch: { file: launch.dshDesktopCli, args: ["--profile", "acp"], env }, release }
+      return { launch: { file: launch.dshDesktopCli, args: ["--profile", "acp"], env, harnessRunner: runner }, release }
     }
     if (!patches.length) return { launch: { ...launch, env }, release }
     writeFileSync(join(dir, "package.json"), JSON.stringify({ dsh: { bundle: { patch: "runtime.yml" } } }))
     writeFileSync(join(dir, "runtime.yml"), JSON.stringify(patches), { mode: 0o600, flag: "wx" })
-    return { launch: { ...launch, args: [...launch.args, "--bundle", dir], env }, release }
+    return { launch: { ...launch, args: [...launch.args, "--bundle", dir], env, harnessRunner: runner }, release }
   } catch (err) {
     release()
     throw err
