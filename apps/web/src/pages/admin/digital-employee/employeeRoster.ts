@@ -15,9 +15,13 @@ export function employeeAgentBlock(agent: DigitalEmployeeAgent | null | undefine
   return null
 }
 
-/** 灵动岛仅投影已启用的助手和会话，不修改网页端名册或历史。 */
+export function enabledEmployeeAgents(agents: DigitalEmployeeAgent[]): DigitalEmployeeAgent[] {
+  return agents.filter(agent => employeeAgentBlock(agent) !== 'disabled')
+}
+
+/** 灵动岛仅投影已启用的助手和会话。 */
 export function islandRoster(all: DigitalEmployeeAgent[]) {
-  const agents = all.filter(agent => employeeAgentBlock(agent) !== 'disabled')
+  const agents = enabledEmployeeAgents(all)
   const ids = new Set(agents.map(agent => agent.id))
   return { agents, includesConversation: (item: DigitalEmployeeConversation) => ids.has(item.agentId) }
 }
@@ -37,13 +41,6 @@ export interface EmployeeRosterItem {
   running: boolean
   latestReply?: DigitalEmployeeConversation
   recent?: DigitalEmployeeConversation
-}
-
-export interface EmployeeRoster {
-  /** 已启用的助手：名册主体。 */
-  active: EmployeeRosterItem[]
-  /** 已停用的助手：收在名册底部，只读。 */
-  disabled: EmployeeRosterItem[]
 }
 
 function buildItem(agent: DigitalEmployeeAgent, conversations: DigitalEmployeeConversation[], positions: ReadPositions): EmployeeRosterItem {
@@ -70,7 +67,7 @@ function rosterRank(item: EmployeeRosterItem): number {
   return 2
 }
 
-export function employeeRoster(agents: DigitalEmployeeAgent[], conversations: DigitalEmployeeConversation[], positions: ReadPositions): EmployeeRoster {
+export function employeeRoster(agents: DigitalEmployeeAgent[], conversations: DigitalEmployeeConversation[], positions: ReadPositions): EmployeeRosterItem[] {
   const byAgent = new Map<string, DigitalEmployeeConversation[]>()
   for (const item of conversations) {
     const list = byAgent.get(item.agentId)
@@ -82,11 +79,7 @@ export function employeeRoster(agents: DigitalEmployeeAgent[], conversations: Di
     || (right.recent?.updatedAt ?? 0) - (left.recent?.updatedAt ?? 0)
     || left.agent.name.localeCompare(right.agent.name, 'zh-CN')
     || left.agent.id.localeCompare(right.agent.id)
-  const items = agents.map(agent => buildItem(agent, byAgent.get(agent.id) ?? [], positions)).sort(compare)
-  return {
-    active: items.filter(item => employeeAgentBlock(item.agent) !== 'disabled'),
-    disabled: items.filter(item => employeeAgentBlock(item.agent) === 'disabled'),
-  }
+  return enabledEmployeeAgents(agents).map(agent => buildItem(agent, byAgent.get(agent.id) ?? [], positions)).sort(compare)
 }
 
 /** 点助手行时打开哪一段会话：先待我回答，再未读，最后才是最近的会话。 */

@@ -182,26 +182,26 @@ describe('数字员工页面静态结构', () => {
     expect(sidebar + history).not.toMatch(/暂无消息摘要|内部中断信息/)
   })
 
-  it('已停用的助手收在名册底部的折叠区，只读、没有新会话入口；全部停用时名册主体说明去向', () => {
+  it('名册隐藏已停用的助手和分组入口，保留已启用但离线的助手；全部停用时可去助手管理', () => {
+    const disabled = { id: 'off', name: '停用助手', enabled: false }
     const html = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
-      agents: [{ id: 'off', name: '停用助手', enabled: false }, { id: 'mine', name: '我的助手', enabled: true }],
+      agents: [disabled, { id: 'mine', name: '我的助手', enabled: true, online: false }],
       conversations: [{ id: 'c-off', agentId: 'off', title: '停用前的会话', status: 'idle', createdAt: 100, updatedAt: 100 }],
-      selectedAgentId: 'mine', loading: false, error: null,
+      selectedAgentId: 'off', loading: false, error: null,
       onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
     }))
-    expect(html).toContain('aria-label="展开已停用的助手"')
-    expect(html).toContain('>已停用</span>')
-    expect(html).not.toContain('停用前的会话')
+    expect(html).toContain('我的助手')
+    expect(html).not.toMatch(/已停用|停用助手|停用前的会话/)
 
     const all = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
-      agents: [{ id: 'off', name: '停用助手', enabled: false }],
-      conversations: [{ id: 'c-off', agentId: 'off', title: '停用前的会话', status: 'idle', createdAt: 100, updatedAt: 100 }],
+      agents: [disabled],
+      conversations: [],
       selectedAgentId: '', loading: false, error: null,
       onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
     }))
     expect(all).toContain('没有已启用的助手')
-    expect(all).toContain('去助手管理')
-    expect(all).toContain('aria-label="展开已停用的助手"')
+    expect(all).toMatch(/href="\/assistants"[^>]*>去助手管理/)
+    expect(all).not.toMatch(/已停用|停用助手/)
   })
 
   it('搜索为空时显示名册和新增助手入口', () => {

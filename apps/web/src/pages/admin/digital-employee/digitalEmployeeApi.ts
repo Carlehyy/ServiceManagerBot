@@ -19,7 +19,7 @@ export interface DigitalEmployeeAgent {
   description?: string
   /** 别人共享给我的助手（所有者开启了共享且没有停用）。 */
   shared?: boolean
-  /** 所有者没有停用它；停用后名册里收进「已停用」，历史可读但不能对话。 */
+  /** 所有者没有停用它；停用后从名册隐藏，已有会话仍可只读打开。 */
   enabled?: boolean
   /** 所在电脑的 Daemon 在线。只在展示与发送前提示时使用，连不连得上以实际发送的结果为准。 */
   online?: boolean

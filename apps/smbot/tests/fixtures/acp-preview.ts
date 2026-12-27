@@ -181,7 +181,7 @@ const MEMBER_AGENT_A = "preview_member_agent_a"
 const MEMBER_AGENT_B = "preview_member_agent_b"
 const MEMBER_AGENT_C = "preview_member_agent_c"
 const DIGITAL_AGENT_IDS: ReadonlySet<string> = new Set([MEMBER_AGENT_A, MEMBER_AGENT_B, MEMBER_AGENT_C])
-/** 名册里应当可用（已启用）的成员助手；助手三默认停用，用来验收只读的「已停用」折叠区。 */
+/** 名册里应当可用（已启用）的成员助手；助手三默认停用，用来验收名册隐藏。 */
 const DIGITAL_AGENT_IDS_ENABLED: ReadonlySet<string> = new Set([MEMBER_AGENT_A, MEMBER_AGENT_B])
 const DIGITAL_AGENT_NAMES: Readonly<Record<string, string>> = {
   [MEMBER_AGENT_A]: "预览成员助手一",

@@ -131,7 +131,7 @@ describe('原文与可见摘要搜索', () => {
     expect(matchesEmployeeConversation(rich, '重点**和**细节')).toBe(true)
     expect(matchesEmployeeConversation(rich, '无关内容')).toBe(false)
 
-    const [item] = employeeRoster([{ id: 'writer', name: '写作助手' }], [rich], { rich: 'r1' }).active
+    const [item] = employeeRoster([{ id: 'writer', name: '写作助手' }], [rich], { rich: 'r1' })
     expect(matchEmployeeRosterItem(item, '重点和细节', false)?.target?.id).toBe('rich')
     expect(matchEmployeeRosterItem(item, '**细节**', false)?.target?.id).toBe('rich')
   })

@@ -168,7 +168,7 @@ describe('数字员工消息摘要', () => {
     )).toBe(false)
 
     const search = (preview: string | undefined, query: string) => {
-      const [item] = employeeRoster([{ id: 'writer', name: '写作助手' }], [conversation({ preview })], {}).active
+      const [item] = employeeRoster([{ id: 'writer', name: '写作助手' }], [conversation({ preview })], {})
       return matchEmployeeRosterItem(item, query, false)?.target?.id ?? null
     }
     expect(search(localPreview, '第二行 长')).toBe('c1')

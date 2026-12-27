@@ -27,7 +27,6 @@ export { EmployeeAvatar } from './EmployeeAvatar'
 /** 名册里的两类行：助手行（头像、名称、状态、最近一句）和它下面的会话行（标题、状态、时间）。高度都由内容决定。 */
 const AGENT_ROW_BUTTON = 'h-auto min-h-16 w-full items-center justify-start gap-2.5 whitespace-normal text-left'
 const CONVERSATION_ROW_BUTTON = 'h-auto min-h-16 w-full items-center justify-start gap-2 whitespace-normal text-left'
-const CHEVRON_MOTION = 'transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'
 
 function TimeText({ seconds, withClock = false }: { seconds?: number; withClock?: boolean }) {
   const label = seconds === undefined ? '' : contactTime(seconds, undefined, withClock)
@@ -257,16 +256,14 @@ export function DigitalEmployeeSidebar({
   refreshError?: string | null
 }) {
   const [query, setQuery] = useState('')
-  const [disabledOpen, setDisabledOpen] = useState(false)
   const [setupGuide, setSetupGuide] = useState<EmployeeSetupGuide | null>(null)
   const [setupLoading, setSetupLoading] = useState(false)
   const roster = useMemo(() => employeeRoster(agents, conversations.filter(c => !c.archived), positions), [agents, conversations, positions])
   const searching = Boolean(query.trim())
-  const visible = roster.active.flatMap(item => {
+  const visible = roster.flatMap(item => {
     const match = matchEmployeeRosterItem(item, query, false)
     return match ? [match] : []
   })
-  const disabledVisible = searching ? [] : roster.disabled
   const initialLoading = loading && agents.length === 0
 
   useEffect(() => {
@@ -290,7 +287,7 @@ export function DigitalEmployeeSidebar({
     return () => controller.abort()
   }, [agents.length, error, loading])
 
-  const groups = [...new Set(agents.flatMap(a => a.group ? [a.group] : []))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  const groups = [...new Set(roster.flatMap(({ agent }) => agent.group ? [agent.group] : []))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
   const grouped = !searching && visible.some(({ item }) => item.agent.group && !item.agent.pinned)
   const row = ({ item, target }: typeof visible[number]) => <RosterAgentRow key={item.agent.id}
     groups={groups} reload={onRetry} create={onCreateConversation} edit={onEditAgent} item={item} target={target}
@@ -335,7 +332,7 @@ export function DigitalEmployeeSidebar({
       ) : visible.length === 0 ? (
         <EmptyState
           title={searching ? '没有匹配的助手或会话' : '没有已启用的助手'}
-          desc={searching ? '试试助手名称、会话标题或消息摘要' : '启用的助手会显示在这里；已停用的助手收在下方，历史会话仍可查看'}
+          desc={searching ? '试试助手名称、会话标题或消息摘要' : undefined}
           icon={<Search aria-hidden="true" />}
           action={searching
             ? onSearch && <Button type="button" variant="outline" size="sm" onClick={() => onSearch(query)}><Search />搜索全部聊天记录</Button>
@@ -362,30 +359,6 @@ export function DigitalEmployeeSidebar({
           })}
         </>}
       </ul>}
-
-      {disabledVisible.length > 0 && <Collapsible open={disabledOpen} onOpenChange={setDisabledOpen} className="mt-2 border-t border-border pt-2">
-        <CollapsibleTrigger asChild>
-          <Button type="button" variant="ghost" size="sm" className="w-full justify-between" aria-label={`${disabledOpen ? '收起' : '展开'}已停用的助手`}>
-            <span>已停用</span>
-            <span className="flex items-center gap-1.5">
-              <Badge variant="outline">{disabledVisible.length}</Badge>
-              <ChevronDown aria-hidden className={cn(CHEVRON_MOTION, disabledOpen && 'rotate-180')} />
-            </span>
-          </Button>
-        </CollapsibleTrigger>
-        <CollapsibleContent>
-          <ul className="mt-1 flex flex-col gap-1" aria-label="已停用的助手">
-            {disabledVisible.map(item => <RosterAgentRow groups={groups} reload={onRetry} create={onCreateConversation} edit={onEditAgent}
-              key={item.agent.id}
-              item={item}
-              target={item.unread[0] ?? item.latestReply ?? item.recent}
-              selectedAgent={item.agent.id === selectedAgentId}
-              onSelectAgent={onSelectAgent}
-              onSelectConversation={onSelectConversation}
-            />)}
-          </ul>
-        </CollapsibleContent>
-      </Collapsible>}
     </div>
   </aside>
 }

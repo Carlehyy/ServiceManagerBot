@@ -13,7 +13,7 @@ import {
   withEmployeeConversationParam,
 } from './digitalEmployeeController'
 import { upsertEmployeeConversation } from './digitalEmployeeFlow'
-import { employeeAgentBlock, islandRoster } from './employeeRoster'
+import { employeeAgentBlock, enabledEmployeeAgents, islandRoster } from './employeeRoster'
 import { initialPositions, type ReadPositions } from './employeeInbox'
 
 export interface EmployeeSelection {
@@ -65,7 +65,8 @@ export function useEmployeeWorkspace(username: string) {
     const next = roster?.agents ?? all
     agentsRef.current = next
     setAgentsState(next)
-    if (roster && selectionRef.current.agentId && !next.some(agent => agent.id === selectionRef.current.agentId)) {
+    const { agentId, conversationId } = selectionRef.current
+    if (agentId && (roster || !conversationId) && !next.some(agent => agent.id === agentId && employeeAgentBlock(agent) !== 'disabled')) {
       updateSelection(EMPTY_EMPLOYEE_SELECTION)
       setMobileChatOpen(false)
       setFocusOnOpen(false)
@@ -214,6 +215,7 @@ export function useEmployeeWorkspace(username: string) {
     ]).then(([agentResult, conversationResult]) => {
       if (cancelled) return
       const nextAgents = setAgents(agentResult.agents)
+      const enabledAgents = enabledEmployeeAgents(nextAgents)
       const nextConversations = applyConversationRefresh(conversationResult.conversations, baseline)
       if (!positionsInitializedRef.current) {
         let stored: string | null = null
@@ -227,7 +229,7 @@ export function useEmployeeWorkspace(username: string) {
       // 首次进入按地址栏里的会话恢复（刷新、从别的页面返回）；地址栏没有指定时落在最近的一段会话上。
       updateSelection(current => {
         if (!hadSelection && initialAgent && !initialConversationId) {
-          if (!nextAgents.some(item => item.id === initialAgent)) return { agentId: '', conversationId: '' }
+          if (!enabledAgents.some(item => item.id === initialAgent)) return EMPTY_EMPLOYEE_SELECTION
           fromAddressBar = true
           return { agentId: initialAgent, conversationId: nextConversations.find(item => !item.archived && item.agentId === initialAgent)?.id ?? '' }
         }
@@ -240,9 +242,10 @@ export function useEmployeeWorkspace(username: string) {
           return { agentId: preferred.agentId, conversationId: preferred.id }
         }
         // 手动刷新不能把正在输入首条消息的“助手草稿”自动替换成已有会话。
-        if (hadSelection && current.agentId && !current.conversationId && nextAgents.some(item => item.id === current.agentId)) return current
-        const agentId = nextAgents.find(item => item.id === current.agentId)?.id
-          ?? nextConversations.find(c => nextAgents.some(a => a.id === c.agentId && employeeAgentBlock(a) === null))?.agentId ?? nextAgents.find(item => employeeAgentBlock(item) === null)?.id ?? nextAgents[0]?.id ?? ''
+        if (hadSelection && current.agentId && !current.conversationId && enabledAgents.some(item => item.id === current.agentId)) return current
+        const agentId = enabledAgents.find(item => item.id === current.agentId)?.id
+          ?? nextConversations.find(c => enabledAgents.some(a => a.id === c.agentId && employeeAgentBlock(a) === null))?.agentId
+          ?? enabledAgents.find(item => employeeAgentBlock(item) === null)?.id ?? enabledAgents[0]?.id ?? ''
         return { agentId, conversationId: nextConversations.find(item => !item.archived && item.agentId === agentId)?.id ?? '' }
       })
       selectionInitializedRef.current = true
@@ -256,7 +259,7 @@ export function useEmployeeWorkspace(username: string) {
   }, [applyConversationRefresh, commitPositions, ensurePositions, readStorageKey, setAgents, updateSelection, workspaceReload])
 
   const selectedConversation = conversations.find(item => item.id === selection.conversationId) ?? null
-  const selectedAgent = agents.find(item => item.id === selection.agentId) ?? null
+  const selectedAgent = agents.find(item => item.id === selection.agentId && (selectedConversation || employeeAgentBlock(item) !== 'disabled')) ?? null
   const selectedConversationId = selectedConversation?.id ?? null
 
   // 当前会话写进地址栏（只替换当前这条历史记录）：刷新或从别的页面返回时回到同一段会话。

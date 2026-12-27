@@ -138,7 +138,7 @@ ServiceManagerBot/
 
 - 配置目录是 `eabot_config/`，**不要改名为 `config/`**，它会和 WeLinkBot 自己的配置目录冲突。部署模板 `smbot.config.example.json` 复制为 `config.json`，活配置与密钥不入库。字段与环境变量见 `docs/guides/configuration.md`。
 - 本人已启用的 ACP 助手在数字员工右栏显示「工作空间」，支持文件树、Git 标记、文件预览与文件夹 ZIP 下载。配置自托管 ONLYOFFICE Docs 并升级至 Daemon 0.4.4 后，可在会话工作目录内编辑 DOCX、XLSX、PPTX，版本冲突时另存副本。只读 Office 预览依赖平台本地 LibreOffice，安装位置见[配置指南](docs/guides/configuration.md#数字员工文件预览)。Git 标记和目录消失后自动回退需要 Daemon 0.4.3 或更新版本。
-- 数字员工支持个人助手分组、首问自动命名、跨助手及会话内搜索、引用消息和从指定消息创建分支。分支沿用原工作目录，文件仍共享。可导出 Markdown、PDF 和 JSON。可从引用跳回原消息，在会话分支树定位分叉点。桌面端可拖动聊天区两侧的分隔线，分别调整助手列表和会话栏宽度。使用 Daemon 0.14.0 且 Agent 上报工具事件时，所有者还能展开执行步骤和文件差异。
+- 数字员工名册只显示已启用的助手。数字员工支持个人助手分组、首问自动命名、跨助手及会话内搜索、引用消息和从指定消息创建分支。分支沿用原工作目录，文件仍共享。可导出 Markdown、PDF 和 JSON。可从引用跳回原消息，在会话分支树定位分叉点。桌面端可拖动聊天区两侧的分隔线，分别调整助手列表和会话栏宽度。使用 Daemon 0.14.0 且 Agent 上报工具事件时，所有者还能展开执行步骤和文件差异。
 - 数字员工按会话保存待发消息，支持排队、插到队首和立即插入，支持动态头像、未读优先摘要、Markdown 回复与附件预览。本人 ACP 会话默认使用助手工作目录，输入区的文件夹按钮可在指定目录新建会话。模型菜单显示当前选择。Daemon 0.13.0 配合支持的 Agent 可设置思考深度、压缩上下文、查看上报用量。ZCode、DeepSeek Harness 的会话模型和思考深度切换需要 Daemon 0.18.0 或更高版本，发送前核对选择，DeepSeek 独立保存每个进程的默认值。
 - Daemon 0.22.0 默认让 Codex、ZCode 和 DeepSeek Harness 在独立后台运行。Mac 上的 ZCode 可按需加载 Excel、PPT、Word 和 PDF 文件处理技能。ZCode 自动回收闲置会话的内置插件缓存，保留各自的历史和插件数据。「我的电脑 → 环境检测」显示运行入口与联动设置。新增本人助手建议使用专用工作目录。升级前的原生会话保留历史，默认暂停续聊。机主可单独启用 [Mac 桌面会话同步](docs/guides/configuration.md#mac-桌面会话同步)。
 - 「配置 → 助手管理 → 我的通道」为微信、飞书、钉钉、MQTT、Webhook 和 Discord 分别绑定本人助手，支持通道级模型选择。可查看通道就绪情况和最近处理结果，按「待关注」排查连接和消息处理问题。详见[消息通道指南](docs/guides/message-channels.md)。
