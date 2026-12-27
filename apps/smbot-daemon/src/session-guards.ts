@@ -213,6 +213,16 @@ function codexConfig(config: unknown) {
   return Object.fromEntries(Object.entries(config).filter(([key]) => allowed.includes(key)))
 }
 
+// A local shell cannot decide approvals or interpret custom permission profiles.
+// Leave those configurations to the original CLI, including explicit read-only.
+function permitsWorkspaceShell(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false
+  const c = value as Record<string, unknown>
+  return (c.sandbox_mode === undefined || c.sandbox_mode === "workspace-write") &&
+    (c.approval_policy === undefined || c.approval_policy === "on-request") &&
+    c.default_permissions === undefined && c.permissions === undefined
+}
+
 // ZCode ships separate file-production skills and panel viewers in the
 // same plugin. Point the CLI at each production skill (including its original
 // relative scripts), not the parent directory that also contains the viewer.
@@ -295,10 +305,18 @@ export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, s
       env.CODEX_CLI_PATH = ""
       env.DEFAULT_AUTH_REQUEST = ""
       const overrides = launch.env.CODEX_CONFIG ?? process.env.CODEX_CONFIG
-      env.CODEX_CONFIG = overrides ? JSON.stringify(codexConfig(JSON.parse(overrides))) : ""
+      const override = overrides ? JSON.parse(overrides) : {}
+      env.CODEX_CONFIG = overrides ? JSON.stringify(codexConfig(override)) : ""
+      let shell = process.platform === "darwin" && !!launch.macHome && !probe && !!storage &&
+        permitsWorkspaceShell(override)
       clear = snapshot(launch.env.CODEX_HOME || process.env.CODEX_HOME || join(homedir(), ".codex"),
-        local, codexInputs, (name, data) =>
-          name === "config.toml" ? stringifyToml(codexConfig(parseToml(data.toString()))) : data)
+        local, codexInputs, (name, data) => {
+          if (name !== "config.toml") return data
+          const config = parseToml(data.toString())
+          shell = shell && permitsWorkspaceShell(config)
+          return stringifyToml(codexConfig(config))
+        })
+      launch = { ...launch, codexShell: shell }
     } else {
       const local = privateDirectory(dir, ".zcode")
       if (process.platform === "darwin") clearDefaults = prepareMacZcodeDefaults(local, launch.zcodePackages, probe)

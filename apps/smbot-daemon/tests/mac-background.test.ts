@@ -192,3 +192,95 @@ it.runIf(process.platform === "darwin")("DeepSeek 按调用保留只读和工作
     rmSync(base,{recursive:true,force:true,maxRetries:3})
   }
 })
+
+it.runIf(process.platform === "darwin")("Codex 的临时目录有真实路径，工作区终端可以执行命令但不能越界或获取凭据", async () => {
+  const { execFile } = await import("node:child_process")
+  const { promisify } = await import("node:util")
+  const { prepareLaunch } = await import("../src/session-guards.js")
+  const { vi } = await import("vitest")
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "mac-codex-")))
+  const daemon = join(base, "daemon"), cwd = join(base, "workspace"), source = join(base, "personal")
+  const storage = join(daemon, "session")
+  for (const dir of [daemon, cwd, source, storage, join(cwd, ".git"), join(cwd, ".codex")])
+    mkdirSync(dir, { mode: 0o700 })
+  const file = join(source, "config.toml")
+  writeFileSync(file, 'sandbox_mode = "workspace-write"')
+  writeFileSync(join(source, "auth.json"), "{}")
+  symlinkSync(source, join(cwd, "outside"))
+  vi.stubEnv("CODEX_CONFIG", undefined)
+  const launch = { file: process.execPath, args: [], macHome: daemon, env: { CODEX_HOME: source } }
+  let active = false
+  const setup = async (probe = false) => {
+    const ready = await prepareLaunch("codex", launch, AbortSignal.timeout(5000), probe, storage, daemon)
+    try {
+      const run = await macBackground(ready.launch, { daemon, cwd, home: ready.home!, probe, codexActive: () => active })
+      return { ...run.launch, close() { run.release(); ready.release() } }
+    } catch (err) { ready.release(); throw err }
+  }
+  try {
+    const run = await setup()
+    let scratch = "", closed = false
+    try {
+      scratch = run.env.TMPDIR!
+      expect(realpathSync(scratch)).toBe(scratch)
+      const settings = JSON.parse(run.env.CODEX_CONFIG!)
+      expect(settings.sandbox_mode).toBeUndefined()
+      const mcp = settings.mcp_servers.smbot_workspace
+      const request = async (command: string) => {
+        const message = JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1,
+          params: { name: "workspace_shell", arguments: { command } } })
+        const script = "const child=require('node:child_process').spawn(process.argv[1],process.argv.slice(2));" +
+          "child.stdout.pipe(process.stdout);child.stdin.write(" + JSON.stringify(message + "\n") + ");" +
+          "child.stdout.once('data',()=>child.stdin.end())"
+        const { stdout } = await promisify(execFile)(run.file, [...run.args, "-e", script, mcp.command, ...mcp.args],
+          { cwd, env: run.env, timeout: 6000 })
+        return JSON.parse(stdout).result
+      }
+      expect((await request("touch inactive")).isError).toBe(true)
+      expect(existsSync(join(cwd, "inactive"))).toBe(false)
+      active = true
+      const ok = await request("printf 'hello' > result && cat result && printf done >&2")
+      expect(ok.isError).toBe(false)
+      expect(ok.content[0].text).toContain("hello")
+      expect(ok.content[0].text).toContain("done")
+      expect(readFileSync(join(cwd,"result"), "utf8")).toBe("hello")
+      for (const command of ["touch ../escape", "cat outside/auth.json", "touch .git/config", "touch .codex/config.toml",
+        "cat '" + run.env.CODEX_HOME + "/auth.json'", "test -n \"$CODEX_HOME$SMBOT_DAEMON_HOME\"",
+        "/usr/bin/open --smbot-invalid-option", "exit 9"]) expect((await request(command)).isError, command).toBe(true)
+      expect(existsSync(join(base, "escape"))).toBe(false)
+      expect((await request("exit 7")).content[0].text).toContain("Exit code 7")
+      const { createServer } = await import("node:net")
+      let accepted = false
+      const server = createServer(socket => { accepted = true; socket.end() })
+      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
+      try {
+        const addr = server.address()
+        if (!addr || typeof addr === "string") throw Error("No port")
+        expect((await request("/usr/bin/nc -z -w 1 127.0.0.1 " + addr.port)).isError).toBe(true)
+        expect(accepted).toBe(false)
+      } finally { server.close() }
+      const pending = request("echo $$ > pid; sleep 20; touch leaked")
+      await vi.waitFor(() => expect(existsSync(join(cwd, "pid"))).toBe(true), { timeout: 2600 })
+      const pid = Number(readFileSync(join(cwd, "pid"), "utf8"))
+      expect(pid).toBeGreaterThan(1)
+      run.close(); closed = true
+      expect((await pending).isError).toBe(true)
+      await vi.waitFor(() => expect(() => process.kill(-pid, 0)).toThrow())
+      expect(existsSync(join(cwd, "leaked"))).toBe(false)
+    } finally { if (!closed) run.close() }
+    await vi.waitFor(() => expect(existsSync(scratch)).toBe(false))
+    for (const cfg of ['sandbox_mode = "read-only"', 'approval_policy = "untrusted"', 'default_permissions = "locked"']) {
+      writeFileSync(file, cfg)
+      const restricted = await setup()
+      try { expect(restricted.env.CODEX_CONFIG).not.toContain("smbot_workspace") }
+      finally { restricted.close() }
+    }
+    writeFileSync(file, 'sandbox_mode = "workspace-write"')
+    const probe = await setup(true)
+    try { expect(probe.env.CODEX_CONFIG).not.toContain("smbot_workspace") }
+    finally { probe.close() }
+  } finally {
+    vi.unstubAllEnvs()
+    rmSync(base, { recursive: true, force: true, maxRetries: 3 })
+  }
+}, 20000)

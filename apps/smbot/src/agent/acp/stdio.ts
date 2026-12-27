@@ -308,13 +308,18 @@ function validateInitialize(result: unknown): true | null {
   return version === undefined || version === ACP_PROTOCOL_VERSION ? true : null
 }
 
-function codexFullAccessOption(result: unknown) {
+function codexModeOption(result: unknown) {
   if (!isRecord(result) || !Array.isArray(result.configOptions)) return
   const modes = result.configOptions.filter(o => isRecord(o) && o.id === "mode")
   const mode: unknown = modes[0]
   if (modes.length !== 1 || !isRecord(mode) || mode.type !== "select" || mode.category !== "mode" || !Array.isArray(mode.options)) return
   const options: unknown[] = mode.options.flatMap((o: unknown) => isRecord(o) && Array.isArray(o.options) ? o.options : [o])
-  return options.some(o => isRecord(o) && o.value === "agent-full-access") ? mode : undefined
+  return { mode, options }
+}
+
+function codexFullAccessOption(result: unknown) {
+  const parsed = codexModeOption(result)
+  return parsed?.options.some(o => isRecord(o) && o.value === "agent-full-access") ? parsed.mode : undefined
 }
 
 // Harness' built-in ACP uses JSON tuples on the wire. Keep the same stable
@@ -644,7 +649,21 @@ export class AcpConnection {
   private nativeHarness = false
   private get guarded() { return this.preset === "zcode" || this.preset === "deepseek" }
 
+  private codexWorkspace = false
+
+  // A loaded thread may be more restrictive than the local configuration.
+  // Never authorize the local tool from the existence of the process alone.
+  get codexWorkspaceActive(): boolean {
+    return this.codexWorkspace && !!this.active && this.active.sessionId === this.commandSession
+  }
+
   private readSelection(result: unknown, initial?: ReturnType<typeof validateSession>) {
+    if (this.preset === "codex") {
+      const selection = codexModeOption(result)
+      const value = selection?.mode.currentValue
+      this.codexWorkspace = (value === "workspace-write" || value === "agent" || value === "agent-full-access") &&
+        selection?.options.filter(o => isRecord(o) && o.value === value).length === 1
+    }
     this.thought = thoughtOption(result, this.nativeHarness)
     if (!this.guarded) return
     const session = initial ?? validateSession({ ...result as object, sessionId: this.commandSession }, true, this.nativeHarness)
@@ -833,6 +852,7 @@ export class AcpConnection {
     this.expectedModel = undefined
     this.expectedThought = undefined
     this.fullAccessOption = false
+    this.codexWorkspace = false
     this.compact = false
     this.usage = undefined
     this.commandSession = undefined
@@ -1365,6 +1385,8 @@ export class AcpConnection {
     const { update } = params
     if (this.commandSession && params.sessionId === this.commandSession) {
       if (update.sessionUpdate === "config_option_update") this.readSelection(update)
+      if (update.sessionUpdate === "current_mode_update" && update.currentModeId !== "workspace-write" &&
+          update.currentModeId !== "agent" && update.currentModeId !== "agent-full-access") this.codexWorkspace = false
       if (update.sessionUpdate === "usage_update") {
         const { used, size } = update
         if (typeof used === "number" && Number.isSafeInteger(used) && used >= 0 &&

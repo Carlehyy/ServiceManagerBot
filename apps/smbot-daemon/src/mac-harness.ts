@@ -1,9 +1,5 @@
-import { spawn } from "node:child_process"
-import { randomBytes } from "node:crypto"
-import { chmodSync, realpathSync, writeFileSync } from "node:fs"
-import { createServer, type Socket } from "node:net"
-import { join } from "node:path"
-import { once } from "node:events"
+import { realpathSync, writeFileSync } from "node:fs"
+import { startCommandServer } from "./mac-command.js"
 import type { StreamLaunch } from "./streams.js"
 
 // The Harness local sandbox provider accepts a runner with this mount contract.
@@ -30,63 +26,14 @@ function command(input: unknown, key: string, root: string) {
   return { cwd, write, argv: args.slice(expected.length + 1) }
 }
 
-// Darwin refuses a second different Seatbelt profile inside a confined
-// process. Start each approved command as a sibling with its own, narrower
-// sandbox. This endpoint exists only for one disposable ACP profile.
 export async function startHarnessRunner(file: string, socketPath: string, workspace: string,
   profiles: { read: StreamLaunch; write: StreamLaunch }) {
   const root = realpathSync(workspace)
-  const key = randomBytes(32).toString("hex")
-  const sockets = new Set<Socket>()
-  const server = createServer(socket => {
-    if (sockets.size >= 8) { socket.destroy(); return }
-    sockets.add(socket)
-    socket.on("error", () => socket.destroy())
-    socket.on("close", () => sockets.delete(socket))
-    socket.setTimeout(5000, () => socket.destroy())
-    let buffer = Buffer.alloc(0)
-    const read = (chunk: Buffer) => {
-      buffer = Buffer.concat([buffer, chunk])
-      if (buffer.length > 256 * 1024) { socket.destroy(); return }
-      const newline = buffer.indexOf(10)
-      if (newline < 0) return
-      socket.off("data", read)
-      socket.setTimeout(0)
-      try {
-        const { cwd, write, argv } = command(JSON.parse(buffer.subarray(0,newline).toString()), key, root)
-        const profile = write ? profiles.write : profiles.read
-        // The fixed launcher always enters the selected sandbox before exec.
-        const child = spawn(profile.file, [...profile.args, "--", ...argv], {
-          env: profile.env, cwd, detached:true, shell:false, stdio:["ignore","pipe","pipe"],
-        })
-        const stop = () => {
-          if (child.pid && child.pid > 1) try { process.kill(-child.pid, "SIGKILL") } catch { /* already gone */ }
-        }
-        socket.once("close", stop)
-        child.once("error", () => socket.destroy())
-        child.once("exit", () => { stop(); socket.off("close", stop) })
-        for (const [fd, pipe] of [child.stdout,child.stderr].entries()) {
-          pipe.on("data", (b:Buffer) => {
-            if (!socket.write(JSON.stringify([fd,b.toString("base64")])+"\n")) {
-              pipe.pause()
-              socket.once("drain", () => pipe.resume())
-            }
-          })
-          pipe.on("error", () => socket.destroy())
-        }
-        child.once("close", code => socket.end(JSON.stringify([2,code ?? 1])+"\n"))
-      } catch { socket.destroy() }
-    }
-    socket.on("data", read)
+  const { key, release } = await startCommandServer(socketPath, (input, key) => {
+    const { cwd, write, argv } = command(input, key, root)
+    return { cwd, argv, profile: write ? profiles.write : profiles.read }
   })
-  const release = () => {
-    server.close()
-    for (const socket of sockets) socket.destroy()
-  }
   try {
-    server.listen(socketPath)
-    await once(server,"listening")
-    chmodSync(socketPath,0o600)
     writeFileSync(file, `
 const s = require("node:net").connect(${JSON.stringify(socketPath)})
 process.exitCode = 125
