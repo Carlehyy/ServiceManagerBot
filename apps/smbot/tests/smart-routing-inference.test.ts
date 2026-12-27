@@ -1,0 +1,98 @@
+import { randomUUID } from "node:crypto"
+import { afterEach, expect, it, vi } from "vitest"
+import { choices, extractMethod } from "../src/personal-assistant/agent.js"
+import { documentSchema } from "../src/model-config/contract.js"
+import { createSmartRoutingRuntime, type SmartRoutingRuntime } from "../src/smart-routing/runtime.js"
+import { SmartRoutingStore } from "../src/smart-routing/store.js"
+
+const model = choices(documentSchema.parse({
+  version: 1, revision: 1, providers: [{
+    id: randomUUID(), name: "合成模型", kind: "chat", enabled: true, protocol: "openai",
+    endpoint: "https://offline.invalid/v1", apiKey: "", engineId: "",
+    models: [{ name: "offline", slot: "chat", preferred: true }],
+  }],
+}))[0]!
+const event = { source: "service", type: "update", title: "费用减免", event_id: "one" }
+const ask = JSON.stringify({ action: "ask", reason: "责任待核实，是否受理？", options: ["受理核查", "暂缓"] })
+
+function stream(content = ask, finish_reason: string | null = "stop") {
+  const frame = { choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason }] }
+  return new Response("data: " + JSON.stringify(frame) + "\n\ndata: [DONE]\n\n")
+}
+
+let runtime: SmartRoutingRuntime
+afterEach(async () => {
+  await runtime.close()
+  runtime.store.close()
+})
+
+// Use the actual worker and adapter, replacing only the upstream service.
+function start(first: () => Response, second = () => stream()) {
+  const store = new SmartRoutingStore(null)
+  const transport = vi.fn<typeof fetch>().mockImplementationOnce(async () => first()).mockImplementation(async () => second())
+  runtime = createSmartRoutingRuntime(store, {
+    registry: { catalog: () => ({ status: "ready", agents: new Map() }), open: () => { throw Error("unexpected dispatch") } },
+    personal: () => ({
+      id: "@personal", name: "助理", fingerprint: "test",
+      async infer(prompt, signal) {
+        const text = await extractMethod(model, "处理工单", prompt, signal, transport, "处理事件中枢事项")
+        return { text }
+      },
+    }),
+  })
+  store.saveEnabled(1, true, store.settings(1).revision)
+  store.saveAssistant(1, { ...store.assistant(1), agentId: "@personal", enabled: true })
+  const { id } = runtime.ingest(1, event)
+  expect(runtime.ingest(1, event)).toMatchObject({ id, replayed: true })
+  const finish = async () => {
+    await vi.waitFor(() => expect(store.getRun(1, id)?.finishedAt).toBeTruthy(), { timeout: 8500 })
+    expect(store.listRuns(1, 1).total).toBe(1)
+    expect(store.pendingCount(1)).toBe(1)
+    return store.getRun(1, id)
+  }
+  return { store, finish, transport }
+}
+
+it.each([
+  ["服务过载", () => new Response("private", { status: 503 })],
+  ["连接中断", () => { throw Object.assign(Error("private"), { code: "ECONNRESET" }) }],
+  ["提前断流", () => stream('{"action":"ignore","reason":"未完成"}', null)],
+  ["输出截断", () => stream('{"action":"ignore","reason":"未完成"}', "length")],
+] as const)("%s后同一轮恢复，只采纳完整结果且只生成一张决策卡", async (_, first) => {
+  const { store, finish, transport } = start(first)
+  expect(await finish()).toMatchObject({ status: "completed", reason: null })
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect(store.listAttention(1, 1).items[0]?.options).toEqual(["受理核查", "暂缓"])
+}, 10000)
+
+it("持续输出截断只补试一次，保留具体原因且不接受半份回执", async () => {
+  const limited = () => stream(ask, "length")
+  const { finish, transport } = start(limited, limited)
+  expect(await finish()).toMatchObject({ status: "failed", reason: expect.stringContaining("输出上限") })
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect(transport.mock.calls[1]?.[1]?.body).toContain("精简")
+}, 10000)
+
+it.each([
+  [401, "模型认证失败，请检查模型配置"],
+  [429, "模型请求受限，请检查配额或稍后再试"],
+] as const)("HTTP %i 不重试，不透传服务响应", async (status, reason) => {
+  const { finish, transport } = start(() => new Response("private", { status }))
+  expect(await finish()).toMatchObject({ status: "failed", reason })
+  expect(transport).toHaveBeenCalledTimes(1)
+})
+
+it("格式纠正和服务故障共享一次补试，不会倍增调用", async () => {
+  const { finish, transport } = start(() => stream("{"), () => new Response(null, { status: 503 }))
+  expect(await finish()).toMatchObject({ status: "failed", reason: expect.stringContaining("暂时不可用") })
+  expect(transport).toHaveBeenCalledTimes(2)
+}, 10000)
+
+it("补试前重新检查授权，暂停后不再发起请求", async () => {
+  const { store, finish, transport } = start(() => {
+    store.saveEnabled(1, false, store.settings(1).revision)
+    return new Response(null, { status: 502 })
+  })
+  expect(await finish()).toMatchObject({ status: "failed", reason: expect.stringContaining("暂停") })
+  expect(transport).toHaveBeenCalledTimes(1)
+})

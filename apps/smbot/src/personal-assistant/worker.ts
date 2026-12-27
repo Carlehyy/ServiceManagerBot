@@ -26,7 +26,7 @@ export interface Job extends ModelSpec {
 export type Rpc = { kind: "model"; body: string } | { kind: "tool"; name: string; args: unknown }
 export type RpcResult = { text: string; terminate?: boolean; retryWith?: ModelSpec }
 export type Reply = { text: string; input: number; cached: number }
-export type Event = Rpc | { kind: "done"; reply: Reply } | { kind: "failed"; truncated?: boolean }
+export type Event = Rpc | { kind: "done"; reply: Reply } | { kind: "failed"; truncated?: boolean; incomplete?: boolean }
 
 // Exactly one in-flight operation. Only the parent owns credentials and effects.
 function request(event: Rpc) {
@@ -36,6 +36,7 @@ function request(event: Rpc) {
   })
 }
 const truncated = Symbol("output limit")
+const incomplete = Symbol("incomplete reply")
 async function run(job: Job) {
   let active: ModelSpec = job
   const [{ streamSimple: completion }, { streamSimple: responses }, { streamSimple: anthropic }] = await Promise.all([
@@ -153,6 +154,8 @@ async function run(job: Job) {
   if (terminated && last?.role === "toolResult") return { text: "", input, cached }
   if (last?.role !== "assistant") throw Error("failed")
   if (last.stopReason === "length" && !job.allowPartialText) throw truncated
+  if (last.stopReason === "error" && (last.rawStopReason === "network_error" ||
+    (!last.rawStopReason && last.errorMessage?.includes("Stream ended without finish_reason")))) throw incomplete
   const limited = last.stopReason === "length" && !last.content.some(c => c.type === "toolCall")
   if (last.stopReason !== "stop" && !limited) throw Error("failed")
   const text = last.content
@@ -160,13 +163,13 @@ async function run(job: Job) {
     .join("\n")
     .trim()
   if (limited) return { text: text + "\n（已达到模型输出上限，请提高最大输出或缩短问题）", input, cached }
-  if (!text) throw Error("invalid_response")
+  if (!text) throw incomplete
   return { text, input, cached }
 }
 process.once("disconnect", () => process.exit(0))
 process.once("message", (job: Job) => {
   void run(job).then(
     (reply) => process.send!({ kind: "done", reply }),
-    (error) => process.send!({ kind: "failed", truncated: error === truncated }),
+    (error) => process.send!({ kind: "failed", truncated: error === truncated, incomplete: error === incomplete }),
   )
 })

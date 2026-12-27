@@ -6,7 +6,9 @@
  * - needed：普通完成不打扰，只在助手明确需要你处理、运行失败或排队超时时生成一条待办。
  * 首版没有任何出站消息：结果与待办都只在站内，助手不能借自动事件对外发言。
  */
+import { setTimeout as delay } from "node:timers/promises"
 import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
+import { InferenceError } from "../model-config/inference-error.js"
 import type { AcpRegistry, ManagedAgent } from "../agent/acp/registry.js"
 import { log } from "../logger.js"
 import { AcpRoutingExecutor, type RoutingExecutor } from "./executor.js"
@@ -55,6 +57,7 @@ const DEFAULT_MAX_ACTIVE = 2
 const DEFAULT_RUN_TIMEOUT_MS = 10 * 60_000
 
 function reasonCode(error: unknown): ReasonCode {
+  if (error instanceof InferenceError) return error.code
   if (error instanceof RoutingError && Object.hasOwn(REASONS, error.code)) return error.code as ReasonCode
   if (error instanceof AcpError) {
     switch (error.code) {
@@ -230,7 +233,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
   }
 
   // Only the personal model is tool-free. A retry must never replay a delegated action.
-  async function inferPersonal(run: Pick<PendingRun, "event" | "phase" | "context" | "rule">, agent: PersonalLead,
+  async function inferPersonal(run: Pick<PendingRun, "event" | "phase" | "context" | "rule"> & { id?: string }, agent: PersonalLead,
     prompt: string, signal: AbortSignal, principles: string, authorize: () => void) {
     const history: Array<{ kind: string; text: string }> = JSON.parse(run.context || "[]")
     const source = [run.event.title, run.event.body, run.event.summary, JSON.stringify(run.event.data),
@@ -245,7 +248,26 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     for (let attempt = 0; attempt < 2; attempt++) {
       signal.throwIfAborted()
       authorize()
-      const result = await agent.infer(prompt + constraint + correction, signal, run.event.title)
+      // Transport recovery and format correction share one extra inference and
+      // the original deadline. Never restart the run or replay a delegated action.
+      const started = Date.now()
+      let result
+      try {
+        result = await agent.infer(prompt + constraint + correction, signal, run.event.title)
+      } catch (error) {
+        signal.throwIfAborted()
+        const reason = reasonCode(error)
+        const retry = !attempt && error instanceof InferenceError && error.retryable
+        const status = error instanceof InferenceError && error.status ? " http=" + error.status : ""
+        log("智能路由", `运行 ${run.id ?? "preview"} 阶段=${run.phase} 次数=${attempt + 1} 耗时=${Date.now() - started}ms 原因=${reason}${status} 补试=${retry}`)
+        if (!retry) throw error
+        if (reason === "model_output_limit") {
+          correction = "\n上次回复达到输出上限。请精简表述，直接返回完整 JSON，保留必要字段和本人的限制，不加说明。"
+        } else {
+          await delay(500, undefined, { signal })
+        }
+        continue
+      }
       if (run.phase !== "execute" && planNeedsRetry(result.text)) {
         if (attempt) return result // parsePlan rejects invalid replies. Never infer the target ourselves.
         correction = retryPlan
@@ -295,7 +317,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       if ("infer" in agent) assertAuthorized(run)
       store.settle(run.id, parseRoutingOutcome(text, run.rule?.completion))
     } catch (error) {
-      // 服务停止或本次运行被中止归为「中断」，其余（含超时）归为「失败」；两种都不自动重试。
+      // No replay of a stopped or failed run. Only tool-free inference can retry within it.
       const timedOut = signal.aborted && signal.reason?.name === "TimeoutError"
       const stopped = closed || (signal.aborted && !timedOut)
       const reason: ReasonCode = stopped ? (closed ? "service_stopped" : "stopped") : timedOut ? "timeout" : reasonCode(error)

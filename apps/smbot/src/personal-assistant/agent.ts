@@ -1,6 +1,6 @@
 import { deliveryGuidance } from "./writing.js"
 import { intentOf } from "./harness.js"
-import { runWorker } from "./process.js"
+import { OutputLimit, runWorker, WorkerReplyError } from "./process.js"
 import type { ModelSpec, Rpc, RpcResult } from "./worker.js"
 import { preview, Registry, TurnError, type Provider, type Skill, type Tool } from "./registry.js"
 import { execFile } from "node:child_process"
@@ -13,6 +13,7 @@ import { z } from "zod"
 import type { Document } from "../model-config/contract.js"
 import { budgetError, chatParameters } from "../model-config/parameters.js"
 import { requestModelStream } from "../model-config/probe.js"
+import { InferenceError } from "../model-config/inference-error.js"
 import { noteInstructions, noteRequest } from "./note-request.js"
 
 export const fileName = z
@@ -477,16 +478,28 @@ export async function extractMethod(model: Choice, system: string, data: string,
   const spec = modelSpec(model)
   let requested = false
   const reply = await runWorker({ ...spec, system, data, tools: [], text: task }, signal, async event => {
-    if (requested || event.kind !== "model" || estimate(event.body) + spec.output > spec.window) throw Error("invalid_extraction")
+    if (requested || event.kind !== "model") throw Error("invalid_extraction")
+    if (estimate(event.body) + spec.output > spec.window) throw new InferenceError("model_context_limit")
     requested = true
     const body = JSON.parse(event.body)
     if (body.model !== model.m.name) throw Error("invalid_model")
     validateThinkingBudget(spec, body)
-    const response = previewFetch
-      ? await previewFetch("https://model.invalid", { method: "POST", body: event.body, signal })
-      : await requestModelStream({ ...model.p, model: model.m.name, apiMode: model.m.apiMode }, body, signal)
-    if (!response.ok) throw Error("learning_unavailable")
-    return { text: await response.text() }
+    try {
+      const response = previewFetch
+        ? await previewFetch("https://model.invalid", { method: "POST", body: event.body, signal })
+        : await requestModelStream({ ...model.p, model: model.m.name, apiMode: model.m.apiMode }, body, signal)
+      if (!response.ok) throw InferenceError.http(response.status)
+      const text = await response.text()
+      if (!text.trim()) throw new InferenceError("model_incomplete")
+      return { text }
+    } catch (error) {
+      signal.throwIfAborted()
+      throw InferenceError.transport(error)
+    }
+  }).catch(error => {
+    if (error instanceof OutputLimit) throw new InferenceError("model_output_limit")
+    if (error instanceof WorkerReplyError) throw new InferenceError(error.incomplete ? "model_incomplete" : "model_reply")
+    throw error
   })
   return reply.text
 }

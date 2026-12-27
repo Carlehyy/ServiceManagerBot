@@ -4,6 +4,9 @@ import { fork } from "node:child_process"
 import type { Event, Job, Reply, Rpc, RpcResult } from "./worker.js"
 
 export class OutputLimit extends Error {}
+export class WorkerReplyError extends Error {
+  constructor(readonly incomplete: boolean) { super("worker_failed") }
+}
 
 export function runWorker(
   job: Job,
@@ -47,7 +50,10 @@ export function runWorker(
     child.on("message", async (message: Event) => {
       if (settled) return
       if (busy) return finish()
-      if (message.kind === "failed") return finish(message.truncated ? new OutputLimit() : undefined)
+      if (message.kind === "failed") {
+        if (message.truncated) return finish(new OutputLimit())
+        return finish(new WorkerReplyError(message.incomplete === true))
+      }
       if (message.kind === "done") return finish(undefined, message.reply)
       busy = true
       try {
