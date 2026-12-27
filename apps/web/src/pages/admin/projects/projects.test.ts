@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
 import { parseHashTab } from '@/hooks/use-hash-tabs'
+import { directoryGroups, lastSelection, taskTree } from './taskWorkspace'
 import { readView } from './TaskView'
 import ProjectsPage from './ProjectsPage'
 import { dateKey, performance, projectDay, schedule, scheduleChange, tabs, taskRows, type Project } from './model'
@@ -31,10 +32,10 @@ const project: Project = {
   tasks: [task, { ...task, id: 'b', mine: false, progress: 12, completedAt: null, due: '2028-02-28' }],
 }
 
-it('项目默认总览，四个页签完整，原项目和日历书签仍可用', () => {
+it('项目默认总览，三个页签完整，原项目和日历书签仍可用', () => {
   const html = renderToStaticMarkup(createElement(ProjectsPage))
-  for (const name of ['项目总览', '我的任务', '项目管理', '项目日历']) expect(html).toContain(name)
-  expect(html.match(/role="tab"/g)).toHaveLength(4)
+  for (const name of ['项目总览', '项目任务', '项目日历']) expect(html).toContain(name)
+  expect(html.match(/role="tab"/g)).toHaveLength(3)
   for (const id of ['calendar', 'projects', 'mine']) expect(parseHashTab('#' + id, tabs, 'overview')).toBe(id)
   expect(parseHashTab('', tabs, 'overview')).toBe('overview')
 })
@@ -487,4 +488,119 @@ it('桌面清单直接显示受阻原因，协作者可以跟进但不能改排�
   expect(html).toContain('跟进')
   expect(html).not.toContain('安排日期')
   expect(html).not.toContain('新建任务')
+})
+
+it('按账号恢复任务范围，项目不可见或存储异常时回到我的任务', () => {
+  const data = { me: member, projects: [project] }
+  const storage = { getItem: (key: string) => (key.endsWith('.user1') ? project.id : null) }
+  expect(lastSelection(data, storage)).toBe(project.id)
+  expect(lastSelection({ ...data, projects: [] }, storage)).toBe('mine')
+  expect(lastSelection({ ...data, me: { ...member, username: 'user2' } }, storage)).toBe('mine')
+  expect(lastSelection(data, { getItem: () => 'all' })).toBe('all')
+  expect(
+    lastSelection(data, {
+      getItem: () => {
+        throw Error()
+      },
+    }),
+  ).toBe('mine')
+})
+
+it('目录按归属分组，暂停项目仍可找到，搜索覆盖已结束项目', () => {
+  const items: Project[] = [
+    project,
+    { ...project, id: '2', name: '回访', owned: false, phase: 'paused' },
+    { ...project, id: '3', name: '年终交接', phase: 'closed' },
+    { ...project, id: '4', name: '结算', owned: false, phase: 'terminated' },
+  ]
+  expect(directoryGroups(items, '').map((g) => g.items.map((p) => p.id))).toEqual([['1'], ['2'], ['3', '4']])
+  expect(directoryGroups(items, ' 交接 ').map((g) => g.items.map((p) => p.id))).toEqual([['1'], ['3']])
+  expect(directoryGroups(items, '未知')).toEqual([])
+})
+
+it('子任务筛选保留父任务与完整进度，排除已取消子项，空分组仍能追加任务', () => {
+  const p = {
+    ...project,
+    tasks: [
+      { ...task, group: true },
+      { ...task, id: 'empty', group: true },
+      { ...task, id: 'c1', parent: 'a' },
+      { ...task, id: 'c2', parent: 'a', progress: 0, completedAt: null, due: '2028-03-04' },
+      { ...task, id: 'c3', parent: 'a', cancelled: true, due: '2028-03-28' },
+    ],
+  }
+  const leaves = taskRows([p])
+  const tree = taskTree([p], leaves.slice(0, 1), true)
+  expect(tree).toHaveLength(1)
+  expect(tree[0]).toMatchObject({ id: 'a', totals: { completed: 1, total: 2 }, due: '2028-03-04' })
+  expect(tree[0].children?.map((t) => t.id)).toEqual(['c1'])
+  expect(taskTree([p], leaves, false).map((t) => t.id)).toEqual(['a', 'empty'])
+  expect(taskTree([p], [], true)).toEqual([])
+})
+
+it('项目任务表展示父子层级，只给负责人进展入口，只给创建人分工权限', async () => {
+  const { Projects } = await import('./Workspace')
+  const tasks = [
+    { ...task, title: '整理资料', group: true },
+    { ...task, id: 'b', parent: 'a', title: '输入材料', progress: 0, completedAt: null },
+    { ...task, id: 'done', parent: 'a', title: '核对信息' },
+    { ...task, id: 'cancelled', parent: 'a', title: '取消的子项', cancelled: true },
+    { ...task, id: 'empty', group: true, title: '待补充分工' },
+    { ...task, id: 'c', title: '复核材料', mine: false, progress: 0, completedAt: null },
+  ]
+  const render = (owned: boolean, phase: Project['phase']) =>
+    renderToStaticMarkup(
+      createElement(Projects, {
+        data: { me: member, projects: [{ ...project, owned, phase, tasks }] },
+        selected: project.id,
+        go: () => {},
+        edit: () => {},
+        refresh: async () => {},
+        pending: false,
+        complete: () => {},
+      }),
+    )
+  const memberHtml = render(false, 'active')
+  expect(memberHtml).toContain('收起子任务')
+  expect(memberHtml).toContain('已完成 1 项，共 2 项子任务')
+  expect(memberHtml).toContain('无子任务')
+  expect(memberHtml).not.toContain('取消的子项')
+  expect(memberHtml).not.toContain('完成 整理资料')
+  expect(memberHtml).toContain('取消完成 核对信息')
+  expect(memberHtml).toContain('完成 输入材料')
+  expect(memberHtml).not.toContain('完成 复核材料')
+  expect(memberHtml).not.toContain('项目操作')
+  expect(memberHtml).not.toContain('新建任务')
+  const owner = render(true, 'active')
+  expect(owner).toContain('项目操作')
+  expect(owner).toContain('新建任务')
+  expect(owner).not.toContain('完成 复核材料')
+  expect(render(true, 'paused')).not.toContain('完成 输入材料')
+})
+
+it('项目摘要区分未设目标、无任务与零进度，停用项目不再提示排期冲突', async () => {
+  const { ProjectHeader } = await import('./ProjectHeader')
+  const { summarize } = await import('./model')
+  function render(p: Project) {
+    return renderToStaticMarkup(
+      createElement(ProjectHeader, {
+        project: p,
+        stats: summarize(p.tasks, '2028-02-27'),
+        rows: taskRows([p]),
+        open: () => {},
+        children: null,
+      }),
+    )
+  }
+  const empty = render({ ...project, tasks: [] })
+  expect(empty).toContain('未设置')
+  expect(empty).toContain('暂无任务')
+  expect(empty).not.toContain('role="progressbar"')
+  const scheduled = { ...project, target: '2028-02-27', tasks: [{ ...project.tasks[1], milestone: true }] }
+  const active = render(scheduled)
+  expect(active).toContain('排期超出目标日')
+  expect(active).toContain('0 / 1')
+  expect(active).toContain('aria-valuetext="已完成 0/1"')
+  expect(render({ ...scheduled, phase: 'paused' })).not.toContain('排期超出目标日')
+  expect(render({ ...scheduled, tasks: [task] })).not.toContain('排期超出目标日')
 })

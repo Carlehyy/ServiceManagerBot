@@ -2,7 +2,8 @@ import { differenceInCalendarDays, parseISO } from 'date-fns'
 import { lazy, useMemo, useState } from 'react'
 import { ChartNoAxesGantt, ChevronDown, ChevronRight, Diamond, ListChecks, Plus, Search, X } from 'lucide-react'
 import { EmptyState } from '@/components/layout'
-import { Frame, FramePanel } from '@/components/reui/frame'
+import { TaskSummary } from './TaskSummary'
+import { FramePanel } from '@/components/reui/frame'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -265,7 +266,8 @@ export function TaskGrid({ username, rows, projects, ...actions }: Props) {
     })
   return (
     <>
-      <div className="@container">
+      <TaskSummary title="我的任务" rows={rows} />
+      <div className="@container flex flex-col gap-2 px-3 pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Tabs value={filter} onValueChange={setFilter}>
             <TabsList aria-label="任务范围">
@@ -294,13 +296,13 @@ export function TaskGrid({ username, rows, projects, ...actions }: Props) {
               count={filters}
               choose={(id) => setView((v) => ({ ...v, projectId: id }))}
             />
-            <Button type="button" size="sm" variant="ghost" aria-pressed={timeline} onClick={() => setTimeline((v) => !v)}>
+            <Button type="button" variant="ghost" aria-pressed={timeline} onClick={() => setTimeline((v) => !v)}>
               {timeline ? <ListChecks /> : <ChartNoAxesGantt />}
               {timeline ? '清单' : '时间轴'}
             </Button>
           </div>
           {canCreate && (
-            <Button type="button" size="sm" onClick={newTask}>
+            <Button type="button" onClick={newTask}>
               <Plus />
               新建任务
             </Button>
@@ -313,7 +315,9 @@ export function TaskGrid({ username, rows, projects, ...actions }: Props) {
                 <span className="truncate">{selected.name}</span>
               </Badge>
             )}
-            {priority !== 'all' && <Badge variant="outline">{priorities[priority as keyof typeof priorities]}优先级</Badge>}
+            {priority !== 'all' && (
+              <Badge variant="outline">{priorities[priority as keyof typeof priorities]}优先级</Badge>
+            )}
             {special && <Badge variant="secondary">{filter}</Badge>}
             <span aria-live="polite" className="text-muted-foreground">
               匹配 {visible.length} 项
@@ -366,13 +370,11 @@ export function TaskGrid({ username, rows, projects, ...actions }: Props) {
           go={actions.go}
         />
       ) : (
-        <Frame dense spacing="sm" className="min-w-0">
-          <FramePanel className="@container min-w-0 divide-y overflow-hidden p-0">
-            {listGroups.map((g) => (
-              <TaskGroup key={g.label} {...g} view={view} today={today} {...actions} />
-            ))}
-          </FramePanel>
-        </Frame>
+        <FramePanel className="@container min-w-0 flex-1 divide-y overflow-y-auto p-0">
+          {listGroups.map((g) => (
+            <TaskGroup key={g.label} {...g} view={view} today={today} {...actions} />
+          ))}
+        </FramePanel>
       )}
     </>
   )

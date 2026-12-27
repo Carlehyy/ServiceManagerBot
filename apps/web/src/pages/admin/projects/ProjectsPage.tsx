@@ -1,7 +1,7 @@
 import { isValid, parseISO } from 'date-fns'
 import { projectRequest } from './request'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarDays, ChartNoAxesCombined, ChartNoAxesGantt, FolderPlus, ListChecks, RefreshCw } from 'lucide-react'
+import { CalendarDays, ChartNoAxesCombined, FolderPlus, ListChecks, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { useHashTabs, subscribeHashChange } from '@/hooks/use-hash-tabs'
@@ -12,7 +12,7 @@ import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ProjectDialog } from './ProjectDialog'
-import { TaskGrid } from './TaskGrid'
+import { lastSelection } from './taskWorkspace'
 import { editable, root, tabs, taskRows, type Editor, type ProjectWorkspace, type Row, type Tab } from './model'
 
 import { WorkspaceProjectIds } from './timeline'
@@ -23,8 +23,7 @@ import { TaskDetail } from './TaskDetail'
 const ProjectCalendar = lazy(() => import('./Schedules').then((m) => ({ default: m.ProjectCalendar })))
 const nav = {
   overview: ['项目总览', ChartNoAxesCombined],
-  mine: ['我的任务', ListChecks],
-  projects: ['项目管理', ChartNoAxesGantt],
+  projects: ['项目任务', ListChecks],
   calendar: ['项目日历', CalendarDays],
 } as const
 
@@ -39,7 +38,8 @@ function Loading() {
 }
 
 export default function ProjectsPage() {
-  const [tab, select] = useHashTabs(tabs, 'overview')
+  const [route, select] = useHashTabs(tabs, 'overview')
+  const tab = route === 'mine' ? 'projects' : route
   const [address, setAddress] = useState(() => (typeof window === 'undefined' ? '' : location.hash))
   const returnHash = useRef('')
   useEffect(
@@ -54,7 +54,8 @@ export default function ProjectsPage() {
   const [, selected = '', linkedTask] = address.split('/')
   const [anchor, scope] = selected.split('~')
   const date = anchor.replace(/^full-/, '')
-  const calendarDay = tab === 'calendar' && /^\d{4}-\d{2}-\d{2}$/.test(date) && isValid(parseISO(date)) ? date : undefined
+  const calendarDay =
+    tab === 'calendar' && /^\d{4}-\d{2}-\d{2}$/.test(date) && isValid(parseISO(date)) ? date : undefined
   const [data, setData] = useState<ProjectWorkspace>()
   const [failed, setFailed] = useState(false)
   const [pending, setPending] = useState(false)
@@ -147,48 +148,46 @@ export default function ProjectsPage() {
     },
     [refresh],
   )
-  const rows = useMemo(
-    () =>
-      taskRows(data?.projects ?? [], true)
-        .filter((row) => editable(row.project) || row.progress === 100),
-    [data],
-  )
   useEffect(() => {
     if (!linkedTask || !data) return
     const task = taskRows(data.projects).find((t) => t.id === linkedTask && t.project.id === selected)
     if (task) setEditor((old) => old ?? { type: 'detail', task })
   }, [linkedTask, selected, !!data])
   const projectIds = useMemo(() => data?.projects.map((p) => p.id) ?? [], [data])
+  const go = useCallback((id: string) => {
+    document.getElementById('admin-main')?.scrollTo({ top: 0 })
+    window.location.hash = id === 'mine' ? 'mine' : 'projects/' + (id || 'all')
+  }, [])
   const open = (key: Tab) => {
+    if (key === 'projects' && data) return go(lastSelection(data))
     select(key)
     document.getElementById('admin-main')?.scrollTo({ top: 0 })
   }
-  function go(id: string) {
-    if (id === 'mine') {
-      open('mine')
-      return
-    }
-    document.getElementById('admin-main')?.scrollTo({ top: 0 })
-    window.location.hash = 'projects' + (id ? '/' + id : '')
-  }
   const props = { refresh, edit, complete, pending, go }
-  const current = editor?.type === 'detail' ? taskRows(data?.projects ?? []).find((t) => t.id === editor.task.id) : undefined
+  const current =
+    editor?.type === 'detail' ? taskRows(data?.projects ?? []).find((t) => t.id === editor.task.id) : undefined
   return (
     <WorkspaceProjectIds.Provider value={projectIds}>
       <h1 className="sr-only">项目管理</h1>
-      <WorkspaceTabs value={tab} onValueChange={(value) => open(value as Tab)} className="min-w-0 gap-5">
+      <WorkspaceTabs
+        value={tab}
+        onValueChange={(value) => open(value as Tab)}
+        className={tab === 'overview' ? 'min-w-0 gap-5' : 'h-full min-w-0 gap-5'}
+      >
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b pb-1">
           <div className="min-w-0 overflow-x-auto overflow-y-hidden pb-0.5">
             <TabsList variant="line" aria-label="项目视图" className="sm:gap-4">
-              {tabs.map((key) => {
-                const [title, Icon] = nav[key]
-                return (
-                  <TabsTrigger value={key} key={key}>
-                    <Icon aria-hidden className="hidden sm:block" />
-                    {title}
-                  </TabsTrigger>
-                )
-              })}
+              {tabs
+                .filter((key) => key !== 'mine')
+                .map((key) => {
+                  const [title, Icon] = nav[key]
+                  return (
+                    <TabsTrigger value={key} key={key}>
+                      <Icon aria-hidden className="hidden sm:block" />
+                      {title}
+                    </TabsTrigger>
+                  )
+                })}
             </TabsList>
           </div>
           <div className="flex items-center gap-2">
@@ -197,7 +196,11 @@ export default function ProjectsPage() {
             </Button>
           </div>
         </div>
-        <TabsContent key={tab} value={tab} className="flex min-w-0 flex-col gap-4">
+        <TabsContent
+          key={tab}
+          value={tab}
+          className={tab === 'projects' ? 'flex min-h-96 min-w-0 flex-col' : 'flex min-w-0 flex-col gap-4'}
+        >
           {failed ? (
             <Alert variant="destructive">
               <AlertTitle>项目加载失败</AlertTitle>
@@ -226,8 +229,12 @@ export default function ProjectsPage() {
               ) : tab === 'overview' ? (
                 <Home selected={selected} data={data} {...props} />
               ) : tab === 'projects' ? (
-                <Projects selected={selected} data={data} {...props} />
-              ) : tab === 'calendar' ? (
+                <Projects
+                  selected={route === 'mine' ? 'mine' : selected || lastSelection(data)}
+                  data={data}
+                  {...props}
+                />
+              ) : (
                 <ProjectCalendar
                   key={selected}
                   day={calendarDay}
@@ -239,27 +246,18 @@ export default function ProjectsPage() {
                   scope={calendarDay ? scope : undefined}
                   {...props}
                 />
-              ) : (
-                <TaskGrid
-                  go={go}
-                  username={data.me.username}
-                  rows={rows}
-                  edit={edit}
-                  projects={data.projects}
-                  complete={complete}
-                  refresh={refresh}
-                  pending={pending}
-                />
               )}
             </Suspense>
           )}
         </TabsContent>
       </WorkspaceTabs>
-      {current && <TaskDetail key={current.id} task={current} edit={edit} close={() => edit(undefined)} refresh={refresh} />}
+      {current && (
+        <TaskDetail key={current.id} task={current} edit={edit} close={() => edit(undefined)} refresh={refresh} />
+      )}
       {data && editor && editor.type !== 'detail' && (
         <ProjectDialog
           key={editor.type}
-          panel={tab !== 'projects' && editor.type !== 'project'}
+          panel={editor.type !== 'project'}
           editor={editor}
           data={data}
           close={() => edit(undefined)}

@@ -28,7 +28,7 @@ function field(row: Row, id: string) {
   }
 }
 
-function order(a: Row, b: Row, sorting: TaskView['sorting']) {
+export function taskOrder(a: Row, b: Row, sorting: TaskView['sorting']) {
   for (const { id, desc } of sorting) {
     const x = field(a, id),
       y = field(b, id)
@@ -48,8 +48,31 @@ function order(a: Row, b: Row, sorting: TaskView['sorting']) {
 
 // An overdue milestone can also be blocked. Its deadline alone determines the group.
 export function taskList(rows: Row[], view: TaskView, query: string, projectId: string, today: string) {
+  const scoped = scopeTasks(rows, view, query, projectId)
+  const finished = scoped.filter((t) => t.progress === 100).length
+  const groups: { label: string; rows: Row[] }[] = ['已逾期', '今天截止', '接下来', '待排期', '已完成'].map(
+    (label) => ({
+      label,
+      rows: [],
+    }),
+  )
+  for (const task of scoped) {
+    if (!taskMatches(task, view.filter, today)) continue
+    const index = task.progress === 100 ? 4 : !task.due ? 3 : task.due < today ? 0 : task.due === today ? 1 : 2
+    groups[index].rows.push(task)
+  }
+  for (const group of groups) group.rows.sort((a, b) => taskOrder(a, b, view.sorting))
+  return {
+    open: scoped.length - finished,
+    finished,
+    groups: groups.filter((g) => g.rows.length),
+    visible: groups.flatMap((g) => g.rows),
+  }
+}
+
+export function scopeTasks(rows: Row[], view: TaskView, query: string, projectId: string) {
   const needle = query.trim().toLowerCase()
-  const scoped = rows.filter(
+  return rows.filter(
     (t) =>
       (!projectId || t.project.id === projectId) &&
       (view.priority === 'all' || t.priority === view.priority) &&
@@ -58,21 +81,4 @@ export function taskList(rows: Row[], view: TaskView, query: string, projectId: 
           v?.toLowerCase().includes(needle),
         )),
   )
-  const finished = scoped.filter((t) => t.progress === 100).length
-  const groups: { label: string; rows: Row[] }[] = ['已逾期', '今天截止', '接下来', '待排期', '已完成'].map((label) => ({
-    label,
-    rows: [],
-  }))
-  for (const task of scoped) {
-    if (!taskMatches(task, view.filter, today)) continue
-    const index = task.progress === 100 ? 4 : !task.due ? 3 : task.due < today ? 0 : task.due === today ? 1 : 2
-    groups[index].rows.push(task)
-  }
-  for (const group of groups) group.rows.sort((a, b) => order(a, b, view.sorting))
-  return {
-    open: scoped.length - finished,
-    finished,
-    groups: groups.filter((g) => g.rows.length),
-    visible: groups.flatMap((g) => g.rows),
-  }
 }
