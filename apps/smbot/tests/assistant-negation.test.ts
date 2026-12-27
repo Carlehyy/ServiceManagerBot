@@ -84,3 +84,16 @@ it.each(["执行吧", "好，马上操作", "按这个执行", "把待办再列�
   expect(turnScope(text, history)).toBe("read")
   expect(turnScope("请重新创建项目「值班」", history)).toBe("normal")
 })
+
+it("只查询后模型口头要求确认时不能冒充系统变更卡，保留找不到目标的提示", () => {
+  const request = "不新建项目，只把机柜温控复测的任务进度更新为60%。"
+  const reply = verifyReply(request, { text: "准备变更如下：进度 0% → 60%。请确认是否执行？", calls: ["list_tasks"] })
+  expect(reply.outcome).toMatchObject({ goal: "blocked", effect: "none" })
+  expect(reply.text).toContain("未生成变更确认卡")
+  const missing = "未找到任务，请确认任务名称。"
+  expect(verifyReply(request, { text: missing, calls: ["list_tasks"] }).text).toBe(missing)
+})
+
+it.each(["还没验收，不要把它标为完成。", "请勿关闭工单。", "任务不结单。"])("验收前的状态限制不允许变更 %s", text => {
+  expect(turnScope(text, [])).toBe("read")
+})

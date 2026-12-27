@@ -146,6 +146,12 @@ export function verifyReply(
     }
   if (result.delegate) return { text: "尚未确认委派结果，请先核实执行情况。", outcome: { ...delegated } }
   const intent = intentOf(request)
+  // A model asking for confirmation cannot produce a usable decision.
+  if (intent.mutation && !result.blocked && /(?:请|需要|等待|待)(?:您|你)?确认(?:后|是否|执行|提交|变更)|是否(?:确认)?(?:执行|提交)(?:[？?]|以上|该|此)/u.test(result.text))
+    return {
+      text: "未生成变更确认卡，本次没有写入。请重新说明操作和目标，看到确认卡后再点「确认执行」。",
+      outcome: { goal: "blocked", effect: "none", evidence: "none" },
+    }
   const claim =
     /(?:已经?|成功)(?:为你|帮你|帮您)?(?:创建|新增|新建|删除|保存|发送|分派|修改|提交|更新)|(?:创建|发送|提交|更新|保存)成功/u.test(
       result.text,
