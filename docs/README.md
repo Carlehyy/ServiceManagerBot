@@ -67,6 +67,13 @@
 | [超级助理个性化评测](guides/assistant-evals.md) | 开发预览 | 七期写作示例、版本验证与自动纠正、指标口径和离线回归 |
 | [超级助理 Harness 总体架构](design/personal-assistant-harness.md) | 开发预览与目标设计 | 任务与执行边界、故障注入实测、结果核验、跨会话接续、学习与离线评测 |
 | [超级助理与事件中枢协作方案](design/personal-assistant-event-routing.md) | 分成员试用设计与隔离验证 | 助理切换和回退、晨报与晚报、真实模型对照、个人决策、项目进展与长期运行验收建议 |
+| [用户画像方案对比](design/user-portrait.md) | 前期调研 | Octop 画像与主流记忆方法对比、个人会话来源、隔离与评测建议 |
+| [三个月个人工作洞察实验](design/user-portrait-experiment.md) | 隔离实验 | 260 项合成任务、两种 GLM 模型、逐周依据核查与调用成本 |
+| [四类服务经理的独立复测](design/user-portrait-independent.md) | 隔离实验 | 750 段多轮会话、40 个观察窗口、偏好更新、错漏分析与逐次用量 |
+| [个人工作洞察的二次复核实验](design/user-portrait-review.md) | 隔离实验 | 6 位模拟成员、1,035 段会话、60 个窗口，比较初判与复核的正确率和召回率 |
+| [个人工作洞察跨行业盲测](design/user-portrait-blind.md) | 隔离实验 | 固定上轮规则，检验 8 个行业的准确性、召回、建议重复与下周复用机会 |
+| [普通用户画像与新发现](design/user-portrait-ordinary.md) | 隔离实验 | 10 位模拟用户、13 周会话，逐项核对四维记忆、跨会话发现与下一次任务 |
+| [画像筛选与价值排序对照](design/user-portrait-ranking.md) | 隔离实验 | 449 段新会话，同批对比原方案、仅筛选和筛选加排序，核对严格命中与后续任务帮助 |
 | [超级助理个性化与自动学习](design/personal-assistant-learning.md) | 开发预览与目标设计 | 跨会话跟进、按场景纠正偏好、从任务结果学习个人 Skill 与评估方法 |
 | [Hindsight 中文检索实验](design/personal-assistant-hindsight.md) | 隔离实验 | 27 个合成查询、范围过滤、更新删除、旧写重放与复现条件 |
 | [shared-web-apps.md](design/shared-web-apps.md) | 设计记录 | 轻量应用一期的行业调研、网页模板与上传、嵌入运行、共享和版本回退 |

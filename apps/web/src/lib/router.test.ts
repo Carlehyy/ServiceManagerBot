@@ -7,6 +7,13 @@ const at = (url: string) => {
 }
 
 describe('管理后台最小路由', () => {
+  it('画像仅从成员账户菜单进入，刷新可恢复，管理员深链回账号管理', () => {
+    expect(normalizeRoute('/user-portrait', 'user')).toBe('/user-portrait')
+    expect(normalizeRoute('/user-portrait', 'admin')).toBe('/admin/users')
+    expect(routeLabel('/user-portrait')).toBe('用户画像')
+    expect(ADMIN_TABS.map(([path]) => path)).not.toContain('/user-portrait')
+  })
+
   it('一级路由 path 与顺序与导航约定一致', () => {
     expect(ADMIN_TABS.map(([p, n]) => `${p} ${n}`)).toEqual([
       '/map 运营看板',

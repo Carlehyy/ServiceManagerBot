@@ -40,6 +40,15 @@ function projectStep(
     const pending = history.map((m: { text: string }) => m.text.match(/待确认事项：[^。]+/u)?.[0]).filter(Boolean)
     return JSON.stringify({ summary: [previous, ...pending].filter(Boolean).join("。") || "已整理早期对话。" })
   }
+  if (text === "生成用户画像" || text === "复核用户画像") {
+    const { messages, candidates } = JSON.parse(context.split("\n")[1]!)
+    if (candidates) return JSON.stringify({ keep: candidates.map((c: { id: number }) => c.id) })
+    const refs = messages.filter((m: { text: string }) => m.text.includes("读书会")).map((m: { id: number }) => m.id)
+    return JSON.stringify({ items: refs.length ? [
+      { category: "focus", text: "你正在筹备读书会。", refs: refs.slice(0, 1) },
+      { category: "discovery", text: "你在多次对话中准备读书会，可以把共用环节整理为清单。", refs: refs.slice(0, 2) },
+    ] : [] })
+  }
   if (text === "反思表达偏好") {
     const {utterance} = JSON.parse(context.split("\n")[1]!)
     return utterance.includes("开门见山") ? JSON.stringify({cue:"conclusion",quote:utterance}) : "null"

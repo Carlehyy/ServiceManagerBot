@@ -16,7 +16,8 @@ import { registerCallbackRoutes, type CallbackDeps } from "./callback.js"
 import type { DaemonListen } from "../config/daemon.js"
 import type { ListenPorts } from "../config/ports.js"
 import { PUSH_MCP_ENDPOINT, registerMcpMessageRoutes } from "../push-mcp/message-routes.js"
-import { CONFIG_DIR_NAME } from "../paths.js"
+import { registerPortrait } from "../user-portrait/routes.js"
+import { CONFIG_DIR_NAME, dataMode } from "../paths.js"
 import { log } from "../logger.js"
 import { XIAOLUBAN_MCP_PATH } from "../integrations/contracts.js"
 import { createXiaolubanUpstream, type XiaolubanUpstream } from "../integrations/upstream.js"
@@ -277,6 +278,7 @@ export async function startServers(opts: HttpOptions) {
   const messagePushMcpEnabled = !!push && ["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())
   await uiApp.register(async (instance) => {
     await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled })
+    registerPortrait(instance, admin.baseDir, auth, admin.dataMode ?? dataMode(admin.env), digitalEmployee, access, opts.assistantPreviewFetch)
     // A shared pilot has the member's own workspace and projects. Development plugins stay isolated.
     if (access?.mode === "shared") await instance.register(async child => {
       registerAssistant(child, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates,

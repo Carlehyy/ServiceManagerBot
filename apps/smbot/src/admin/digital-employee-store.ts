@@ -412,6 +412,17 @@ export class DigitalEmployeeStore {
       .all(conversationId) as Array<Record<string, unknown>>).map(messageRow)
   }
 
+  // Only original member turns. Copies in a branch have no client message ID.
+  portraitMessages(owner: number, agents: string[]) {
+    if (!agents.length) return []
+    const rows = this.db.prepare(`SELECT m.id, m.conversation_id, substr(m.content,1,1501) AS content
+      FROM digital_employee_conversations c JOIN digital_employee_messages m ON m.conversation_id=c.id
+      WHERE c.owner_id=? AND c.agent_id IN (SELECT value FROM json_each(?))
+        AND m.role='user' AND m.status='complete' AND m.client_message_id IS NOT NULL
+      ORDER BY m.created_at DESC,m.rowid DESC LIMIT 120`).all(owner, JSON.stringify(agents))
+    return rows.map(row => ({ id: String(row.id), room: String(row.conversation_id), text: String(row.content) }))
+  }
+
   search(owner: number, agents: string[], query: string, conversation: string | undefined, offset: number) {
     // Apply visibility and ownership before pagination. Only a short excerpt crosses the API.
     const rows = this.db.prepare(`SELECT m.id, m.conversation_id, m.role, m.created_at, c.agent_id, c.title, c.archived,

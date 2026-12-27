@@ -495,7 +495,7 @@ export async function respond(turn: Turn) {
 }
 
 // Independent tool-free job. It gets no ambient chat, credentials or plugins.
-export async function extractMethod(model: Choice, system: string, data: string, signal: AbortSignal, previewFetch?: typeof fetch, task: "提炼已采用的个人技能"|"反思表达偏好"|"处理事件中枢事项"="提炼已采用的个人技能") {
+export async function extractMethod(model: Choice, system: string, data: string, signal: AbortSignal, previewFetch?: typeof fetch, task: "提炼已采用的个人技能"|"反思表达偏好"|"处理事件中枢事项"|"生成用户画像"|"复核用户画像"="提炼已采用的个人技能") {
   const spec = modelSpec(model)
   let requested = false
   const reply = await runWorker({ ...spec, system, data, tools: [], text: task }, signal, async event => {

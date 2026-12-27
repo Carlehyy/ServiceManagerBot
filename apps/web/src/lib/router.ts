@@ -46,12 +46,15 @@ export const USER_MANAGEMENT_TABS = [
   ['/admin/team/plugins', '插件市场'],
 ] as const
 
-export type PlatformRoutePath = (typeof ADMIN_TABS)[number][0]
+// 仅由普通成员的账户菜单打开，不进入平台侧栏或搜索。
+const ACCOUNT_TABS = [['/user-portrait', '用户画像']] as const
+
+export type PlatformRoutePath = (typeof ADMIN_TABS)[number][0] | (typeof ACCOUNT_TABS)[number][0]
 export type UserManagementRoutePath = (typeof USER_MANAGEMENT_TABS)[number][0]
 export type RoutePath = PlatformRoutePath | UserManagementRoutePath
 export type RouteTab = readonly [RoutePath, string]
 
-export const ROUTE_TABS: readonly RouteTab[] = [...ADMIN_TABS, ...USER_MANAGEMENT_TABS]
+export const ROUTE_TABS: readonly RouteTab[] = [...ADMIN_TABS, ...ACCOUNT_TABS, ...USER_MANAGEMENT_TABS]
 const ROUTE_PATHS = new Set<string>(ROUTE_TABS.map(([path]) => path))
 const USER_MANAGEMENT_PATHS = new Set<string>(USER_MANAGEMENT_TABS.map(([path]) => path))
 export const DEFAULT_ROUTE: PlatformRoutePath = '/map'

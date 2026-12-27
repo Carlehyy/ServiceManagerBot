@@ -41,6 +41,7 @@ const DashboardPage = lazy(() => import('@/pages/admin/dashboard/DashboardPage')
   </Alert>,
 })))
 const DigitalEmployeePage = lazy(() => import('@/pages/admin/digital-employee/DigitalEmployeePage').then(m => ({ default: m.DigitalEmployeePage })))
+const PortraitPage = lazy(() => import('@/pages/admin/portrait/PortraitPage'))
 const NotesPage = lazy(() => import('@/pages/admin/notes/NotesPage'))
 const ProjectsPage = lazy(() => import('@/pages/admin/projects/ProjectsPage'))
 const CommunityPage = lazy(() => import('@/pages/admin/community/CommunityPage').then(m => ({ default: m.CommunityPage })))
@@ -71,6 +72,7 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/digital-employee': DigitalEmployeePage,
   '/todo': ProjectsPage,
   '/notes': NotesPage,
+  '/user-portrait': PortraitPage,
   '/community': CommunityPage,
   '/knowledge': KnowledgePage,
   '/apps': SharedAppsPage,
@@ -409,6 +411,7 @@ export function App() {
                 user={user}
                 onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}
                 onPassword={trigger => { setDialogTrigger(trigger); setPwdOpen(true) }}
+                onPortrait={() => navigate('/user-portrait')}
                 onIsland={trigger => { setDialogTrigger(trigger); setIslandOpen(true) }}
                 onFeedback={trigger => {
                   setDialogTrigger(trigger)
@@ -433,6 +436,7 @@ export function App() {
                 <div key={route} className={fillsWorkspace || fitProjectView ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
                   {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
                     : route === '/todo' ? <ProjectsPage key={user.username} username={user.username} unread={chatUnread} onUnread={setChatUnread} />
+                    : route === '/user-portrait' ? <PortraitPage key={user.username} username={user.username} onModels={() => navigate('/models')} />
                     : route === '/notes' ? <NotesPage key={user.username} username={user.username} />
                     : route === '/integrations' ? <IntegrationsPage key={user.username} username={user.username} />
                     : isChat ? <DigitalEmployeePage key={user.username} username={user.username} /> : route === '/apps' ? <SharedAppsPage key={user.username} onWebTitle={setWebTitle} /> : <RoutePage />}
