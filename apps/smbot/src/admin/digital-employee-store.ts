@@ -219,12 +219,10 @@ export class DigitalEmployeeStore {
           this.db.exec("ALTER TABLE employee_roster ADD COLUMN group_name TEXT")
         if (!this.db.prepare("PRAGMA table_info(digital_employee_messages)").all().some(c => c.name === "steps"))
           this.db.exec("ALTER TABLE digital_employee_messages ADD COLUMN steps TEXT")
-        if (!this.db.prepare("PRAGMA table_info(employee_roster)").all().some(c => c.name === "smart_title"))
-          this.db.exec("ALTER TABLE employee_roster ADD COLUMN smart_title INTEGER")
         if (!this.db.prepare("PRAGMA table_info(digital_employee_messages)").all().some(c => c.name === "quote_id"))
           this.db.exec("ALTER TABLE digital_employee_messages ADD COLUMN quote_id TEXT")
         const columns = this.db.prepare("PRAGMA table_info(digital_employee_conversations)").all()
-        for (const name of ["parent_id", "fork_id", "auto_title_id"]) {
+        for (const name of ["parent_id", "fork_id"]) {
           if (!columns.some(c => c.name === name)) this.db.exec("ALTER TABLE digital_employee_conversations ADD COLUMN " + name + " TEXT")
         }
         if (!columns.some(c => c.name === "pinned")) this.db.exec("ALTER TABLE digital_employee_conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
@@ -312,30 +310,9 @@ export class DigitalEmployeeStore {
   }
 
   roster(owner: number, agent: string) {
-    const row = this.db.prepare("SELECT smart_title,group_name,pinned,shape,tone,revision,image IS NOT NULL AS photo FROM employee_roster WHERE owner_id=? AND agent_id=?").get(owner,agent)
-    return { ...(row?.smart_title ? { smartTitle: true } : {}), ...(row?.group_name ? { group: String(row.group_name) } : {}), ...(row?.pinned ? { pinned: true } : {}),
+    const row = this.db.prepare("SELECT group_name,pinned,shape,tone,revision,image IS NOT NULL AS photo FROM employee_roster WHERE owner_id=? AND agent_id=?").get(owner,agent)
+    return { ...(row?.group_name ? { group: String(row.group_name) } : {}), ...(row?.pinned ? { pinned: true } : {}),
       ...(row?.revision ? { avatar: { shape: row.shape, tone: row.tone, revision: row.revision, image: !!row.photo } } : {}) }
-  }
-
-  smartTitles(owner: number, agent: string, enabled: boolean) {
-    this.db.prepare("INSERT INTO employee_roster(owner_id,agent_id,smart_title) VALUES(?,?,?) ON CONFLICT(owner_id,agent_id) DO UPDATE SET smart_title=excluded.smart_title")
-      .run(owner, agent, Number(enabled))
-    this.publish(owner)
-  }
-
-  titleInput(id: string, owner: number, messageId: string) {
-    const row = this.db.prepare(`SELECT substr(m.content,1,1200) AS reply,
-      (SELECT substr(content,1,800) FROM digital_employee_messages WHERE conversation_id=c.id AND role='user' ORDER BY created_at,rowid LIMIT 1) AS question
-      FROM digital_employee_conversations c JOIN digital_employee_messages m ON m.conversation_id=c.id AND m.id=c.auto_title_id
-      JOIN employee_roster r ON r.owner_id=c.owner_id AND r.agent_id=c.agent_id
-      WHERE c.id=? AND c.owner_id=? AND m.id=? AND m.status='complete' AND r.smart_title=1`).get(id, owner, messageId)
-    if (row?.question && row.reply) return { question: attachmentSummary(String(row.question)), reply: String(row.reply) }
-  }
-
-  applyTitle(id: string, owner: number, messageId: string, title: string) {
-    const result = this.db.prepare("UPDATE digital_employee_conversations SET title=?, auto_title_id=NULL WHERE id=? AND owner_id=? AND auto_title_id=?")
-      .run(title, id, owner, messageId)
-    if (result.changes) this.publish(owner)
   }
 
   groupAgent(owner: number, agent: string, group: string) {
@@ -546,7 +523,7 @@ export class DigitalEmployeeStore {
 
   /** 重命名会话只改标题，不动更新时间与排序。 */
   rename(id: string, ownerId: number, title: string): EmployeeConversation | null {
-    const result = this.db.prepare("UPDATE digital_employee_conversations SET title=?,auto_title_id=NULL WHERE id=? AND owner_id=?").run(title, id, ownerId)
+    const result = this.db.prepare("UPDATE digital_employee_conversations SET title=? WHERE id=? AND owner_id=?").run(title, id, ownerId)
     if (result.changes) this.publish(ownerId)
     return Number(result.changes) > 0 ? this.get(id, ownerId) : null
   }
@@ -676,7 +653,7 @@ export class DigitalEmployeeStore {
         .get(marker[2], conversationId) ? marker[2] : undefined
       if (marker) text = text.replace(" " + marker[1], "")
       const title = suggestTitle(text)
-      const named = this.db.prepare(`UPDATE digital_employee_conversations SET title=? WHERE id=? AND title='新会话'
+      this.db.prepare(`UPDATE digital_employee_conversations SET title=? WHERE id=? AND title='新会话'
         AND NOT EXISTS (SELECT 1 FROM digital_employee_messages WHERE conversation_id=? AND role='user')`)
         .run(title, conversationId, conversationId)
       const userMessage = this.insertMessage(conversationId, "user", text, "complete", clientMessageId, createdAt)
@@ -686,7 +663,6 @@ export class DigitalEmployeeStore {
       }
       this.insertEvent(conversationId, "message", userMessage, createdAt)
       const replyMessage = this.insertMessage(conversationId, "assistant", "", "running", undefined, createdAt)
-      if (named.changes) this.db.prepare("UPDATE digital_employee_conversations SET auto_title_id=? WHERE id=?").run(replyMessage.id, conversationId)
       if (pending) this.db.prepare("INSERT INTO digital_employee_turns(conversation_id,message_id,node_id,scope,deadline,username) VALUES(?,?,?,?,?,?)")
         .run(conversationId,replyMessage.id,pending.nodeId,pending.scope,pending.deadline,pending.username)
       this.insertEvent(conversationId, "message", replyMessage, createdAt)

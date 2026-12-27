@@ -209,21 +209,24 @@ export function AttachFiles({ agent, conversation, disabled, onBusy, onAttach, r
     receive.current = upload
     return () => { receive.current = null }
   })
+  const menuLabel = catalog?.compact ? '添加文件和压缩上下文' : '添加文件'
   return <>
     <Input ref={input} type="file" multiple className="hidden" aria-label="选择附件" onChange={event => void upload(event.target.files)} />
     <DropdownMenu>
-      <DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon-sm" disabled={disabled} aria-label="添加附件和更多操作" title="更多操作"><Plus /></Button></DropdownMenuTrigger>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant={island ? 'ghost' : 'outline'} size="icon-sm" disabled={disabled}
+          aria-label={menuLabel} title={menuLabel}><Plus /></Button>
+      </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top">
         <DropdownMenuItem onSelect={() => input.current?.click()}><Paperclip />添加文件</DropdownMenuItem>
-        <DropdownMenuItem disabled={!catalog?.compact || compactDisabled} onSelect={onCompact}><Shrink />压缩上下文</DropdownMenuItem>
-        {!catalog?.compact && <p className="text-xs text-muted-foreground">当前助手未提供压缩命令</p>}
+        {catalog?.compact && <DropdownMenuItem disabled={compactDisabled} onSelect={onCompact}><Shrink />压缩上下文</DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>
     {progress && <span role="status" title={progress} className="max-w-36 truncate text-xs">{progress}</span>}
     {!!failures.length && <>
       <Button type="button" size="xs" variant="outline" disabled={disabled} title={failures.map(file => file.name).join('、')}
         onClick={() => { setFailures([]); void upload(failures) }}>重试 {failures.length} 项</Button>
-      <Button type="button" size="xs" variant="ghost" disabled={disabled} onClick={() => setFailures([])}>移除</Button>
+      <Button type="button" size="xs" variant="outline" disabled={disabled} onClick={() => setFailures([])}>移除</Button>
     </>}
   </>
 }

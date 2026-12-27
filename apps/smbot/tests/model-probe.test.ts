@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events"
 import type { RequestOptions } from "node:https"
 import { Readable } from "node:stream"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { listModels, probeModel, requestConversationTitle, requestModelStream } from "../src/model-config/probe.js"
+import { listModels, probeModel, requestModelStream } from "../src/model-config/probe.js"
 
 const network = vi.hoisted(() => ({
   lookup: vi.fn(),
@@ -139,20 +139,4 @@ it("模型推理沿用公网地址校验、固定请求头与不跟随跳转的�
   network.lookup.mockImplementation((_host, _opts, callback) => callback(null, [{ address: "127.0.0.1" }]))
   await expect(requestModelStream(input, body, signal)).rejects.toThrow()
   expect(network.send).toHaveBeenCalledTimes(2)
-})
-
-it("会话标题只传一轮正文，支持三种对话协议且不注册工具", async () => {
-  const turn = { question: "汇总", reply: "周报" }
-  upstream({ choices: [{ message: { content: "周报汇总" } }] })
-  expect(await requestConversationTitle(input, turn)).toBe("周报汇总")
-  upstream({ output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text: "周报" }] }] })
-  expect(await requestConversationTitle({ ...input, apiMode: "responses" }, turn)).toBe("周报")
-  upstream({ content: [{ type: "text", text: "摘要" }] })
-  expect(await requestConversationTitle({ ...input, protocol: "anthropic" }, turn)).toBe("摘要")
-  for (const [, , , body] of network.send.mock.calls) {
-    expect(body.tools).toBeUndefined()
-    expect(JSON.parse(body.input ?? body.messages.at(-1).content)).toEqual(turn)
-  }
-  await expect(requestConversationTitle({ ...input, endpoint: "http://localhost" }, turn)).rejects.toThrow()
-  expect(network.send).toHaveBeenCalledTimes(3)
 })

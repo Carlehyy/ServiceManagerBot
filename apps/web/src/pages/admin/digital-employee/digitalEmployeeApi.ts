@@ -9,7 +9,6 @@ export type EmployeeMessageStatus = 'complete' | 'running' | 'failed' | 'interru
 export type EmployeeEventId = string | number
 
 export interface DigitalEmployeeAgent {
-  smartTitle?: boolean
   group?: string
   pinned?: boolean
   cwd?: string

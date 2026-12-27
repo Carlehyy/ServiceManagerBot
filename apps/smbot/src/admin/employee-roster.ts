@@ -26,7 +26,6 @@ function photo(value: string) {
 
 export function registerRoster(app: FastifyInstance, store: DigitalEmployeeStore,
   operator: (req: FastifyRequest, reply: FastifyReply) => { userId: number } | null,
-  hasTitleModel: (owner: number) => boolean,
   find: (owner: number, id: string) => EmployeeAgent | undefined) {
   const base = "/api/admin/digital-employee/agents/:id"
   type Params = { id: string }
@@ -36,12 +35,7 @@ export function registerRoster(app: FastifyInstance, store: DigitalEmployeeStore
     const agent = find(who.userId, req.params.id)
     if (!agent) return reply.code(404).send({ error: "助手不可用" })
     const body = (req.body ?? {}) as Record<string, unknown>
-    if (body.smartTitle !== undefined) {
-      if (typeof body.smartTitle !== "boolean" || req.authUser?.role !== "user") return reply.code(403).send({ error: "请使用成员账号" })
-      if (body.smartTitle && !hasTitleModel(who.userId)) return reply.code(409).send({ error: "请先在模型配置中选择首选对话模型" })
-      store.smartTitles(who.userId, agent.id, body.smartTitle)
-      return { ok: true }
-    }
+    if (body.smartTitle !== undefined) return reply.code(400).send({ error: "会话标题已改为按首问自动命名，请刷新页面" })
     if (body.group !== undefined) {
       const group = z.string().max(24).regex(/^[^\x00-\x1f\x7f]*$/).safeParse(body.group)
       if (!group.success) return reply.code(400).send({ error: "分组名最多 24 个字符" })

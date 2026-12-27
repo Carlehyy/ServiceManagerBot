@@ -16,7 +16,7 @@ export function MessageFile({ path, agent, conversation }: { path: string; agent
       {isImage(path) ? <Avatar size="sm"><AvatarImage src={url + '&preview=1'} alt="" /><AvatarFallback><Paperclip /></AvatarFallback></Avatar> : <Paperclip />}
       <span className="truncate">{name}</span>
     </Button>
-    <Button asChild variant="ghost" size="icon-sm"><a href={url + '&download=1'} download={name} aria-label={'下载 ' + name} title="下载"><Download /></a></Button>
+    <Button asChild variant="outline" size="icon-sm"><a href={url + '&download=1'} download={name} aria-label={'下载 ' + name} title="下载"><Download /></a></Button>
     {open && <FilePreview path={path} url={url} edit={false} close={() => setOpen(false)} />}
   </div>
 }

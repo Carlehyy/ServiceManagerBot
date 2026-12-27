@@ -1,4 +1,3 @@
-import { employeeTitles } from "../src/admin/employee-titles.js"
 /**
  * 数字员工会话存储：owner 隔离、消息幂等键、事件游标、ASK requestId 原样保留、
  * 待答/已回答过滤、会话列表的最近文本与已结束回复，以及数据库重开时把「运行态」收敛为中断/取消。
@@ -603,37 +602,26 @@ it("引用只定位本会话，嵌套分支重映射消息，删源保留子树"
   s.close()
 })
 
-it("语义标题按个人助手开启，先显示本地标题，用户改名或关闭时丢弃迟到结果", async () => {
-  const s = new DigitalEmployeeStore(null)
-  const request = vi.fn(async () => "「季度投诉趋势」")
-  const model = { id: "e063a7ca-95f3-48fe-94c6-5a2d8f881195", kind: "chat", name: "demo", enabled: true, protocol: "openai",
-    endpoint: "https://example.org/v1", models: [{ name: "test", slot: "chat", preferred: true }], apiKey: "", engineId: "" }
-  const titles = employeeTitles(s, owner => owner === 11 ? { version: 1, revision: 3, providers: [model] } : undefined, request)
-  const c = s.create(11, "worker")
-  const t = s.startTurn(c.id, "请帮我比较本季度", "question")
-  if (t.kind !== "started") throw Error()
-  const id = t.replyMessage.id
-  s.finishRun(c.id, id, "投诉有所下降", "complete")
-  const generate = () => titles.generate(c, id, () => true)
-  await generate()
-  expect(request).not.toHaveBeenCalled()
-  s.smartTitles(11, "worker", true)
-  const pending = generate()
-  s.smartTitles(11, "worker", false)
-  await pending
-  expect(s.get(c.id, 11)?.title).toBe("比较本季度")
-  s.smartTitles(11, "worker", true)
-  expect(titles.available(11)).toBe(true)
-  expect(titles.available(22)).toBe(false)
-  await generate()
-  expect(s.get(c.id, 11)?.title).toBe("季度投诉趋势")
-  const second = s.create(11, "worker")
-  const run = s.startTurn(second.id, "测试", "my-title")
-  if (run.kind !== "started") throw Error()
-  s.finishRun(second.id, run.replyMessage.id, "回复", "complete")
-  const racing = titles.generate(second, run.replyMessage.id, () => true)
-  s.rename(second.id, 11, "手动标题")
-  await racing
-  expect(s.get(second.id, 11)?.title).toBe("手动标题")
-  s.close()
+it("旧库开启过模型取名也只按首问命名，后续回复和追问保留手动标题", () => {
+  const file = tempDbFile()
+  const old = new DigitalEmployeeStore(file)
+  old.db.exec(`ALTER TABLE employee_roster ADD COLUMN smart_title INTEGER;
+    ALTER TABLE digital_employee_conversations ADD COLUMN auto_title_id TEXT;
+    INSERT INTO employee_roster(owner_id,agent_id,smart_title,group_name) VALUES(11,'worker',1,'日常')`)
+  const existing = old.create(11, "worker", "旧标题")
+  old.close()
+  const s = new DigitalEmployeeStore(file)
+  try {
+    expect(s.roster(11, "worker")).toEqual({ group: "日常" })
+    expect(s.get(existing.id, 11)?.title).toBe("旧标题")
+    const { id } = s.create(11, "worker")
+    const turn = s.startTurn(id, "请帮我比较本季度", "question")
+    if (turn.kind !== "started") throw Error()
+    expect(s.get(id, 11)?.title).toBe("比较本季度")
+    expect(s.db.prepare("SELECT auto_title_id FROM digital_employee_conversations WHERE id=?").get(id)?.auto_title_id).toBeNull()
+    s.rename(id, 11, "手动标题")
+    s.finishRun(id, turn.replyMessage.id, "投诉有所下降", "complete")
+    expect(s.startTurn(id, "继续", "follow-up").kind).toBe("started")
+    expect(s.get(id, 11)?.title).toBe("手动标题")
+  } finally { s.close() }
 })

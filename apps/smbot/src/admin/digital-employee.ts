@@ -1,7 +1,4 @@
 import { posix, win32 } from "node:path"
-import { dataMode, runtimeDataPath } from "../paths.js"
-import { ModelStorage } from "../model-config/storage.js"
-import { employeeTitles } from "./employee-titles.js"
 import { registerRoster } from "./employee-roster.js"
 import { normalizeDirectoryPath } from "../agent/acp/directories.js"
 import { posixDirectory } from "../agent/acp/daemon-protocol.js"
@@ -69,7 +66,6 @@ type ConversationLease = { connection: AcpConnection; sessionId: string; fingerp
 export type HostPresence = Readonly<Record<string, { state: "online" | "offline" | "revoked" }>>
 
 export interface DigitalEmployeeRuntimeOptions {
-  requestTitle?: typeof import("../model-config/probe.js").requestConversationTitle
   /**
    * 电脑在线状态来源。没有接线（独立测试）时为 undefined：名册不带在线状态、发送前不做拦截，
    * 连不连得上仍由真实连接的结果决定。
@@ -89,7 +85,6 @@ export interface Delegate {
 }
 
 export interface DigitalEmployeeRuntime {
-  requestTitle?: DigitalEmployeeRuntimeOptions["requestTitle"]
   delegates?: (userId: number, username: string) => Delegate[]
   turns?: EmployeeTurns
   store: DigitalEmployeeStore
@@ -122,7 +117,7 @@ export function createDigitalEmployeeRuntime(store: DigitalEmployeeStore, option
   }, Math.min(60_000, Math.max(1_000, Math.floor(leaseIdleMs / 2))))
   reclaimTimer.unref()
   return {
-    store, runs, leases, requestTitle: options.requestTitle,
+    store, runs, leases,
     leaseIdleMs,
     maxLeases: Math.floor(positiveNumber(options.maxLeases, DEFAULT_MAX_LEASES)),
     presence: options.presence,
@@ -233,10 +228,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return true
   }
   const openbot = registerOpenBot(app, deps, store)
-  const titles = employeeTitles(store, owner => new ModelStorage(
-    runtimeDataPath(deps.baseDir, "modelConfig", deps.dataMode ?? dataMode(deps.env ?? process.env)),
-  ).read(owner), runtime.requestTitle)
-  registerRoster(app, store, operator, titles.available, (owner,id) => {
+  registerRoster(app, store, operator, (owner,id) => {
     const agent = openbot.find(owner,id)
     return visibleTo(agent,owner) ? agent : undefined
   })
@@ -785,11 +777,6 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (activeRuns.get(runKey) !== active) return
       activeRuns.delete(runKey)
       if (!active.insertNow && (active.controller.signal.aborted || !store.completed(active.replyId))) return
-      if (!active.controller.signal.aborted) void titles.generate(conversation, active.replyId, () => {
-        const current = openbot.find(conversation.ownerId, agent.id)
-        return usableBy(current, conversation.ownerId) && current.fingerprint === agent.fingerprint &&
-          (!deps.auth || deps.auth.isAccountEnabled(conversation.ownerId))
-      })
       const next = store.queue(runKey)[0]
       if (!next) return
       // 同一运行槽内串行交接。每轮重新校验成员、共享、电脑状态与配置归属。

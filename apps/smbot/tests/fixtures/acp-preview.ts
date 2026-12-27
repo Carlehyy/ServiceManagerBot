@@ -395,7 +395,7 @@ function previewDirectoryPage(path: string | null, offset: number): DirectoryPag
   const next = offset + slice.length < names.length ? offset + slice.length : null
   return {
     path, home: null,
-    entries: slice.map(name => ({ name, path: `${path}\\${name}` })),
+    entries: slice.map(name => ({ name, path: path.endsWith("\\") ? path + name : path + "\\" + name })),
     total: names.length, nextOffset: next,
   }
 }
@@ -738,7 +738,6 @@ async function main(): Promise<void> {
       } } : {}),
       // 数字员工预览没有 Daemon 连接：合成电脑一律按在线显示，会话上下文 15 秒空闲即回收（见 DIGITAL_LEASE_IDLE_MS）。
       ...(DIGITAL_MODE ? { digitalEmployeeOptions: {
-        requestTitle: async (_input, turn) => turn.question.includes("周报") ? "周报整理与进展核对" : "离线对话摘要",
         presence: hosts => ({
         ...(REAL_ENVIRONMENTS ? daemon?.service.nodeViews(hosts) : {}),
         ...Object.fromEntries(hosts.filter(host => !REAL_ENVIRONMENTS || host.id === HOST_ID || host.id === MEMBER_HOST_ID)

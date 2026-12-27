@@ -3,9 +3,10 @@ import { toast } from 'sonner'
 import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
 import { Input } from '@/components/ui/input'
-import { Check, FolderInput, Mail, MoreHorizontal, Pencil, Pin, PinOff, Plus, Power, Trash2 } from 'lucide-react'
+import { Check, Folder, FolderInput, FolderOutput, Mail, Pencil, Pin, PinOff, Plus, Power, Settings, Trash2 } from 'lucide-react'
+import { employeeAgentBlock } from './employeeRoster'
 import { RowMenu } from '@/components/row-menu'
-import { ContextMenuItem, ContextMenuSeparator, ContextMenuCheckboxItem,
+import { ContextMenuItem, ContextMenuSeparator,
   ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from '@/components/ui/context-menu'
 import { Button } from '@/components/ui/button'
 import { botApi } from '@/lib/botApi'
@@ -14,9 +15,9 @@ import type { AcpWorkspaceView } from '../users/acpWorkspace'
 import { AcpWorkspaceProvider, AssistantShortcut } from '../users/AcpWorkspacePanels'
 import { DIGITAL_EMPLOYEE_PATH, type DigitalEmployeeAgent } from './digitalEmployeeApi'
 
-type Action = 'enable' | 'disable' | 'edit' | 'delete' | 'create'
-export function AgentMenu({ agent, children, create, reload, target, groups = [] }: {
-  groups?: string[]; agent?: DigitalEmployeeAgent; children?: ReactNode; create?: (id: string) => void; reload: () => void; target?: string
+type Action = 'enable' | 'disable' | 'delete' | 'create'
+export function AgentMenu({ agent, children, create, reload, edit, target, groups = [] }: {
+  edit?: (id: string) => void; groups?: string[]; agent?: DigitalEmployeeAgent; children?: ReactNode; create?: (id: string) => void; reload: () => void; target?: string
 }) {
   const [group, setGroup] = useState<string>()
   const [dialog, setDialog] = useState<{ workspace: AcpWorkspaceView; action: Action }>()
@@ -33,40 +34,38 @@ export function AgentMenu({ agent, children, create, reload, target, groups = []
     try { await api('PATCH', DIGITAL_EMPLOYEE_PATH + route, data); reload() }
     catch (error) { toast.error(error instanceof Error ? error.message : '操作失败，请重试') }
   }
-  const owner = agent && !agent.shared && agent.description !== 'OpenBot'
+  const owner = agent && agent.shared === false && agent.description !== 'OpenBot'
   return <>
     {!agent ? <Button type="button" size="icon" variant="outline" aria-label="新增助手" title="新增助手" onClick={() => void manage('create')}><Plus /></Button> :
     <RowMenu label={agent.name + ' 的助手操作'} items={<>
-      <ContextMenuItem disabled={!create || agent.enabled === false || agent.online === false} onSelect={() => create?.(agent.id)}><Plus />新建会话</ContextMenuItem>
-      <ContextMenuItem disabled={!target} onSelect={() => void change('/conversations/' + encodeURIComponent(target!), { manualUnread: true })}><Mail />标为未读</ContextMenuItem>
-      {owner && <ContextMenuItem onSelect={() => void manage('edit')}><Pencil />编辑助手</ContextMenuItem>}
+      {create && employeeAgentBlock(agent) !== 'disabled' && <ContextMenuItem disabled={agent.online === false} onSelect={() => create(agent.id)}><Plus />新建会话</ContextMenuItem>}
+      {target && <ContextMenuItem onSelect={() => void change('/conversations/' + encodeURIComponent(target), { manualUnread: true })}><Mail />标为未读</ContextMenuItem>}
+      {owner && edit && <ContextMenuItem onSelect={() => edit(agent.id)}><Pencil />编辑助手</ContextMenuItem>}
       <ContextMenuItem onSelect={() => void change('/agents/' + encodeURIComponent(agent.id), { pinned: !agent.pinned })}>
-        {agent.pinned ? <PinOff /> : <Pin />}{agent.pinned ? '取消固定' : '固定顶部'}
+        {agent.pinned ? <PinOff /> : <Pin />}{agent.pinned ? '取消置顶' : '置顶助手'}
       </ContextMenuItem>
       <ContextMenuSub>
-        <ContextMenuSubTrigger><FolderInput />移动到分组</ContextMenuSubTrigger>
+        <ContextMenuSubTrigger><Settings />更多选项</ContextMenuSubTrigger>
         <ContextMenuSubContent>
-          {groups.map(name => <ContextMenuItem key={name} disabled={name === agent.group}
-            onSelect={() => void change('/agents/' + encodeURIComponent(agent.id), { group: name })}>
-            {name === agent.group && <Check />}{name}
-          </ContextMenuItem>)}
-          {agent.group && <ContextMenuItem onSelect={() => void change('/agents/' + encodeURIComponent(agent.id), { group: '' })}>移出分组</ContextMenuItem>}
-          {!!groups.length && <ContextMenuSeparator />}
-          <ContextMenuItem onSelect={() => setGroup('')}><Plus />新建分组</ContextMenuItem>
+          <ContextMenuSub>
+            <ContextMenuSubTrigger><FolderInput />移动到分组</ContextMenuSubTrigger>
+            <ContextMenuSubContent>
+              {groups.map(name => <ContextMenuItem key={name} disabled={name === agent.group}
+                onSelect={() => void change('/agents/' + encodeURIComponent(agent.id), { group: name })}>
+                {name === agent.group ? <Check /> : <Folder />}<span className="max-w-48 truncate" title={name}>{name}</span>
+              </ContextMenuItem>)}
+              {agent.group && <ContextMenuItem onSelect={() => void change('/agents/' + encodeURIComponent(agent.id), { group: '' })}><FolderOutput />移出分组</ContextMenuItem>}
+              {!!groups.length && <ContextMenuSeparator />}
+              <ContextMenuItem onSelect={() => setGroup('')}><Plus />新建分组</ContextMenuItem>
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+          {owner && <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onSelect={() => void manage(agent.enabled === false ? 'enable' : 'disable')}><Power />{agent.enabled === false ? '启用助手' : '停用助手'}</ContextMenuItem>
+            <ContextMenuItem variant="destructive" onSelect={() => void manage('delete')}><Trash2 />删除助手</ContextMenuItem>
+          </>}
         </ContextMenuSubContent>
       </ContextMenuSub>
-      <ContextMenuCheckboxItem checked={!!agent.smartTitle}
-        onCheckedChange={smartTitle => void change('/agents/' + encodeURIComponent(agent.id), { smartTitle })}>
-        用首选对话模型生成标题
-      </ContextMenuCheckboxItem>
-      {owner && <ContextMenuSub>
-        <ContextMenuSubTrigger><MoreHorizontal />更多选项</ContextMenuSubTrigger>
-        <ContextMenuSubContent>
-          <ContextMenuItem onSelect={() => void manage(agent.enabled === false ? 'enable' : 'disable')}><Power />{agent.enabled === false ? '启用助手' : '禁用助手'}</ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem variant="destructive" onSelect={() => void manage('delete')}><Trash2 />删除助手</ContextMenuItem>
-        </ContextMenuSubContent>
-      </ContextMenuSub>}
     </>}>{children}</RowMenu>}
     {agent && group !== undefined && <Dialog open onOpenChange={open => { if (!open) setGroup(undefined) }}>
       <DialogContent aria-describedby={undefined}>
@@ -90,7 +89,7 @@ export function AgentMenu({ agent, children, create, reload, target, groups = []
       setDialog(current => current && { ...current, workspace })
       reload()
     }}>
-      <AssistantShortcut contact={agent} agentId={agent?.id ?? ''} action={dialog.action} close={() => { setDialog(undefined); reload() }} />
+      <AssistantShortcut agentId={agent?.id ?? ''} action={dialog.action} close={() => { setDialog(undefined); reload() }} />
     </AcpWorkspaceProvider>}
   </>
 }

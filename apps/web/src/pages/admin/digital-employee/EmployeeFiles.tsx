@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { hotkeysCoreFeature, syncDataLoaderFeature } from '@headless-tree/core'
 import { useTree } from '@headless-tree/react'
-import { ArrowRight, ArrowUp, Download, Folder, FolderOpen, FolderRoot, Copy, FolderCheck } from 'lucide-react'
+import { ArrowRight, ArrowUp, Download, Folder, FolderOpen, FolderRoot, Copy, FolderPlus } from 'lucide-react'
 import { copyText } from '@/lib/clipboard'
 import { toast } from 'sonner'
 import { Badge } from '@/components/reui/badge'
@@ -65,8 +65,8 @@ export function EmployeeFiles({ agent, revision, status, visible, conversationId
       <Input className="min-w-0 flex-1" aria-label="目标电脑目录" placeholder="输入绝对路径" title={value}
         value={value} onChange={event => setAddress(event.target.value)} onFocus={event => event.target.select()} />
       <Button variant="outline" type="submit" size="icon" aria-label="访问此路径" title="访问此路径"><ArrowRight /></Button>
-      <Button type="button" variant="ghost" size="icon" title="回到工作目录" aria-label="回到工作目录" onClick={() => navigate('')}><FolderRoot /></Button>
-      <Button type="button" variant="ghost" size="icon" disabled={!location?.parent} aria-label="上一级" title="上一级" onClick={() => navigate(location!.parent!)}><ArrowUp /></Button>
+      <Button type="button" variant="outline" size="icon" title="回到工作目录" aria-label="回到工作目录" onClick={() => navigate('')}><FolderRoot /></Button>
+      <Button type="button" variant="outline" size="icon" disabled={!location?.parent} aria-label="上一级" title="上一级" onClick={() => navigate(location!.parent!)}><ArrowUp /></Button>
     </form>
     <FileTree choose={choose} visible={visible} key={base} base={base} revision={[tick, revision, status].join(':')} onPage={onPage} />
   </div>
@@ -159,6 +159,7 @@ function FileTree({ base, revision, onPage, visible, choose }: { choose?: (path:
     {visible && locations.map(path => <DirectoryLoader key={path} path={path} base={base} limit={limits.get(path)?.limit ?? 100}
       revision={revision + ':' + (limits.get(path)?.retry ?? 0)} update={update} />)}
     {!pages.has(root) && <Skeleton className="h-16" />}
+    {children.get(root)?.length === 0 && <p role="status" className="text-sm text-muted-foreground">此目录为空</p>}
     <Tree tree={tree} indent={14} aria-label="工作空间文件">
       {items.map(item => {
         const path = item.getId()
@@ -182,7 +183,7 @@ function FileTree({ base, revision, onPage, visible, choose }: { choose?: (path:
           {directory ? <ContextMenu>
             <ContextMenuTrigger asChild><div>{row}</div></ContextMenuTrigger>
             <ContextMenuContent>
-              <ContextMenuItem disabled={!choose} onSelect={() => choose?.(absolute)}><FolderCheck />设为工作目录</ContextMenuItem>
+              <ContextMenuItem disabled={!choose} onSelect={() => choose?.(absolute)}><FolderPlus />在此新建会话</ContextMenuItem>
               <ContextMenuItem onSelect={() => void copyText(absolute).then(ok => toast(ok ? '路径已复制' : '复制失败'))}><Copy />复制路径</ContextMenuItem>
               <ContextMenuItem disabled={!!packing} onSelect={() => void archive(path, name)}>
                 <Download />{packing === path ? '正在打包…' : '下载 ZIP'}

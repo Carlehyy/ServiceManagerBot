@@ -717,10 +717,9 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 }
 .platform-spark { opacity:0; }
 @media (prefers-reduced-motion: no-preference) {
-  .signin-showcase .platform-mark { --mark-cycle:5s infinite; }
-  /* 折叠时按钮接收指针事件，内部 SVG 不接收。 */
+  .signin-showcase .platform-mark,
+  [data-slot="sidebar-header"] .platform-mark { --mark-cycle:5s infinite; }
   @media (hover: hover) {
-    [data-slot="sidebar-header"] :is(.platform-mark:hover, button:hover > .platform-mark),
     #top a:hover > .platform-mark {
       --mark-cycle:3s 1;
     }

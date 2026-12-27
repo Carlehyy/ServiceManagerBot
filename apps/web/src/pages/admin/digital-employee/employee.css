@@ -15,7 +15,7 @@
   transition: width 200ms cubic-bezier(.22,1,.36,1), opacity 150ms ease;
 }
 .employee-rail[data-collapsed="true"] { opacity: 0; pointer-events: none; }
-.employee-rail[data-dragging="true"] { transition: none; }
+.employee-rail:has(.employee-divider:active) { transition: none; }
 .employee-divider::before {
   content: "";
   position: absolute;
@@ -23,8 +23,7 @@
   width: 1px;
   background: var(--border);
 }
-.employee-divider:is(:hover,:focus-visible)::before,
-.employee-rail[data-dragging="true"] .employee-divider::before {
+.employee-divider:is(:hover,:focus-visible,:active)::before {
   background: var(--ring);
   width: 3px;
 }

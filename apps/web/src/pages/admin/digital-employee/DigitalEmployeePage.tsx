@@ -1,18 +1,19 @@
 import { EmployeeBranches } from './EmployeeBranches'
 import { EmployeeSearch, type SearchTarget } from './EmployeeSearch'
 import { EmployeeCatalogContext, useEmployeeCatalog } from './useEmployeeCatalog'
+import { employeeAgentBlock } from './employeeRoster'
 import { hasUnread } from './employeeInbox'
 import { island, islandActivity } from '@/lib/island'
 import './employee.css'
 import { Frame } from '@/components/reui/frame'
-import { Empty, EmptyHeader, EmptyTitle, EmptyMedia } from '@/components/ui/empty'
-import { Settings2 } from 'lucide-react'
+import { EmployeeSettings } from './EmployeeSettings'
+import { useEmployeeSettings } from './useEmployeeSettings'
 import { Dialog, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
-import { EmployeeRail } from './EmployeeRail'
+import { EmployeeColumns } from './EmployeeRail'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/reui/badge'
@@ -142,22 +143,44 @@ export function DigitalEmployeePage({ username }: { username: string }) {
   const historyCount = conversations.filter(item => item.agentId === selectedAgent?.id && !item.archived).length
   const catalog = useEmployeeCatalog(selectedAgent, selectedConversation?.model)
   const configAgent = selectedAgent?.shared === false && selectedAgent.description !== 'OpenBot' ? selectedAgent : undefined
+  const workspaceAgent = employeeAgentBlock(configAgent) === 'disabled' ? undefined : configAgent
+  const [panel, setPanel] = useState({ id: '', tab: 'history' })
+  const tab = panel.id !== selectedAgent?.id || (panel.tab === 'files' && !workspaceAgent) ||
+    (panel.tab === 'config' && !configAgent) ? 'history' : panel.tab
+  const settings = useEmployeeSettings(configAgent, tab === 'config', reloadWorkspace)
+  const navigate = (id: string | undefined, action: () => void) => {
+    if (id === selectedAgent?.id) action()
+    else settings.leave(() => { setPanel({ id: '', tab: 'history' }); action() })
+  }
+  const editAgent = (id: string) => navigate(id, () => {
+    stream.selectAgent(id)
+    setFocusOnOpen(false)
+    setPanel({ id, tab: 'config' })
+    if (wide) setCollapsed(false)
+    else setHistoryOpen(true)
+  })
   const [directory, setDirectory] = useState<{ id: string; path: string; error?: string }>()
   const chooseDirectory = (path: string) => {
-    if (!configAgent) return
-    setDirectory({ id: configAgent.id, path })
+    if (!workspaceAgent) return
+    setDirectory({ id: workspaceAgent.id, path })
   }
   const openConversation = (id: string) => {
     const c = conversations.find(item => item.id === id)
-    if (c?.manualUnread) void api<{ conversation: DigitalEmployeeConversation }>('PATCH', DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(id),
-      { manualUnread: c.manualUnread }).then(result => workspace.saveConversation(result.conversation), reloadWorkspace)
-    stream.selectConversation(id)
+    navigate(c?.agentId, () => {
+      if (c?.manualUnread) void api<{ conversation: DigitalEmployeeConversation }>('PATCH', DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(id),
+        { manualUnread: c.manualUnread }).then(result => workspace.saveConversation(result.conversation), reloadWorkspace)
+      stream.selectConversation(id)
+    })
   }
+  const openFromNotice = useRef(openConversation)
+  useEffect(() => { openFromNotice.current = openConversation })
   const history = <Frame dense variant="inverse" className="employee-tools-frame min-w-0 flex-1 overflow-hidden">
-    <Tabs key={JSON.stringify([selectedAgent?.id, configAgent?.description])} defaultValue="history" className="employee-tools min-h-0 min-w-0 flex-1 gap-0 overflow-hidden">
+    <Tabs key={JSON.stringify([selectedAgent?.id, configAgent?.description, !!workspaceAgent])} value={tab}
+      onValueChange={next => settings.leave(() => setPanel({ id: selection.agentId, tab: next }))}
+      className="employee-tools min-h-0 min-w-0 flex-1 gap-0 overflow-hidden">
       <TabsList className="mx-3 mt-3 w-auto shrink-0 self-stretch">
         <TabsTrigger value="history">会话记录<Badge variant="outline" className="tabular-nums">{historyCount}</Badge></TabsTrigger>
-        {selectedAgent?.description !== 'OpenBot' && <TabsTrigger value="files" disabled={!selectedAgent || selectedAgent.shared}>工作空间</TabsTrigger>}
+        {workspaceAgent && <TabsTrigger value="files">工作空间</TabsTrigger>}
         {configAgent && <TabsTrigger value="config">助手配置</TabsTrigger>}
       </TabsList>
       <TabsContent value="history" className="employee-history flex min-h-0 flex-col">
@@ -168,11 +191,11 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           onArchive={(id, archived) => void preference(id, { archived })}
           onSelectConversation={id => { setHistoryOpen(false); openConversation(id) }} />
       </TabsContent>
-      <TabsContent value="files" className="employee-files flex min-h-0 flex-col">
-        {selectedAgent && selectedAgent.description !== 'OpenBot' && <EmployeeFiles key={selectedConversationId ?? selectedAgent.id} conversationId={selectedConversationId || undefined} choose={chooseDirectory} visible={!wide || !collapsed} revision={fileRevision} status={selectedConversationStatus} agent={selectedAgent} />}
-      </TabsContent>
+      {workspaceAgent && <TabsContent value="files" className="employee-files flex min-h-0 flex-col">
+        <EmployeeFiles key={selectedConversationId ?? workspaceAgent.id} conversationId={selectedConversationId || undefined} choose={chooseDirectory} visible={!wide || !collapsed} revision={fileRevision} status={selectedConversationStatus} agent={workspaceAgent} />
+      </TabsContent>}
       {configAgent && <TabsContent value="config" className="flex min-h-0 flex-col">
-        <Empty><EmptyHeader><EmptyMedia variant="icon"><Settings2 /></EmptyMedia><EmptyTitle>待建设</EmptyTitle></EmptyHeader></Empty>
+        <EmployeeSettings key={configAgent.id} agent={configAgent} settings={settings} />
       </TabsContent>}
     </Tabs>
   </Frame>
@@ -193,7 +216,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
       toast(employeeNoticeText(notice), {
         action: {
           label: '查看',
-          onClick: () => stream.selectConversation(notice.id),
+          onClick: () => openFromNotice.current(notice.id),
         },
       })
       stream.dismissNotice(notice.key)
@@ -236,11 +259,12 @@ export function DigitalEmployeePage({ username }: { username: string }) {
   <div className="employee-desk flex h-full min-h-0 min-w-0 flex-col bg-background">
     <h1 className="sr-only">数字员工</h1>
     {stream.operationError && <Alert variant="destructive" className="shrink-0"><AlertTitle>操作失败</AlertTitle><AlertDescription>{stream.operationError}</AlertDescription></Alert>}
-    <div className="flex min-h-0 min-w-0 flex-1">
-      <div className={cn(mobileChatOpen ? 'hidden' : 'flex', 'h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-card lg:flex lg:w-[clamp(248px,21%,288px)] lg:shrink-0 lg:border-r lg:border-border')}>
+    <EmployeeColumns mobileChatOpen={mobileChatOpen} collapsed={collapsed} history={wide ? history : null}
+      roster={
         <DigitalEmployeeSidebar
           onSearch={initial => setSearch({ initial })}
-          onCreateConversation={stream.createConversation}
+          onEditAgent={editAgent}
+          onCreateConversation={id => navigate(id, () => { void stream.createConversation(id) })}
           agents={agents}
           conversations={conversations}
           selectedAgentId={selection.agentId}
@@ -249,11 +273,11 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           refreshError={refreshError}
           positions={positions}
           onRetry={reloadWorkspace}
-          onSelectAgent={stream.selectAgent}
+          onSelectAgent={id => navigate(id, () => stream.selectAgent(id))}
           onSelectConversation={openConversation}
         />
-      </div>
-      <div className={cn(mobileChatOpen ? 'flex' : 'hidden', 'h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background lg:flex')}>
+      }>
+      <div className={cn(mobileChatOpen ? 'flex' : 'hidden', 'min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background lg:flex')}>
         <ConversationView
           jump={jump?.conversationId === selectedConversationId ? jump : undefined}
           onBranch={branch}
@@ -298,7 +322,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
               return { ...current, [key]: withAttachments(draft.text, [...draft.paths, path]) }
             })
           }}
-          onDirectory={configAgent ? () => chooseDirectory(selectedConversation?.cwd ?? selectedAgent?.cwd ?? '') : undefined}
+          onDirectory={workspaceAgent ? () => chooseDirectory(selectedConversation?.cwd ?? workspaceAgent.cwd ?? '') : undefined}
           onModel={async (model, thought) => {
             const id = selectedConversationId ?? (await stream.createConversation())?.id
             if (id) await preference(id, { model, thought })
@@ -321,14 +345,17 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           onSuggestion={(text: string) => { void stream.sendMessage(text) }}
         />
       </div>
-      {wide && <EmployeeRail collapsed={collapsed}>{history}</EmployeeRail>}
-      {!wide && <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
-        <SheetContent aria-describedby={undefined}>
-          <SheetTitle className="sr-only">会话记录</SheetTitle>
-          {history}
-        </SheetContent>
-      </Sheet>}
-    </div>
+    </EmployeeColumns>
+    {settings.confirmation}
+    {!wide && <Sheet open={historyOpen} onOpenChange={open => {
+      if (open) setHistoryOpen(true)
+      else settings.leave(() => { setHistoryOpen(false); setPanel({ id: '', tab: 'history' }) })
+    }}>
+      <SheetContent aria-describedby={undefined}>
+        <SheetTitle className="sr-only">{tab === 'config' ? '助手配置' : tab === 'files' ? '工作空间' : '会话记录'}</SheetTitle>
+        {history}
+      </SheetContent>
+    </Sheet>}
     {branches && selectedConversation && <EmployeeBranches all={conversations} current={selectedConversation} close={() => setBranches(false)}
       select={(conversationId, id) => {
         setBranches(false)
@@ -348,14 +375,14 @@ export function DigitalEmployeePage({ username }: { username: string }) {
       setFocusOnOpen(false)
       setJump({ id: hit.id, conversationId: hit.conversationId })
     }} />}
-    {directory && directory.id === selectedAgent?.id && <Dialog open onOpenChange={open => { if (!open) setDirectory(undefined) }}>
+    {directory && directory.id === workspaceAgent?.id && <Dialog open onOpenChange={open => { if (!open) setDirectory(undefined) }}>
       <DialogContent>
-        <DialogHeader><DialogTitle>设置会话工作目录</DialogTitle>
-          <DialogDescription>在此目录新建会话，已有会话及其附件保留在原目录。</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>选择新会话的工作目录</DialogTitle>
+          <DialogDescription>已有会话和附件仍保留在原目录。</DialogDescription></DialogHeader>
         <form className="flex flex-col gap-4" onSubmit={async e => {
           e.preventDefault()
           const cwd = directory.path.trim()
-          if (!selectedConversationId && cwd !== selectedAgent.cwd && splitAttachments(stream.draft).paths.length) {
+          if (!selectedConversationId && cwd !== workspaceAgent.cwd && splitAttachments(stream.draft).paths.length) {
             setDirectory({ ...directory, error: '草稿附件已上传到助手默认目录，请先发送或移除附件，再切换目录' })
             return
           }

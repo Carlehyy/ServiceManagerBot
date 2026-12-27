@@ -4,7 +4,7 @@ import { AgentMenu } from './EmployeeMenu'
 import { exportConversation, formats } from './employeeExport'
 import { ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from '@/components/ui/context-menu'
 import { useEffect, useMemo, useState } from 'react'
-import { Pin, Bot, ChevronDown, Search, X } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowLeft, Bot, ChevronDown, Download, Pencil, Pin, PinOff, Search, X } from 'lucide-react'
 import { EmptyState } from '@/components/layout'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
@@ -100,10 +100,11 @@ function RosterStatus({ item, block }: { item: EmployeeRosterItem; block: Employ
 }
 
 /** 一位助手：主行打开它最该处理的一段会话。 */
-function RosterAgentRow({ groups, reload, create, item, target, selectedAgent, onSelectAgent, onSelectConversation }: {
+function RosterAgentRow({ groups, reload, create, edit, item, target, selectedAgent, onSelectAgent, onSelectConversation }: {
   groups: string[]
   reload: () => void
   create?: (id: string) => void
+  edit?: (id: string) => void
   item: EmployeeRosterItem
   target?: DigitalEmployeeConversation
   selectedAgent: boolean
@@ -113,9 +114,9 @@ function RosterAgentRow({ groups, reload, create, item, target, selectedAgent, o
   const { agent, unread } = item
   const block = employeeAgentBlock(agent)
   const preview = target?.lastFailed || target?.status === 'interrupted' ? '' : target?.preview
-  const summary = target ? contactPreviewText(target.replyPreview ?? preview ?? '') || '暂无消息摘要' : '尚未开始会话'
+  const summary = target ? contactPreviewText(target.replyPreview ?? preview ?? '') || target.title || '新会话' : '尚未开始会话'
   return <li>
-      <AgentMenu groups={groups} target={target?.id} agent={agent} create={create} reload={reload}>
+      <AgentMenu groups={groups} target={target?.id} agent={agent} edit={edit} create={create} reload={reload}>
         <Button
           type="button"
           variant={selectedAgent ? 'secondary' : 'ghost'}
@@ -140,7 +141,7 @@ function RosterAgentRow({ groups, reload, create, item, target, selectedAgent, o
           <span className="flex min-w-0 flex-1 flex-col gap-1">
             <span className="flex min-w-0 items-center gap-2">
               <span className="min-w-0 flex-1 truncate text-sm">{agent.name}</span>
-              {agent.pinned && <Pin aria-label="已固定" />}
+              {agent.pinned && <Pin aria-label="已置顶" />}
               {agent.shared && <Badge variant="outline">共享</Badge>}
               <TimeText seconds={item.latestReply?.replyAt ?? (target?.lastReplyId && !target.lastFailed && target.status !== 'interrupted' ? target.updatedAt : undefined)} />
             </span>
@@ -178,10 +179,10 @@ export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversatio
   useEffect(() => { setArchived(selectedArchived) }, [selectedConversationId, selectedArchived])
   const history = all.filter(item => Boolean(item.archived) === archived).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-3">
-    {(archived || archiveCount > 0) && <div className="flex items-center gap-2">
-      {archived && <h2 className="text-sm font-medium">已归档</h2>}
-      <Button className="ml-auto" variant="ghost" size="sm" onClick={() => setArchived(!archived)}>
-        {archived ? '返回列表' : '已归档 (' + archiveCount + ')'}
+    {(archived || archiveCount > 0) && <div className="flex items-center justify-end gap-2">
+      {archived && <h2 className="min-w-0 flex-1 text-sm font-medium">已归档</h2>}
+      <Button type="button" variant="outline" size="sm" onClick={() => setArchived(!archived)}>
+        {archived ? <><ArrowLeft />返回列表</> : <><Archive />已归档（{archiveCount}）</>}
       </Button>
     </div>}
     {history.length ? <ul className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto" aria-label={agent?.name + ' 的会话'}>
@@ -189,13 +190,14 @@ export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversatio
             const current = conversation.id === selectedConversationId
             const unread = hasUnread(conversation, positions)
             const busy = isConversationActive(conversation.status)
+            const preview = conversation.lastFailed || conversation.status === 'interrupted' ? '' : contactPreviewText(conversation.preview)
             return <li key={conversation.id} className="flex min-w-0">
               <RowMenu label={'操作会话 ' + conversation.title} items={<>
-                <ContextMenuItem onSelect={() => onPin?.(conversation.id, !conversation.pinned)}>{conversation.pinned ? '取消置顶' : '置顶会话'}</ContextMenuItem>
-                <ContextMenuItem onSelect={() => onRename?.(conversation)}>重命名会话</ContextMenuItem>
-                <ContextMenuItem disabled={busy} onSelect={() => onArchive?.(conversation.id, !archived)}>{archived ? '恢复会话' : '归档会话'}</ContextMenuItem>
+                <ContextMenuItem onSelect={() => onPin?.(conversation.id, !conversation.pinned)}>{conversation.pinned ? <><PinOff />取消置顶</> : <><Pin />置顶会话</>}</ContextMenuItem>
+                <ContextMenuItem onSelect={() => onRename?.(conversation)}><Pencil />重命名会话</ContextMenuItem>
+                <ContextMenuItem disabled={busy} onSelect={() => onArchive?.(conversation.id, !archived)}>{archived ? <><ArchiveRestore />恢复会话</> : <><Archive />归档会话</>}</ContextMenuItem>
                 <ContextMenuSub>
-                  <ContextMenuSubTrigger>导出会话</ContextMenuSubTrigger>
+                  <ContextMenuSubTrigger><Download />导出会话</ContextMenuSubTrigger>
                   <ContextMenuSubContent>
                     {formats.map(([key, title]) => <ContextMenuItem key={key} onSelect={() => void exportConversation(conversation.id, key)}>{title}</ContextMenuItem>)}
                   </ContextMenuSubContent>
@@ -212,10 +214,8 @@ export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversatio
                       <span className="flex-1 truncate text-sm">{conversation.title || '新会话'}</span>
                       <TimeText seconds={conversation.updatedAt} />
                     </span>
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground">
-                        {conversation.lastFailed || conversation.status === 'interrupted' ? '' : contactPreviewText(conversation.preview) || '暂无消息摘要'}
-                      </span>
+                    <span className="flex min-w-0 items-center justify-end gap-2 empty:hidden">
+                      {preview && <span className="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground">{preview}</span>}
                       <HistoryStatus conversation={conversation} unread={unread} />
                     </span>
                   </span>
@@ -234,6 +234,7 @@ export function DigitalEmployeeSidebar({
   conversations,
   selectedAgentId,
   onCreateConversation,
+  onEditAgent,
   loading,
   error,
   onRetry,
@@ -245,6 +246,7 @@ export function DigitalEmployeeSidebar({
   onSearch?: (query: string) => void
   agents: DigitalEmployeeAgent[]
   conversations: DigitalEmployeeConversation[]
+  onEditAgent?: (id: string) => void
   onCreateConversation?: (id: string) => void
   selectedAgentId: string
   loading: boolean
@@ -292,11 +294,8 @@ export function DigitalEmployeeSidebar({
   const groups = [...new Set(agents.flatMap(a => a.group ? [a.group] : []))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
   const grouped = !searching && visible.some(({ item }) => item.agent.group && !item.agent.pinned)
   const row = ({ item, target }: typeof visible[number]) => <RosterAgentRow key={item.agent.id}
-    groups={groups} reload={onRetry} create={onCreateConversation} item={item} target={target}
+    groups={groups} reload={onRetry} create={onCreateConversation} edit={onEditAgent} item={item} target={target}
     selectedAgent={item.agent.id === selectedAgentId} onSelectAgent={onSelectAgent} onSelectConversation={onSelectConversation} />
-  const clearFilters = () => {
-    setQuery('')
-  }
 
   return <aside className="flex h-full min-h-0 w-full min-w-0 flex-col gap-3 p-3" aria-label="数字员工名册">
     <div className="flex shrink-0 flex-col gap-2">
@@ -307,7 +306,7 @@ export function DigitalEmployeeSidebar({
               onClick={() => onSearch?.(query)}><Search /></Button>
           </InputGroupAddon>
           <InputGroupInput
-            type="search"
+            type="search" className="[&::-webkit-search-cancel-button]:hidden"
             value={query} maxLength={100}
             onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) onSearch?.(query) }}
             autoComplete="off"
@@ -321,7 +320,7 @@ export function DigitalEmployeeSidebar({
         </InputGroup>
         <AgentMenu reload={onRetry} />
       </div>
-      {searching && onSearch && <Button size="sm" variant="ghost" className="justify-start" onClick={() => onSearch(query)}>
+      {searching && visible.length > 0 && onSearch && <Button size="sm" variant="ghost" className="justify-start" onClick={() => onSearch(query)}>
         <Search />搜索全部聊天记录
       </Button>}
     </div>
@@ -340,7 +339,7 @@ export function DigitalEmployeeSidebar({
           desc={searching ? '试试助手名称、会话标题或消息摘要' : '启用的助手会显示在这里；已停用的助手收在下方，历史会话仍可查看'}
           icon={<Search aria-hidden="true" />}
           action={searching
-            ? <Button type="button" variant="outline" size="sm" onClick={clearFilters}>清除筛选</Button>
+            ? onSearch && <Button type="button" variant="outline" size="sm" onClick={() => onSearch(query)}><Search />搜索全部聊天记录</Button>
             : <Button asChild variant="outline" size="sm"><a href="/assistants">去助手管理</a></Button>}
         />
       ) : <ul className="flex flex-col gap-1" aria-label="助手名册">
@@ -377,7 +376,7 @@ export function DigitalEmployeeSidebar({
         </CollapsibleTrigger>
         <CollapsibleContent>
           <ul className="mt-1 flex flex-col gap-1" aria-label="已停用的助手">
-            {disabledVisible.map(item => <RosterAgentRow groups={groups} reload={onRetry} create={onCreateConversation}
+            {disabledVisible.map(item => <RosterAgentRow groups={groups} reload={onRetry} create={onCreateConversation} edit={onEditAgent}
               key={item.agent.id}
               item={item}
               target={item.unread[0] ?? item.latestReply ?? item.recent}

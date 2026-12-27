@@ -2278,6 +2278,15 @@ it("历史检索涵盖归档、过滤其他成员与已取消共享，定位早�
   } finally { await f.close() }
 })
 
+it("旧客户端不能重新开启模型取名，混合请求不修改个人分组", async () => {
+  const f = await start()
+  try {
+    const path = AGENTS + "/" + f.agent.id
+    expect((await f.patch(path, { smartTitle: true, group: "误操作" })).statusCode).toBe(400)
+    expect(f.store.roster(OWNER.id, f.agent.id)).toEqual({})
+  } finally { await f.close() }
+})
+
 it("助手分组只影响本人，可移出且保留固定状态", async () => {
   const f = await start()
   try {

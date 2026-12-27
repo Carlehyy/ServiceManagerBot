@@ -7,7 +7,7 @@ import { island } from '@/lib/island'
 import { type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation, formats } from './employeeExport'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
-import { Quote, GitBranch, Search, ArrowUp, FolderOpen, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, ShieldAlert, Square, Trash2 } from 'lucide-react'
+import { Quote, GitBranch, Search, ArrowUp, FolderOpen, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MessageSquareText, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, ShieldAlert, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
@@ -155,12 +155,13 @@ function messageTime(seconds: number) {
 }
 
 function CopyButton({ text, mine }: { text: string; mine: boolean }) {
+  const label = mine ? '复制这条消息' : '复制这条回复'
   return <Button
     type="button"
     variant="ghost"
     size="icon-xs"
-    aria-label={mine ? '复制这条消息' : '复制这条回复'}
-    title="复制消息"
+    aria-label={label}
+    title={label}
     // 同事多用局域网 IP 打开后台，页面不是安全上下文、navigator.clipboard 不存在；copyText 自带回退。
     onClick={() => { void copyText(text).then(copied => toast(copied ? '已复制消息内容' : '复制失败，请手动选择文字')) }}
   >
@@ -667,7 +668,9 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
         {island && backButton}
         {(island || actions) && <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="会话操作" title="会话操作" disabled={managing}><MoreHorizontal aria-hidden /></Button>
+            <Button type="button" variant={island ? 'ghost' : 'outline'} size="icon-sm" aria-label="会话操作" title="会话操作" disabled={managing}>
+              {island ? <MoreHorizontal aria-hidden /> : <MessageSquareText aria-hidden />}
+            </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className={island ? 'w-60 max-w-[85vw]' : undefined} collisionPadding={12}
             onCloseAutoFocus={event => {
@@ -692,7 +695,8 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
                   {formats.map(([key, title]) => <DropdownMenuItem key={key} onSelect={() => void exportConversation(conversation.id, key)}>{title}</DropdownMenuItem>)}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
-              {onRename && <DropdownMenuItem disabled={managing} onSelect={() => openDialog(onRename)}><Pencil />重命名</DropdownMenuItem>}
+              {onRename && <DropdownMenuItem disabled={managing} onSelect={() => openDialog(onRename)}><Pencil />重命名会话</DropdownMenuItem>}
+              {onDelete && <DropdownMenuSeparator />}
               {onDelete && <DropdownMenuItem variant="destructive" disabled={managing} onSelect={() => openDialog(onDelete)}><Trash2 />删除会话</DropdownMenuItem>}
             </>}
           </DropdownMenuContent>
@@ -706,8 +710,8 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
             <span className="hidden @min-[400px]:inline @min-[560px]:hidden">新建</span>
             <span className="hidden @min-[560px]:inline">新建会话</span>
           </Button>}
-          {onHistory && <Button type="button" variant="ghost" size="icon-sm" aria-label={collapsed ? '展开会话记录' : '收起会话记录'}
-            title={collapsed ? '展开会话记录' : '收起会话记录'} onClick={onHistory}>
+          {onHistory && <Button type="button" variant="outline" size="icon-sm" aria-label={collapsed ? '展开会话侧栏' : '收起会话侧栏'}
+            title={collapsed ? '展开会话侧栏' : '收起会话侧栏'} onClick={onHistory}>
             {collapsed ? <PanelRightOpen aria-hidden /> : <PanelRightClose aria-hidden />}
           </Button>}
         </>}
@@ -798,7 +802,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
             <span className="text-xs text-muted-foreground">{index + 1}</span>
             <span className="min-w-0 flex-1 truncate" title={splitQuote(splitAttachments(item.text).text).body}>{item.clientMessageId ? splitQuote(splitAttachments(item.text).text).body || '附件' : '旧版草稿 · ' + item.text}</span>
             <Button type="button" variant="outline" size="sm" disabled={sending} onClick={() => onEditQueued?.(item)}>编辑</Button>
-            <Button type="button" variant="ghost" size="sm" disabled={sending} aria-label="移除排队消息" onClick={() => onRemoveQueued?.(item)}>移除</Button>
+            <Button type="button" variant="outline" size="sm" disabled={sending} aria-label="移除排队消息" onClick={() => onRemoveQueued?.(item)}>移除</Button>
           </div>)}
         </CardContent>
       </Card>}
@@ -830,8 +834,9 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
         <InputGroupAddon align="block-end">
           {agent && !agent.shared && agent.description !== 'OpenBot' && onAttach && <AttachFiles receive={receive} conversation={conversation?.id} onCompact={() => onSuggestion('/compact')}
             compactDisabled={!conversation || !liveMessages.length || active || !!queue.length} agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />}
-          {!island && onDirectory && <Button variant="ghost" type="button" size="sm" className="min-w-0 max-w-[38%] shrink" title={directory || '设置工作目录'}
-            aria-label={'设置会话工作目录 ' + (directory ?? '')} disabled={createDisabled || sending} onClick={onDirectory}>
+          {!island && onDirectory && <Button variant="outline" type="button" size="sm" className="min-w-0 max-w-[38%] shrink"
+            title={directory ? '选择新会话的工作目录 · ' + directory : '选择新会话的工作目录'}
+            aria-label="选择新会话的工作目录" aria-description={directory} disabled={createDisabled || sending} onClick={onDirectory}>
             <FolderOpen /><span className="truncate">{directory?.split(/[\\/]/).filter(Boolean).at(-1) || directory || '工作目录'}</span>
           </Button>}
           {island && canPick && <div className="min-w-0">
@@ -841,9 +846,8 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
           {active && hasInput && <>
             <Button type="button" variant="outline" size="icon-sm" disabled={!canQueue} aria-label="排队发送" title="排队发送" onClick={() => onQueue?.('tail')}><Send /></Button>
             <DropdownMenu>
-              <DropdownMenuTrigger asChild><Button type="button" size="icon-sm" variant="ghost" disabled={!canQueue} aria-label="发送方式"><ChevronDown /></Button></DropdownMenuTrigger>
+              <DropdownMenuTrigger asChild><Button type="button" size="icon-sm" variant="outline" disabled={!canQueue} aria-label="发送方式" title="发送方式"><ChevronDown /></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => onQueue?.('tail')}>排队发送</DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => onQueue?.('first')}>插到队首</DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => onQueue?.('now')}>立即插入（停止当前回复）</DropdownMenuItem>
               </DropdownMenuContent>

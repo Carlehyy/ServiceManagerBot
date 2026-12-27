@@ -1,5 +1,4 @@
-import { AvatarField, saveAvatar, type AvatarDraft } from '../digital-employee/EmployeeAvatar'
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type Ref, type ReactNode } from 'react'
 import { useDraftExit } from './DraftExit'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
@@ -23,6 +22,7 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/c
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { EmployeeCatalogContext } from '../digital-employee/useEmployeeCatalog'
 import { employeeModels, modelLabel } from '../digital-employee/digitalEmployeeApi'
 import { errorText } from './policyView'
 import { AcpPairingDialog } from './AcpPairingDialog'
@@ -32,7 +32,7 @@ import {
   selectableModels, ACP_NAME_MAX, acpNodeOnline, acpNodeState, acpNodeStatus, hostCwdError, hostsForAssistant,
   presetsForHost, profileFormError, profileFormFrom, putAssistantSharing, putWelinkIdentity, putWorkspace, sanitizeProfile,
   testAcpAgent, testModelsText, testOutcomeText, welinkCredentialsError, welinkCredentialsValue,
-  type AcpHostInput, type AcpProfile, type AcpProfileInput, type AcpTestOutcome, type AcpWorkspaceView,
+  type ProfileFormState, type AcpHostInput, type AcpProfile, type AcpProfileInput, type AcpTestOutcome, type AcpWorkspaceView,
 } from './acpWorkspace'
 
 export type AcpSaveResult = 'success' | 'error' | 'conflict'
@@ -122,14 +122,17 @@ export function AcpWorkspaceActions({ onCreated, initialMode, onInitialModeHandl
   </div>
 }
 
-function AssistantModelSelect({ profile, workspace, changed, saving, value, onChange }: {
-  profile: AcpProfile; workspace: AcpWorkspaceView; changed: boolean; saving: boolean
+function AssistantModelSelect({ compact, offline, profile, workspace, changed, saving, value, onChange }: {
+  compact: boolean; offline: boolean; profile: AcpProfile; workspace: AcpWorkspaceView; changed: boolean; saving: boolean
   value: string; onChange: (model: string) => void
 }) {
+  const catalog = useContext(EmployeeCatalogContext)
+  const useCatalog = compact && !!catalog?.state && !workspace.offlineAgentIds.includes(profile.id)
   const [models, setModels] = useState<string[]>()
   const [failed, setFailed] = useState(false)
   const [attempt, retry] = useState(0)
   useEffect(() => {
+    if (useCatalog || offline) return
     const controller = new AbortController()
     const load = async () => {
       // 停用的助手不开放聊天接口，使用配置页已有的连接测试读取清单。
@@ -146,10 +149,12 @@ function AssistantModelSelect({ profile, workspace, changed, saving, value, onCh
       if (!controller.signal.aborted) setModels(selectableModels(ids))
     }).catch(() => { if (!controller.signal.aborted) setFailed(true) })
     return () => controller.abort()
-  }, [workspace, profile.id, attempt])
-  const options = changed ? [] : models ?? []
+  }, [workspace, profile.id, attempt, useCatalog, offline])
+  const available = useCatalog ? catalog.state?.ids && selectableModels(catalog.state.ids) : models
+  const options = changed || offline ? [] : available ?? []
+  const loadFailed = useCatalog ? !!catalog.state?.error : failed
   return <Field data-disabled={saving || undefined}>
-    <FieldLabel htmlFor="assistant-model">模型（可选）</FieldLabel>
+    <FieldLabel htmlFor="assistant-model">{compact ? '默认模型' : '模型（可选）'}</FieldLabel>
     <Select value={value || '__default__'} disabled={saving || changed}
       onValueChange={id => onChange(id === '__default__' ? '' : id)}>
       <SelectTrigger id="assistant-model" className="w-full"><SelectValue /></SelectTrigger>
@@ -159,25 +164,105 @@ function AssistantModelSelect({ profile, workspace, changed, saving, value, onCh
         {options.map(id => <SelectItem key={id} value={id}>{modelLabel(id)}</SelectItem>)}
       </SelectGroup></SelectContent>
     </Select>
-    {changed ? <FieldDescription>保存电脑或 Agent 的更改后，重新打开配置选择模型。</FieldDescription>
-      : failed ? <div className="flex items-center gap-2"><FieldError>无法读取模型列表</FieldError>
-        <Button type="button" variant="outline" size="sm" onClick={() => retry(n => n + 1)}>重试</Button></div>
-      : !models ? <FieldDescription role="status">正在读取模型…</FieldDescription>
-      : !models.length && <FieldDescription>助手未报告可选模型。</FieldDescription>}
+    {changed ? <FieldDescription>{compact ? '保存运行环境后可选择模型。' : '保存电脑或 Agent 的更改后，重新打开配置选择模型。'}</FieldDescription>
+      : offline ? <FieldDescription>电脑离线，连接后可读取模型。</FieldDescription>
+      : loadFailed ? <div className="flex items-center gap-2"><FieldError>无法读取模型列表</FieldError>
+        <Button type="button" variant="outline" size="sm" onClick={() => useCatalog ? catalog.refresh() : retry(n => n + 1)}>重试</Button></div>
+      : !available ? <FieldDescription role="status">正在读取模型…</FieldDescription>
+      : !available.length && <FieldDescription>助手未报告可选模型。</FieldDescription>}
   </Field>
 }
 
+/** 助手管理弹窗与数字员工侧栏共用字段、电脑联动和凭据校验。 */
+export function assistantFields({ workspace, profile, saving, form, setForm, ak, sk, setAk, setSk, akInput, skInput, compact = false }: {
+  workspace: AcpWorkspaceView; profile: AcpProfile; saving: boolean
+  form: ProfileFormState; setForm: (form: ProfileFormState) => void
+  ak: string; sk: string; setAk: (value: string) => void; setSk: (value: string) => void
+  akInput: Ref<HTMLInputElement>; skInput: Ref<HTMLInputElement>; compact?: boolean
+}) {
+  const availableHosts = hostsForAssistant(workspace.hosts, profile)
+  const selectedNode = acpNodeState(workspace.nodes, form.hostId)
+  const connected = acpNodeOnline(acpNodeState(workspace.nodes, profile.hostId))
+  const os = availableHosts.find(item => item.id === form.hostId)?.os ?? 'windows'
+  const cwdError = hostCwdError(form.cwd, os)
+  const credentialsUnavailable = workspace.secretsStatus === 'unavailable' || profile.welinkConfigured === null
+  const credentialsError = credentialsUnavailable ? null : welinkCredentialsError(ak, sk)
+  const options = presetsForHost(workspace.presets, form.hostId)
+  const changeHost = (hostId: string) => {
+    const preset = presetsForHost(workspace.presets, hostId).some(item => item.id === form.preset) ? form.preset : ''
+    const original = profile.hostId === hostId
+    setForm({ ...form, hostId, preset, cwd: original ? profile.cwd : '', model: original ? profile.model ?? '' : '' })
+  }
+  const environment = <div className={compact ? 'grid min-w-0 gap-3' : 'grid min-w-0 gap-4 sm:grid-cols-2'}>
+    <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-location">电脑</FieldLabel>
+      <Select value={form.hostId} disabled={saving} onValueChange={changeHost}>
+        <SelectTrigger id="assistant-location" className="w-full min-w-0"><SelectValue placeholder="选择电脑" /></SelectTrigger>
+        <SelectContent position="popper"><SelectGroup>
+          {availableHosts.map(host => {
+            const status = acpNodeStatus(acpNodeState(workspace.nodes, host.id))
+            return <SelectItem key={host.id} value={host.id}>
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="truncate">{host.name}</span>
+                <Badge variant={status.variant}>{status.label}</Badge>
+              </span>
+            </SelectItem>
+          })}
+        </SelectGroup></SelectContent>
+      </Select>
+      {form.hostId !== profile.hostId && <FieldDescription>改绑不改变归属，请重新选择工作目录和模型。</FieldDescription>}
+      {!availableHosts.length && <FieldDescription>该归属账号没有可用电脑，请先添加电脑。</FieldDescription>}
+      {form.hostId && <HostConnectionHint node={selectedNode} />}
+    </Field>
+    <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-preset">Agent</FieldLabel>
+      <Select value={form.preset} disabled={saving} onValueChange={preset => setForm({ ...form, preset, model: '' })}>
+        <SelectTrigger id="assistant-preset" className="w-full"><SelectValue placeholder="选择 Agent" /></SelectTrigger>
+        <SelectContent position="popper"><SelectGroup>{options.map(item => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectGroup></SelectContent>
+      </Select>
+    </Field>
+  </div>
+  const directory = <Field data-disabled={saving || undefined} data-invalid={Boolean(form.cwd.trim() && cwdError) || undefined}><FieldLabel htmlFor="assistant-cwd">{compact ? '默认工作目录' : '工作目录'}</FieldLabel>
+    <AcpCwdInput posix={os !== 'windows'} id="assistant-cwd" value={form.cwd} hostId={form.hostId} online={acpNodeOnline(selectedNode)} disabled={saving}
+      className="font-mono" spellCheck={false} placeholder="C:\\work\\project"
+      aria-invalid={Boolean(form.cwd.trim() && cwdError) || undefined} aria-describedby={form.cwd.trim() && cwdError ? 'assistant-cwd-description assistant-cwd-error' : 'assistant-cwd-description'}
+      onChange={value => setForm({ ...form, cwd: value })} />
+    <FieldDescription id="assistant-cwd-description" className={compact ? 'sr-only' : undefined}>{os === 'windows' ? '从这台电脑的目录里逐级选择，或直接输入绝对路径' : '浏览目录或输入以 / 开头的绝对路径'}；更换电脑后需重新填写。</FieldDescription>
+    {form.cwd.trim() && cwdError && <FieldError id="assistant-cwd-error">{cwdError}</FieldError>}
+  </Field>
+  const model = <AssistantModelSelect compact={compact} offline={compact && !connected} profile={profile} workspace={workspace} saving={saving}
+    changed={form.hostId !== profile.hostId || form.preset !== profile.preset}
+    value={form.model} onChange={model => setForm({ ...form, model })} />
+  const identity = <>
+    {credentialsUnavailable && <Alert variant="warning"><AlertTitle>WeLink 凭据状态不可读</AlertTitle>
+      <AlertDescription>服务端暂时无法确认凭据状态，因此不能更换 AK/SK。电脑、Agent、普通配置保存和测试连接仍可使用。请保留凭据文件并联系管理员从备份恢复，不要删除或移走，否则已保存的 WeLink 凭据会丢失。</AlertDescription></Alert>}
+    <FieldGroup>
+      <div className={compact ? 'grid min-w-0 gap-3' : 'grid min-w-0 gap-4 sm:grid-cols-2'}>
+        <Field data-disabled={saving || credentialsUnavailable || undefined} data-invalid={Boolean(sk.trim() && !ak.trim()) || undefined}><FieldLabel htmlFor="assistant-welink-ak">Access Key</FieldLabel>
+          <Input ref={akInput} id="assistant-welink-ak" type="password" autoComplete="off" spellCheck={false} disabled={saving || credentialsUnavailable} value={ak}
+            aria-invalid={Boolean(sk.trim() && !ak.trim()) || undefined} aria-describedby={credentialsError ? 'assistant-welink-description assistant-welink-error' : 'assistant-welink-description'}
+            onChange={event => setAk(event.target.value)} placeholder={credentialsUnavailable ? '凭据状态不可读' : profile.welinkConfigured ? '留空保留现有 AK' : '输入 AK'} />
+        </Field>
+        <Field data-disabled={saving || credentialsUnavailable || undefined} data-invalid={Boolean(ak.trim() && !sk.trim()) || undefined}><FieldLabel htmlFor="assistant-welink-sk">Secret Key</FieldLabel>
+          <Input ref={skInput} id="assistant-welink-sk" type="password" autoComplete="new-password" spellCheck={false} disabled={saving || credentialsUnavailable} value={sk}
+            aria-invalid={Boolean(ak.trim() && !sk.trim()) || undefined} aria-describedby={credentialsError ? 'assistant-welink-description assistant-welink-error' : 'assistant-welink-description'}
+            onChange={event => setSk(event.target.value)} placeholder={credentialsUnavailable ? '凭据状态不可读' : profile.welinkConfigured ? '留空保留现有 SK' : '输入 SK'} />
+        </Field>
+      </div>
+      <FieldDescription id="assistant-welink-description">凭据不会回显。两项都留空则不修改；更换时必须同时填写，并与上述配置一次性保存。</FieldDescription>
+      {credentialsError && <FieldError id="assistant-welink-error">{credentialsError}</FieldError>}
+    </FieldGroup>
+  </>
+  return { environment, directory, model, identity, credentialsUnavailable, credentialsError, connected }
+}
+
 /** 助手配置对话框：导出供静态渲染测试直接断言表单文案与字段。 */
-export function ConfigureDialog({ agent, profile, ctx, close, contact, returnFocusTo }: {
+export function ConfigureDialog({ agent, profile, ctx, close, returnFocusTo }: {
   returnFocusTo?: () => HTMLElement | null
-  contact?: import('../digital-employee/digitalEmployeeApi').DigitalEmployeeAgent
   agent: { id: string; name: string }
   profile: AcpProfile
   ctx: WorkspaceContext
   close: () => void
 }) {
   const { workspace, locked, saving, save, saveIdentity } = ctx
-  const [avatar,setAvatar] = useState<AvatarDraft>()
   const [form, setForm] = useState(() => profileFormFrom(profile))
   const [ak, setAk] = useState('')
   const [sk, setSk] = useState('')
@@ -186,24 +271,13 @@ export function ConfigureDialog({ agent, profile, ctx, close, contact, returnFoc
   const [error, setError] = useState('')
   const [identityOpen, setIdentityOpen] = useState(false)
   const original = profileFormFrom(profile)
-  const dirty = Boolean(avatar || ak || sk || (Object.keys(form) as (keyof typeof form)[]).some(key => form[key] !== original[key]))
+  const dirty = Boolean(ak || sk || (Object.keys(form) as (keyof typeof form)[]).some(key => form[key] !== original[key]))
   const exit = useDraftExit(close, dirty)
-  const availableHosts = hostsForAssistant(workspace.hosts, profile)
-  const selectedNode = acpNodeState(workspace.nodes, form.hostId)
-  const os = availableHosts.find(item => item.id === form.hostId)?.os ?? 'windows'
-  const cwdError = hostCwdError(form.cwd, os)
-  const credentialsUnavailable = workspace.secretsStatus === 'unavailable' || profile.welinkConfigured === null
-  const credentialsError = credentialsUnavailable ? null : welinkCredentialsError(ak, sk)
-  const options = presetsForHost(workspace.presets, form.hostId)
+  const fields = assistantFields({ workspace, profile, saving, form, setForm: next => { setForm(next); setError('') }, ak, sk, setAk, setSk, akInput, skInput })
+  const { credentialsUnavailable, credentialsError } = fields
   useEffect(() => {
     if (credentialsUnavailable) { setAk(''); setSk('') }
   }, [credentialsUnavailable])
-  const changeHost = (hostId: string) => {
-    const preset = presetsForHost(workspace.presets, hostId).some(item => item.id === form.preset) ? form.preset : ''
-    const original = profile.hostId === hostId
-    setForm({ ...form, hostId, preset, cwd: original ? profile.cwd : '', model: original ? profile.model ?? '' : '' })
-    setError('')
-  }
   const submit = async () => {
     const profileError = profileFormError(form, workspace, agent.id)
     if (profileError) return setError(profileError)
@@ -221,7 +295,6 @@ export function ConfigureDialog({ agent, profile, ctx, close, contact, returnFoc
       ? await saveIdentity(agent.id, next, credentials.ak, credentials.sk)
       : await save(workspace.hosts, workspace.profiles.map(item => item.id === agent.id ? next : item))
     if (result === 'success') {
-      await saveAvatar(agent.id,avatar)
       toast.success(`「${next.name}」配置已保存`)
       close()
     } else if (result === 'conflict') {
@@ -245,7 +318,6 @@ export function ConfigureDialog({ agent, profile, ctx, close, contact, returnFoc
         {/* 表单正文单独滚动：手机上整张表单比屏幕高，标题与保存按钮要一直够得着。 */}
         <FieldGroup className="-mx-1 -my-1 min-h-0 w-auto flex-1 gap-5 overflow-y-auto overscroll-contain px-1 py-1">
           <div className="flex flex-col gap-3">
-            {contact && <AvatarField value={avatar} change={setAvatar} agent={contact} disabled={saving} />}
             <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-name">助手名称</FieldLabel>
               <Input id="assistant-name" maxLength={ACP_NAME_MAX} disabled={saving} value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} />
             </Field>
@@ -254,44 +326,9 @@ export function ConfigureDialog({ agent, profile, ctx, close, contact, returnFoc
             <FrameHeader><FrameTitle className="flex items-center gap-2"><Monitor aria-hidden className="size-4" />运行环境</FrameTitle></FrameHeader>
             <FramePanel>
               <FieldGroup className="gap-4">
-                <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-                  <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-location">电脑</FieldLabel>
-                    <Select value={form.hostId} disabled={saving} onValueChange={changeHost}>
-                      <SelectTrigger id="assistant-location" className="w-full min-w-0"><SelectValue placeholder="选择电脑" /></SelectTrigger>
-                      <SelectContent position="popper"><SelectGroup>
-                        {availableHosts.map(host => {
-                          const status = acpNodeStatus(acpNodeState(workspace.nodes, host.id))
-                          return <SelectItem key={host.id} value={host.id}>
-                            <span className="flex min-w-0 items-center gap-2">
-                              <span className="truncate">{host.name}</span>
-                              <Badge variant={status.variant}>{status.label}</Badge>
-                            </span>
-                          </SelectItem>
-                        })}
-                      </SelectGroup></SelectContent>
-                    </Select>
-                    {form.hostId !== profile.hostId && <FieldDescription>改绑不改变归属，请重新选择工作目录和模型。</FieldDescription>}
-                    {!availableHosts.length && <FieldDescription>该归属账号没有可用电脑，请先添加电脑。</FieldDescription>}
-                    {form.hostId && <HostConnectionHint node={selectedNode} />}
-                  </Field>
-                  <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-preset">Agent</FieldLabel>
-                    <Select value={form.preset} disabled={saving} onValueChange={preset => { setForm({ ...form, preset, model: '' }); setError('') }}>
-                      <SelectTrigger id="assistant-preset" className="w-full"><SelectValue placeholder="选择 Agent" /></SelectTrigger>
-                      <SelectContent position="popper"><SelectGroup>{options.map(item => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectGroup></SelectContent>
-                    </Select>
-                  </Field>
-                </div>
-                <Field data-disabled={saving || undefined} data-invalid={Boolean(form.cwd.trim() && cwdError) || undefined}><FieldLabel htmlFor="assistant-cwd">工作目录</FieldLabel>
-                  <AcpCwdInput posix={os !== 'windows'} id="assistant-cwd" value={form.cwd} hostId={form.hostId} online={acpNodeOnline(selectedNode)} disabled={saving}
-                    className="font-mono" spellCheck={false} placeholder="C:\\work\\project"
-                    aria-invalid={Boolean(form.cwd.trim() && cwdError) || undefined} aria-describedby={form.cwd.trim() && cwdError ? 'assistant-cwd-description assistant-cwd-error' : 'assistant-cwd-description'}
-                    onChange={value => setForm({ ...form, cwd: value })} />
-                  <FieldDescription id="assistant-cwd-description">{os === 'windows' ? '从这台电脑的目录里逐级选择，或直接输入绝对路径' : '浏览目录或输入以 / 开头的绝对路径'}；更换电脑后需重新填写。</FieldDescription>
-                  {form.cwd.trim() && cwdError && <FieldError id="assistant-cwd-error">{cwdError}</FieldError>}
-                </Field>
-                <AssistantModelSelect profile={profile} workspace={workspace} saving={saving}
-                  changed={form.hostId !== profile.hostId || form.preset !== profile.preset}
-                  value={form.model} onChange={model => setForm({ ...form, model })} />
+                {fields.environment}
+                {fields.directory}
+                {fields.model}
               </FieldGroup>
             </FramePanel>
           </Frame>
@@ -307,24 +344,7 @@ export function ConfigureDialog({ agent, profile, ctx, close, contact, returnFoc
               </CollapsibleTrigger>}
             </div>
             <CollapsibleContent><div className="flex flex-col gap-3 pt-3">
-              {credentialsUnavailable && <Alert variant="warning"><AlertTitle>WeLink 凭据状态不可读</AlertTitle>
-                <AlertDescription>服务端暂时无法确认凭据状态，因此不能更换 AK/SK。电脑、Agent、普通配置保存和测试连接仍可使用。请保留凭据文件并联系管理员从备份恢复，不要删除或移走，否则已保存的 WeLink 凭据会丢失。</AlertDescription></Alert>}
-              <FieldGroup>
-                <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-                  <Field data-disabled={saving || credentialsUnavailable || undefined} data-invalid={Boolean(sk.trim() && !ak.trim()) || undefined}><FieldLabel htmlFor="assistant-welink-ak">Access Key</FieldLabel>
-                    <Input ref={akInput} id="assistant-welink-ak" type="password" autoComplete="off" spellCheck={false} disabled={saving || credentialsUnavailable} value={ak}
-                      aria-invalid={Boolean(sk.trim() && !ak.trim()) || undefined} aria-describedby={credentialsError ? 'assistant-welink-description assistant-welink-error' : 'assistant-welink-description'}
-                      onChange={event => setAk(event.target.value)} placeholder={credentialsUnavailable ? '凭据状态不可读' : profile.welinkConfigured ? '留空保留现有 AK' : '输入 AK'} />
-                  </Field>
-                  <Field data-disabled={saving || credentialsUnavailable || undefined} data-invalid={Boolean(ak.trim() && !sk.trim()) || undefined}><FieldLabel htmlFor="assistant-welink-sk">Secret Key</FieldLabel>
-                    <Input ref={skInput} id="assistant-welink-sk" type="password" autoComplete="new-password" spellCheck={false} disabled={saving || credentialsUnavailable} value={sk}
-                      aria-invalid={Boolean(ak.trim() && !sk.trim()) || undefined} aria-describedby={credentialsError ? 'assistant-welink-description assistant-welink-error' : 'assistant-welink-description'}
-                      onChange={event => setSk(event.target.value)} placeholder={credentialsUnavailable ? '凭据状态不可读' : profile.welinkConfigured ? '留空保留现有 SK' : '输入 SK'} />
-                  </Field>
-                </div>
-                <FieldDescription id="assistant-welink-description">凭据不会回显。两项都留空则不修改；更换时必须同时填写，并与上述配置一次性保存。</FieldDescription>
-                {credentialsError && <FieldError id="assistant-welink-error">{credentialsError}</FieldError>}
-              </FieldGroup>
+              {fields.identity}
             </div></CollapsibleContent>
           </Collapsible>
         </FieldGroup>
@@ -546,10 +566,9 @@ export function AcpRowActions({ agentId, onDismiss, labeled }: { agentId: string
   </div>
 }
 
-/** 数字员工复用管理页的配置表单和启停确认。 */
-export function AssistantShortcut({ agentId, action, close, contact }: {
-  contact?: import('../digital-employee/digitalEmployeeApi').DigitalEmployeeAgent
-  agentId: string; action: 'edit' | 'enable' | 'disable' | 'delete' | 'create'; close: () => void
+/** 数字员工复用管理页的新增和启停、删除确认。 */
+export function AssistantShortcut({ agentId, action, close }: {
+  agentId: string; action: 'enable' | 'disable' | 'delete' | 'create'; close: () => void
 }) {
   const ctx = useContext(Context)
   const profile = ctx?.workspace.profiles.find(p => p.id === agentId)
@@ -557,6 +576,5 @@ export function AssistantShortcut({ agentId, action, close, contact }: {
   if (ctx && action === 'create') return <AcpSetupDialog {...ctx} initialMode="create" onClose={close} />
   if (!ctx || !profile || !agent) return null
   if (action === 'delete') return <AcpRowActions agentId={agentId} onDismiss={close} />
-  if (action === 'edit') return <ConfigureDialog contact={contact} ctx={ctx} profile={profile} agent={agent} close={close} />
   return <AcpEnableControl agentId={agentId} initialEnabled={action === 'enable'} onDismiss={close} />
 }

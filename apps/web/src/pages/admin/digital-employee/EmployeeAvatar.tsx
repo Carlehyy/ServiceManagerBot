@@ -54,14 +54,18 @@ export function EmployeeAvatar({ agent, size = 'default', mood = 'idle', photo }
   </span>
 }
 
+export function updateAvatar(id: string, avatar: Avatar) {
+  return api('PATCH', path(id), { avatar })
+}
+
 export async function saveAvatar(id: string, avatar?: Avatar) {
   if (!avatar) return
-  try { await api('PATCH', path(id), { avatar }) }
+  try { await updateAvatar(id, avatar) }
   catch (err) { toast.error('助手已保存，头像未更新。' + (err instanceof Error ? err.message : '请重试')) }
 }
 
-export function AvatarField({ agent, value, change, disabled }: {
-  agent?: DigitalEmployeeAgent; value?: Avatar; change: (next: Avatar) => void; disabled: boolean
+export function AvatarField({ agent, value, change, disabled, hidePreview }: {
+  hidePreview?: boolean; agent?: DigitalEmployeeAgent; value?: Avatar; change: (next: Avatar) => void; disabled: boolean
 }) {
   const input = useRef<HTMLInputElement>(null)
   const current = value ?? { shape: agent?.avatar?.shape ?? 'bot', tone: agent?.avatar?.tone ?? identity(agent?.id ?? ''), revision: agent?.avatar?.revision, image: undefined }
@@ -89,7 +93,7 @@ export function AvatarField({ agent, value, change, disabled }: {
   return <Field>
     <FieldLabel>助手头像</FieldLabel>
     <div className="flex flex-wrap items-center gap-3">
-      <EmployeeAvatar agent={preview} photo={current.image || undefined} size="lg" />
+      {!hidePreview && <EmployeeAvatar agent={preview} photo={current.image || undefined} size="lg" />}
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex flex-wrap gap-1">
           {Object.entries(shapes).map(([shape,label]) => <Button key={shape} type="button" size="sm" disabled={disabled || reading}

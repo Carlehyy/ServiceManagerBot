@@ -163,6 +163,21 @@ describe('数字员工页面静态结构', () => {
     expect(render({})).not.toContain('data-slot="badge"')
   })
 
+  it('没有可用摘要时名册显示会话标题，右栏不重复标题或暴露中断详情', () => {
+    const interrupted = { ...conversations[0], status: 'interrupted' as const, preview: '内部中断信息' }
+    const sidebar = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
+      agents, conversations: [interrupted], selectedAgentId: 'writer', loading: false, error: null,
+      onRetry: noop, onSelectAgent: noop, onSelectConversation: noop,
+    }))
+    expect(sidebar).toContain('>本周总结<')
+    const history = renderToStaticMarkup(createElement(EmployeeHistory, {
+      agent: agents[0], conversations: [interrupted, { ...interrupted, id: 'empty', status: 'idle', title: '新会话', preview: '' }],
+      selectedConversationId: 'c1', positions: {}, onSelectConversation: noop,
+    }))
+    expect(history.match(/>本周总结</g)).toHaveLength(1)
+    expect(sidebar + history).not.toMatch(/暂无消息摘要|内部中断信息/)
+  })
+
   it('已停用的助手收在名册底部的折叠区，只读、没有新会话入口；全部停用时名册主体说明去向', () => {
     const html = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
       agents: [{ id: 'off', name: '停用助手', enabled: false }, { id: 'mine', name: '我的助手', enabled: true }],
@@ -185,7 +200,7 @@ describe('数字员工页面静态结构', () => {
     expect(all).toContain('aria-label="展开已停用的助手"')
   })
 
-  it('搜索命中会话标题时只显示命中的会话；没有匹配时给出清除筛选', () => {
+  it('搜索为空时显示名册和新增助手入口', () => {
     // 静态渲染读不到输入框里的字，这里用搜索结果为空的形态覆盖空态。
     const html = renderToStaticMarkup(createElement(DigitalEmployeeSidebar, {
       agents, conversations, selectedAgentId: '', loading: false, error: null,
@@ -412,7 +427,7 @@ describe('对话区', () => {
     }))
     const openbot = renderAgent('OpenBot')
     expect(openbot).toContain('新建会话')
-    for (const control of ['切换模型', '添加附件']) {
+    for (const control of ['切换模型', '添加文件']) {
       expect(renderAgent('zcode')).toContain(control)
       expect(openbot).not.toContain(control)
     }
@@ -461,6 +476,19 @@ describe('对话区', () => {
     const noticeOnly = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], messages: [user, { ...reply, text: '本轮已停止', status: 'interrupted' }], asks: [], notice: null, askHistory: [], draft: '' }))
     expect(noticeOnly.match(/本轮已停止/g)).toHaveLength(1)
     expect(noticeOnly.slice(noticeOnly.indexOf('data-message-id="a1"'))).not.toContain('data-slot="bubble-content"')
+  })
+
+  it('添加文件菜单随助手压缩能力变化，切换到共享助手后移除文件操作', () => {
+    const render = (compact: boolean, shared: boolean) => renderToStaticMarkup(createElement(EmployeeCatalogContext.Provider, {
+      value: { state: { key: 'writer', started: 0, compact }, refresh: noop },
+    }, createElement(ConversationView, {
+      ...base, agent: { ...agents[0], shared }, conversation: conversations[0], messages: [user, reply],
+      asks: [], notice: null, askHistory: [], draft: '', onAttach: noop,
+    })))
+    expect(render(false, false)).toContain('aria-label="添加文件"')
+    expect(render(false, false)).not.toContain('压缩上下文')
+    expect(render(true, false)).toContain('aria-label="添加文件和压缩上下文"')
+    expect(render(true, true)).not.toMatch(/添加文件|选择附件|压缩上下文/)
   })
 
   it('新会话显示助手介绍和起始建议入口', () => {
@@ -571,7 +599,7 @@ describe('对话区', () => {
       expect(header).toMatch(/<h2[\s\S]*aria-label="返回助手列表"[\s\S]*aria-label="会话操作"/)
       expect(header).not.toContain('切换模型')
       expect(html.slice(html.indexOf('<form'), html.indexOf('</form>'))).toContain('切换模型，当前 MiniMax-M4')
-      expect(html).not.toMatch(/本次会话目录|新建会话|展开会话记录|收起会话记录/)
+      expect(html).not.toMatch(/本次会话目录|新建会话|展开会话侧栏|收起会话侧栏/)
     } finally { vi.doUnmock('@/lib/island') }
   })
 
