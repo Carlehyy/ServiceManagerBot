@@ -20,7 +20,7 @@ import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } fr
 import { DialogContent } from '@/components/dialog-content'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { EmployeeCatalogContext } from '../digital-employee/useEmployeeCatalog'
 import { employeeModels, modelLabel } from '../digital-employee/digitalEmployeeApi'
@@ -127,16 +127,19 @@ function AssistantModelSelect({ compact, offline, profile, workspace, changed, s
   value: string; onChange: (model: string) => void
 }) {
   const catalog = useContext(EmployeeCatalogContext)
-  const useCatalog = compact && !!catalog?.state && !workspace.offlineAgentIds.includes(profile.id)
+  const disabledAgent = workspace.offlineAgentIds.includes(profile.id)
+  const useCatalog = compact && !!catalog?.state && !disabledAgent
   const [models, setModels] = useState<string[]>()
   const [failed, setFailed] = useState(false)
   const [attempt, retry] = useState(0)
+  // 停用助手要通过连接测试取模型。打开侧栏时只读配置，避免与能力清单争用电脑。
+  const deferred = compact && disabledAgent && attempt === 0
   useEffect(() => {
-    if (useCatalog || offline) return
+    if (useCatalog || offline || deferred) return
     const controller = new AbortController()
     const load = async () => {
       // 停用的助手不开放聊天接口，使用配置页已有的连接测试读取清单。
-      if (workspace.offlineAgentIds.includes(profile.id)) {
+      if (disabledAgent) {
         const result = await testAcpAgent(workspace, profile.id)
         if (!result.ok) throw Error()
         return result.models
@@ -149,23 +152,26 @@ function AssistantModelSelect({ compact, offline, profile, workspace, changed, s
       if (!controller.signal.aborted) setModels(selectableModels(ids))
     }).catch(() => { if (!controller.signal.aborted) setFailed(true) })
     return () => controller.abort()
-  }, [workspace, profile.id, attempt, useCatalog, offline])
+  }, [workspace, profile.id, attempt, useCatalog, offline, deferred, disabledAgent])
   const available = useCatalog ? catalog.state?.ids && selectableModels(catalog.state.ids) : models
   const options = changed || offline ? [] : available ?? []
   const loadFailed = useCatalog ? !!catalog.state?.error : failed
   return <Field data-disabled={saving || undefined}>
     <FieldLabel htmlFor="assistant-model">{compact ? '默认模型' : '模型（可选）'}</FieldLabel>
     <Select value={value || '__default__'} disabled={saving || changed}
+      onOpenChange={open => { if (open && deferred && !offline) retry(1) }}
       onValueChange={id => onChange(id === '__default__' ? '' : id)}>
       <SelectTrigger id="assistant-model" className="w-full"><SelectValue /></SelectTrigger>
       <SelectContent position="popper"><SelectGroup>
         <SelectItem value="__default__">助手默认</SelectItem>
+        {compact && !offline && !available && !loadFailed && !deferred && <SelectLabel>正在读取模型…</SelectLabel>}
         {value && !options.includes(value) && <SelectItem value={value}>{value}（已配置）</SelectItem>}
         {options.map(id => <SelectItem key={id} value={id}>{modelLabel(id)}</SelectItem>)}
       </SelectGroup></SelectContent>
     </Select>
     {changed ? <FieldDescription>{compact ? '保存运行环境后可选择模型。' : '保存电脑或 Agent 的更改后，重新打开配置选择模型。'}</FieldDescription>
       : offline ? <FieldDescription>电脑离线，连接后可读取模型。</FieldDescription>
+      : deferred ? null
       : loadFailed ? <div className="flex items-center gap-2"><FieldError>无法读取模型列表</FieldError>
         <Button type="button" variant="outline" size="sm" onClick={() => useCatalog ? catalog.refresh() : retry(n => n + 1)}>重试</Button></div>
       : !available ? <FieldDescription role="status">正在读取模型…</FieldDescription>

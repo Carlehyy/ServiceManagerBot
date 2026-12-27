@@ -176,8 +176,12 @@ describe('固定 Agent 与电脑环境', () => {
     const missing = { ...zcode, id: 'codeagent', installed: false, missing: '未找到 CodeAgent 程序文件' }
     expect(fixedAgentEnvironments([missing])).toEqual([{ ...missing, name: 'CodeAgent3.x' }])
     expect(newAssistantForm(WORKSPACE, '助手', 'dev', 'zcode', 'C:\\Users\\demo')).toBeNull()
-    expect(newAssistantForm(WORKSPACE, '助手', 'dev', 'zcode', 'C:\\Users\\demo', inspection))
-      .toMatchObject({ id: 'agent-2', hostId: 'dev', cwd: 'C:\\Users\\demo' })
+    const first = newAssistantForm(WORKSPACE, '助手', 'dev', 'zcode', 'C:\\Users\\demo', inspection)
+    const second = newAssistantForm(WORKSPACE, '配置测试 1227', 'dev', 'zcode', 'C:\\Users\\demo', inspection)
+    expect(first).toMatchObject({ id: expect.stringMatching(ACP_ID_PATTERN), hostId: 'dev', cwd: 'C:\\Users\\demo' })
+    expect(second?.id).toMatch(ACP_ID_PATTERN)
+    // 不同成员看不到对方的私有助手，不能都使用 agent 或 agent-2。
+    expect(second?.id).not.toBe(first?.id)
     expect(newAssistantForm(WORKSPACE, '助手', 'dev', 'zcode', '/home/demo', inspection)).toBeNull()
     expect(newAssistantForm(WORKSPACE, '助手', 'lab', 'zcode', 'C:\\Users\\demo', inspection)).not.toBeNull()
     expect(newAssistantForm(WORKSPACE, '助手', 'lab', 'claude', 'C:\\Users\\demo', { ok: true, environments: [claude] })).toBeNull()

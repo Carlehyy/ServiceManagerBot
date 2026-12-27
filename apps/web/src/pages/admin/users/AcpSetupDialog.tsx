@@ -467,7 +467,6 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
   const daemonBusy = Boolean(host) && (!current || Boolean(installing))
   const selected = environments.find(item => item.id === preset && item.installed)
   const cwdError = host ? hostCwdError(cwd, host.os) : null
-  const draft = host ? newAssistantForm(workspace, name, host.id, preset, cwd, inspection) : null
   const installingLock = useRef(false)
 
   useEffect(() => {
@@ -605,6 +604,7 @@ export function AcpSetupDialog({ inline, initialMode, workspace, locked, saving,
   }
   const create = async () => {
     if (!host || !selected || disabled) return
+    const draft = newAssistantForm(workspace, name, host.id, preset, cwd, inspection)
     if (!draft) return setMessage(cwdError ?? '请选择已检测到的 Agent。')
     const error = profileFormError(draft, workspace)
     if (error) return setMessage(error)

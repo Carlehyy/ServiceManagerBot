@@ -1,6 +1,7 @@
 import { ACP_PRESETS, ACP_PRESET_IDS } from '../../../../../smbot/src/agent/acp/presets'
 import { ApiError } from '@/lib/api'
 import { botApi } from '@/lib/botApi'
+import { requestId } from '@/lib/request-id'
 import { errorText } from './policyView'
 
 /**
@@ -438,7 +439,10 @@ export function newAssistantForm(
   if (!host || !isFixedAgentPreset(preset)) return null
   if (!inspection?.environments.some(item => item.id === preset && item.installed)) return null
   if (hostCwdError(cwd, host.os)) return null
-  const id = suggestAcpId(name, [...workspace.agents.map(item => item.id), ...workspace.offlineAgentIds])
+  // 名册不包含其他成员的私有 ID。没有可用英文标识时，在提交时生成独立 ID。
+  const base = slugifyAcpId(name)
+  const id = suggestAcpId(base === 'agent' ? 'agent-' + requestId() : base,
+    [...workspace.agents.map(item => item.id), ...workspace.offlineAgentIds])
   return { id, name, hostId, preset, cwd: cwd.trim(), model: '' }
 }
 

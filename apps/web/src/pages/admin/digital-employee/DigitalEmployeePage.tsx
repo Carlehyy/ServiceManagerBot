@@ -175,10 +175,15 @@ export function DigitalEmployeePage({ username }: { username: string }) {
   const openFromNotice = useRef(openConversation)
   useEffect(() => { openFromNotice.current = openConversation })
   const history = <Frame dense variant="inverse" className="employee-tools-frame min-w-0 flex-1 overflow-hidden">
+    {/* 继续编辑后焦点会回到刚点的标签，恢复焦点本身不能再次触发离开确认。 */}
     <Tabs key={JSON.stringify([selectedAgent?.id, configAgent?.description, !!workspaceAgent])} value={tab}
+      activationMode={settings.dirty ? 'manual' : 'automatic'}
       onValueChange={next => settings.leave(() => setPanel({ id: selection.agentId, tab: next }))}
       className="employee-tools min-h-0 min-w-0 flex-1 gap-0 overflow-hidden">
-      <TabsList className="mx-3 mt-3 w-auto shrink-0 self-stretch">
+      <TabsList className="mx-3 mt-3 w-auto shrink-0 self-stretch" onKeyDown={event => {
+        // 标签已处理按键，避免浏览器再用同一次回车点击刚获得焦点的「继续编辑」。
+        if (settings.dirty && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
+      }}>
         <TabsTrigger value="history">会话记录<Badge variant="outline" className="tabular-nums">{historyCount}</Badge></TabsTrigger>
         {workspaceAgent && <TabsTrigger value="files">工作空间</TabsTrigger>}
         {configAgent && <TabsTrigger value="config">助手配置</TabsTrigger>}
