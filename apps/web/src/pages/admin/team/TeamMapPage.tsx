@@ -2,8 +2,10 @@ import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { Download, Eye, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { AlertDialogContent } from '@/components/dialog-content'
 import { Spinner } from '@/components/spinner'
 import type { TeamMap } from '../../../../../smbot/src/admin/team-contract'
 import { MapIdPrefix } from '../map/components/bits'
@@ -11,7 +13,7 @@ import MapDialog from '../map/MapDialog'
 import MapPage, { parseMapAnchor } from '../map/MapPage'
 import { configuredRows, defaultMap } from '../map/configured'
 import type { MapRow } from '../map/tiles'
-import { downloadCsv, readMapFile } from './mapCsv'
+import { downloadCsv, mapEntryChanges, readMapFile } from './mapCsv'
 import TeamPage, { type TeamFormProps } from './TeamPage'
 
 const sample: TeamMap = [{
@@ -36,11 +38,14 @@ export function MapForm({ saved, save, busy: saving, conflict, setError }: TeamF
   const rows = useMemo(() => configuredRows(saved.map), [saved.map])
   const [currentTarget, selectCurrent] = useState('')
   const [pending, setPending] = useState<{ filename: string; map: TeamMap | null }>()
+  const [confirmPublish, setConfirmPublish] = useState(false)
   const [preview, setPreview] = useState<readonly MapRow[]>()
   const [previewTarget, selectPreview] = useState('')
   const [reading, setReading] = useState(false)
   const busy = saving || reading
   const input = useRef<HTMLInputElement>(null)
+  const candidate = pending && (pending.map ?? builtin)
+  const impact = candidate && confirmPublish ? mapEntryChanges(current, candidate) : undefined
 
   function showMap(map: TeamMap | null) {
     selectPreview('')
@@ -105,7 +110,7 @@ export function MapForm({ saved, save, busy: saving, conflict, setError }: TeamF
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setPending(undefined); setError('') }}>移除文件</Button>
             <Button type="button" size="sm" variant="outline" onClick={() => showMap(pending.map)}><Eye data-icon="inline-start" />预览</Button>
-            <Button type="button" size="sm" disabled={conflict || busy} onClick={() => void publish(pending.map)}>
+            <Button type="button" size="sm" disabled={conflict || busy} onClick={() => setConfirmPublish(true)}>
               {saving && <Spinner data-icon="inline-start" />}发布
             </Button>
           </div>
@@ -121,5 +126,25 @@ export function MapForm({ saved, save, busy: saving, conflict, setError }: TeamF
     {preview && <MapDialog open onClose={() => setPreview(undefined)}>
       <MapPage rows={preview} anchor={parseMapAnchor(previewTarget, preview)} onTarget={selectPreview} />
     </MapDialog>}
+    {pending && candidate && <AlertDialog open={confirmPublish} onOpenChange={setConfirmPublish}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>发布作战地图？</AlertDialogTitle>
+          <AlertDialogDescription>发布后，团队成员将使用这份地图，整张当前地图会被替换。</AlertDialogDescription>
+        </AlertDialogHeader>
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
+          <dt className="text-muted-foreground">当前地图</dt><dd>{mapSummary(current)}</dd>
+          <dt className="text-muted-foreground">待发布</dt><dd>{mapSummary(candidate)}</dd>
+          {impact && <><dt className="text-muted-foreground">条目变化</dt>
+            <dd>新增 {impact.added} 个，移除 {impact.removed} 个</dd></>}
+        </dl>
+        <AlertDialogFooter>
+          <AlertDialogCancel variant="ghost">取消</AlertDialogCancel>
+          <AlertDialogAction disabled={conflict || busy} onClick={() => { void publish(pending.map) }}>
+            确认发布
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>}
   </>
 }

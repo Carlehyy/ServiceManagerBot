@@ -112,15 +112,21 @@ export interface LocationLike {
 }
 
 /** 原团队配置页的地图书签改走独立路由，仍需通过与新链接相同的角色判断。 */
-function targetRoute(target: LocationLike, role?: AuthRole): RoutePath {
+function targetRoute(target: LocationLike): RoutePath {
   const oldMap = cleanPath(target.pathname) === '/admin/team' && target.hash === '#map'
-  return normalizeRoute(oldMap ? '/admin/team/map' : target.pathname, role)
+  return normalizeRoute(oldMap ? '/admin/team/map' : target.pathname)
+}
+
+export interface WorkspaceRedirect {
+  requiredRole: AuthRole
+  requestedUrl: string
 }
 
 export interface AuthorizedLocation {
   route: RoutePath
   url: string
   section: string
+  redirect?: WorkspaceRedirect
 }
 
 /**
@@ -128,8 +134,18 @@ export interface AuthorizedLocation {
  * 角色一旦确定便同步计算路由与地址，避免门禁结束后短暂渲染已拒绝的管理深链。
  */
 export function resolveAuthorizedLocation(target: LocationLike, role?: AuthRole): AuthorizedLocation {
-  const route = targetRoute(target, role)
   const path = cleanPath(target.pathname)
+  const requested = targetRoute(target)
+  const route = normalizeRoute(path === '/' ? path : requested, role)
+  if (role && path !== '/' && route !== requested && isManagedPath(path)) {
+    return {
+      route, url: route, section: '',
+      redirect: {
+        requiredRole: role === 'user' ? 'admin' : 'user',
+        requestedUrl: target.pathname + target.search + target.hash,
+      },
+    }
+  }
   // 先执行角色守卫，只有仍能进入助手管理的成员才能落到通道页签。
   const hash = route === '/assistants' && (path === '/users' || path === '/roles')
     ? '#channels'
@@ -154,15 +170,17 @@ export const PAGE_ANCHOR_EVENT = 'smbot:page-anchor'
  */
 export type NavOutcome =
   | { type: 'native' }
-  | { type: 'unchanged' }
-  | { type: 'push'; url: string; route: RoutePath; section: string }
+  | { type: 'unchanged'; redirect?: WorkspaceRedirect }
+  | ({ type: 'push' } & AuthorizedLocation)
 
 /** 解析一次站内导航：侧栏入口与页面内链接共用，保证地址栏、路由与分区高亮始终一致。 */
 export function resolveNav(target: LocationLike, current: LocationLike, role?: AuthRole): NavOutcome {
   const next = resolveAuthorizedLocation(target, role)
   // 同页原生锚点照常滚动；旧链接需要改写地址，即使当前就在助手管理。
   if (next.route === target.pathname && next.route === current.pathname && target.hash) return { type: 'native' }
-  if (next.url === `${current.pathname}${current.search}${current.hash}`) return { type: 'unchanged' }
+  if (next.url === `${current.pathname}${current.search}${current.hash}`) {
+    return next.redirect ? { type: 'unchanged', redirect: next.redirect } : { type: 'unchanged' }
+  }
   return { type: 'push', ...next }
 }
 

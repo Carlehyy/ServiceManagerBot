@@ -42,8 +42,9 @@ describe('管理后台最小路由', () => {
       for (const url of [old, route]) {
         expect(resolveAuthorizedLocation(at(url), 'admin')).toEqual({ route, url: route, section: '' })
         expect(resolveNav(at(url), at('/admin/users'), 'admin')).toEqual({ type: 'push', route, url: route, section: '' })
-        expect(resolveAuthorizedLocation(at(url), 'user')).toEqual({ route: '/map', url: '/map', section: '' })
-        expect(resolveNav(at(url), at('/todo'), 'user')).toEqual({ type: 'push', route: '/map', url: '/map', section: '' })
+        const denied = { route: '/map', url: '/map', section: '', redirect: { requiredRole: 'admin', requestedUrl: url } }
+        expect(resolveAuthorizedLocation(at(url), 'user')).toEqual(denied)
+        expect(resolveNav(at(url), at('/todo'), 'user')).toEqual({ type: 'push', ...denied })
       }
     }
     expect(resolveAuthorizedLocation(at('/admin/team?from=old#map'), 'admin').url).toBe('/admin/team/map?from=old')
@@ -90,13 +91,15 @@ describe('管理后台最小路由', () => {
     // 外部集成是平台工作区页面，管理员地址进入时同样回用户管理。
     expect(normalizeRoute('/integrations', 'admin')).toBe('/admin/users')
     expect(resolveAuthorizedLocation(at('/integrations?from=sidebar'), 'admin')).toEqual({
-      route: '/admin/users', url: '/admin/users?from=sidebar', section: '',
+      route: '/admin/users', url: '/admin/users', section: '',
+      redirect: { requiredRole: 'user', requestedUrl: '/integrations?from=sidebar' },
     })
     for (const p of ['/map', '/users', '/models', '/integrations', '/push', '/sessions', '/overview', '/roles', '/schedule', '/config']) {
       expect(normalizeRoute(p, 'admin')).toBe('/admin/users')
     }
     expect(resolveAuthorizedLocation(at('/users?from=bookmark#users-people'), 'admin')).toEqual({
-      route: '/admin/users', url: '/admin/users?from=bookmark', section: '',
+      route: '/admin/users', url: '/admin/users', section: '',
+      redirect: { requiredRole: 'user', requestedUrl: '/users?from=bookmark#users-people' },
     })
     // 管理员工作区的另一个页面原样可达，锚点保留。
     expect(resolveAuthorizedLocation(at('/admin/feedback?status=pending'), 'admin')).toEqual({
@@ -187,6 +190,17 @@ describe('站内导航落点', () => {
     expect(resolveNav(at('/todo'), at('/todo'))).toEqual({ type: 'unchanged' })
   })
 
+  it('只在确定角色且链接需要另一角色时说明去向，保留原链接供切换账号后打开', () => {
+    const request = '/admin/feedback?status=pending#inbox'
+    expect(resolveAuthorizedLocation(at(request))).toEqual({ route: '/admin/feedback', url: request, section: 'inbox' })
+    expect(resolveNav(at(request), at('/map'), 'user')).toEqual({
+      type: 'unchanged', redirect: { requiredRole: 'admin', requestedUrl: request },
+    })
+    expect(resolveAuthorizedLocation(at('/'), 'admin').redirect).toBeUndefined()
+    expect(resolveAuthorizedLocation(at('/obsolete-page'), 'admin').redirect).toBeUndefined()
+    expect(resolveAuthorizedLocation(at('/admin/team#map'), 'admin').redirect).toBeUndefined()
+  })
+
   it('程序导航落点仍是当前页时要通知页面同步锚点；跨页、原生锚点与地址不变都不需要', () => {
     // 同页再点入口会清掉锚点，页面不重新挂载，只能靠锚点事件跟上（页内标签回到默认）。
     expect(needsAnchorNotify(resolveNav(at('/community'), at('/community#feedback')), at('/community#feedback'))).toBe(true)
@@ -210,27 +224,28 @@ describe('站内导航落点', () => {
   })
 
   it('非 admin 点击或回退到管理深链时归平台，不保留管理锚点', () => {
-    expect(resolveAuthorizedLocation(at('/admin/users#accounts'), 'user')).toEqual({ route: '/map', url: '/map', section: '' })
-    expect(resolveAuthorizedLocation(at('/admin/feedback'), 'user')).toEqual({ route: '/map', url: '/map', section: '' })
-    expect(resolveAuthorizedLocation(at('/admin/knowledge'), 'user')).toEqual({ route: '/map', url: '/map', section: '' })
-    expect(resolveNav(at('/admin/users#accounts'), at('/users'), 'user')).toEqual({ type: 'push', url: '/map', route: '/map', section: '' })
-    expect(resolveNav(at('/admin/feedback'), at('/map'), 'user')).toEqual({ type: 'unchanged' })
-    expect(resolveNav(at('/admin/knowledge'), at('/map'), 'user')).toEqual({ type: 'unchanged' })
-    expect(resolveNav(at('/admin/users'), at('/map'), 'user')).toEqual({ type: 'unchanged' })
+    for (const requestedUrl of ['/admin/users#accounts', '/admin/feedback', '/admin/knowledge']) {
+      const redirect = { requiredRole: 'admin', requestedUrl }
+      const landing = { route: '/map', url: '/map', section: '', redirect }
+      expect(resolveAuthorizedLocation(at(requestedUrl), 'user')).toEqual(landing)
+      expect(resolveNav(at(requestedUrl), at('/users'), 'user')).toEqual({ type: 'push', ...landing })
+      expect(resolveNav(at(requestedUrl), at('/map'), 'user')).toEqual({ type: 'unchanged', redirect })
+    }
   })
 
   it('admin 点击或回退到平台页面链接时不离开管理员工作区；两个工作区之间正常切换', () => {
-    expect(resolveNav(at('/users#users-people'), at('/admin/users'), 'admin')).toEqual({ type: 'unchanged' })
-    expect(resolveNav(at('/map'), at('/admin/users'), 'admin')).toEqual({ type: 'unchanged' })
+    for (const requestedUrl of ['/users#users-people', '/map', '/knowledge', '/integrations']) {
+      const redirect = { requiredRole: 'user', requestedUrl }
+      expect(resolveNav(at(requestedUrl), at('/admin/users'), 'admin')).toEqual({ type: 'unchanged', redirect })
+      expect(resolveNav(at(requestedUrl), at('/admin/knowledge'), 'admin')).toEqual({
+        type: 'push', url: '/admin/users', route: '/admin/users', section: '', redirect,
+      })
+    }
     expect(resolveNav(at('/admin/feedback'), at('/admin/users'), 'admin')).toEqual({ type: 'push', url: '/admin/feedback', route: '/admin/feedback', section: '' })
     expect(resolveNav(at('/admin/users'), at('/admin/feedback'), 'admin')).toEqual({ type: 'push', url: '/admin/users', route: '/admin/users', section: '' })
     // 共享知识库是管理员工作区的第三个页面；成员侧的知识治理不是管理员页面，点它回到用户管理。
     expect(resolveNav(at('/admin/knowledge'), at('/admin/users'), 'admin')).toEqual({ type: 'push', url: '/admin/knowledge', route: '/admin/knowledge', section: '' })
     expect(resolveNav(at('/admin/feedback'), at('/admin/knowledge'), 'admin')).toEqual({ type: 'push', url: '/admin/feedback', route: '/admin/feedback', section: '' })
-    expect(resolveNav(at('/knowledge'), at('/admin/knowledge'), 'admin')).toEqual({ type: 'push', url: '/admin/users', route: '/admin/users', section: '' })
-    expect(resolveNav(at('/knowledge'), at('/admin/users'), 'admin')).toEqual({ type: 'unchanged' })
-    // 外部集成也是平台页面：管理员点它仍停在用户管理。
-    expect(resolveNav(at('/integrations'), at('/admin/users'), 'admin')).toEqual({ type: 'unchanged' })
   })
 
   it('认证入口按角色替换根路径落点并保留查询串', () => {

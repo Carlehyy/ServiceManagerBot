@@ -6,9 +6,19 @@ import { parseMapAnchor } from '../map/anchors'
 import { buildMapSearchEntries } from '../map/search'
 import { DetailBody } from '../map/components/DetailDialog'
 import { groupHits } from '../map/filter'
-import { exportCsv, importCsv, readMapFile, csvLimit } from './mapCsv'
+import { exportCsv, importCsv, readMapFile, csvLimit, mapEntryChanges } from './mapCsv'
 
 describe('团队地图', () => {
+  it('发布前按条目标识区分同规模地图的新增和移除，保留标识的改名不计入', () => {
+    const before = defaultMap()
+    const candidate = defaultMap()
+    const [renamed, replaced] = candidate[0].modules[0].tiles
+    renamed.label = '改名后的条目'
+    replaced.id = 'new-review-entry'
+    expect(mapEntryChanges(before, candidate)).toEqual({ added: 1, removed: 1 })
+    expect(mapEntryChanges(before, importCsv(exportCsv(before)))).toEqual({ added: 0, removed: 0 })
+  })
+
   it('模板新增行自动分配标识，重新上传导出的版本保留书签', async () => {
     const row = defaultMap()[0]
     const group = row.modules[0]

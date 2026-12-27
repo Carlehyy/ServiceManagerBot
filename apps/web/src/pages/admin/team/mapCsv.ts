@@ -5,6 +5,16 @@ const header = ['分区', '模块', '条目', '版块介绍', '链接名称', '�
 export const csvLimit = 3 * MAP_BYTES
 const newId = () => 'map-' + Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
 
+export function mapEntryChanges(current: TeamMap, candidate: TeamMap) {
+  const entryIds = (map: TeamMap) => map.flatMap(row => row.modules.flatMap(module => module.tiles.map(tile => tile.id)))
+  const before = new Set(entryIds(current))
+  const after = new Set(entryIds(candidate))
+  return {
+    added: [...after].filter(id => !before.has(id)).length,
+    removed: [...before].filter(id => !after.has(id)).length,
+  }
+}
+
 const formula = /^['=+@-]/
 export function exportCsv(map: TeamMap): string {
   const rows = map.flatMap(row => row.modules.flatMap(module => module.tiles.map(tile => [

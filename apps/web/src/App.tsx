@@ -3,7 +3,7 @@ import { IslandDesk } from '@/components/IslandDesk'
 import { island, closeIslandStream } from '@/lib/island'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ElementType } from 'react'
 import { api, type AuthRole, type AuthUserView } from '@/lib/api'
-import { isManagedPath, needsAnchorNotify, normalizeRoute, BEFORE_PAGE_CHANGE, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath } from '@/lib/router'
+import { isManagedPath, needsAnchorNotify, normalizeRoute, BEFORE_PAGE_CHANGE, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath, type WorkspaceRedirect } from '@/lib/router'
 import { useChatInbox } from '@/lib/team-chat'
 import { FEEDBACK_CHANGED_EVENT } from '@/lib/feedback'
 import { fetchPendingFeedbackCount } from '@/lib/feedbackApi'
@@ -115,6 +115,8 @@ function ForcedPasswordGate() {
   </main>
 }
 
+const WORKSPACE_REDIRECT_NOTICE = 'workspace-redirect'
+
 export function App() {
   const teamName = useTeamName()
   // 路由只认一级路径；页内分区（地址栏锚点去掉 #）单独记，同页切换分区不重挂页面。
@@ -124,6 +126,7 @@ export function App() {
   const [needLogin, setNeedLogin] = useState(false)
   const [authChecking, setAuthChecking] = useState(true)
   const [user, setUser] = useState<AuthUserView | null>(null)
+  const [workspaceRedirect, setWorkspaceRedirect] = useState<WorkspaceRedirect>()
   const [pwdOpen, setPwdOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
   const [islandOpen, setIslandOpen] = useState(false)
@@ -147,6 +150,7 @@ export function App() {
     if (next.url !== currentUrl) window.history.replaceState({}, '', next.url)
     setRoute(next.route)
     setSection(next.section)
+    if (!island && next.redirect) setWorkspaceRedirect(next.redirect)
   }, [])
 
   const enter = useCallback((nextUser: AuthUserView) => {
@@ -166,6 +170,8 @@ export function App() {
 
   const clearSession = useCallback(() => {
     userRef.current = null
+    setWorkspaceRedirect(undefined)
+    toast.dismiss(WORKSPACE_REDIRECT_NOTICE)
     setNeedLogin(true)
     setUser(null)
     setAuthChecking(false)
@@ -178,6 +184,31 @@ export function App() {
     setChatUnread(0)
     setDialogTrigger(null)
   }, [])
+
+  const endSession = useCallback(async (requestedUrl?: string) => {
+    try {
+      await api('POST', '/api/auth/logout')
+    } catch {
+      if (requestedUrl) {
+        toast.error('退出登录失败，请重试')
+        return
+      }
+    }
+    if (requestedUrl) window.history.replaceState({}, '', requestedUrl)
+    clearSession()
+  }, [clearSession])
+
+  useEffect(() => {
+    if (!workspaceRedirect || !user || user.mustChangePassword) return
+    const { requiredRole, requestedUrl } = workspaceRedirect
+    toast.info(requiredRole === 'admin' ? '此链接需要管理员账号' : '此链接需要平台成员账号', {
+      id: WORKSPACE_REDIRECT_NOTICE,
+      description: requiredRole === 'admin' ? '你已回到平台工作区。' : '你已回到用户管理。',
+      duration: 10000,
+      action: { label: '切换账号', onClick: () => void endSession(requestedUrl) },
+    })
+    setWorkspaceRedirect(undefined)
+  }, [workspaceRedirect, user, endSession])
 
   useEffect(() => {
     // 不在身份返回前规范化 / 或 /admin*：原始深链由 enter 按真实角色一次性分流。
@@ -200,11 +231,14 @@ export function App() {
 
   /** 程序导航改写地址并同步壳层分区状态；落点仍是当前页时通知页面跟上（pushState 不触发 hashchange）。 */
   const commitNavigation = useCallback((outcome: Extract<NavOutcome, { type: 'push' }>, current: LocationLike) => {
-    if (current.pathname === '/notes' && !window.dispatchEvent(new CustomEvent(BEFORE_PAGE_CHANGE, { cancelable: true, detail: outcome.url }))) return
+    if (!window.dispatchEvent(new CustomEvent(BEFORE_PAGE_CHANGE, { cancelable: true, detail: outcome.url }))) return
     window.history.pushState({}, '', outcome.url)
     setRoute(outcome.route)
     setSection(outcome.section)
+    toast.dismiss(WORKSPACE_REDIRECT_NOTICE)
+    if (!island && outcome.redirect) setWorkspaceRedirect(outcome.redirect)
     if (needsAnchorNotify(outcome, current)) window.dispatchEvent(new Event(PAGE_ANCHOR_EVENT))
+    scrollMainToTop()
   }, [])
 
   useEffect(() => {
@@ -235,9 +269,11 @@ export function App() {
       const outcome = resolveNav(url, current, userRef.current?.role)
       if (outcome.type === 'native') return
       event.preventDefault()
-      if (outcome.type === 'unchanged') return
+      if (outcome.type === 'unchanged') {
+        if (!island && outcome.redirect) setWorkspaceRedirect(outcome.redirect)
+        return
+      }
       commitNavigation(outcome, current)
-      scrollMainToTop()
     }
     document.addEventListener('click', onInternalLink)
     return () => document.removeEventListener('click', onInternalLink)
@@ -264,15 +300,14 @@ export function App() {
       window.history.pushState({}, '', `${path}#${hash ?? ''}`)
       // pushState 不触发 hashchange，壳层分区状态与地图页事件一样在这里同步。
       setSection(hash ?? '')
+    } else if (!island && outcome.redirect) {
+      setWorkspaceRedirect(outcome.redirect)
     }
     scrollMainToTop()
     if (hash) window.dispatchEvent(new Event(PAGE_ANCHOR_EVENT))
   }, [commitNavigation])
 
-  const logout = async () => {
-    try { await api('POST', '/api/auth/logout') } catch { /* 忽略网络错误，本地仍退出 */ }
-    clearSession()
-  }
+  const logout = () => endSession()
 
   const passwordChanged = () => {
     if (!user) return
