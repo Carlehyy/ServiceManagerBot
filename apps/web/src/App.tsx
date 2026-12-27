@@ -51,6 +51,7 @@ const PlatformUsersPage = lazy(() => import('@/pages/admin/platform-users/Platfo
 const FeedbackAdminPage = lazy(() => import('@/pages/admin/feedback/FeedbackAdminPage').then(m => ({ default: m.FeedbackAdminPage })))
 // 管理员的共享知识库与成员侧的知识库页同在一个目录，但各自独立：这里只装载管理员专用页面。
 const PracticeMaterialsPage = lazy(() => import('@/pages/admin/community/best-practices/MaterialsPage'))
+const NewsAdmin = lazy(() => import('@/pages/admin/community/hot-topics/NewsAdmin'))
 const PracticeTopicsPage = lazy(() => import('@/pages/admin/community/PracticeTopicsPage'))
 const AdminKnowledgePage = lazy(() => import('@/pages/admin/knowledge/AdminKnowledgePage').then(m => ({ default: m.AdminKnowledgePage })))
 // 反馈弹窗里带分页控件（data-grid），第一次打开后按需加载，不把表格代码放进首屏包。
@@ -77,6 +78,7 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/admin/knowledge': AdminKnowledgePage,
   '/admin/team/login': TeamLoginPage,
   '/admin/team/map': TeamMapPage,
+  '/admin/team/hot-topics': NewsAdmin,
   '/admin/team/practices': PracticeTopicsPage,
   '/admin/team/materials': PracticeMaterialsPage,
 }

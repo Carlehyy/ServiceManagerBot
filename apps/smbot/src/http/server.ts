@@ -27,6 +27,7 @@ import { DigitalEmployeeStore } from "../admin/digital-employee-store.js"
 import { createDigitalEmployeeRuntime, type DigitalEmployeeRuntime, type DigitalEmployeeRuntimeOptions } from "../admin/digital-employee.js"
 import { SharedAppsStore } from "../admin/shared-apps-store.js"
 import { communityMediaDir, runtimeDataPath } from "../paths.js"
+import { NewsService } from "../topics/service.js"
 import { CommunityStore, communityLimitsFromEnv } from "../admin/community-store.js"
 import { createWeKnoraUpstream } from "../knowledge/upstream.js"
 import { KnowledgeStore } from "../knowledge/store.js"
@@ -170,6 +171,10 @@ export async function startServers(opts: HttpOptions) {
     const reason = error instanceof Error ? error.message : String(error)
     log("智能路由", `运行库初始化失败，智能路由暂不可用: ${reason.slice(0, 200)}`)
   }
+  let news = opts.admin.news
+  try {
+    news ??= new NewsService(runtimeDataPath(opts.admin.baseDir, "topics", opts.admin.dataMode ?? "isolated"))
+  } catch { log("热点话题", "存储初始化失败，热点服务暂不可用") }
   // 优秀实践存储起不来（目录不可写、库损坏、版本高于当前服务）只降级这一个模块：记录原因、接口一律 503，平台其余部分照常启动。
   let community: CommunityStore | null = null
   try {
@@ -208,12 +213,13 @@ export async function startServers(opts: HttpOptions) {
     await digitalEmployee.close()
     digitalEmployee.store.close()
     sharedApps.close()
+    news?.close()
     community?.close()
     await smartRouting?.close()
     smartRouting?.store.close()
   }
   // 两个管理监听共享同一个数据库句柄、ACP 运行态、轻量应用库、优秀实践库与智能路由运行态。
-  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee, sharedApps, community, smartRouting, channels, history }
+  const admin = { ...opts.admin, auth, acpDaemon, digitalEmployee, sharedApps, community, news, smartRouting, channels, history }
   const integrationLimiter = new McpRateLimiter(20, 60_000)
   const integrationSettings = readXiaolubanHttpsSettings(process.env, [ports.callback, ports.admin, ports.ui, 4080])
   const upstream = opts.xiaolubanUpstream !== undefined
@@ -354,6 +360,7 @@ export async function startServers(opts: HttpOptions) {
     }
   }
 
+  news?.start()
   channels?.start()
   history?.start(() => {
     const current = registry.workspace.read()
@@ -368,6 +375,7 @@ export async function startServers(opts: HttpOptions) {
       await digitalEmployee.close()
       digitalEmployee.store.close()
       sharedApps.close()
+      news?.close()
       community?.close()
       await smartRouting?.close()
       smartRouting?.store.close()

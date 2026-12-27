@@ -4,7 +4,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { parseHashTab, useHashTabs } from '@/hooks/use-hash-tabs'
 import { cn } from '@/lib/utils'
 import { BestPracticesPanel, PracticeActions, useBestPracticesRoute } from './best-practices/BestPracticesPanel'
-import { HotTopicsPanel } from './hot-topics/HotTopicsPanel'
+import { TeamNews } from './hot-topics/TeamNews'
 
 /**
  * 开放社区（/community）：页内标签切换热点话题与优秀实践。
@@ -86,7 +86,7 @@ export function CommunityPage() {
         )}
       </div>
       <TabsContent value="hot-topics" className={cn(switched && TAB_PANEL_REVEAL)}>
-        <HotTopicsPanel />
+        <TeamNews />
       </TabsContent>
       <TabsContent value="best-practices" className={cn(switched && TAB_PANEL_REVEAL)}>
         <BestPracticesPanel route={practice} toolbarHost={toolbarHost} />

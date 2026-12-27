@@ -25,7 +25,7 @@ describe('管理后台最小路由', () => {
   })
 
   it('管理员工作区有五个独立入口', () => {
-    expect(USER_MANAGEMENT_TABS).toEqual([['/admin/users', '用户管理'], ['/admin/feedback', '用户反馈'], ['/admin/knowledge', '知识治理'], ['/admin/team/login', '登录页面'], ['/admin/team/map', '作战地图'], ['/admin/team/practices', '实践话题'], ['/admin/team/materials', '实用资料']])
+    expect(USER_MANAGEMENT_TABS).toEqual([['/admin/users', '用户管理'], ['/admin/feedback', '用户反馈'], ['/admin/knowledge', '知识治理'], ['/admin/team/login', '登录页面'], ['/admin/team/map', '作战地图'], ['/admin/team/hot-topics', '热点话题'], ['/admin/team/practices', '实践话题'], ['/admin/team/materials', '实用资料']])
     expect(defaultRouteForRole('admin')).toBe('/admin/users')
     expect(defaultRouteForRole('user')).toBe('/map')
   })

@@ -39,6 +39,7 @@ export const USER_MANAGEMENT_TABS = [
   ['/admin/knowledge', '知识治理'],
   ['/admin/team/login', '登录页面'],
   ['/admin/team/map', '作战地图'],
+  ['/admin/team/hot-topics', '热点话题'],
   ['/admin/team/practices', '实践话题'],
   ['/admin/team/materials', '实用资料'],
 ] as const

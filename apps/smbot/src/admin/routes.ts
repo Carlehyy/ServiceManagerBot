@@ -34,6 +34,8 @@ import { LOGS_DIR_NAME, CONFIG_DIR_NAME, assertInside, dataMode, runtimeDataPath
 import type { PushRecheck, PushResult } from "../chat/sender.js"
 import { tokenOk } from "./token.js"
 import { registerSessionsRoutes } from "./sessions.js"
+import type { NewsService } from "../topics/service.js"
+import { registerNews } from "../topics/routes.js"
 import { registerHotTopicRoutes, type HotTopicsService } from "./hot-topics.js"
 import { registerOverviewRoutes, type OverviewRuntime } from "./overview.js"
 import { recordAdminAudit, readAdminAudit } from "./audit.js"
@@ -107,6 +109,7 @@ export interface AdminDeps {
   overviewRuntime?: OverviewRuntime
   /** 社区热点话题只读服务；测试注入假请求，缺省使用 AI Hot。 */
   hotTopics?: HotTopicsService
+  news?: NewsService
   pushDispatch?: (text: string, recipient: string, actor: string, recheck: PushRecheck) => Promise<PushResult>
   /** 旧版独立测试的内存发送替身。 */
   dispatchSend?: (account: string, text: string) => Promise<void>
@@ -468,6 +471,7 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   app.get("/api/admin/health", async () => ({ ok: true, service: "smbot-admin", time: nowText() }))
 
   registerHotTopicRoutes(app, deps.hotTopics)
+  await app.register(async scope => registerNews(scope, deps.news))
 
   app.get("/api/admin/status", async () => {
     let pm2Info = null
