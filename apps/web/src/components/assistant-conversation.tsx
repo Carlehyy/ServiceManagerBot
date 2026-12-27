@@ -1,6 +1,5 @@
-import { useRef, useState } from 'react'
+import { lazy, Suspense, useRef, useState } from 'react'
 import { MessageSquare, Pin, Search, Trash2 } from 'lucide-react'
-import { EmployeeMarkdown } from '@/pages/admin/digital-employee/EmployeeMarkdown'
 import { contactPreviewText } from '@/pages/admin/digital-employee/employeeInbox'
 import { SidebarMenuButton } from '@/components/ui/sidebar'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
@@ -22,10 +21,15 @@ import type { AssistantMessage } from './assistant-context'
 
 export type Conversation = { id: string; title: string; pending?: boolean; pages?: number; summary?: string; summarized?: number; messages: AssistantMessage[] }
 
+// 延后加载 Markdown、HTML 清洗及代码高亮。等待时只显示 React 转义的纯文本。
+const EmployeeMarkdown = lazy(() => import('@/pages/admin/digital-employee/EmployeeMarkdown').then(m => ({ default: m.EmployeeMarkdown })))
+
 export function AssistantMessageBody({ message }: { message: AssistantMessage }) {
-  return message.role === 'assistant'
-    ? <BubbleContent><EmployeeMarkdown text={message.text} /></BubbleContent>
-    : <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{message.text}</BubbleContent>
+  const plain = <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{message.text}</BubbleContent>
+  if (message.role !== 'assistant') return plain
+  return <Suspense fallback={plain}>
+    <BubbleContent><EmployeeMarkdown text={message.text} /></BubbleContent>
+  </Suspense>
 }
 
 export function ConversationList({ rooms, source, main, room, busy, select, forget }: {

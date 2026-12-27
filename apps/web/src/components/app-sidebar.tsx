@@ -1,11 +1,10 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { routeLabel, type RoutePath } from '@/lib/router'
 import { NAV_GROUPS, ROUTE_ICONS, USER_MANAGEMENT_NAV_GROUPS, isAdminWorkspaceRoute, sectionsOf, type NavGroup } from '@/lib/nav'
 import { usePersonalAssistant } from '@/components/personal-assistant'
 import { GlobalSearch, SearchTrigger } from '@/components/global-search'
 import type { AuthRole } from '@/lib/api'
-import { readWidth, WidthDivider } from '@/components/width-divider'
 import { Button } from '@/components/ui/button'
 import { Brand, PlatformMark } from '@/components/layout'
 import { Badge } from '@/components/reui/badge'
@@ -17,7 +16,6 @@ import {
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarHeader,
-  SidebarProvider,
   SidebarTrigger,
   SidebarMenu,
   SidebarMenuAction,
@@ -121,34 +119,6 @@ function Navigation({ route, section, navigate, groups, ariaLabel, badges }: {
 
 /** 左上角的工作区名：不带到产品名的副标题，图标与标题单行居中。 */
 export { DEFAULT_NAME as WORKSPACE_TITLE } from '@/lib/team-name'
-
-const navigationWidthKey = 'workspace.navigation.width'
-
-export function navigationSize(viewport: number, preferred?: number) {
-  const min = 216
-  // Keep the default width available on tablets and leave room for multi-column pages.
-  const max = Math.max(256, Math.min(400, Math.floor(viewport * 0.31)))
-  return { min, max, width: Math.max(min, Math.min(preferred ?? 256, max)) }
-}
-
-export function WorkspaceShell({ children }: { children: ReactNode }) {
-  const [open, setOpen] = useState(true)
-  const [preferred, setPreferred] = useState(() => readWidth(navigationWidthKey))
-  const [viewport, setViewport] = useState(() => window.innerWidth)
-  useEffect(() => {
-    const measure = () => setViewport(window.innerWidth)
-    window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
-  }, [])
-  const size = navigationSize(viewport, preferred)
-  return <SidebarProvider open={open} onOpenChange={setOpen} className="service-shell h-dvh overflow-hidden"
-    style={{ '--sidebar-width': size.width + 'px' } as CSSProperties}>
-    {children}
-    {open && <WidthDivider label="调整平台导航宽度" storageKey={navigationWidthKey} side="left"
-      {...size} resize={setPreferred}
-      className="fixed top-1/2 left-(--sidebar-width) z-20 hidden h-8 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden md:block" />}
-  </SidebarProvider>
-}
 
 export function AppSidebar({ route, section = '', navigate, account, badges, role, member }: {
   member?: { username: string; displayName?: string }

@@ -1,26 +1,31 @@
 import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { AssistantMessageBody, ConversationList, type Conversation } from './assistant-conversation'
 
 describe('超级助理对话', () => {
-  it('只渲染助理的 Markdown，过滤脚本、危险链接和远程图片', () => {
+  it('只渲染助理的 Markdown，过滤脚本、危险链接和远程图片', async () => {
     const text = [
       '## 周报', '', '- **已交付**', '', '| 日期 | 项目 |', '|---|---|', '| 周一 | 归档 |', '',
       '```js', 'const count = 1', '```', '', '<script>alert(1)</script>',
       '<a href="javascript:alert(2)">查看</a>', '![截图](https://example.invalid/image)',
     ].join('\n')
-    const body = (role: 'assistant' | 'user') => renderToStaticMarkup(createElement(AssistantMessageBody, { message: { role, text } }))
-    const reply = body('assistant')
+    const body = (role: 'assistant' | 'user') => createElement(AssistantMessageBody, { message: { role, text } })
+    const pending = renderToStaticMarkup(body('assistant'))
+    expect(pending).toContain('&lt;script&gt;')
+    expect(pending).not.toMatch(/<script|<img|<table/)
+    const stream = await renderToReadableStream(body('assistant'))
+    await stream.allReady
+    const reply = await new Response(stream).text()
     expect(reply).toContain('<h2>周报</h2>')
     expect(reply).toContain('<li><strong>已交付</strong></li>')
     expect(reply).toContain('<table')
     expect(reply).toContain('复制')
     expect(reply).toContain('hljs-keyword')
     expect(reply).not.toMatch(/<script|<img|javascript:/)
-    expect(body('user')).toContain('## 周报')
-    expect(body('user')).not.toMatch(/<h2|<table|<script/)
+    expect(renderToStaticMarkup(body('user'))).toContain('## 周报')
+    expect(renderToStaticMarkup(body('user'))).not.toMatch(/<h2|<table|<script/)
   })
 
   it('主会话置顶，当前项展示最新摘要，每个会话都提供菜单且不平铺删除按钮', () => {

@@ -1,5 +1,4 @@
 import { toast } from 'sonner'
-import { IslandDialog } from '@/components/IslandDialog'
 import { IslandDesk } from '@/components/IslandDesk'
 import { island, closeIslandStream } from '@/lib/island'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ElementType } from 'react'
@@ -14,7 +13,7 @@ import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { MapLauncher } from '@/components/map-launcher'
 import { ThemeToggle } from '@/components/theme-toggle'
-import { AppSidebar, WorkspaceShell } from '@/components/app-sidebar'
+import { WorkspaceShell } from '@/components/workspace-shell'
 import { WorkspaceHeader } from '@/components/workspace-header'
 import { CurrentAvatar } from '@/components/account-avatar'
 import { AccountMenu } from '@/components/account-menu'
@@ -28,6 +27,10 @@ import { SidebarInset } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
+
+// 侧栏含全局搜索和助理入口。登录后再与当前路由并行加载，保留壳层宽度，避免正文跳动。
+const AppSidebar = lazy(() => import('@/components/app-sidebar').then(m => ({ default: m.AppSidebar })))
+const IslandDialog = lazy(() => import('@/components/IslandDialog').then(m => ({ default: m.IslandDialog })))
 
 // 页面级懒加载：按路由分包，首屏只加载当前页面代码，降低首屏 JS 体积。
 const DashboardPage = lazy(() => import('@/pages/admin/dashboard/DashboardPage').catch(() => ({
@@ -352,31 +355,35 @@ export function App() {
             : <p>请退出登录并使用平台成员账号。</p>}
         </IslandDesk>
       ) : <CurrentAvatar.Provider value={user.avatar?.value ?? null}>
-        {islandOpen && <IslandDialog trigger={dialogTrigger} close={() => setIslandOpen(false)} />}
+        {islandOpen && <Suspense fallback={<Spinner className="fixed left-1/2 top-1/2 z-50" aria-label="正在加载安装窗口" />}>
+          <IslandDialog trigger={dialogTrigger} close={() => setIslandOpen(false)} />
+        </Suspense>}
         <Button asChild className="fixed left-3 top-3 z-[100] -translate-y-20 focus:translate-y-0"><a href="#admin-main">跳到主要内容</a></Button>
         <WorkspaceShell>
           {/* 个人信息（账户菜单）在页面左下角；触发元素同时交给改密、用户信息与意见反馈三个弹窗，关闭后焦点回到这里。 */}
-          <AppSidebar
-            key={user.username}
-            member={user.role === 'user' ? user : undefined}
-            route={route}
-            section={section}
-            navigate={navigate}
-            role={user.role}
-            badges={{ '/admin/feedback': pendingFeedback, '/smart-routing': pendingRouting, '/todo': chatUnread }}
-            account={<AccountMenu
-              user={user}
-              onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}
-              onPassword={trigger => { setDialogTrigger(trigger); setPwdOpen(true) }}
-              onIsland={trigger => { setDialogTrigger(trigger); setIslandOpen(true) }}
-              onFeedback={trigger => {
-                setDialogTrigger(trigger)
-                setFeedbackMounted(true)
-                setFeedbackOpen(true)
-              }}
-              onLogout={logout}
-            />}
-          />
+          <Suspense fallback={<Skeleton role="status" aria-label="正在加载导航" className="hidden w-(--sidebar-width) shrink-0 md:block" />}>
+            <AppSidebar
+              key={user.username}
+              member={user.role === 'user' ? user : undefined}
+              route={route}
+              section={section}
+              navigate={navigate}
+              role={user.role}
+              badges={{ '/admin/feedback': pendingFeedback, '/smart-routing': pendingRouting, '/todo': chatUnread }}
+              account={<AccountMenu
+                user={user}
+                onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}
+                onPassword={trigger => { setDialogTrigger(trigger); setPwdOpen(true) }}
+                onIsland={trigger => { setDialogTrigger(trigger); setIslandOpen(true) }}
+                onFeedback={trigger => {
+                  setDialogTrigger(trigger)
+                  setFeedbackMounted(true)
+                  setFeedbackOpen(true)
+                }}
+                onLogout={logout}
+              />}
+            />
+          </Suspense>
           {/* 用 clip 而不是 hidden：hidden 会把这个容器变成滚动容器，页内定位时它自己被滚走，顶栏被顶出视野。 */}
           <SidebarInset className="min-h-0 min-w-0 overflow-clip">
             {/* 顶栏：当前页面导航在最左；主题切换在右上角。 */}

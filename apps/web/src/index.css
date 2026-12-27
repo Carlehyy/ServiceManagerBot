@@ -620,6 +620,8 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 
 
 /* 统一平台的导航、面包屑与内容层级。配色取自当前皮肤。 */
+/* 避免占位文字在主脚本下载期间抢先请求西文字体。 */
+.boot-message { font-family: system-ui, sans-serif; }
 @font-face {
   font-family: "Inter";
   src: url("./assets/inter/inter-latin-wght-normal.woff2") format("woff2");

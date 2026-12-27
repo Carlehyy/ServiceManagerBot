@@ -1,4 +1,3 @@
-import { AssistantItems } from './assistant-items'
 import { AssistantCat } from '@/components/assistant-cat'
 import { type Activity, AssistantLauncher, assistantState, DEFAULT_ASSISTANT_NAME } from '@/components/assistant-launcher'
 import { useAssistantEntrance, useAssistantWindow, type LaunchOrigin, type WindowMode } from '@/components/assistant-window'
@@ -7,7 +6,7 @@ import { Switch } from '@/components/ui/switch'
 import { useSidebar } from '@/components/ui/sidebar'
 import { AssistantContext, type AssistantMessage, type ContextBase } from '@/components/assistant-context'
 import { DialogContent } from '@/components/dialog-content'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowUp, ChevronRight, ChevronUp, Download, History, Maximize2, Minimize2, Minus, Plus, Settings, Square, SquarePen, X, type LucideIcon } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -35,6 +34,8 @@ import { lastAssistantRoom, rememberAssistantRoom, restoreAssistantRoom } from '
 import { recoverAssistantTurn, type SendingTurn } from '@/lib/assistantTurn'
 import { PluginCall, Receipt, type Call } from './plugin-call'
 
+// 侧栏只需要助理状态。打开事项时再加载表格、时间线和处理设置。
+const AssistantItems = lazy(() => import('./assistant-items').then(m => ({ default: m.AssistantItems })))
 const url = '/api/personal-assistant'
 type Run = { id: string; state: 'queued' | 'running'; text?: string; room?: string }
 type Status = { routingCount?: number; pluginCalls?:Call[]; activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor']; fallbackLabel?: string }
@@ -737,9 +738,11 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     {/* Keep the workspace mounted while collapsed so requests and drafts survive. */}
     <div className={minimized ? 'hidden' : 'flex min-h-0 flex-1 flex-col gap-3'}>
       {!settings && alert}
-      {pane === '事项' && <AssistantItems username={username}
-        ask={busy || !space.model || draft || file || plugin || following ? undefined : message => { changePane('对话'); send(message) }}
-        back={() => changePane('对话')} onCount={setItemCount} navigate={() => setMode('minimized')} />}
+      {pane === '事项' && <Suspense fallback={<Spinner aria-label="正在加载事项" />}>
+        <AssistantItems username={username}
+          ask={busy || !space.model || draft || file || plugin || following ? undefined : message => { changePane('对话'); send(message) }}
+          back={() => changePane('对话')} onCount={setItemCount} navigate={() => setMode('minimized')} />
+      </Suspense>}
       <div className={pane === '事项' ? 'hidden' : 'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + (full ? 'lg:grid-cols-[clamp(15rem,21vw,21rem)_minmax(0,1fr)_clamp(14rem,20vw,20rem)]' : '')}>
         <section aria-label="历史对话" className={layout('历史') + (full ? ' lg:border-r lg:pr-4' : '')}>
           {back}

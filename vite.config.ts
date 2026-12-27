@@ -1,6 +1,6 @@
 import { defineConfig, type Plugin } from 'vite'
 import { cp, readFile, writeFile } from 'node:fs/promises'
-import { gzip } from 'node:zlib'
+import { brotliCompress, constants, gzip } from 'node:zlib'
 import { promisify } from 'node:util'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
@@ -9,7 +9,7 @@ import { dirname, resolve } from 'node:path'
 
 const root = dirname(fileURLToPath(import.meta.url))
 
-// 公网 HTTP 入口支持 gzip。在构建机预压缩，避免运行时重复压缩大脚本。
+// HTTPS 优先使用 Brotli，保留 HTTP 和旧客户端的 gzip 回退。运行时只需读取预压缩文件。
 function compressedAssets(): Plugin {
   return {
     name: 'compressed-assets',
@@ -20,7 +20,18 @@ function compressedAssets(): Plugin {
       await Promise.all(Object.keys(bundle).filter(name => /\.(m?js|css)$/.test(name)).map(async name => {
         const file = resolve(dir, name)
         const bytes = await readFile(file)
-        if (bytes.length >= 1024) await writeFile(file + '.gz', await promisify(gzip)(bytes, { level: 9 }))
+        if (bytes.length < 1024) return
+        await writeFile(file + '.gz', await promisify(gzip)(bytes, { level: 9 }))
+        // 只对入口脚本及样式使用最高压缩级别，控制其余分包的构建成本。
+        const output = bundle[name]
+        const critical = output?.type === 'chunk' ? output.isEntry : name.endsWith('.css')
+        const br = await promisify(brotliCompress)(bytes, {
+          params: {
+            [constants.BROTLI_PARAM_QUALITY]: critical ? 11 : 6,
+            [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,
+          },
+        })
+        await writeFile(file + '.br', br)
       }))
     },
   }
