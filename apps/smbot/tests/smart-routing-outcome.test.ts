@@ -46,7 +46,7 @@ describe("事项执行契约", () => {
     const outcomes = examples.map(line => parseRoutingOutcome(line, rule.completion))
     expect(outcomes.map(o => o.status)).toEqual(["completed", "decision", "waiting", "blocked"])
     expect(outcomes[0]?.summary).toMatch(/草稿.*\n依据：.+/u)
-    expect(outcomes[1]?.options.length).toBeGreaterThanOrEqual(2)
+    expect(outcomes[1]?.brief?.options).toHaveLength(2)
     expect(outcomes[2]?.checkAfterMinutes).toBeGreaterThan(0)
     expect(parseRoutingOutcome(JSON.stringify({status:"completed",summary:"已起草",draft:"正文"})).status).toBe("blocked")
   })

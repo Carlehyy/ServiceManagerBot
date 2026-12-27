@@ -12,11 +12,11 @@ import { Pages, QueryState, useLiveQuery } from '@/pages/admin/smart-routing/Liv
 import { ItemStatus } from '@/pages/admin/smart-routing/RoutingItems'
 import { getSmartRouting, onAssistantSaved, saveAssistant, smartRoutingErrorMessage, type AssistantSettings, type SmartRoutingView, listRoutingItems, SMART_ROUTING_CHANGED_EVENT } from '@/pages/admin/smart-routing/smartRoutingApi'
 
-export function AssistantItems({ back, onCount, navigate, username, ask }: {
+export function AssistantItems({ back, onCount, navigate, username, ask, briefs, setBriefs }: {
   username: string; ask?: (text: string) => void
+  briefs: boolean; setBriefs: (open: boolean) => void
   back: () => void; onCount: (count: number) => void; navigate: () => void
 }) {
-  const [briefs, setBriefs] = useState(false)
   const [config, setConfig] = useState<SmartRoutingView>()
   const [draft, setDraft] = useState<AssistantSettings>()
   const [busy, setBusy] = useState(false)

@@ -191,13 +191,15 @@ describe('执行记录与待办', () => {
     expect(html).toContain('正在加载执行记录')
   })
 
-  it('工作台先读取决策，再展示合并后的事项', () => {
+  it('事件总览从指标直接进入跟进与结果', () => {
     const html = renderToStaticMarkup(createElement(Workbench, {
       view: { assistant, legacyRules: [], rules: [rule], agents: [agent], revision: 'v1', enabled: true, keys: [], endpoint: '', pendingCount: 1 },
       go: vi.fn(), onCount: vi.fn(),
     }))
-    expect(html).toContain('正在加载事项')
-    expect(html.indexOf('需要你处理')).toBeLessThan(html.indexOf('跟进与结果'))
+    expect(html).toContain('正在加载事项概览')
+    expect(html).toContain('跟进与结果')
+    expect(html.indexOf('正在加载事项概览')).toBeLessThan(html.indexOf('跟进与结果'))
+    expect(html).not.toContain('需要你处理')
   })
 
   it('待办首屏说明只显示需要本人处理的事项', () => {

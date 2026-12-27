@@ -1,0 +1,255 @@
+import { useId, useRef, useState } from 'react'
+import { ChevronDown, ClipboardCheck, FileText, Files, Scale } from 'lucide-react'
+import { toast } from 'sonner'
+import { ApiError } from '@/lib/api'
+import { DialogContent } from '@/components/dialog-content'
+import { Spinner } from '@/components/spinner'
+import { Alert, AlertDescription } from '@/components/reui/alert'
+import { Badge } from '@/components/reui/badge'
+import { Frame, FrameFooter, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { IconTile } from '@/components/reui/icon-tile'
+import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Field, FieldContent, FieldDescription, FieldLabel } from '@/components/ui/field'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { Separator } from '@/components/ui/separator'
+import { Textarea } from '@/components/ui/textarea'
+import { answerRoutingAttention, smartRoutingErrorMessage, updateSmartRoutingAttention, type SmartRoutingAttention } from './smartRoutingApi'
+import { formatRoutingTime } from './smartRoutingFlow'
+
+type Brief = NonNullable<SmartRoutingAttention['brief']>
+const letters = ['A', 'B', 'C', 'D', 'E']
+
+function Evidence({ evidence }: Pick<Brief, 'evidence'>) {
+  if (!evidence.length) return null
+  return <Collapsible className="flex min-w-0 flex-col gap-3">
+    <CollapsibleTrigger asChild>
+      <Button type="button" variant="outline" size="sm" className="self-start">
+        <Files data-icon="inline-start" aria-hidden />依据原文 · {evidence.length} 条<ChevronDown data-icon="inline-end" aria-hidden />
+      </Button>
+    </CollapsibleTrigger>
+    <CollapsibleContent>
+      <ul className="flex min-w-0 flex-col gap-3">
+        {evidence.map(entry => <li key={entry.quote} className="flex min-w-0 flex-col gap-1 border-s ps-3">
+          <p className="text-xs text-muted-foreground">{entry.kind === 'event' ? '收到的消息' : '助手反馈'} · {formatRoutingTime(entry.at)}</p>
+          <blockquote className="wrap-anywhere leading-relaxed">{entry.quote}</blockquote>
+        </li>)}
+      </ul>
+    </CollapsibleContent>
+  </Collapsible>
+}
+
+function DecisionContext({ brief, summary }: { brief?: Brief; summary: string }) {
+  const steps = brief ? [
+    ['问题发现', brief.background], ['已做核查', brief.analysis], ['为什么请你决定', brief.whyYou],
+  ] : []
+  return <Frame spacing="sm" className="min-w-0" role="region" aria-label="事项说明">
+    <FrameHeader className="flex-row items-center gap-2">
+      <IconTile variant="frame" size="xs" aria-hidden><FileText /></IconTile>
+      <FrameTitle role="heading" aria-level={3}>事项说明</FrameTitle>
+    </FrameHeader>
+    <FramePanel className="flex min-w-0 flex-col gap-4">
+      {summary !== brief?.question && <section className="flex min-w-0 flex-col gap-1">
+        {brief && <h4 className="font-medium">一句话总结</h4>}
+        <p className="wrap-anywhere whitespace-pre-wrap leading-relaxed">{summary}</p>
+      </section>}
+      {brief && <>
+        <section className="flex min-w-0 flex-col gap-3">
+          <h4 className="font-medium">事情的来龙去脉</h4>
+          <ol className="flex min-w-0 flex-col gap-3 border-s ps-3">
+            {steps.map(([title, value]) => <li key={title} className="flex min-w-0 flex-col gap-1">
+              <span className="font-medium">{title}</span>
+              <p className="wrap-anywhere leading-relaxed text-muted-foreground">{value}</p>
+            </li>)}
+          </ol>
+        </section>
+        <Separator />
+        <dl className="flex min-w-0 flex-col gap-1">
+          <dt className="font-medium">暂缓影响</dt>
+          <dd className="wrap-anywhere leading-relaxed text-muted-foreground">{brief.defer}</dd>
+        </dl>
+        <Evidence evidence={brief.evidence} />
+      </>}
+    </FramePanel>
+  </Frame>
+}
+
+type ReviewProps = {
+  item: SmartRoutingAttention
+  onChanged: () => void
+  onAnswered?: () => void
+  onOpen?: (id: string) => void
+  reply: string | null
+  setReply: (text: string | null) => void
+}
+
+function DecisionReview({ item, onChanged, onAnswered, onOpen, reply, setReply, split = false }: ReviewProps & { split?: boolean }) {
+  const fieldId = useId()
+  const focusCustom = useRef(false)
+  const [selected, setSelected] = useState('')
+  const [pending, setPending] = useState(false)
+  const [changed, setChanged] = useState(false)
+  const brief = item.brief
+  const labels = brief?.options.map(option => option.label) ?? item.options
+  const choice = selected === '' ? undefined : Number(selected)
+  const scope = choice === undefined ? undefined : brief?.options[choice]?.scope
+  const canChoose = !!item.itemId && labels.length > 0 && (!brief || (!brief.unverified && brief.evidence.length > 0))
+  const locked = pending || changed
+  const optionsDisabled = locked || !canChoose
+  const showCustom = !!item.itemId && choice === undefined
+  const answer = showCustom ? (reply ?? '').trim() : choice === undefined ? '' : brief ? choice : (labels[choice] ?? '')
+
+  async function submit(action: 'answer' | 'handled' | 'ignored', answer: string | number = '') {
+    if (locked) return
+    setPending(true)
+    try {
+      if (action === 'answer') await answerRoutingAttention(item.id, answer)
+      else await updateSmartRoutingAttention(item.id, action)
+      toast.success(action === 'answer' ? '已交给助手继续处理' : '已关闭待办')
+      setReply(null)
+      onChanged()
+      onAnswered?.()
+    } catch (caught) {
+      toast.error(smartRoutingErrorMessage(caught, '未能提交，请核对进展后重试'))
+      if (caught instanceof ApiError && (caught.status === 404 || caught.status === 409)) {
+        setChanged(true)
+        onChanged()
+      }
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return <div className={'grid min-w-0 items-start gap-4 ' + (split ? 'lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]' : '')}>
+    <DecisionContext brief={brief} summary={item.summary} />
+    <Frame spacing="sm" className="min-w-0" role="region" aria-label="建议与决策">
+      <FrameHeader className="flex-row items-center gap-2">
+        <IconTile variant="frame" size="xs" aria-hidden><Scale /></IconTile>
+        <FrameTitle role="heading" aria-level={3}>建议与决策</FrameTitle>
+      </FrameHeader>
+      {brief && <FramePanel className="flex min-w-0 flex-col gap-1">
+        <h4 className="font-medium">助理建议</h4>
+        <p className="wrap-anywhere leading-relaxed text-muted-foreground">{brief.recommendation}</p>
+      </FramePanel>}
+      {(labels.length > 0 || showCustom || changed) && <FramePanel className="flex min-w-0 flex-col gap-3">
+        {labels.length > 0 && <>
+          <h4 id={fieldId + '-options'} className="font-medium">可选方案</h4>
+          <RadioGroup aria-labelledby={fieldId + '-options'} value={selected} onValueChange={setSelected} disabled={optionsDisabled}>
+            {labels.map((label, index) => {
+              const option = brief?.options[index]
+              const optionId = fieldId + '-' + index
+              return <FieldLabel key={index} htmlFor={optionId} className={!optionsDisabled ? 'cursor-pointer' : undefined}>
+                <Field orientation="horizontal" className="min-w-0 items-start gap-3">
+                  <RadioGroupItem id={optionId} value={String(index)} aria-labelledby={optionId + '-label'}
+                    aria-describedby={option ? optionId + '-impact' : undefined} />
+                  <FieldContent className="min-w-0 gap-2">
+                    <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                      <span id={optionId + '-label'} className="min-w-0 wrap-anywhere font-semibold">
+                        {brief ? letters[index] + '. ' : ''}{label}
+                      </span>
+                      {index === brief?.recommended && <Badge variant="primary-light">推荐</Badge>}
+                    </div>
+                    {option && <dl id={optionId + '-impact'} className="grid min-w-0 gap-2 sm:grid-cols-2">
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <dt className="text-xs text-muted-foreground">收益</dt>
+                        <dd><FieldDescription className="wrap-anywhere text-foreground">{option.benefit}</FieldDescription></dd>
+                      </div>
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <dt className="text-xs text-muted-foreground">代价与风险</dt>
+                        <dd><FieldDescription className="wrap-anywhere text-foreground">{option.tradeoff}</FieldDescription></dd>
+                      </div>
+                    </dl>}
+                  </FieldContent>
+                </Field>
+              </FieldLabel>
+            })}
+          </RadioGroup>
+        </>}
+        {brief && !canChoose && <Alert variant="warning">
+          <AlertDescription>{brief.unverified ? '部分引用无法对应事项原文。' : '暂时没有可核对的原文。'}可在「自定义决定」中请助理核实依据。</AlertDescription>
+        </Alert>}
+        {changed && <Alert variant="warning">
+          <AlertDescription>这张待办的状态已变化，请查看最新进展后再决定。</AlertDescription>
+        </Alert>}
+        {showCustom && <Field>
+          <FieldLabel htmlFor={fieldId + '-reply'}>自定义决定</FieldLabel>
+          <Textarea id={fieldId + '-reply'} value={reply ?? ''} onChange={event => setReply(event.target.value || null)}
+            maxLength={1000} disabled={locked} placeholder="写下你希望助理怎么处理，也可以补充条件或限制"
+            ref={element => {
+              if (element && focusCustom.current) {
+                focusCustom.current = false
+                element.focus()
+              }
+            }} />
+        </Field>}
+      </FramePanel>}
+      <FrameFooter className="gap-3">
+        {scope && <dl className="flex min-w-0 flex-col gap-1" aria-live="polite">
+          <dt className="text-xs font-medium text-muted-foreground">本次批准范围</dt>
+          <dd className="wrap-anywhere font-medium">{scope}</dd>
+        </dl>}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {item.itemId && !showCustom &&
+              <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => {
+                focusCustom.current = true
+                setSelected('')
+              }}>自己填写</Button>}
+            {item.itemId && onOpen && <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={() => onOpen(item.itemId!)}>查看进展</Button>}
+            {!item.itemId && <>
+              <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => void submit('handled')}>已处理</Button>
+              <Button type="button" variant="ghost" size="sm" disabled={locked} onClick={() => void submit('ignored')}>忽略</Button>
+            </>}
+          </div>
+          {item.itemId &&
+            <Button type="button" className="w-full sm:w-auto" disabled={locked || answer === ''} onClick={() => void submit('answer', answer)}>
+              {pending && <Spinner data-icon="inline-start" />}{showCustom ? '提交自定义决定' : brief ? '确认决定' : '采用方案'}
+            </Button>}
+        </div>
+      </FrameFooter>
+    </Frame>
+  </div>
+}
+
+export function DecisionDialog({ close, returnFocusTo, ...review }: ReviewProps & {
+  close: () => void
+  returnFocusTo: () => HTMLElement | null
+}) {
+  const title = useRef<HTMLHeadingElement>(null)
+  const { item } = review
+  return <Dialog open onOpenChange={open => { if (!open) close() }}>
+    <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-2xl lg:max-w-4xl xl:max-w-5xl" returnFocusTo={returnFocusTo}
+      onOpenAutoFocus={event => { event.preventDefault(); title.current?.focus() }}>
+      <DialogHeader className="shrink-0 flex-row items-start gap-3 pe-8">
+        <IconTile variant="frame" className="hidden sm:inline-flex" aria-hidden><ClipboardCheck /></IconTile>
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={item.brief || item.options.length ? 'warning-light' : 'outline'}>{item.brief || item.options.length ? '待决策' : '待处理'}</Badge>
+            <DialogDescription className="wrap-anywhere text-xs tabular-nums">
+              {item.brief && item.title + ' · '}{formatRoutingTime(item.createdAt)}
+            </DialogDescription>
+          </div>
+          <DialogTitle ref={title} tabIndex={-1} className="wrap-anywhere text-lg leading-snug font-semibold tracking-tight">
+            {item.brief?.question ?? item.title}
+          </DialogTitle>
+        </div>
+      </DialogHeader>
+      <Separator />
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-1">
+        <DecisionReview {...review} split />
+      </div>
+    </DialogContent>
+  </Dialog>
+}
+
+export function CurrentDecision({ item, onChanged }: Pick<ReviewProps, 'item' | 'onChanged'>) {
+  const [reply, setReply] = useState<string | null>(null)
+  return <section className="flex min-w-0 flex-col gap-4">
+    <div className="flex min-w-0 flex-col gap-1">
+      <h2 className="font-semibold">当前待办</h2>
+      {item.brief && <p className="wrap-anywhere font-medium">{item.brief.question}</p>}
+    </div>
+    <DecisionReview item={item} onChanged={onChanged} reply={reply} setReply={setReply} />
+  </section>
+}

@@ -186,9 +186,9 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 ### 超级助理
 
-`components/assistant-briefs.tsx` 归属「工作事项 → 工作简报」。按日期查看晨报、晚报，保存当期记录，设置工作日自动生成和是否纳入本人项目任务。事项详情使用当前待办，历史简报不直接提交原方案。项目任务仍在项目管理修改。
+`components/assistant-briefs.tsx` 归属「工作事项 → 工作简报」，也可从「事件总览」工具栏直达。同一个视图按日期显示晨报、晚报，保存当期记录，设置工作日自动生成和是否纳入本人项目任务。事项详情和待办弹窗共用 `smart-routing/DecisionReview.tsx` 的决策表单。历史简报打开当前待办，项目任务仍在项目管理修改。
 
-`components/assistant-items.tsx` 展示本人的待决策、处理设置和跟进结果，与事件中枢共用 `AttentionPanel`、`AssistantPanel` 和 `Timeline`。两个入口共享已保存的经办人和委派名单，保留本地未提交草稿。试用成员可改用个人助理或改回原助手。事项内的 `smart-routing/ProjectLink.tsx` 提供任务选择和确认，项目管理按地址中的项目、任务编号打开详情并保存进展。
+`components/assistant-items.tsx` 展示本人的待决策、处理设置和跟进结果，通过 `AttentionPanel` 显示待办卡片，与事件中枢共用 `DecisionReview`、`AssistantPanel` 和 `Timeline`。事件总览由 `Workbench` 将办理入口放在 `RoutingItems` 表格的操作列。两个入口共享已保存的经办人和委派名单，保留本地未提交草稿。试用成员可改用个人助理或改回原助手。事项内的 `smart-routing/ProjectLink.tsx` 提供任务选择和确认，项目管理按地址中的项目、任务编号打开详情并保存进展。
 
 `components/personal-assistant.tsx` 为普通成员维护状态与非模态对话。历史列表由 `assistant-conversation.tsx` 展示，`use-conversation-history.ts` 负责分页、搜索、取消过期请求与重试。同目录的 `assistant-learning.tsx` 在历史中展示跟进事项，在回复下收集采用反馈，在设置中展示本人的学习效果、当前版本验证进度和自动调整原因，支持查看经验来源、近期使用效果和停用原因，重新试用自动停用的经验、开关自主反思、暂停或删除经验、管理已学技能与停止重学。助理名称随成员个人空间保存，通过状态接口同步到侧栏和悬浮窗。侧栏底部的 `assistant-launcher.tsx` 展示用户设置的名称、心情、近 28 天完成轮次和 `assistant-cat.tsx` 插画。单击摸猫，双击或点击标题打开对话，触屏轻点即可打开。状态与弹窗独立于移动端导航抽屉，切页与收起导航保留草稿。`lib/assistantDrafts.ts` 在当前标签页按账号和会话保存未发送文字，独立处理新对话，重新打开时按请求编号核对发送结果。`assistant-window.tsx` 管理窗口手势与浏览器偏好，`lib/assistantWindow.ts` 负责比例和可视范围。标题栏双击切换全屏，浮窗四边和四角都能调整大小。`assistant-conversation.tsx` 负责会话搜索、主会话置顶、右键删除确认和正文展示。会话操作与数字员工共用 `components/row-menu.tsx` 的右键、长按和键盘交互。助理回复按需加载数字员工的 Markdown 渲染组件，加载期间先显示纯文本。工作事项面板在打开时加载。临时只读在本次窗口设置中控制。`lib/assistantRoom.ts` 按账号在浏览器保存上次查看的会话编号，重新打开时根据本人会话列表恢复选择。`lib/assistantTurn.ts` 按请求编号定位停止后的对话，追问沿用该对话和刷新后的空间版本。打开时从侧栏猫咪位置展开至保存的窗口位置，支持减少动态效果。个人设置可选备用模型，切换后在回复下方显示实际接手的模型。限流演练只对带演练记录的回复标明模拟状态和下一轮实际路由。登录、模型和工作空间权限沿用原接口，见[超级助理预览](../../../../../docs/guides/personal-assistant-preview.md)。
 

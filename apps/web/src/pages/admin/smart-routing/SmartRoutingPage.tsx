@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Bot, FlaskConical, Settings2, LayoutDashboard, History, ListChecks, Webhook } from 'lucide-react'
+import { Bot, FlaskConical, Settings2, LayoutDashboard, History, ListChecks, NotebookText, Webhook } from 'lucide-react'
 import { toast } from 'sonner'
 import { WorkspaceTabs } from '@/components/workspace-tabs'
 import { DialogContent } from '@/components/dialog-content'
@@ -14,7 +14,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
-  SMART_ROUTING_CHANGED_EVENT, getSmartRouting, onAssistantSaved, saveAssistant, saveSmartRoutingEnabled, saveSmartRoutingRules, smartRoutingErrorMessage,
+  OPEN_ASSISTANT_BRIEFS_EVENT, SMART_ROUTING_CHANGED_EVENT, getSmartRouting, onAssistantSaved, saveAssistant, saveSmartRoutingEnabled, saveSmartRoutingRules, smartRoutingErrorMessage,
   type AssistantSettings, type SmartRoutingRule, type SmartRoutingView,
 } from './smartRoutingApi'
 import { sameRules } from './smartRoutingFlow'
@@ -229,7 +229,11 @@ export function SmartRoutingPage() {
             </TabsTrigger>)}
           </TabsList>
         </div>
-        <div className="flex shrink-0 items-center gap-2 pb-1">
+        <div className="flex flex-wrap items-center gap-2 pb-1">
+          {tab === 'overview' && view.personal && <Button type="button" variant="outline" size="sm"
+            onClick={() => window.dispatchEvent(new Event(OPEN_ASSISTANT_BRIEFS_EVENT))}>
+            <NotebookText data-icon="inline-start" aria-hidden />工作简报
+          </Button>}
           <Badge variant={view.enabled ? 'success-light' : 'outline'}>{view.enabled ? '已启用' : '已暂停'}</Badge>
           <Label htmlFor="smart-routing-enabled">自动处理</Label>
           <Switch id="smart-routing-enabled" checked={view.enabled} disabled={pending !== null}

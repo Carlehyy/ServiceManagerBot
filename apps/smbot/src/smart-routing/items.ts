@@ -1,7 +1,8 @@
 import { statement } from "./statements.js"
 import type { Assignment, Supervisor } from "./assistant.js"
-import type { DatabaseSync } from "node:sqlite"
+import type { DatabaseSync, SQLOutputValue } from "node:sqlite"
 import { randomUUID } from "node:crypto"
+import type { DecisionBrief, DecisionDraft } from "./decision.js"
 import { PAGE_SIZE, RETENTION_MS, RoutingError, type RoutingOutcome, type RoutingEvent, type RoutingRule } from "./models.js"
 
 // 事项独立于执行轮次。写方法均由 SmartRoutingStore 在同一 SQLite 事务内调用。
@@ -39,12 +40,12 @@ export interface Receipt {
   fingerprint?: string | null
   supervisor?: Supervisor
 }
-const VIEW = `SELECT id,title,source,thread_id AS threadId,agent_name AS agentName,rule_name AS ruleName,
-  status,updated_at AS updatedAt,wake_at AS wakeAt,summary,event_count AS eventCount FROM sr_items`
+const ITEM_COLUMNS = `id,title,source,thread_id AS threadId,agent_name AS agentName,rule_name AS ruleName,
+  status,updated_at AS updatedAt,wake_at AS wakeAt,summary,event_count AS eventCount`
 
 export const ITEM_FILTERS = ["all", "following", "decision", "blocked", "completed", "closed"] as const
 type ItemFilter = typeof ITEM_FILTERS[number]
-const REVIEW_UPDATE = "事项有新消息，原方案已失效。请打开「进展」核对最新消息，再点「补充要求」告诉助手下一步怎么做。"
+const REVIEW_UPDATE = "事项有新消息，原方案已失效。请打开「进展」核对最新消息，再填写自定义决定。"
 
 export class WorkItems {
   constructor(private db: DatabaseSync, private now: () => number) {}
@@ -89,14 +90,18 @@ export class WorkItems {
       args.push(search, search, search)
       total = Number(this.db.prepare(`SELECT count(*) n FROM sr_items WHERE owner_id=?${where}`).get(...args)?.n)
     }
-    const items = this.db.prepare(`${VIEW} WHERE owner_id=?${where} ORDER BY
+    const items = this.db.prepare(`SELECT ${ITEM_COLUMNS}, EXISTS(
+      SELECT 1 FROM smart_routing_attention a
+      WHERE a.run_id=sr_items.current_run AND a.owner_id=sr_items.owner_id AND a.status='pending'
+    ) AS hasAttention FROM sr_items WHERE owner_id=?${where} ORDER BY
       CASE WHEN status IN ('completed','closed') THEN 1 ELSE 0 END, updated_at DESC, rowid DESC LIMIT ? OFFSET ?`)
       .all(...args, PAGE_SIZE, (page - 1) * PAGE_SIZE)
+      .map((item): Record<string, SQLOutputValue | boolean> => ({ ...item, hasAttention: item.hasAttention === 1 }))
     return { items, page, total, pageSize: PAGE_SIZE, overview: { intake, counts, all, following, nextWakeAt, sources, messages, asOf, hours, recent } }
   }
 
   detail(owner: number, id: string) {
-    const item = this.db.prepare(`${VIEW} WHERE owner_id=? AND id=?`).get(owner, id)
+    const item = this.db.prepare(`SELECT ${ITEM_COLUMNS} FROM sr_items WHERE owner_id=? AND id=?`).get(owner, id)
     if (!item) throw new RoutingError(404, "item_not_found", "事项不存在")
     return { item, history: this.history(id, 100) }
   }
@@ -130,7 +135,7 @@ export class WorkItems {
   // 每次新投递都更换待办编号，旧页面不能用旧依据回答。保留原问题与选项供进展回查。
   private invalidateDecision(id: string, runId: string) {
     const now = this.now()
-    const changed = statement(this.db, `UPDATE smart_routing_attention SET id=?,summary=?,options_json='[]',updated_at=?
+    const changed = statement(this.db, `UPDATE smart_routing_attention SET id=?,summary=?,options_json='[]',decision_json=NULL,updated_at=?
       WHERE run_id=? AND status='pending'`).run(randomUUID(), REVIEW_UPDATE, now, runId)
     if (changed.changes) statement(this.db, "UPDATE sr_items SET summary=? WHERE id=?").run(REVIEW_UPDATE, id)
   }
@@ -208,11 +213,11 @@ export class WorkItems {
   }
 
   // 判断期间有新消息时，旧方案失效。在同一事项内重新判断，避免忽略掉迟到的更新。
-  planResult(runId: string, summary: string, target?: Assignment, options?: string[]) {
+  planResult(runId: string, summary: string, target?: Assignment, options?: string[], brief?: DecisionDraft) {
     const row = statement(this.db, "SELECT id,dirty FROM sr_items WHERE current_run=? AND status='running'").get(runId)
     if (!row) return
     const id = String(row.id)
-    const ignored = !target && !options && !row.dirty
+    const ignored = !target && !options && !brief && !row.dirty
     statement(this.db, "UPDATE smart_routing_runs SET status=?,result=?,finished_at=? WHERE id=?")
       .run(ignored ? "ignored" : "completed", summary, this.now(), runId)
     if (row.dirty) {
@@ -223,8 +228,8 @@ export class WorkItems {
       statement(this.db, "UPDATE sr_coordination SET phase='execute',worker_fingerprint=?,instruction=? WHERE item_id=?")
         .run(target.fingerprint, target.instruction, id)
       this.resume(id, target)
-    } else if (options) {
-      this.finish(runId, { status: "decision", summary, options })
+    } else if (options || brief) {
+      this.finish(runId, { status: "decision", summary, options: options ?? [], brief })
     } else if (statement(this.db, "SELECT 1 FROM sr_history WHERE item_id=? AND kind IN ('answer','result') LIMIT 1").get(id)) {
       // 本人选择不处理，或已完成的工单又来了一条无须跟进的消息。保留既有处理历史。
       this.finish(runId, { status: "completed", summary, options: [] })
@@ -258,8 +263,15 @@ export class WorkItems {
       summary = "复查已达上限或时间无效，请确认后续安排。\n" + summary
     }
     if (outcome.recoverable && status === "blocked" && this.recover(runId, summary)) return
+    const brief = status === "decision" && outcome.brief ? this.decisionBrief(id, outcome.brief) : undefined
     const choices = status === "decision" && outcome.options.length ? "\n可选方案：" + outcome.options.join(" / ") : ""
-    this.log(id, "result", summary + choices)
+    const history = brief ? [
+      brief.question, summary, "事情经过：" + brief.background, "已核查：" + brief.analysis,
+      "请你决定的原因：" + brief.whyYou, "暂缓影响：" + brief.defer, "助理建议：" + brief.recommendation,
+      ...brief.options.map(option => option.label + " · 收益：" + option.benefit + " · 代价：" + option.tradeoff + " · 批准范围：" + option.scope),
+      ...brief.evidence.map(source => "依据摘录：" + source.quote),
+    ].join("\n") : summary + choices
+    this.log(id, "result", history)
     if (row.dirty && (status === "completed" || status === "waiting")) {
       this.log(id, "system", "处理期间收到更新，合并后继续")
       this.resume(id)
@@ -270,11 +282,24 @@ export class WorkItems {
       .run(status, summary, this.now(), waiting ? this.now() + delay * 60_000 : null, Number(waiting), id)
     if (waiting) this.log(id, "system", `${delay} 分钟后复查`)
     if (row.attention === "needed" && (status === "decision" || status === "blocked")) {
-      this.db.prepare(`INSERT OR IGNORE INTO smart_routing_attention(id,owner_id,run_id,title,summary,options_json,status,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,'pending',?,?)`).run(randomUUID(), Number(row.owner_id), runId,
-          `${row.rule_name}：${row.title}`.slice(0,160), summary, JSON.stringify(outcome.options), this.now(), this.now())
+      this.db.prepare(`INSERT OR IGNORE INTO smart_routing_attention(id,owner_id,run_id,title,summary,options_json,decision_json,status,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,'pending',?,?)`).run(randomUUID(), Number(row.owner_id), runId,
+          `${row.rule_name}：${row.title}`.slice(0,160), summary, JSON.stringify(outcome.options),
+          brief ? JSON.stringify(brief) : null, this.now(), this.now())
       if (row.dirty && status === "decision") this.invalidateDecision(id, runId)
     }
+  }
+
+  private decisionBrief(id: string, draft: DecisionDraft): DecisionBrief {
+    const source = statement(this.db, `SELECT kind,at FROM sr_history
+      WHERE item_id=? AND kind IN ('event','result') AND instr(text,?)>0 ORDER BY seq DESC LIMIT 1`)
+    const quotes = [...new Set(draft.evidence)]
+    const evidence: DecisionBrief["evidence"] = []
+    for (const quote of quotes) {
+      const entry = source.get(id, quote)
+      if (entry?.kind === "event" || entry?.kind === "result") evidence.push({ quote, kind: entry.kind, at: Number(entry.at) })
+    }
+    return { ...draft, evidence, unverified: evidence.length < quotes.length }
   }
 
   wake() {

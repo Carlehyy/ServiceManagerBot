@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { ModelStorage } from "../../src/model-config/storage.js"
 import { runtimeDataPath } from "../../src/paths.js"
+import { decisionDraftSchema } from "../../src/smart-routing/decision.js"
 
 export function seedAssistantModel(baseDir: string, id: number) {
   new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated")).write(id, {
@@ -239,9 +240,24 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
     if (text !== "处理事件中枢事项") return
     const context = messages.find((message: {role:string}) => message.role === "user").content
     if (!context.includes("智能路由超级助手")) return JSON.stringify({ status:"completed", summary:"离线演示已按决定整理安排，实际交付待核实。", evidence:"本人决定" })
-    return JSON.stringify(context.includes('"kind":"answer"')
-      ? { action:"handle", reason:"已收到决定", instruction:"整理安排" }
-      : { action:"ask", reason:"离线演示，请选择下一步。", options:["整理安排","列出待核实信息"] })
+    if (context.includes('"kind":"answer"')) return JSON.stringify({ action:"handle", reason:"已收到决定", instruction:"整理安排" })
+    const event = JSON.parse(context.split("\n").find((line: string) => line.startsWith("外部事件："))!.slice("外部事件：".length)) as {
+      title: string; summary?: string; body?: string; data?: { previewDecision?: unknown }
+    }
+    const example = decisionDraftSchema.safeParse(event.data?.previewDecision)
+    if (example.success) return JSON.stringify({ action: "ask", reason: event.summary || example.data.question, brief: example.data })
+    const quote = (event.body?.split("\n")[0] ?? event.title).trim().slice(0, 200)
+    return JSON.stringify({ action: "ask", reason: "现有材料需要你确定下一步处理范围。", brief: {
+      question: "是否先整理内部安排？", background: "事件中枢收到「" + event.title.slice(0, 160) + "」。",
+      analysis: "已查看来信。实际交付和客户确认仍待核实。",
+      whyYou: "是否整理方案或先补资料，需要你确定处理范围。",
+      defer: "事项会留在待办，收到决定后继续。", recommendation: "先整理内部安排，便于核对后续动作。",
+      recommended: 0, evidence: quote.length >= 4 ? [quote] : [],
+      options: [
+        { label: "整理安排", benefit: "可以尽快核对下一步", tradeoff: "仍需补核实际交付", scope: "只起草内部安排，不外发，也不标记交付" },
+        { label: "先核实信息", benefit: "可以减少返工", tradeoff: "安排要等资料补齐", scope: "仅列待核实信息和凭证" },
+      ],
+    } })
   }
   const step = routing() ?? (text === "展示 Markdown 示例" ? [
     "## 本周进展", "", "**已完成** 2 个事项。", "",

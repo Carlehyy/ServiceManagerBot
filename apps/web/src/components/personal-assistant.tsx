@@ -1,3 +1,4 @@
+import { OPEN_ASSISTANT_BRIEFS_EVENT } from '@/pages/admin/smart-routing/smartRoutingApi'
 import { AssistantCat } from '@/components/assistant-cat'
 import { type Activity, AssistantLauncher, assistantState, DEFAULT_ASSISTANT_NAME } from '@/components/assistant-launcher'
 import { useAssistantEntrance, useAssistantWindow, type LaunchOrigin, type WindowMode } from '@/components/assistant-window'
@@ -102,6 +103,7 @@ export function usePersonalAssistant(member?: Member) {
   const [retry, setRetry] = useState(0)
   const [tracking, setTracking] = useState<string>()
   const [mode, setMode] = useState<WindowMode | null>(null)
+  const [briefRequest, setBriefRequest] = useState(0)
   const trigger = useRef<HTMLButtonElement>(null)
   const origin = useRef<DOMRect | undefined>(undefined)
   const [linkedRoom,setLinkedRoom]=useState<string>()
@@ -113,7 +115,17 @@ export function usePersonalAssistant(member?: Member) {
     window.addEventListener('smbot:plugin-room',openRoom)
     return ()=>window.removeEventListener('smbot:plugin-room',openRoom)
   },[member?.username])
-  const close = useCallback(() => {setLinkedRoom(undefined);setMode(null)}, [])
+  useEffect(() => {
+    if (!username) return
+    const openBriefs = () => {
+      setLinkedRoom(undefined)
+      setBriefRequest(request => request + 1)
+      setMode(previous => previous === 'full' ? 'full' : 'floating')
+    }
+    window.addEventListener(OPEN_ASSISTANT_BRIEFS_EVENT, openBriefs)
+    return () => window.removeEventListener(OPEN_ASSISTANT_BRIEFS_EVENT, openBriefs)
+  }, [username])
+  const close = useCallback(() => {setLinkedRoom(undefined);setBriefRequest(0);setMode(null)}, [])
   const opened = mode !== null
   useEffect(() => {
     if (!username) return
@@ -171,13 +183,14 @@ export function usePersonalAssistant(member?: Member) {
   return {
     launcher: <AssistantLauncher name={assistantName} activity={status?.activity ?? null} retry={() => setRetry(n => n + 1)}
       compact={!isMobile && !open} state={assistantState(status, !!tracking)} mode={mode} trigger={trigger} toggle={toggle} />,
-    dialog: <AssistantDialog linkedRoom={linkedRoom} {...member} mode={mode} setMode={setMode} trigger={trigger} origin={origin}
+    dialog: <AssistantDialog linkedRoom={linkedRoom} briefRequest={briefRequest} {...member} mode={mode} setMode={setMode} trigger={trigger} origin={origin}
       assistantName={assistantName} setAssistantName={setAssistantName} status={status} track={setTracking} close={close} />,
   }
 }
 
 type WorkspaceProps = Member & {
   linkedRoom?:string
+  briefRequest: number
   origin: LaunchOrigin
   assistantName: string; setAssistantName: (value: string) => void
   mode: WindowMode; setMode: (mode: WindowMode) => void; close: () => void
@@ -216,7 +229,7 @@ function Processing({ status }: { status: Observation | null }) {
   </div>
 }
 
-function Workspace({ linkedRoom, username, displayName, assistantName, setAssistantName, mode, setMode, title, close, status, track, layoutControls, origin }: WorkspaceProps & {
+function Workspace({ linkedRoom, briefRequest, username, displayName, assistantName, setAssistantName, mode, setMode, title, close, status, track, layoutControls, origin }: WorkspaceProps & {
   title: React.RefObject<HTMLHeadingElement | null>; layoutControls: ReturnType<typeof useAssistantWindow>
 }) {
   const full = mode === 'full'
@@ -233,7 +246,13 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
   const following = space?.tasks.find(t => t.id === follow && !t.done)
   const [file, setFile] = useState('')
   const [drafts, setDrafts] = useState(() => readDrafts(username))
-  const [pane, setPane] = useState('对话')
+  const [pane, setPane] = useState(briefRequest ? '简报' : '对话')
+  useEffect(() => {
+    if (briefRequest) {
+      setPane('简报')
+      title.current?.focus()
+    }
+  }, [briefRequest, title])
   const [itemCount, setItemCount] = useState<number>()
   useEffect(() => { setItemCount(status?.routingCount) }, [status?.routingCount])
   const [error, setError] = useState('')
@@ -738,12 +757,13 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
     {/* Keep the workspace mounted while collapsed so requests and drafts survive. */}
     <div className={minimized ? 'hidden' : 'flex min-h-0 flex-1 flex-col gap-3'}>
       {!settings && alert}
-      {pane === '事项' && <Suspense fallback={<Spinner aria-label="正在加载事项" />}>
+      {(pane === '事项' || pane === '简报') && <Suspense fallback={<Spinner aria-label="正在加载事项" />}>
         <AssistantItems username={username}
+          briefs={pane === '简报'} setBriefs={open => changePane(open ? '简报' : '事项')}
           ask={busy || !space.model || draft || file || plugin || following ? undefined : message => { changePane('对话'); send(message) }}
           back={() => changePane('对话')} onCount={setItemCount} navigate={() => setMode('minimized')} />
       </Suspense>}
-      <div className={pane === '事项' ? 'hidden' : 'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + (full ? 'lg:grid-cols-[clamp(15rem,21vw,21rem)_minmax(0,1fr)_clamp(14rem,20vw,20rem)]' : '')}>
+      <div className={pane === '事项' || pane === '简报' ? 'hidden' : 'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + (full ? 'lg:grid-cols-[clamp(15rem,21vw,21rem)_minmax(0,1fr)_clamp(14rem,20vw,20rem)]' : '')}>
         <section aria-label="历史对话" className={layout('历史') + (full ? ' lg:border-r lg:pr-4' : '')}>
           {back}
           <FollowUps tasks={space.tasks} busy={busy} submit={submit}

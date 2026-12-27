@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChartNoAxesCombined, Inbox, RefreshCw, Search, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Spinner } from '@/components/spinner'
@@ -10,7 +10,8 @@ import { Badge } from '@/components/reui/badge'
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { closeRoutingItem, smartRoutingErrorMessage, getRoutingItem, listRoutingItems, type ItemFilter, type RoutingItem, type SmartRoutingView } from './smartRoutingApi'
+import { closeRoutingItem, getRoutingItem, getSmartRoutingAttentionCount, listRoutingItems, smartRoutingErrorMessage, type ItemFilter,
+  type RoutingItem, type SmartRoutingAttention, type SmartRoutingView } from './smartRoutingApi'
 import { formatRoutingTime } from './smartRoutingFlow'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -20,9 +21,10 @@ import { RoutingActivity } from './RoutingActivity'
 import { itemCounts } from './activitySeries'
 import { filters, RoutingOverview, RoutingSetup, type RoutingDestination } from './RoutingOverview'
 import { ProjectLink } from './ProjectLink'
-import { AttentionPanel, CurrentDecision } from './AttentionPanel'
+import { CurrentDecision, DecisionDialog } from './DecisionReview'
 
 const kinds = { event: '收到消息', answer: '你的决定', result: '助手反馈', system: '平台记录' }
+const loadAttentionCount = (_: number, signal: AbortSignal) => getSmartRoutingAttentionCount(signal)
 
 export function Timeline({ id, close, refresh, navigate }: { navigate?: () => void; id: string; close: () => void; refresh: () => void }) {
   const [confirm, setConfirm] = useState<RoutingItem | null>(null)
@@ -112,6 +114,10 @@ export function Workbench({ view, onCount, go }: {
   const [filter, setFilter] = useState<ItemFilter>('all')
   const [epoch, setEpoch] = useState(0)
   const [detail, setDetail] = useState('')
+  const [decision, setDecision] = useState<SmartRoutingAttention>()
+  const [opening, setOpening] = useState('')
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const decisionRequest = useRef<AbortController | undefined>(undefined)
   const list = useRef<HTMLElement>(null)
   const [text, setText] = useState('')
   const [search, setSearch] = useState('')
@@ -122,8 +128,13 @@ export function Workbench({ view, onCount, go }: {
   }, [text, search])
   const query = useMemo(() => ({ page, filter, search, tasks: true }), [page, filter, search])
   const { data, latest, error, retry } = useLiveQuery(listRoutingItems, query, epoch)
+  const { data: attention } = useLiveQuery(loadAttentionCount, 0, epoch)
   const overview = latest?.overview
   const counts = overview && itemCounts(overview)
+  useEffect(() => {
+    if (attention) onCount(attention.pendingCount)
+  }, [attention, onCount])
+  useEffect(() => () => decisionRequest.current?.abort(), [])
   useEffect(() => {
     if (data && page > 1 && !data.items.length) setPage(Math.max(1, Math.ceil(data.total / data.pageSize)))
   }, [data, page])
@@ -144,31 +155,53 @@ export function Workbench({ view, onCount, go }: {
     setStats(false)
     requestAnimationFrame(() => jump(value))
   }
+  const openProgress = useCallback((id: string) => {
+    decisionRequest.current?.abort()
+    setOpening('')
+    setDecision(undefined)
+    setDetail(id)
+  }, [])
+  const process = useCallback(async (id: string) => {
+    decisionRequest.current?.abort()
+    const controller = new AbortController()
+    decisionRequest.current = controller
+    setOpening(id)
+    try {
+      const current = await getRoutingItem(id, controller.signal)
+      if (controller.signal.aborted) return
+      if (current.decision) {
+        setDetail('')
+        setDecision(current.decision)
+      } else {
+        openProgress(id)
+      }
+    } catch (caught) {
+      if (!controller.signal.aborted) toast.error(smartRoutingErrorMessage(caught, '无法读取当前待办，请稍后重试'))
+    } finally {
+      if (decisionRequest.current === controller) {
+        decisionRequest.current = undefined
+        setOpening('')
+      }
+    }
+  }, [openProgress])
+  function updateDraft(id: string, value: string | null) {
+    setDrafts(current => {
+      const next = { ...current }
+      if (value === null) delete next[id]
+      else next[id] = value
+      return next
+    })
+  }
+  const closeDecision = (id: string) => setDecision(current => current?.id === id ? undefined : current)
   return <div className="flex min-w-0 flex-col gap-4">
-    <AttentionPanel onChanged={refresh} onOpen={setDetail} epoch={epoch} onCount={onCount} />
-    {error && <QueryState label="事项" error={error} retry={retry} />}
-    {!error && overview && <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        {overview.intake && <span>近 24 小时从 {overview.intake.sources} 个来源收到 <strong className="tabular-nums">{overview.intake.received}</strong> 条消息</span>}
-        <Button type="button" size="sm" variant="ghost" onClick={() => go('runs')}>查看去向</Button>
-        {!view.enabled && <span className="text-xs text-muted-foreground">自动处理已暂停，新消息仅留记录</span>}
-      </div>
-      {overview.all > 0 && <div className="flex flex-wrap items-center gap-3">
-        <span className="text-xs text-muted-foreground">{overview.counts.queued} 件排队 · {overview.counts.running} 件处理中 · {overview.counts.waiting} 件待复查</span>
-        <Button type="button" size="sm" variant="outline" onClick={() => setStats(true)}>
-          <ChartNoAxesCombined data-icon="inline-start" aria-hidden />处理统计
-        </Button>
-      </div>}
-    </div>}
-    {!error && overview?.all === 0 && <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
-      <Frame dense><FramePanel><GettingStarted view={view} go={go} /></FramePanel></Frame>
-      <RoutingSetup view={view} go={go} />
-    </div>}
+    {(!error || overview) && <RoutingOverview overview={overview} select={jump} />}
     {overview && <Dialog open={stats} onOpenChange={setStats}>
       <DialogContent className="flex flex-col overflow-hidden sm:max-w-6xl">
         <DialogHeader>
           <DialogTitle tabIndex={-1}>处理统计</DialogTitle>
-          <DialogDescription>同一事项的多条消息合并统计，点击指标可查看对应事项。</DialogDescription>
+          <DialogDescription>
+            {overview.intake ? `近 24 小时从 ${overview.intake.sources} 个来源收到 ${overview.intake.received} 条去重消息。` : '同一事项的多条消息合并统计。'}
+          </DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
           <RoutingOverview overview={overview} select={fromStats} />
@@ -182,7 +215,7 @@ export function Workbench({ view, onCount, go }: {
         </div>
       </DialogContent>
     </Dialog>}
-    {!error && overview?.all !== 0 && <section className="min-w-0 scroll-mt-4" tabIndex={-1} aria-label="跟进与结果" ref={list}>
+    <section className="min-w-0 scroll-mt-4" tabIndex={-1} aria-label="跟进与结果" ref={list}>
       <Frame dense>
         <FrameHeader className="flex-row flex-wrap items-center justify-between gap-2">
           <FrameTitle role="heading" aria-level={2}>跟进与结果</FrameTitle>
@@ -193,7 +226,10 @@ export function Workbench({ view, onCount, go }: {
             </InputGroup>
             {text && <Button type="button" size="icon" variant="ghost" aria-label="清空搜索" onClick={() => setText('')}><X aria-hidden /></Button>}
             {search && data && <span className="text-xs text-muted-foreground" role="status">{data.total} 件匹配</span>}
-            <Button type="button" variant="outline" onClick={refresh}><RefreshCw aria-hidden data-icon="inline-start" />刷新</Button>
+            {!!overview?.all && <Button type="button" variant="outline" onClick={() => setStats(true)}>
+              <ChartNoAxesCombined data-icon="inline-start" aria-hidden />处理统计
+            </Button>}
+            <Button type="button" variant="outline" onClick={error ? retry : refresh}><RefreshCw aria-hidden data-icon="inline-start" />刷新</Button>
           </div>
         </FrameHeader>
         <FramePanel className="@container p-0">
@@ -214,14 +250,20 @@ export function Workbench({ view, onCount, go }: {
               </TabsTrigger>)}
             </TabsList>
           </Tabs>
-          {!data ? <div className="p-4"><QueryState label="事项" error="" retry={retry} /></div> : data.items.length ?
-            <ItemGrid data={data} open={setDetail} go={next => { setPage(next); focusList() }} /> :
+          {error || !data ? <div className="p-4"><QueryState label="事项" error={error} retry={retry} /></div> : data.items.length ?
+            <ItemGrid data={data} open={openProgress} process={process} opening={opening} go={next => { setPage(next); focusList() }} /> :
             search || filter !== 'all' ? <EmptyState icon={<Inbox />} title="没有匹配的事项"
               action={<Button variant="outline" type="button" onClick={all}>查看全部</Button>} /> :
-            <EmptyState icon={<Inbox />} title="暂无事项" action={<Button type="button" variant="outline" onClick={() => go('runs')}>查看执行记录</Button>} />}
+            <GettingStarted view={view} go={go} />}
         </FramePanel>
       </Frame>
-    </section>}
+    </section>
+    {decision && <DecisionDialog key={decision.id} item={decision} close={() => closeDecision(decision.id)} onAnswered={() => closeDecision(decision.id)}
+      returnFocusTo={() => {
+        const actions = list.current?.querySelectorAll<HTMLButtonElement>(`[data-item-action="${CSS.escape(decision.itemId ?? '')}"]`)
+        return Array.from(actions ?? []).find(button => button.getClientRects().length > 0) ?? list.current
+      }} onChanged={refresh} onOpen={openProgress}
+      reply={drafts[decision.id] ?? null} setReply={value => updateDraft(decision.id, value)} />}
     {detail && <Timeline id={detail} refresh={refresh} close={() => setDetail('')} />}
   </div>
 }

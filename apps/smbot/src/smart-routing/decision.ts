@@ -1,0 +1,37 @@
+import { z } from "zod"
+
+const line = (max: number) => z.string().trim().min(1).max(max)
+  .refine(value => !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value))
+const quote = line(200).refine(value => value.length >= 4)
+const fields = {
+  question: line(100),
+  background: line(250),
+  analysis: line(250),
+  whyYou: line(180),
+  defer: line(160),
+  recommendation: line(180),
+  recommended: z.int().min(0).max(4),
+  options: z.array(z.strictObject({
+    label: line(50), benefit: line(150), tradeoff: line(150), scope: line(250),
+  })).min(2).max(5),
+}
+const validOptions = ({ options, recommended }: { options: { label: string }[]; recommended: number }) =>
+  recommended < options.length && new Set(options.map(option => option.label)).size === options.length
+
+export const decisionDraftSchema = z.strictObject({ ...fields, evidence: z.array(quote).max(4) }).refine(validOptions)
+const storedBrief = z.strictObject({
+  ...fields,
+  evidence: z.array(z.strictObject({ quote, kind: z.enum(["event", "result"]), at: z.number() })).max(4),
+  unverified: z.boolean(),
+}).refine(validOptions)
+
+export type DecisionDraft = z.infer<typeof decisionDraftSchema>
+export type DecisionBrief = z.infer<typeof storedBrief>
+
+export function readDecisionBrief(value: unknown): DecisionBrief | undefined {
+  if (typeof value !== "string") return
+  try { return storedBrief.safeParse(JSON.parse(value)).data } catch { return }
+}
+
+export const DECISION_EXAMPLE = '{"question":"请决定的具体问题","background":"触发事件和背景","analysis":"已做的排查及尚待核实的事实","whyYou":"实际授权限制或需要本人取舍的原因","defer":"已知时限和暂缓的影响","recommendation":"助理建议及理由","recommended":0,"evidence":[],"options":[{"label":"方案一","benefit":"收益","tradeoff":"代价或风险","scope":"本次明确同意的动作和边界"},{"label":"方案二","benefit":"收益","tradeoff":"代价或风险","scope":"本次明确同意的动作和边界"}]}'
+export const DECISION_GUIDANCE = "请示时将背景、已做工作、请示原因及暂缓影响分别填写。只有已知时限和已配置的规则才能写成事实。给出 2 至 5 个不同方案，逐项写明收益、代价和本次批准的具体动作及边界。recommended 从 0 开始。evidence 最多 4 条，每条 4 至 200 字，必须逐字摘自外部事件标题、摘要、正文或历史助手反馈，不加省略号或改写；没有原文就传空数组。不要引用凭据、内部路径或敏感信息。"

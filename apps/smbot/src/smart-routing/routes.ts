@@ -340,12 +340,13 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     if (!who) return reply
     const active = requireRuntime(reply)
     if (!active) return reply
+    const option = exactBody(req.body, ["option"])?.option
     const answer = exactBody(req.body, ["answer"])?.answer
-    if (typeof answer !== "string" || !answer.trim() || answer.length > 1000 || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(answer)) {
-      return fail(reply, 400, "invalid_answer", "请输入 1 至 1000 字的处理意见")
-    }
+    const response = typeof option === "number" && Number.isInteger(option) && option >= 0 && option < 5 ? option
+      : typeof answer === "string" && answer.length <= 1000 && !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(answer) ? answer.trim() : ""
+    if (response === "") return fail(reply, 400, "invalid_answer", "请选择一个方案或输入 1 至 1000 字的处理意见")
     return guarded(reply, () => {
-      active.answer(who.userId, req.params.id, answer.trim())
+      active.answer(who.userId, req.params.id, response)
       return { ok: true }
     })
   })

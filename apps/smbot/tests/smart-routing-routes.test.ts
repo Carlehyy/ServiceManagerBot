@@ -47,7 +47,7 @@ const rule = (patch: Partial<RoutingRule> = {}): RoutingRule => ({
 
 const event = (patch: Record<string, unknown> = {}) => ({ event_id: "ticket-17", source: "tickets", type: "created", title: "待跟进", ...patch })
 
-async function start() {
+async function start(outcome?: (input: RoutingExecutorInput) => object) {
   const base = mkdtempSync(path.join(tmpdir(), "smbot-smart-routing-routes-"))
   dirs.push(base)
   const configDir = path.join(base, CONFIG_DIR_NAME)
@@ -78,7 +78,7 @@ async function start() {
           return {text:JSON.stringify({rule:{...fields,instruction:"分析",completion:"列出原因"},note:"明确条件"})}
         }
         if (input.prompt.startsWith("智能路由超级助手")) return { text:JSON.stringify({ action:"handle", reason:"投诉", instruction:"分析原因" }) }
-        return { text: JSON.stringify({ status: "needs_attention", summary: "需要选值班人", options: ["今天"] }) }
+        return { text: JSON.stringify(outcome?.(input) ?? { status: "needs_attention", summary: "需要选值班人", options: ["今天"] }) }
       },
     },
   })
@@ -412,6 +412,86 @@ describe("事项续办", () => {
     expect(w.store.pendingCount(OWNER.id)).toBe(0)
     expect((await w.send(token, update)).json().run.replayed).toBe(true)
     expect(w.calls).toHaveLength(2)
+  })
+
+  it("事项列表只为本人当前具有待办的行提供办理操作", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER)
+    const other = await w.login(OTHER)
+    const token = await w.ready(owner, [
+      rule({ eventType: "created" }),
+      rule({ eventType: "quiet", attention: "silent" }),
+    ])
+    for (const [event_id, type] of [["actionable", "created"], ["record-only", "quiet"]]) {
+      const result = await w.send(token, event({ event_id, type, title: event_id }))
+      await w.settled(owner, result.json().run.id)
+    }
+    const path = ADMIN_PATH + "/items"
+    const list = (await w.call("GET", path, owner)).json()
+    expect(list.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ title: "actionable", status: "decision", hasAttention: true }),
+      expect.objectContaining({ title: "record-only", status: "decision", hasAttention: false }),
+    ]))
+    const row = list.items.find((item: { title: string }) => item.title === "actionable")
+    const detail = (await w.call("GET", path + "/" + row.id, owner)).json()
+    expect(detail.decision).toMatchObject({ itemId: row.id })
+    expect((await w.call("GET", path + "/" + row.id, other)).statusCode).toBe(404)
+    await w.call("PATCH", ADMIN_PATH + "/attention/" + detail.decision.id, owner, { status: "handled" })
+    expect((await w.call("GET", path, owner)).json().items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: row.id, status: "closed", hasAttention: false }),
+    ]))
+  })
+
+  it("为本人显示可核对的决策材料，按当前卡片记录批准范围", async () => {
+    const quote = "初测有两组关系查询失败"
+    const brief = {
+      question: "是否启动图数据库隔离验证？", background: "记忆检索出现遗漏。", analysis: "研发已复现多跳关系查询失败。",
+      whyYou: "需你确认验证投入。", defer: "暂缓会延后复测结论。", recommendation: "先在隔离环境验证收益。", recommended: 0,
+      evidence: [quote],
+      options: [
+        { label: "隔离验证", benefit: "可验证收益", tradeoff: "需投入测试工时", scope: "只用合成数据验证，不迁移现有库" },
+        { label: "维持现状", benefit: "无需额外环境", tradeoff: "关系查询问题仍待解决", scope: "记录问题，继续使用现有库" },
+      ],
+    }
+    const w = await start(({ prompt }) => prompt.includes("本次决定范围")
+      ? { status: "completed", summary: "已整理验证清单" }
+      : { status: "needs_attention", summary: "验证投入待定", brief })
+    const owner = await w.login(OWNER)
+    const other = await w.login(OTHER)
+    const token = await w.ready(owner, [rule()])
+    const receive = async (patch: Record<string, unknown>) => {
+      const run = (await w.send(token, event(patch))).json().run
+      await w.settled(owner, run.id)
+      return (await w.call("GET", ADMIN_PATH + "/attention", owner)).json().items.find((item: { runId: string }) => item.runId === run.id)
+    }
+    const expired = await receive({ event_id: "first", thread_id: "memory-1", body: quote })
+    expect(expired.brief).toMatchObject({ ...brief, evidence: [{ quote, kind: "event", at: expect.any(Number) }], unverified: false })
+    const expiredPath = `${ADMIN_PATH}/attention/${expired.id}/answer`
+    await w.send(token, event({ event_id: "update", thread_id: "memory-1", body: "研发已修复原始问题" }))
+    expect((await w.call("POST", expiredPath, owner, { option: 0 })).statusCode).toBe(404)
+    expect((await w.call("GET", `${ADMIN_PATH}/items/${expired.itemId}`, owner)).json().decision.brief).toBeUndefined()
+
+    // An identical quote in another work item cannot become this item's evidence.
+    const missing = await receive({ event_id: "missing", body: "其他事项没有提供测试数据" })
+    expect(missing.brief).toMatchObject({ evidence: [], unverified: true })
+    expect((await w.call("POST", `${ADMIN_PATH}/attention/${missing.id}/answer`, owner, { option: 0 })).statusCode).toBe(409)
+
+    const card = await receive({ event_id: "valid", body: quote })
+    const path = `${ADMIN_PATH}/items/${card.itemId}`
+    const answer = `${ADMIN_PATH}/attention/${card.id}/answer`
+    expect((await w.call("GET", path, owner)).json().decision).toEqual(card)
+    expect((await w.call("GET", path, other)).statusCode).toBe(404)
+    expect((await w.call("POST", answer, other, { option: 0 })).statusCode).toBe(404)
+    expect((await w.call("POST", answer, owner, { option: 2 })).statusCode).toBe(409)
+    expect((await w.call("POST", answer, owner, { option: 0, scope: "迁移现有库" })).statusCode).toBe(400)
+    const submits = await Promise.all([0, 0].map(option => w.call("POST", answer, owner, { option })))
+    expect(submits.map(r => r.statusCode).sort()).toEqual([200, 404])
+    const detail = (await w.call("GET", path, owner)).json()
+    expect(detail.history).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "result", text: expect.stringContaining("收益：可验证收益") }),
+      expect.objectContaining({ kind: "answer", text: "选择：隔离验证\n本次决定范围：只用合成数据验证，不迁移现有库" }),
+    ]))
+    expect(w.calls.at(-1)?.prompt).toContain(brief.options[0]!.scope)
   })
 })
 

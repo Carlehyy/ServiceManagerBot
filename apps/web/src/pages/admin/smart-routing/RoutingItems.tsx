@@ -10,6 +10,7 @@ import { Frame, FrameHeader, FrameDescription, FramePanel, FrameFooter, FrameTit
 import { IconTile } from '@/components/reui/icon-tile'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
+import { Spinner } from '@/components/spinner'
 import { formatRoutingTime } from './smartRoutingFlow'
 import type { ItemOverview, RoutingItem, SmartRoutingPage } from './smartRoutingApi'
 
@@ -67,7 +68,24 @@ function taskProgress(task: NonNullable<RoutingItem['task']>) {
   return `${task.title} · ${progress}`
 }
 
-export function ItemGrid({ data, open, go }: { data: SmartRoutingPage<RoutingItem>; open: (id: string) => void; go: (page: number) => void }) {
+function ItemAction({ item, loading, open, process }: {
+  item: RoutingItem; loading: boolean; open: (id: string) => void; process: (id: string) => void
+}) {
+  // Older services omit the flag. The item's detail confirms whether the action is still available.
+  const actionable = item.hasAttention ?? (item.status === 'decision' || item.status === 'blocked')
+  const label = actionable ? '处理' : '进展'
+  return <Button type="button" size="sm" variant={actionable ? 'outline' : 'ghost'} aria-haspopup="dialog" data-item-action={item.id}
+    aria-label={`${label}：${item.title}`} aria-busy={loading || undefined} onClick={event => {
+      event.stopPropagation()
+      if (!loading) (actionable ? process : open)(item.id)
+    }}>
+    {loading && <Spinner data-icon="inline-start" />}{label}
+  </Button>
+}
+
+export function ItemGrid({ data, open, process, opening, go }: {
+  data: SmartRoutingPage<RoutingItem>; open: (id: string) => void; process: (id: string) => void; opening: string; go: (page: number) => void
+}) {
   const { items, total, page, pageSize } = data
   const columns = useMemo<ColumnDef<DataGridFeatures, RoutingItem>[]>(() => [
     { id: 'title', header: '事项', size: 300, cell: ({ row: { original: item } }) =>
@@ -94,8 +112,8 @@ export function ItemGrid({ data, open, go }: { data: SmartRoutingPage<RoutingIte
       </div> },
     { id: 'status', header: '状态', size: 106, cell: ({ row }) => <ItemStatus item={row.original} /> },
     { id: 'actions', header: '操作', size: 80, meta: { headerClassName: 'text-right', cellClassName: 'text-right' },
-      cell: ({row}) => <Button type="button" variant="ghost" size="sm" onClick={() => open(row.original.id)}>进展</Button> },
-  ], [open])
+      cell: ({ row }) => <ItemAction item={row.original} open={open} process={process} loading={opening === row.original.id} /> },
+  ], [open, process, opening])
   const pagination = { pageIndex: page - 1, pageSize }
   const table = useTable({
     features: dataGridFeatures, data: items, columns, getRowId: item => item.id,
@@ -121,7 +139,7 @@ export function ItemGrid({ data, open, go }: { data: SmartRoutingPage<RoutingIte
             <span className="truncate">{item.source} · {item.eventCount} 条消息 · {item.agentName ?? item.ruleName}</span>
             <span>{item.wakeAt ? '复查 ' : '更新 '}{formatRoutingTime(item.wakeAt ?? item.updatedAt)}</span>
           </div>
-          <Button type="button" size="sm" variant="ghost" onClick={() => open(item.id)}>进展</Button>
+          <ItemAction item={item} open={open} process={process} loading={opening === item.id} />
         </div>
       </li>)}
     </ul>

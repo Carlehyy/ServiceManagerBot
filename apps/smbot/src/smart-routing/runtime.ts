@@ -13,6 +13,7 @@ import type { AcpRegistry, ManagedAgent } from "../agent/acp/registry.js"
 import { log } from "../logger.js"
 import { AcpRoutingExecutor, type RoutingExecutor } from "./executor.js"
 import { PERSONAL, type PersonalLead, type AssistantSettings } from "./assistant.js"
+import { DECISION_EXAMPLE, DECISION_GUIDANCE } from "./decision.js"
 import { dataLine, draftPrompt, optimizePrompt, parseOptimized, planPrompt, parseDraft, parsePlan, planNeedsRetry, type Plan } from "./intelligence.js"
 import { matchRoutingRule } from "./matcher.js"
 import {
@@ -47,7 +48,7 @@ export interface SmartRoutingRuntime {
     instruction?: string; action?: Plan["action"]; agentName?: string; options?: string[]
   }>
   readonly store: SmartRoutingStore
-  answer(ownerId: number, id: string, answer: string): void
+  answer(ownerId: number, id: string, answer: string | number): void
   ingest(ownerId: number, event: RoutingEvent, keyId?: string): { id: string; status: RunStatus; replayed: boolean }
   agents(ownerId: number): Array<{ id: string; name: string; online: boolean }>
   close(): Promise<void>
@@ -95,8 +96,8 @@ export function buildPrompt(event: RoutingEvent, ruleName: string, rule?: Routin
     "summary 是用户看到的中文结果（最多 4000 字）。若任务是起草，summary 只写草稿正文，不加前言、标题、字数说明或自评，不另设 draft。本人最新决定若规定更短字数，优先遵守该上限，标点计入，不能沿用宽松的默认字数。依据只写业务来源和已确认事实，不猜测总量、日期或签收状态，不引用内部字段或推断投递次数。",
     "满足本轮完成条件时提供可核对的依据（最多 1000 字）。完成起草不代表对外发送或实际交付。",
     '{"status":"completed","summary":"结论或草稿正文","evidence":"可核对的依据"}',
-    "需要本人决定时提供最多 5 个不同的单行选项，每项不超过 200 字。",
-    '{"status":"needs_attention","summary":"问题、建议及理由","options":["建议方案","其他方案"]}',
+    '{"status":"needs_attention","summary":"一句话结论","brief":' + DECISION_EXAMPLE + '}',
+    DECISION_GUIDANCE,
     "确有必要稍后复查时，checkAfterMinutes 填 1 到 1440 的整数。",
     '{"status":"waiting","summary":"等待的结果和复查内容","checkAfterMinutes":30}',
     "缺少必要信息或无法继续时说明原因。",
@@ -320,7 +321,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     assertAuthorized(run)
     const plan = parsePlan(text, delegates, recovery)
     if (plan.action === "ignore") return store.planResult(run, "无需处理：" + plan.reason)
-    if (plan.action === "ask") return store.planResult(run, plan.reason, undefined, plan.options)
+    if (plan.action === "ask") return store.planResult(run, plan.reason, undefined, plan.options, plan.brief)
     const target = plan.action === "handle" ? agent : delegates.find(d => d.agentId === plan.agentId)!
     const agentId = plan.action === "handle" ? agent.id : plan.agentId
     const summary = plan.action === "handle" ? "超级助理自行处理" : "超级助理委派给「" + target.name + "」"
@@ -439,7 +440,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       return { index: null, reason: plan.reason, mode: "assistant", action: plan.action,
         agentName: target === PERSONAL ? this.personal(ownerId)?.name : this.agents(ownerId).find(a => a.id === target)?.name,
         instruction: "instruction" in plan ? plan.instruction : undefined,
-        options: plan.action === "ask" ? plan.options : undefined }
+        options: plan.action === "ask" ? plan.brief?.options.map(option => option.label) ?? plan.options : undefined }
     },
     answer(ownerId, id, answer) {
       store.answer(ownerId, id, answer)

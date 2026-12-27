@@ -1,9 +1,11 @@
 import { api, ApiError } from '@/lib/api'
+import type { DecisionBrief } from '../../../../../smbot/src/smart-routing/decision'
 
 /** 事件中枢接口：全部只使用当前登录会话，服务端按账号归属过滤；外部入站地址单独给出。 */
 export const SMART_ROUTING_PATH = '/api/admin/smart-routing'
 /** 待办数量变化后广播给壳层，侧栏徽标据此刷新。 */
 export const SMART_ROUTING_CHANGED_EVENT = 'smbot:smart-routing-changed'
+export const OPEN_ASSISTANT_BRIEFS_EVENT = 'smbot:open-assistant-briefs'
 
 export type SmartRoutingAttentionPolicy = 'silent' | 'needed'
 export type SmartRoutingRunStatus = 'accepted' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'ignored'
@@ -83,6 +85,7 @@ export interface SmartRoutingAttention {
   title: string
   summary: string
   options: string[]
+  brief?: DecisionBrief
   createdAt: number
 }
 
@@ -171,6 +174,7 @@ export function smartRoutingErrorMessage(error: unknown, fallback: string): stri
 }
 
 export interface RoutingItem {
+  hasAttention?: boolean
   task?: { title: string; progress: number; cancelled: boolean; blocked: boolean }
   id: string
   title: string
@@ -223,8 +227,9 @@ export function getRoutingItem(id: string, signal?: AbortSignal) {
   return api<RoutingDetail>('GET', `${SMART_ROUTING_PATH}/items/${encodeURIComponent(id)}`, undefined, { signal })
 }
 
-export function answerRoutingAttention(id: string, answer: string) {
-  return api<{ ok: true }>('POST', `${SMART_ROUTING_PATH}/attention/${encodeURIComponent(id)}/answer`, { answer })
+export function answerRoutingAttention(id: string, answer: string | number) {
+  return api<{ ok: true }>('POST', `${SMART_ROUTING_PATH}/attention/${encodeURIComponent(id)}/answer`,
+    typeof answer === 'number' ? { option: answer } : { answer })
 }
 
 export function linkRoutingItem({ id, updatedAt, eventCount }: RoutingItem, target: object) {

@@ -10,6 +10,7 @@ import { createHash } from "node:crypto"
 import { z } from "zod"
 import { inferenceReasons } from "../model-config/inference-error.js"
 import { ACP_AGENT_ID } from "../agent/acp/workspace.js"
+import { decisionDraftSchema, type DecisionDraft } from "./decision.js"
 
 export const INGEST_PATH = "/api/smart-routing/ingest"
 export const ADMIN_PATH = "/api/admin/smart-routing"
@@ -156,9 +157,11 @@ const receiptSchema = z.strictObject({
   status: z.enum(["completed", "needs_attention", "blocked", "waiting"]),
   summary: multiline.refine(value => value.length > 0 && value.length <= 4000),
   options: z.array(singleLine.refine(value => value.length > 0 && value.length <= 200)).max(5).optional(),
+  brief: decisionDraftSchema.optional(),
   evidence: multiline.refine(value => value.length > 0 && value.length <= 1000).optional(),
   checkAfterMinutes: z.number().int().min(1).max(1440).optional(),
 }).refine(value => (value.status === "waiting") === (value.checkAfterMinutes !== undefined))
+  .refine(value => !value.brief || (value.status === "needs_attention" && !value.options && !value.evidence))
 
 function readReceipt(text: string) {
   const output = text.trim()
@@ -184,6 +187,7 @@ export interface RoutingOutcome {
   status: "completed" | "decision" | "blocked" | "waiting"
   summary: string
   options: string[]
+  brief?: DecisionDraft
   checkAfterMinutes?: number
   recoverable?: boolean
 }
@@ -200,6 +204,7 @@ export function parseRoutingOutcome(text: string, completion?: string): RoutingO
     status: receipt.status === "needs_attention" ? "decision" : receipt.status,
     summary: evidence ? receipt.summary + "\n依据：" + evidence : receipt.summary,
     options: [...new Set(receipt.options ?? [])],
+    ...(receipt.brief ? { brief: receipt.brief } : {}),
     checkAfterMinutes: receipt.checkAfterMinutes,
     ...(receipt.status === "blocked" ? { recoverable: true } : {}),
   }

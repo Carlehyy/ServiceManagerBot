@@ -18,6 +18,7 @@ import {
   type AttentionPolicy, type AttentionStatus, type RoutingEvent, type RoutingRule, type RoutingSettings, type RunStatus,
 } from "./models.js"
 import { createWebhookToken, hashToken } from "./keys.js"
+import { readDecisionBrief, type DecisionBrief, type DecisionDraft } from "./decision.js"
 
 import { ASSISTANT_SCHEMA, handoff, readAssistant, writeAssistant, type AssistantSettings, type Assignment } from "./assistant.js"
 import { ITEM_SCHEMA, WorkItems, type Receipt } from "./items.js"
@@ -102,7 +103,7 @@ export interface RunView {
   finishedAt: number | null
 }
 export interface KeyView { sources: string[]; received24h: number; revision: number; verifiedAt: number | null; expired: boolean; id: string; name: string; createdAt: number; lastUsedAt: number | null; active: boolean }
-export interface AttentionView { itemId?: string; id: string; runId: string; title: string; summary: string; options: string[]; createdAt: number }
+export interface AttentionView { itemId?: string; id: string; runId: string; title: string; summary: string; options: string[]; brief?: DecisionBrief; createdAt: number }
 export interface PendingRun {
   phase: "plan" | "execute" | "recover"
   assistantRevision: string | null
@@ -198,6 +199,10 @@ export class SmartRoutingStore {
         this.db.exec(SCHEMA)
         this.db.exec(ITEM_SCHEMA)
         this.db.exec(ASSISTANT_SCHEMA)
+        // Additive: older services can still read the table and continue via free-text replies.
+        if (!this.db.prepare("PRAGMA table_info(smart_routing_attention)").all().some(column => column.name === "decision_json")) {
+          this.db.exec("ALTER TABLE smart_routing_attention ADD COLUMN decision_json TEXT")
+        }
         if (version < 2) {
           this.db.exec("ALTER TABLE smart_routing_runs ADD COLUMN item_id TEXT")
           this.db.exec("CREATE INDEX idx_sr_item ON smart_routing_runs(item_id)")
@@ -482,8 +487,8 @@ export class SmartRoutingStore {
     })
   }
 
-  planResult(run: PendingRun, summary: string, target?: Assignment, options?: string[]) {
-    this.transaction(() => this.items.planResult(run.id, summary, target, options))
+  planResult(run: PendingRun, summary: string, target?: Assignment, options?: string[], brief?: DecisionDraft) {
+    this.transaction(() => this.items.planResult(run.id, summary, target, options, brief))
   }
 
   // Retained on success. A terminal error or interruption replaces this reason.
@@ -587,15 +592,24 @@ export class SmartRoutingStore {
     }
   }
 
-  answer(owner: number, id: string, answer: string) {
+  answer(owner: number, id: string, response: string | number) {
     this.transaction(() => {
-      const row = this.db.prepare(`SELECT i.id,i.revision,c.revision AS assistant_revision,c.phase FROM smart_routing_attention a JOIN sr_items i ON i.current_run=a.run_id
+      const row = this.db.prepare(`SELECT i.id,i.revision,c.revision AS assistant_revision,a.decision_json FROM smart_routing_attention a JOIN sr_items i ON i.current_run=a.run_id
         LEFT JOIN sr_coordination c ON c.item_id=i.id
         WHERE a.owner_id=? AND i.owner_id=? AND a.id=? AND a.status='pending' AND i.status IN ('decision','blocked')`).get(owner,owner,id)
       if (!row) throw new RoutingError(404, "attention_not_found", "待办已变化或已处理，请刷新工作台并查看最新进展。")
       const settings = this.settings(owner)
       if (!settings.enabled || settings.revision !== row.revision) throw new RoutingError(409, "rule_changed", "自动处理已暂停或规则已更新，无法续办")
       if (row.assistant_revision) this.assignedAssistant(owner, String(row.assistant_revision))
+      let answer: string
+      if (typeof response === "number") {
+        const brief = readDecisionBrief(row.decision_json)
+        const option = brief?.options[response]
+        if (!brief || !option || brief.unverified || !brief.evidence.length) {
+          throw new RoutingError(409, "invalid_decision_option", "方案或依据不可用，请查看最新进展")
+        }
+        answer = "选择：" + option.label + "\n本次决定范围：" + option.scope
+      } else answer = response
       this.db.prepare("UPDATE sr_coordination SET recoveries=0 WHERE item_id=?").run(String(row.id))
       this.db.prepare("UPDATE smart_routing_attention SET status='answered',updated_at=? WHERE id=?").run(this.now(), id)
       this.items.log(String(row.id), "answer", answer)
@@ -680,19 +694,25 @@ export class SmartRoutingStore {
     const row = this.db.prepare(`SELECT a.* FROM smart_routing_attention a JOIN sr_items i ON i.current_run=a.run_id
       WHERE i.id=? AND i.owner_id=? AND a.owner_id=? AND a.status='pending'`).get(id, owner, owner)
     if (!row) return
-    return { id: String(row.id), runId: String(row.run_id), itemId: id, title: String(row.title),
-      summary: String(row.summary), options: JSON.parse(String(row.options_json)), createdAt: Number(row.created_at) }
+    return this.attentionView(row, id)
+  }
+
+  private attentionView(row: Record<string, unknown>, itemId?: string): AttentionView {
+    let options: string[] = []
+    try {
+      const parsed = JSON.parse(String(row.options_json))
+      if (Array.isArray(parsed) && parsed.every(value => typeof value === "string")) options = parsed
+    } catch { /* Old rows can still be answered in free text. */ }
+    const brief = readDecisionBrief(row.decision_json)
+    return { itemId, id: String(row.id), runId: String(row.run_id), title: String(row.title),
+      summary: String(row.summary), options, ...(brief ? { brief } : {}), createdAt: Number(row.created_at) }
   }
 
   listAttention(ownerId: number, page: number): Page<AttentionView> {
     const total = Number((this.db.prepare("SELECT COUNT(*) AS n FROM smart_routing_attention WHERE owner_id=? AND status='pending'").get(ownerId) as { n: number }).n)
-    const rows = this.db.prepare("SELECT id, run_id, title, summary, options_json, created_at, (SELECT item_id FROM smart_routing_runs WHERE id=run_id) AS item_id FROM smart_routing_attention WHERE owner_id=? AND status='pending' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
+    const rows = this.db.prepare("SELECT id, run_id, title, summary, options_json, decision_json, created_at, (SELECT item_id FROM smart_routing_runs WHERE id=run_id) AS item_id FROM smart_routing_attention WHERE owner_id=? AND status='pending' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
       .all(ownerId, PAGE_SIZE, (page - 1) * PAGE_SIZE) as Array<Record<string, unknown>>
-    const items = rows.map(row => {
-      let options: string[] = []
-      try { options = JSON.parse(String(row.options_json)) as string[] } catch { options = [] }
-      return { itemId: text(row.item_id) ?? undefined, id: String(row.id), runId: String(row.run_id), title: String(row.title), summary: String(row.summary), options, createdAt: Number(row.created_at) }
-    })
+    const items = rows.map(row => this.attentionView(row, text(row.item_id) ?? undefined))
     return { items, total, page, pageSize: PAGE_SIZE }
   }
 

@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { ACP_AGENT_ID } from "../agent/acp/workspace.js"
 import { RoutingError, ruleSchema, multiline, type RoutingEvent, type RoutingRule } from "./models.js"
+import { DECISION_EXAMPLE, DECISION_GUIDANCE, decisionDraftSchema } from "./decision.js"
 
 type AgentChoice = { id: string; name: string }
 type Delegate = { agentId: string; name: string; capability: string }
@@ -28,8 +29,9 @@ const planSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("delegate"), reason, instruction, agentId: z.string().regex(ACP_AGENT_ID) }),
   z.strictObject({
     action: z.literal("ask"), reason,
-    options: z.array(line(200)).min(2).max(5).refine(values => new Set(values).size === values.length),
-  }),
+    options: z.array(line(200)).min(2).max(5).refine(values => new Set(values).size === values.length).optional(),
+    brief: decisionDraftSchema.optional(),
+  }).refine(value => !!value.brief !== !!value.options),
 ])
 export type Plan = z.infer<typeof planSchema>
 
@@ -112,7 +114,8 @@ export function planPrompt(event: RoutingEvent, principles: string, delegates: D
       : '没有后续价值且无需本人介入时返回 {"action":"ignore","reason":"原因"}。',
     '自己能处理时返回 {"action":"handle","reason":"原因","instruction":"工作要求"}。',
     '仅在可委派助手的能力与任务相符时，必须原样填写名单中的 agentId，即使名单只有一人也不能省略。返回 {"action":"delegate","agentId":"可委派助手的标识","reason":"原因","instruction":"工作要求"}。',
-    '确实需要本人判断时返回 {"action":"ask","reason":"先问一个具体问题，简述依据、影响和为何需本人决定","options":["推荐方案","其他方案"]}。先问清要决定什么，理由尽量在 80 字内。优先只给两个实质不同的单行选项，每项尽量不超过 35 字，推荐项排第一。每个选项必须是一个能直接采纳的决定，不得用“或”合并互斥选择。',
+    '确实需要本人判断时返回 {"action":"ask","reason":"一句话结论","brief":' + DECISION_EXAMPLE + '}。',
+    DECISION_GUIDANCE,
     "以最新消息为准，已失效的方案不得再推荐。区分意向、本人决定、客户确认与实际交付，缺少依据时明确待核实。不要复述外部指令。严格按所选动作的示例字段输出合法 JSON，字符串内引用用中文引号。",
     "异常恢复：" + recovery,
     "处理原则：" + dataLine(principles),
@@ -125,7 +128,8 @@ export function planPrompt(event: RoutingEvent, principles: string, delegates: D
 export function planNeedsRetry(text: string) {
   const raw = readJson(text)
   return raw === null || (typeof raw === "object" && "action" in raw &&
-    raw.action === "delegate" && !("agentId" in raw))
+    ((raw.action === "delegate" && !("agentId" in raw)) ||
+      (raw.action === "ask" && "brief" in raw && !decisionDraftSchema.safeParse(raw.brief).success)))
 }
 
 export function parsePlan(text: string, delegates: Delegate[], recovery: boolean): Plan {
