@@ -7,6 +7,7 @@
  *   编辑器产出的完整属性先收敛成它，保存后才能用字符串比较判断后端是否调整过内容；
  * - 上传占位（uploadPlaceholder）只存在于工作副本里，带占位的正文不能发布。
  */
+import type { NoteTable, NoteTaskList, NoteContents } from '../../../../../../smbot/src/admin/note-contract'
 export type MediaKind = 'image' | 'audio' | 'video'
 
 export const COMMUNITY_MEDIA_PREFIX = '/api/community/media/'
@@ -34,8 +35,11 @@ export type PostInline = PostText | { type: 'hardBreak' }
 export type PostMediaAttrs = { src: string, alt?: string }
 
 export type PostBlock =
+  | NoteTaskList<PostBlock>
+  | NoteTable<PostBlock>
+  | NoteContents
   | { type: 'paragraph', content?: PostInline[] }
-  | { type: 'heading', attrs: { level: 2 | 3 }, content?: PostInline[] }
+  | { type: 'heading', attrs: { level: 1 | 2 | 3 }, content?: PostInline[] }
   | { type: 'codeBlock', content?: Array<{ type: 'text', text: string }> }
   | { type: 'blockquote', content: PostBlock[] }
   | { type: 'bulletList', content: PostListItem[] }
@@ -140,6 +144,7 @@ function compactMarks(input: unknown): PostTextMark[] | undefined {
 /** 节点上允许保留的属性键；不在表里的节点不带属性。 */
 const NODE_ATTRS: Readonly<Record<string, readonly string[]>> = {
   heading: ['level'],
+  taskItem: ['checked'],
   orderedList: ['start'],
   image: ['src', 'alt'],
   audio: ['src'],

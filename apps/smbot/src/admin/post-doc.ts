@@ -6,6 +6,7 @@
  * - 后端只接收 JSON，从不接收 HTML。允许的节点：doc / paragraph / heading（2、3 级）/ text /
  *   bulletList / orderedList / listItem / blockquote / codeBlock / hardBreak / horizontalRule /
  *   image / audio / video / uploadPlaceholder；允许的样式：bold / italic / strike / underline / code / link。
+ * - 个人笔记明确传入 note 时另支持一级标题、待办列表、表格和文内目录。
  * - 输出是规范化后的紧凑结构：没有取值的属性不写，未知节点、未知属性与未知样式一律不进库。
  *   未知节点当作透明容器：它包着的文字按原位置保留，不丢字；没有文字的未知叶子节点丢弃。
  * - 输出恒为编辑器 schema 能接受的合法结构（文档至少一个段落、列表项首块是段落、代码块里只有文字）。
@@ -13,6 +14,7 @@
  *   链接只认不带账号信息的 http / https。外链图片、data: 图片与其它协议的地址不会被保存。
  * - 规模上限（序列化字节数、节点数、嵌套深度、文字总量）任何一项超出都整体拒绝（fail closed），不截断保存。
  */
+import type { NoteTable, NoteTaskList, NoteContents, NoteTask, NoteCell, NoteRowBlock } from "./note-contract.js"
 
 export type MediaKind = "image" | "audio" | "video"
 
@@ -62,8 +64,11 @@ export type PostInline = PostText | { type: "hardBreak" }
 export type PostMediaBlock = { type: "image"; attrs: { src: string; alt?: string } } | { type: "audio" | "video"; attrs: { src: string } }
 
 export type PostBlock =
+  | NoteTaskList<PostBlock>
+  | NoteTable<PostBlock>
+  | NoteContents
   | { type: "paragraph"; content?: PostInline[] }
-  | { type: "heading"; attrs: { level: 2 | 3 }; content?: PostInline[] }
+  | { type: "heading"; attrs: { level: 1 | 2 | 3 }; content?: PostInline[] }
   | { type: "codeBlock"; content?: Array<{ type: "text"; text: string }> }
   | { type: "blockquote"; content: PostBlock[] }
   | { type: "bulletList"; content: PostListItem[] }
@@ -77,7 +82,7 @@ export type PostListItem = { type: "listItem"; content: PostBlock[] }
 
 export type PostDoc = { type: "doc"; content: PostBlock[] }
 
-type PostAnyBlock = PostBlock | PostListItem
+type PostAnyBlock = PostBlock | PostListItem | NoteTask<PostBlock> | NoteCell<PostBlock> | NoteRowBlock<PostBlock>
 
 export type PostDocErrorCode = "invalid_doc" | "doc_too_large"
 
@@ -152,6 +157,7 @@ export function checkPostTitle(raw: unknown): PostTitleCheck {
 }
 
 class Sanitizer {
+  constructor(private readonly notes: boolean) {}
   private nodes = 0
   private textLength = 0
 
@@ -233,6 +239,38 @@ class Sanitizer {
     return out
   }
 
+  // 只在个人笔记启用。结构节点同样受正文深度、节点数和文字预算约束。
+  private noteBlock(type: string, content: unknown, depth: number): NoteTable<PostBlock> | NoteTaskList<PostBlock> | NoteContents | undefined {
+    if (type === "noteContents") return { type }
+    if (type !== "taskList" && type !== "table") return
+    if (!Array.isArray(content) || !content.length) throw new PostDocError("invalid_doc")
+    if (type === "taskList") {
+      const tasks = content.map((item): NoteTask<PostBlock> => {
+        this.budget(depth + 1)
+        if (!isObj(item) || item.type !== "taskItem" || !isObj(item.attrs) || typeof item.attrs.checked !== "boolean")
+          throw new PostDocError("invalid_doc")
+        return { type: "taskItem", attrs: { checked: item.attrs.checked }, content: this.listItem(item.content, depth + 2).content }
+      })
+      return { type, content: tasks }
+    }
+    let width = 0
+    const rows = content.map((row): NoteRowBlock<PostBlock> => {
+      this.budget(depth + 1)
+      if (!isObj(row) || row.type !== "tableRow" || !Array.isArray(row.content) || !row.content.length ||
+          (width && width !== row.content.length)) throw new PostDocError("invalid_doc")
+      width = row.content.length
+      const cells = row.content.map((cell): NoteCell<PostBlock> => {
+        this.budget(depth + 2)
+        if (!isObj(cell) || (cell.type !== "tableCell" && cell.type !== "tableHeader")) throw new PostDocError("invalid_doc")
+        const blocks = this.blocks(cell.content, depth + 3)
+        if (!blocks.length) throw new PostDocError("invalid_doc")
+        return { type: cell.type, content: blocks }
+      })
+      return { type: "tableRow", content: cells }
+    })
+    return { type, content: rows }
+  }
+
   private media(attrs: unknown, type: "image" | "audio" | "video"): PostMediaBlock | null {
     const src = isObj(attrs) ? attrs.src : undefined
     const ref = mediaRefOfSrc(src)
@@ -282,7 +320,8 @@ class Sanitizer {
           flush()
           const inlines = this.inlines(content, depth + 1)
           const filled = inlines.length > 0 ? { content: inlines } : {}
-          out.push(type === "heading" ? { type, attrs: { level: attrs.level === 3 ? 3 : 2 }, ...filled } : { type, ...filled })
+          const level = this.notes && attrs.level === 1 ? 1 : attrs.level === 3 ? 3 : 2
+          out.push(type === "heading" ? { type, attrs: { level }, ...filled } : { type, ...filled })
           break
         }
         case "codeBlock": {
@@ -330,6 +369,14 @@ class Sanitizer {
           out.push({ type })
           break
         default:
+          if (this.notes) {
+            const block = this.noteBlock(type, content, depth)
+            if (block) {
+              flush()
+              out.push(block)
+              break
+            }
+          }
           // 未知节点、放错位置的列表项与文档：当作透明容器，里面包着的块按原位置保留。
           if (Array.isArray(content)) {
             flush()
@@ -348,9 +395,9 @@ const encoder = new TextEncoder()
  * 把任意输入收敛成规范化文档：非对象输入按空文档处理。
  * 超出规模上限时抛 PostDocError，调用方不得截断保存。
  */
-export function sanitizePostDoc(value: unknown): PostDoc {
+export function sanitizePostDoc(value: unknown, mode: "post" | "note" = "post"): PostDoc {
   const content = isObj(value) && Array.isArray(value.content) ? value.content : []
-  const sanitizer = new Sanitizer()
+  const sanitizer = new Sanitizer(mode === "note")
   let blocks: PostBlock[]
   try {
     blocks = sanitizer.blocks(content, 0)
@@ -370,6 +417,12 @@ const inlineText = (nodes: readonly PostInline[] | undefined): string =>
 function childrenOf(node: PostAnyBlock): readonly PostAnyBlock[] {
   switch (node.type) {
     case "blockquote":
+    case "taskList":
+    case "taskItem":
+    case "table":
+    case "tableRow":
+    case "tableHeader":
+    case "tableCell":
     case "listItem":
     case "bulletList":
     case "orderedList":
