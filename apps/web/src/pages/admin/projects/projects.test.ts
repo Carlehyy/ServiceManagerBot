@@ -120,7 +120,7 @@ it('只剩已完成任务时显示真实数量和历史入口，不要求清除�
       go: () => {},
       username: 'user1',
       rows: taskRows([project], true),
-      canCreate: true,
+      projects: [project],
       edit: () => {},
       refresh: async () => {},
       pending: false,
@@ -413,4 +413,67 @@ it('总览筛选与日历共享范围，多个跟进事项只计一个需介入�
   expect(items).toHaveLength(1)
   expect(items[0].actions).toHaveLength(2)
   expect(scopeFromKey('constructor').filter).toBe('all')
+})
+
+it('我的任务按团队日期分组，逾期且受阻只出现一次，搜索与两个计数使用同一范围', async () => {
+  const { taskList } = await import('./taskList')
+  const open = { ...task, project, progress: 0, completedAt: null }
+  const rows = [
+    { ...open, id: 'later', due: '2028-03-01' },
+    { ...open, id: 'undated', due: '' },
+    { ...open, id: 'now' },
+    { ...open, id: 'late', due: '2028-02-28', blockedAt: 1, milestone: true },
+    { ...open, id: 'urgent', priority: 'urgent' as const },
+    { ...task, project, id: 'done' },
+    { ...open, id: 'else', title: '回访', project: { ...project, id: 'other', name: '回访' } },
+  ]
+  const view = readView(null)
+  const result = taskList(rows, view, '交接', '', task.due)
+  expect([result.open, result.finished]).toEqual([5, 1])
+  expect(result.groups.map((g) => [g.label, g.rows.map((t) => t.id)])).toEqual([
+    ['已逾期', ['late']],
+    ['今天截止', ['urgent', 'now']],
+    ['接下来', ['later']],
+    ['待排期', ['undated']],
+  ])
+  expect(taskList(rows, { ...view, filter: '受阻' }, '', project.id, task.due).visible.map((t) => t.id)).toEqual(['late'])
+  expect(taskList(rows, view, '', 'missing', task.due).visible).toEqual([])
+  expect(taskList(rows, { ...view, filter: '已完成' }, '', project.id, task.due).groups[0].label).toBe('已完成')
+  expect(taskList(rows, view, '', project.id, '2028-03-01').groups[0].rows).toHaveLength(3)
+})
+
+it('新建任务只继承明确可写的项目，多个候选不猜测，不误选其他项目', async () => {
+  const { creationProject } = await import('./taskList')
+  const other = { ...project, id: 'other', name: '其他' }
+  expect(creationProject([other, project], '')).toBeUndefined()
+  expect(creationProject([other, project], project.id)).toBe(project)
+  expect(creationProject([{ ...other, owned: false }, project], '')).toBe(project)
+  expect(creationProject([other, { ...project, owned: false }], project.id)).toBeUndefined()
+  expect(creationProject([other, { ...project, phase: 'paused' }], project.id)).toBeUndefined()
+  expect(creationProject([other], project.id)).toBeUndefined()
+})
+
+it('桌面清单直接显示受阻原因，协作者可以跟进但不能改排期', async () => {
+  const { TaskGrid } = await import('./TaskGrid')
+  const p = {
+    ...project,
+    owned: false,
+    tasks: [{ ...task, completedAt: null, progress: 20, due: '', blockedAt: 1, reason: '等待客户签字' }],
+  }
+  const html = renderToStaticMarkup(
+    createElement(TaskGrid, {
+      go: () => {},
+      username: 'user1',
+      rows: taskRows([p], true),
+      projects: [p],
+      edit: () => {},
+      refresh: async () => {},
+      pending: false,
+      complete: () => {},
+    }),
+  )
+  expect(html).toContain('等待客户签字')
+  expect(html).toContain('跟进')
+  expect(html).not.toContain('安排日期')
+  expect(html).not.toContain('新建任务')
 })

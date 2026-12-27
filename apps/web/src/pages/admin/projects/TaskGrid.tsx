@@ -1,434 +1,378 @@
+import { differenceInCalendarDays, parseISO } from 'date-fns'
 import { lazy, useMemo, useState } from 'react'
-import { useTable, type ColumnDef } from '@tanstack/react-table'
-import { ChartNoAxesGantt, Diamond, Funnel, ListChecks, Plus, Search, X } from 'lucide-react'
+import { ChartNoAxesGantt, ChevronDown, ChevronRight, Diamond, ListChecks, Plus, Search, X } from 'lucide-react'
 import { EmptyState } from '@/components/layout'
-import { DataGrid, dataGridFeatures, type DataGridFeatures } from '@/components/reui/data-grid/data-grid'
-import { DataGridColumnHeader } from '@/components/reui/data-grid/data-grid-column-header'
-import { DataGridPagination } from '@/components/reui/data-grid/data-grid-pagination'
-import { DataGridScrollArea } from '@/components/reui/data-grid/data-grid-scroll-area'
-import { DataGridTable } from '@/components/reui/data-grid/data-grid-table'
-import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { Frame, FramePanel } from '@/components/reui/frame'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Progress } from '@/components/ui/progress'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { TaskLine } from './TaskLine'
 import { TaskMenu } from './TaskMenu'
-import { readView, statuses, ViewControls } from './TaskView'
+import { ProgressEditor, useTaskProgress } from './TaskProgress'
+import { readView, ViewControls, type TaskView } from './TaskView'
 import { Person } from './MemberPicker'
+import { creationProject, taskList } from './taskList'
 import {
   parentTitle,
-  dueOrder,
   taskDate,
-  taskMatches,
   editable,
   projectDay,
-  late,
   priorities,
   status,
   type Editor,
+  type Project,
   type Row,
 } from './model'
 
 const Timeline = lazy(() => import('./Schedules').then((m) => ({ default: m.ProjectTimeline })))
-const labels = {
-  sortAscending: '升序',
-  sortDescending: '降序',
-  rowsPerPage: '每页',
-  nextPage: '下一页',
-  previousPage: '上一页',
-  goToPage: (page: number) => '第 ' + page + ' 页',
-  empty: '暂无任务',
-}
 type Props = {
   go: (id: string) => void
   username: string
   rows: Row[]
-  canCreate: boolean
+  projects: Project[]
   edit: (editor: Editor) => void
   complete: (row: Row) => void
   refresh: () => Promise<void>
   pending: boolean
 }
+type Actions = Pick<Props, 'edit' | 'go' | 'refresh' | 'complete' | 'pending'> & { view: TaskView; today: string }
 
-export function TaskGrid({ go, username, rows, canCreate, edit, complete, pending, refresh }: Props) {
-  const [query, setQuery] = useState('')
-  const storageKey = 'projects.mine.v1.' + username
-  const [view, setView] = useState(() => readView(storageKey))
-  const { priority, filter, hidden, sorting, dense } = view
-  const setFilter = (filter: string) => setView((v) => ({ ...v, filter, completed: filter === '全部' }))
-  const setPriority = (priority: string) => setView((v) => ({ ...v, priority }))
-  const clear = () => {
-    setQuery('')
-    setView((v) => ({ ...v, priority: 'all', filter: '待办', completed: false }))
-  }
-  const mobile = useIsMobile()
-  const [mode, setMode] = useState('list')
-  const timeline = mode === 'timeline'
-  const today = projectDay()
-  const filtered = useMemo(
-    () =>
-      rows.filter(
-        (row) =>
-          (priority === 'all' || row.priority === priority) &&
-          [row.title, parentTitle(row) ?? '', row.project.name, row.assignee.name, row.assignee.username].some((s) =>
-            s.toLowerCase().includes(query.trim().toLowerCase()),
-          ),
-      ),
-    [rows, priority, query],
+function InlineProgress({ row, refresh, close }: { row: Row; refresh: Props['refresh']; close: () => void }) {
+  const editor = useTaskProgress(row, refresh, close)
+  return (
+    <div className="flex flex-col gap-2 bg-muted/40 p-3">
+      <ProgressEditor task={row} editor={editor} inline />
+    </div>
   )
-  const visible = useMemo(() => filtered.filter((row) => taskMatches(row, filter, today)), [filtered, filter, today])
-  const groups = useMemo(() => {
-    const dates = new Map<string, Row[]>()
-    if (mobile && timeline)
-      for (const row of [...visible].sort(dueOrder)) {
-        const key = row.due ? (row.due === today ? '今天截止' : row.due + ' 截止') : taskDate(row)
-        const rows = dates.get(key) ?? []
-        rows.push(row)
-        dates.set(key, rows)
-      }
-    return [...dates]
-  }, [mobile, timeline, visible, today])
-  const projects = useMemo(() => [...new Map(visible.map((t) => [t.project.id, t.project])).values()], [visible])
-  const finished = rows.filter((t) => t.progress === 100).length
-  const counts = statuses.map((key) => ({ key, count: filtered.filter((t) => taskMatches(t, key, today)).length }))
-  const hasSearch = !!query.trim() || priority !== 'all'
-  const allDone = !hasSearch && filter === '待办' && finished > 0 && finished === rows.length
-  const columns = useMemo<ColumnDef<DataGridFeatures, Row>[]>(
-    () => [
-      {
-        accessorKey: 'title',
-        size: 208,
-        header: ({ column }) => <DataGridColumnHeader column={column} title="任务" />,
-        cell: ({ row: { original: task } }) => (
-          <div className="flex min-w-0 items-center gap-1">
-            {task.mine && editable(task.project) && (
-              <Checkbox
-                className="rounded-full"
-                aria-label={(task.progress === 100 ? '取消完成 ' : '完成 ') + task.title}
-                disabled={pending}
-                checked={task.progress === 100}
-                onCheckedChange={() => complete(task)}
-              />
+}
+
+function Deadline({ row, today }: { row: Row; today: string }) {
+  if (row.progress === 100)
+    return <span>{row.completedAt ? projectDay(new Date(row.completedAt)) + ' 完成' : '已完成'}</span>
+  if (!row.due) return <span>待排期</span>
+  const days = differenceInCalendarDays(parseISO(row.due), parseISO(today))
+  if (days < 0)
+    return (
+      <Badge variant="destructive-light" title={row.due}>
+        逾期 {-days} 天
+      </Badge>
+    )
+  return <span title={row.due}>{days === 0 ? '今天截止' : days === 1 ? '明天截止' : taskDate(row)}</span>
+}
+
+function TaskItem({ row, go, edit, complete, pending, refresh, view, today }: { row: Row } & Actions) {
+  const [writing, setWriting] = useState<boolean>()
+  const done = row.progress === 100
+  const active = row.mine && editable(row.project)
+  const manage = row.project.owned && editable(row.project)
+  const parent = parentTitle(row)
+  const show = (key: string) => !view.hidden.includes(key)
+  const schedule = manage && !row.due && !row.blockedAt
+  const details = () => edit({ type: 'detail', task: row })
+  return (
+    <li className="min-w-0">
+      <div
+        className={
+          'grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 @min-[38rem]:grid-cols-[auto_minmax(0,1fr)_minmax(14rem,34%)_7rem] ' +
+          (view.dense ? 'py-2' : 'py-4')
+        }
+      >
+        <div className="row-span-2 flex items-center @min-[38rem]:row-span-1">
+          {active ? (
+            <Checkbox
+              className="rounded-full"
+              aria-label={(done ? '取消完成 ' : '完成 ') + row.title}
+              checked={done}
+              disabled={pending || !!writing}
+              onCheckedChange={() => complete(row)}
+            />
+          ) : (
+            <span className="size-4" />
+          )}
+        </div>
+        <div className="flex min-w-0 flex-col items-start">
+          <Button type="button" size="sm" variant="ghost" className="max-w-full" title={row.title} onClick={details}>
+            {row.milestone && <Diamond aria-label="里程碑" className="text-primary" />}
+            <span className={done ? 'truncate text-muted-foreground line-through' : 'truncate'}>{row.title}</span>
+          </Button>
+          <div className="flex max-w-full flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground">
+            {show('project') && (
+              <Button
+                size="xs"
+                type="button"
+                variant="ghost"
+                title={row.project.name}
+                className="max-w-full"
+                onClick={() => go(row.project.id)}
+              >
+                <span className="truncate">{row.project.name}</span>
+              </Button>
             )}
+            {parent && (
+              <span className="truncate" title={parent}>
+                子任务 · {parent}
+              </span>
+            )}
+            {show('assignee') && <Person member={row.assignee} />}
+            {show('priority') && (
+              <Badge variant={row.priority === 'urgent' ? 'destructive-light' : 'outline'}>
+                {priorities[row.priority]}优先级
+              </Badge>
+            )}
+            {show('createdAt') && <span>{projectDay(new Date(row.createdAt))} 创建</span>}
+          </div>
+          {row.blockedAt && row.reason && (
+            <span className="line-clamp-2 ps-2 text-xs wrap-anywhere text-muted-foreground" title={row.reason}>
+              {row.reason}
+            </span>
+          )}
+        </div>
+        <div className="col-start-2 flex min-w-0 flex-wrap items-center gap-2 ps-2 text-xs text-muted-foreground @min-[38rem]:col-start-auto @min-[38rem]:grid @min-[38rem]:grid-cols-2 @min-[38rem]:ps-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {row.blockedAt ? (
+              <Badge variant="warning-light">受阻</Badge>
+            ) : (
+              show('state') && (done || !row.progress || !show('progress')) && <span>{status(row)}</span>
+            )}
+            {!done && row.progress > 0 && show('progress') && (
+              <div className="flex items-center gap-1.5 tabular-nums">
+                <div className="w-12">
+                  <Progress value={row.progress} aria-label={row.title + ' 进度'} />
+                </div>
+                {row.progress}%
+              </div>
+            )}
+          </div>
+          {show('due') && <Deadline row={row} today={today} />}
+        </div>
+        <div className="col-start-3 row-span-2 row-start-1 flex items-center justify-end gap-1 @min-[38rem]:col-start-auto @min-[38rem]:row-span-1 @min-[38rem]:row-start-auto">
+          {done || !active ? (
+            <Button type="button" variant="ghost" size="sm" onClick={details}>
+              查看
+            </Button>
+          ) : schedule ? (
             <Button
               type="button"
-              variant="ghost"
               size="sm"
-              className="min-w-0 shrink"
-              title={task.title}
-              onClick={() => edit({ type: 'detail', task })}
+              variant="ghost"
+              onClick={() => edit({ type: 'task', task: row, project: row.project })}
             >
-              {task.milestone && <Diamond aria-label="里程碑" />}
-              <span className={task.progress === 100 ? 'truncate text-muted-foreground line-through' : 'truncate'}>
-                {task.title}
-              </span>
+              安排日期
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="text-primary"
+              aria-expanded={!!writing}
+              onClick={() => setWriting((v) => !v)}
+            >
+              {writing ? '收起' : row.blockedAt ? '跟进' : '记进展'}
+            </Button>
+          )}
+          <TaskMenu row={row} refresh={refresh} edit={edit} detail />
+        </div>
+      </div>
+      {writing !== undefined && active && !done && !schedule && (
+        <div hidden={!writing}>
+          <InlineProgress row={row} refresh={refresh} close={() => setWriting(undefined)} />
+        </div>
+      )}
+    </li>
+  )
+}
+
+const batch = 10
+function TaskGroup({ label, rows, ...actions }: { label: string; rows: Row[] } & Actions) {
+  const [open, setOpen] = useState(true)
+  const [limit, setLimit] = useState(batch)
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <div className="flex items-center bg-muted/60 px-2 py-1">
+        <CollapsibleTrigger asChild>
+          <Button type="button" size="sm" variant="ghost" className="w-full justify-start">
+            {open ? <ChevronDown /> : <ChevronRight />}
+            {label} <span className="text-muted-foreground tabular-nums">{rows.length}</span>
+          </Button>
+        </CollapsibleTrigger>
+      </div>
+      <CollapsibleContent>
+        <ul className="divide-y" aria-label={label}>
+          {rows.slice(0, limit).map((row) => (
+            <TaskItem key={row.id} row={row} {...actions} />
+          ))}
+        </ul>
+        {rows.length > limit && (
+          <div className="flex justify-center border-t py-1">
+            <Button type="button" size="sm" variant="ghost" onClick={() => setLimit((n) => n + batch)}>
+              再显示 {Math.min(batch, rows.length - limit)} 项<ChevronDown />
             </Button>
           </div>
-        ),
-      },
-      {
-        id: 'state',
-        accessorFn: status,
-        size: 118,
-        header: ({ column }) => <DataGridColumnHeader column={column} title="状态" />,
-        cell: ({ row: { original: t } }) => (
-          <div className="flex flex-wrap gap-1">
-            <Badge variant={t.blockedAt ? 'warning-light' : 'outline'}>
-              {status(t)}
-              {hidden.includes('progress') && t.progress > 0 && t.progress < 100 ? ' ' + t.progress + '%' : ''}
-            </Badge>
-            {late(t, today) && <Badge variant={t.blockedAt ? 'outline' : 'destructive-light'}>已逾期</Badge>}
-          </div>
-        ),
-      },
-      {
-        id: 'assignee',
-        accessorFn: (t) => t.assignee.name,
-        size: 112,
-        header: ({ column }) => <DataGridColumnHeader column={column} title="负责人" />,
-        cell: ({ row }) => <Person member={row.original.assignee} />,
-      },
-      {
-        id: 'priority',
-        accessorFn: (t) => Object.keys(priorities).indexOf(t.priority),
-        size: 88,
-        header: ({ column }) => <DataGridColumnHeader column={column} title="优先级" />,
-        cell: ({ row: { original: t } }) => (
-          <Badge
-            variant={
-              late(t, today)
-                ? 'outline'
-                : t.priority === 'urgent'
-                  ? 'destructive-light'
-                  : t.priority === 'high'
-                    ? 'warning-light'
-                    : 'outline'
-            }
-          >
-            {priorities[t.priority]}
-          </Badge>
-        ),
-      },
-      {
-        id: 'project',
-        accessorFn: (t) => t.project.name,
-        size: 104,
-        header: ({ column }) => <DataGridColumnHeader column={column} title="项目" />,
-        cell: ({ row }) => (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            className="max-w-full"
-            title={row.original.project.name}
-            onClick={() => go(row.original.project.id)}
-          >
-            <span className="truncate">{row.original.project.name}</span>
-          </Button>
-        ),
-      },
-      {
-        accessorKey: 'progress',
-        size: 106,
-        header: ({ column }) => <DataGridColumnHeader column={column} title="进度" />,
-        cell: ({ row }) => (
-          <span className="flex items-center gap-2 tabular-nums">
-            <Progress aria-label="任务进度" value={row.original.progress} />
-            {row.original.progress}%
-          </span>
-        ),
-      },
-      {
-        accessorKey: 'due',
-        size: 106,
-        cell: ({ row }) =>
-          row.original.due === today && row.original.progress < 100 ? (
-            <Badge variant="outline" title={today}>
-              今天截止
-            </Badge>
-          ) : (
-            taskDate(row.original)
-          ),
-        header: ({ column }) => <DataGridColumnHeader column={column} title="截止日期" />,
-      },
-      {
-        accessorKey: 'createdAt',
-        size: 110,
-        header: ({ column }) => <DataGridColumnHeader column={column} title="创建日期" />,
-        cell: ({ row }) => projectDay(new Date(row.original.createdAt)),
-      },
-      {
-        id: 'action',
-        size: 52,
-        header: () => <span className="sr-only">操作</span>,
-        cell: ({ row: { original: task } }) => <TaskMenu row={task} refresh={refresh} edit={edit} detail />,
-      },
-    ],
-    [today, pending, edit, complete, refresh, go, hidden],
+        )}
+      </CollapsibleContent>
+    </Collapsible>
   )
-  const table = useTable({
-    features: dataGridFeatures,
-    columns,
-    data: visible,
-    getRowId: (t) => t.id,
-    state: { sorting, columnVisibility: Object.fromEntries(hidden.map((id) => [id, false])) },
-    onSortingChange: (updater) =>
-      setView((v) => ({ ...v, sorting: typeof updater === 'function' ? updater(v.sorting) : updater })),
-    initialState: { pagination: { pageIndex: 0, pageSize: 10 } },
-  })
-  const search = (
-    <InputGroup className="min-w-32 flex-1 sm:max-w-64">
-      <InputGroupInput
-        aria-label="搜索任务"
-        placeholder="搜索任务或项目"
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
-      <InputGroupAddon>
-        <Search />
-      </InputGroupAddon>
-    </InputGroup>
-  )
-  const quick = counts.slice(0, 5)
-  const more = counts.slice(5)
-  const selector = (items: typeof counts) => (
-    <Select value={items.some((t) => t.key === filter) ? filter : ''} onValueChange={setFilter}>
-      <SelectTrigger size="sm" aria-label={mobile ? '任务状态' : '更多筛选'}>
-        <SelectValue placeholder="更多" />
-      </SelectTrigger>
-      <SelectContent>
-        {items.map(({ key, count }) => (
-          <SelectItem key={key} value={key}>
-            {key} · {count}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  )
+}
+
+export function TaskGrid({ username, rows, projects, ...actions }: Props) {
+  const storageKey = 'projects.mine.v1.' + username
+  const [query, setQuery] = useState('')
+  const [view, setView] = useState(() => readView(storageKey))
+  const [timeline, setTimeline] = useState(false)
+  const mobile = useIsMobile()
+  const today = projectDay()
+  const { filter, priority } = view
+  const selected = projects.find((p) => p.id === view.projectId)
+  const projectId = selected?.id ?? ''
+  const list = useMemo(() => taskList(rows, view, query, projectId, today), [rows, view, query, projectId, today])
+  const { visible, groups, open, finished } = list
+  const visibleProjects = useMemo(() => [...new Map(visible.map((t) => [t.project.id, t.project])).values()], [visible])
+  const target = creationProject(projects, projectId)
+  const listGroups = useMemo(() => {
+    if (!mobile || !timeline) return groups
+    return groups.flatMap((group) => {
+      if (group.label !== '已逾期' && group.label !== '接下来') return [group]
+      const dates = new Map<string, Row[]>()
+      for (const row of group.rows) {
+        const rows = dates.get(row.due)
+        if (rows) rows.push(row)
+        else dates.set(row.due, [row])
+      }
+      return [...dates.keys()].sort().map((date) => ({ label: date + ' 截止', rows: dates.get(date)! }))
+    })
+  }, [mobile, timeline, groups])
+  const canCreate = selected ? !!target : projects.some((p) => p.owned && editable(p))
+  const special = filter !== '待办' && filter !== '已完成'
+  const filters = Number(!!selected) + Number(priority !== 'all') + Number(special)
+  const restricted = !!query.trim() || !!filters
+  const allDone = !restricted && filter === '待办' && !!finished && !open
+  const setFilter = (filter: string) => setView((v) => ({ ...v, filter, completed: filter === '全部' }))
+  const clear = () => {
+    setQuery('')
+    setView((v) => ({ ...v, projectId: '', priority: 'all', filter: '待办', completed: false }))
+  }
+  const newTask = () =>
+    actions.edit({
+      type: 'task',
+      project: target,
+      milestone: filter === '里程碑',
+      day: filter === '今天截止' ? today : undefined,
+    })
   return (
     <>
-      <Frame spacing="sm" dense className="min-w-0">
-        <FrameHeader>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-col gap-0.5">
-              <FrameTitle>我的任务</FrameTitle>
-              <FrameDescription>{'待办 ' + (rows.length - finished) + ' 项 · 已完成 ' + finished + ' 项'}</FrameDescription>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {rows.length > 0 && (
-                <Tabs value={mode} onValueChange={setMode}>
-                  <TabsList aria-label="任务视图">
-                    <TabsTrigger value="list">
-                      <ListChecks />
-                      清单
-                    </TabsTrigger>
-                    <TabsTrigger value="timeline">
-                      <ChartNoAxesGantt />
-                      时间轴
-                    </TabsTrigger>
-                  </TabsList>
-                </Tabs>
-              )}
-              {canCreate && (
-                <Button size="sm" type="button" onClick={() => edit({ type: 'task' })}>
-                  <Plus />
-                  新建任务
-                </Button>
-              )}
-            </div>
-          </div>
-        </FrameHeader>
-        <FramePanel className="p-0">
-          {rows.length > 0 && (
-            <>
-              {mobile ? (
-                <div className="flex items-center gap-2 px-3 py-2">
-                  {selector(counts)}
-                  <div className="grow" />
-                  {!timeline && <ViewControls view={view} storageKey={storageKey} change={setView} />}
-                </div>
-              ) : (
-                <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1">
-                  <Tabs value={filter} onValueChange={setFilter} className="min-w-0 overflow-x-auto overflow-y-hidden">
-                    <TabsList aria-label="任务状态" variant="line" className="gap-4">
-                      {quick.map(({ key, count }) => (
-                        <TabsTrigger key={key} value={key}>
-                          {key}
-                          <Badge variant="secondary">{count}</Badge>
-                        </TabsTrigger>
-                      ))}
-                    </TabsList>
-                  </Tabs>
-                  {selector(more)}
-                </div>
-              )}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                  <Select value={priority} onValueChange={setPriority}>
-                    <SelectTrigger aria-label="优先级筛选">
-                      <Funnel />
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">优先级</SelectItem>
-                      {Object.entries(priorities).map(([key, label]) => (
-                        <SelectItem key={key} value={key}>
-                          {label}优先级
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {search}
-                  {hasSearch && (
-                    <Button type="button" variant="ghost" size="icon-sm" aria-label="清除筛选" onClick={clear}>
-                      <X />
-                    </Button>
-                  )}
-                </div>
-                {!mobile && !timeline && <ViewControls view={view} storageKey={storageKey} change={setView} />}
-              </div>
-            </>
-          )}
-          {visible.length ? (
-            timeline ? null : (
-              <DataGrid
-                table={table}
-                recordCount={visible.length}
-                i18n={{ labels }}
-                tableLayout={{ dense, width: 'fixed' }}
-                tableClassNames={{ base: hidden.length > 1 ? 'min-w-[620px]' : 'min-w-[880px]' }}
-              >
-                {mobile ? (
-                  <div className="flex min-w-0 flex-col gap-4 p-3">
-                    {table.getRowModel().rows.map(({ original: row }) => (
-                      <TaskLine key={row.id} row={row} edit={edit} pending={pending} complete={complete}>
-                        <TaskMenu row={row} edit={edit} refresh={refresh} detail />
-                      </TaskLine>
-                    ))}
-                  </div>
-                ) : (
-                  <DataGridScrollArea orientation="horizontal" role="region" aria-label="任务列表">
-                    <DataGridTable />
-                  </DataGridScrollArea>
-                )}
-                {(visible.length > 10 || table.getPageCount() > 1) && (
-                  <div className="border-t p-3">
-                    <DataGridPagination sizes={[5, 10, 20, 50]} info="{from}–{to} / {count}" />
-                  </div>
-                )}
-              </DataGrid>
-            )
-          ) : (
-            <EmptyState
-              title={
-                !rows.length
-                  ? '暂时没有分给你的任务'
-                  : allDone
-                    ? '待办已全部完成'
-                    : hasSearch
-                      ? '没有匹配的任务'
-                      : '暂无' + filter + '任务'
-              }
-              action={
-                allDone ? (
-                  <Button variant="outline" type="button" onClick={() => setFilter('已完成')}>
-                    查看已完成
-                  </Button>
-                ) : rows.length ? (
-                  <Button type="button" variant="outline" onClick={clear}>
-                    {hasSearch ? '清除筛选' : '返回待办'}
-                  </Button>
-                ) : !canCreate ? (
-                  <Button type="button" variant="outline" onClick={() => edit({ type: 'project' })}>
-                    新建项目
-                  </Button>
-                ) : undefined
-              }
+      <div className="@container">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Tabs value={filter} onValueChange={setFilter}>
+            <TabsList aria-label="任务范围">
+              <TabsTrigger value="待办">待办 {open}</TabsTrigger>
+              <TabsTrigger value="已完成">已完成 {finished}</TabsTrigger>
+            </TabsList>
+          </Tabs>
+          <div className="order-last flex w-full items-center gap-2 @min-[44rem]:order-none @min-[44rem]:ms-auto @min-[44rem]:w-auto">
+            <InputGroup className="min-w-0 flex-1 @min-[44rem]:w-56 @min-[44rem]:flex-none">
+              <InputGroupInput
+                aria-label="搜索任务"
+                placeholder="搜索任务或项目"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <InputGroupAddon>
+                <Search />
+              </InputGroupAddon>
+            </InputGroup>
+            <ViewControls
+              storageKey={storageKey}
+              view={view}
+              change={setView}
+              projects={projects}
+              projectId={projectId}
+              count={filters}
+              choose={(id) => setView((v) => ({ ...v, projectId: id }))}
             />
+            <Button type="button" size="sm" variant="ghost" aria-pressed={timeline} onClick={() => setTimeline((v) => !v)}>
+              {timeline ? <ListChecks /> : <ChartNoAxesGantt />}
+              {timeline ? '清单' : '时间轴'}
+            </Button>
+          </div>
+          {canCreate && (
+            <Button type="button" size="sm" onClick={newTask}>
+              <Plus />
+              新建任务
+            </Button>
           )}
-        </FramePanel>
-      </Frame>
-      {groups.map(([label, rows]) => (
-        <Frame key={label} dense spacing="sm">
-          <FrameHeader>
-            <FrameTitle>
-              {label} · {rows.length} 项
-            </FrameTitle>
-          </FrameHeader>
-          <FramePanel className="flex min-w-0 flex-col gap-3">
-            {rows.map((row) => (
-              <TaskLine key={row.id} row={row} edit={edit} complete={complete} pending={pending} hideDue />
+        </div>
+        {restricted && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 text-xs">
+            {selected && (
+              <Badge variant="outline" className="max-w-full">
+                <span className="truncate">{selected.name}</span>
+              </Badge>
+            )}
+            {priority !== 'all' && <Badge variant="outline">{priorities[priority as keyof typeof priorities]}优先级</Badge>}
+            {special && <Badge variant="secondary">{filter}</Badge>}
+            <span aria-live="polite" className="text-muted-foreground">
+              匹配 {visible.length} 项
+            </span>
+            <Button type="button" size="xs" variant="ghost" onClick={clear}>
+              <X />
+              清除筛选
+            </Button>
+          </div>
+        )}
+      </div>
+      {!visible.length ? (
+        <EmptyState
+          title={
+            allDone
+              ? '待办已全部完成'
+              : restricted
+                ? '没有匹配的任务'
+                : !rows.length
+                  ? '暂时没有分给你的任务'
+                  : '暂无已完成任务'
+          }
+          desc={allDone ? '已完成 ' + finished + ' 项' : undefined}
+          action={
+            allDone ? (
+              <Button type="button" variant="outline" onClick={() => setFilter('已完成')}>
+                查看已完成
+              </Button>
+            ) : restricted ? (
+              <Button type="button" variant="outline" onClick={clear}>
+                查看全部待办
+              </Button>
+            ) : rows.length ? (
+              <Button type="button" variant="outline" onClick={clear}>
+                返回待办
+              </Button>
+            ) : !canCreate ? (
+              <Button type="button" variant="outline" onClick={() => actions.edit({ type: 'project' })}>
+                新建项目
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : timeline && !mobile ? (
+        <Timeline
+          projects={visibleProjects}
+          personal={visible}
+          edit={actions.edit}
+          refresh={actions.refresh}
+          go={actions.go}
+        />
+      ) : (
+        <Frame dense spacing="sm" className="min-w-0">
+          <FramePanel className="@container min-w-0 divide-y overflow-hidden p-0">
+            {listGroups.map((g) => (
+              <TaskGroup key={g.label} {...g} view={view} today={today} {...actions} />
             ))}
           </FramePanel>
         </Frame>
-      ))}
-      {!mobile && timeline && visible.length > 0 && (
-        <Timeline projects={projects} personal={visible} edit={edit} refresh={refresh} go={go} />
       )}
     </>
   )

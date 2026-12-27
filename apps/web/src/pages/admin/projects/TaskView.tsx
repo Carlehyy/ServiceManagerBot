@@ -1,13 +1,14 @@
 import { type Dispatch, type SetStateAction } from 'react'
-import { Columns3, Save, Settings2 } from 'lucide-react'
+import { ChevronDown, Save, SlidersHorizontal } from 'lucide-react'
 import { toast } from 'sonner'
+import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/components/ui/collapsible'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { priorities } from './model'
+import { priorities, type Project } from './model'
 
 export const fields = {
   state: '状态',
@@ -20,6 +21,7 @@ export const fields = {
 }
 export const statuses = ['待办', '今天截止', '受阻', '已逾期', '已完成', '进行中', '待开始', '里程碑', '待排期', '全部']
 export type TaskView = {
+  projectId?: string
   filter: string
   priority: string
   dense: boolean
@@ -32,7 +34,7 @@ const defaults: TaskView = {
   priority: 'all',
   dense: true,
   completed: false,
-  hidden: ['createdAt', 'assignee', 'progress', 'priority'],
+  hidden: ['createdAt', 'assignee', 'priority'],
   sorting: [],
 }
 
@@ -42,6 +44,7 @@ export function readView(key: string | null, storage?: Pick<Storage, 'getItem'>)
     const view = JSON.parse((storage ?? localStorage).getItem(key) ?? 'null')
     if (
       !view ||
+      (view.projectId !== undefined && typeof view.projectId !== 'string') ||
       !statuses.includes(view.filter) ||
       !['all', ...Object.keys(priorities)].includes(view.priority) ||
       typeof view.dense !== 'boolean' ||
@@ -50,7 +53,8 @@ export function readView(key: string | null, storage?: Pick<Storage, 'getItem'>)
       !view.hidden.every((id: string) => Object.hasOwn(fields, id)) ||
       !Array.isArray(view.sorting) ||
       !view.sorting.every(
-        (s: { id: string; desc: boolean }) => (s.id === 'title' || Object.hasOwn(fields, s.id)) && typeof s.desc === 'boolean',
+        (s: { id: string; desc: boolean }) =>
+          (s.id === 'title' || Object.hasOwn(fields, s.id)) && typeof s.desc === 'boolean',
       )
     )
       return defaults
@@ -66,86 +70,145 @@ export function ViewControls({
   storageKey,
   view,
   change,
+  projects,
+  projectId,
+  choose,
+  count,
 }: {
+  projects: Project[]
+  projectId: string
+  choose: (id: string) => void
+  count: number
   storageKey: string
   view: TaskView
   change: Dispatch<SetStateAction<TaskView>>
 }) {
   function save() {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(view))
+      localStorage.setItem(storageKey, JSON.stringify({ ...view, projectId }))
       toast.success('已在本机保存视图')
     } catch {
       toast.error('无法保存视图，请检查浏览器存储设置')
     }
   }
   return (
-    <div className="flex items-center gap-1">
-      <Button type="button" size="sm" variant="ghost" aria-label="保存视图" title="保存视图" onClick={save}>
-        <Save />
-        <span className="hidden sm:inline">保存视图</span>
-      </Button>
-      <Popover>
-        <PopoverTrigger asChild>
-          <Button type="button" size="sm" variant="outline" aria-label="视图设置">
-            <Settings2 />
-            <span className="hidden sm:inline">设置</span>
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent align="end" className="w-72">
-          <PopoverTitle>视图设置</PopoverTitle>
-          <div className="flex items-center justify-between gap-2">
-            排序
-            <Select
-              value={view.sorting[0]?.id ?? 'auto'}
-              onValueChange={(id) =>
-                change({ ...view, sorting: id === 'auto' ? [] : [{ id, desc: view.sorting[0]?.desc ?? false }] })
-              }
-            >
-              <SelectTrigger aria-label="排序字段">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="auto">默认顺序</SelectItem>
-                {Object.entries({ title: '任务', ...fields }).map(([key, label]) => (
-                  <SelectItem key={key} value={key}>
-                    {label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Button
-              variant="outline"
-              type="button"
-              disabled={!view.sorting.length}
-              onClick={() => change({ ...view, sorting: [{ ...view.sorting[0], desc: !view.sorting[0].desc }] })}
-            >
-              {view.sorting[0]?.desc ? '降序' : '升序'}
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button type="button" size="sm" variant="outline">
+          <SlidersHorizontal />
+          筛选{count > 0 && ' · ' + count}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        className="w-72 max-w-[calc(100vw-2rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
+      >
+        <PopoverTitle>筛选任务</PopoverTitle>
+        <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
+          <Label htmlFor="mine-project">项目</Label>
+          <Select value={projectId || 'all'} onValueChange={(v) => choose(v === 'all' ? '' : v)}>
+            <SelectTrigger id="mine-project" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="max-w-72">
+              <SelectItem value="all">全部项目</SelectItem>
+              {projects.map((p) => (
+                <SelectItem key={p.id} value={p.id}>
+                  {p.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Label htmlFor="mine-state">范围</Label>
+          <Select value={view.filter} onValueChange={(filter) => change({ ...view, filter, completed: filter === '全部' })}>
+            <SelectTrigger id="mine-state" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {statuses.map((f) => (
+                <SelectItem key={f} value={f}>
+                  {f}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Label htmlFor="mine-priority">优先级</Label>
+          <Select value={view.priority} onValueChange={(priority) => change({ ...view, priority })}>
+            <SelectTrigger id="mine-priority" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部优先级</SelectItem>
+              {Object.entries(priorities).map(([value, name]) => (
+                <SelectItem key={value} value={value}>
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <Collapsible>
+          <CollapsibleTrigger asChild>
+            <Button type="button" size="sm" variant="ghost" className="w-full justify-between">
+              视图设置
+              <ChevronDown />
             </Button>
-          </div>
-          <div className="hidden items-center justify-between md:flex">
-            紧凑行距
-            <Switch aria-label="紧凑行距" checked={view.dense} onCheckedChange={(dense) => change({ ...view, dense })} />
-          </div>
-          <div className="hidden items-center gap-2 border-t pt-3 font-medium md:flex">
-            <Columns3 className="size-4" />
-            显示属性
-          </div>
-          <div className="hidden grid-cols-2 gap-2 md:grid">
-            {Object.entries(fields).map(([id, label]) => (
-              <Label key={id}>
-                <Checkbox
-                  checked={!view.hidden.includes(id)}
-                  onCheckedChange={(on) =>
-                    change({ ...view, hidden: on ? view.hidden.filter((key) => key !== id) : [...view.hidden, id] })
-                  }
-                />
-                {label}
-              </Label>
-            ))}
-          </div>
-        </PopoverContent>
-      </Popover>
-    </div>
+          </CollapsibleTrigger>
+          <CollapsibleContent className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              组内排序
+              <Select
+                value={view.sorting[0]?.id ?? 'auto'}
+                onValueChange={(id) =>
+                  change({ ...view, sorting: id === 'auto' ? [] : [{ id, desc: view.sorting[0]?.desc ?? false }] })
+                }
+              >
+                <SelectTrigger aria-label="排序字段">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">默认顺序</SelectItem>
+                  {Object.entries({ title: '任务', ...fields }).map(([key, label]) => (
+                    <SelectItem key={key} value={key}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                variant="outline"
+                type="button"
+                disabled={!view.sorting.length}
+                onClick={() => change({ ...view, sorting: [{ ...view.sorting[0], desc: !view.sorting[0].desc }] })}
+              >
+                {view.sorting[0]?.desc ? '降序' : '升序'}
+              </Button>
+            </div>
+            <div className="flex items-center justify-between">
+              紧凑行距
+              <Switch aria-label="紧凑行距" checked={view.dense} onCheckedChange={(dense) => change({ ...view, dense })} />
+            </div>
+            <div className="flex items-center gap-2 border-t pt-3 font-medium">显示属性</div>
+            <div className="grid grid-cols-2 gap-2">
+              {Object.entries(fields).map(([id, label]) => (
+                <Label key={id}>
+                  <Checkbox
+                    checked={!view.hidden.includes(id)}
+                    onCheckedChange={(on) =>
+                      change({ ...view, hidden: on ? view.hidden.filter((key) => key !== id) : [...view.hidden, id] })
+                    }
+                  />
+                  {label}
+                </Label>
+              ))}
+            </div>
+            <Button type="button" size="sm" variant="outline" onClick={save}>
+              <Save />
+              保存为默认视图
+            </Button>
+          </CollapsibleContent>
+        </Collapsible>
+      </PopoverContent>
+    </Popover>
   )
 }

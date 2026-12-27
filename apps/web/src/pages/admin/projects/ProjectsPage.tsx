@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ProjectDialog } from './ProjectDialog'
 import { TaskGrid } from './TaskGrid'
-import { editable, dueOrder, root, tabs, taskRows, type Editor, type ProjectWorkspace, type Row, type Tab } from './model'
+import { editable, root, tabs, taskRows, type Editor, type ProjectWorkspace, type Row, type Tab } from './model'
 
 import { WorkspaceProjectIds } from './timeline'
 import { Projects } from './Workspace'
@@ -150,8 +150,7 @@ export default function ProjectsPage() {
   const rows = useMemo(
     () =>
       taskRows(data?.projects ?? [], true)
-        .filter((row) => editable(row.project) || row.progress === 100)
-        .sort((a, b) => Number(a.progress === 100) - Number(b.progress === 100) || dueOrder(a, b)),
+        .filter((row) => editable(row.project) || row.progress === 100),
     [data],
   )
   useEffect(() => {
@@ -160,7 +159,6 @@ export default function ProjectsPage() {
     if (task) setEditor((old) => old ?? { type: 'detail', task })
   }, [linkedTask, selected, !!data])
   const projectIds = useMemo(() => data?.projects.map((p) => p.id) ?? [], [data])
-  const canCreate = data?.projects.some((p) => p.owned && editable(p)) ?? false
   const open = (key: Tab) => {
     select(key)
     document.getElementById('admin-main')?.scrollTo({ top: 0 })
@@ -247,7 +245,7 @@ export default function ProjectsPage() {
                   username={data.me.username}
                   rows={rows}
                   edit={edit}
-                  canCreate={canCreate}
+                  projects={data.projects}
                   complete={complete}
                   refresh={refresh}
                   pending={pending}
