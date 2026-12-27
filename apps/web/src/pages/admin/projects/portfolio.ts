@@ -4,8 +4,8 @@ export const labels = { all: '项目总数', active: '进行中', risk: '风险�
 export type Filter = keyof typeof labels
 export type Action = { task?: Row; project: Project; overdue: boolean; beyond: boolean }
 
-export function selection(owned: boolean, filter: Filter) {
-  return [owned ? 'owned' : '', filter === 'all' ? '' : filter].filter(Boolean).join('-')
+export function selection(filter: Filter) {
+  return filter === 'all' ? '' : filter
 }
 
 function snapshot(project: Project, today: string) {
@@ -30,17 +30,15 @@ function snapshot(project: Project, today: string) {
 }
 
 export function scopeFromKey(key: string) {
-  const owned = key === 'owned' || key.startsWith('owned-')
-  const mode = owned ? key.slice(6) : key
+  // Older overview and calendar links may still include the retired owner-only scope.
+  const mode = key.startsWith('owned-') ? key.slice(6) : key
   const filter: Filter = Object.hasOwn(labels, mode) ? (mode as Filter) : 'all'
-  const title = [owned ? '我创建的' : '', filter === 'all' ? '' : labels[filter]].filter(Boolean).join(' · ')
-  return { owned, filter, title }
+  return { filter, title: labels[filter] }
 }
 
 export function portfolio(projects: Project[], key = '', today = projectDay()) {
-  const { owned, filter } = scopeFromKey(key)
+  const { filter } = scopeFromKey(key)
   const all = projects
-    .filter((p) => !owned || p.owned)
     .map((p) => snapshot(p, today))
     .sort(
       (a, b) =>
@@ -55,5 +53,5 @@ export function portfolio(projects: Project[], key = '', today = projectDay()) {
     late: all.filter((p) => p.overdue),
     follow: all.filter((p) => p.actions.length),
   }
-  return { owned, filter, groups, items: groups[filter] }
+  return { filter, groups, items: groups[filter] }
 }
