@@ -7,7 +7,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { AppSidebar, WORKSPACE_TITLE } from '@/components/app-sidebar'
+import { AppSidebar, navigationSize, WORKSPACE_TITLE } from '@/components/app-sidebar'
 import { WorkspaceHeader } from '@/components/workspace-header'
 import { AccountMenu } from '@/components/account-menu'
 import { ThemeToggle } from '@/components/theme-toggle'
@@ -403,6 +403,16 @@ describe('应用外壳', () => {
       ...props,
     }),
   )))
+
+  it('平台导航限制过窄和过宽的偏好，并在小窗口为三栏对话保留空间', () => {
+    expect(navigationSize(1440).width).toBe(256)
+    expect(navigationSize(1440, 32).width).toBe(216)
+    expect(navigationSize(1440, 9999).width).toBe(400)
+    const saved = 380
+    // 右栏出现时仍应容纳助手列表、聊天区、会话侧栏和外框。
+    expect(1152 - navigationSize(1152, saved).width).toBeGreaterThanOrEqual(216 + 320 + 244 + 8)
+    expect(navigationSize(1440, saved).width).toBe(saved)
+  })
 
   it('数字员工收起导航后只有品牌按钮可以展开', () => {
     const html = sidebar({ route: '/digital-employee' }, false)

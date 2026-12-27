@@ -15,18 +15,7 @@
   transition: width 200ms cubic-bezier(.22,1,.36,1), opacity 150ms ease;
 }
 .employee-rail[data-collapsed="true"] { opacity: 0; pointer-events: none; }
-.employee-rail:has(.employee-divider:active) { transition: none; }
-.employee-divider::before {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 50%;
-  width: 1px;
-  background: var(--border);
-}
-.employee-divider:is(:hover,:focus-visible,:active)::before {
-  background: var(--ring);
-  width: 3px;
-}
+.employee-rail:has(.width-divider:active) { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   .employee-rail { transition-property: opacity; }
 }

@@ -13,7 +13,7 @@ import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { MapLauncher } from '@/components/map-launcher'
 import { ThemeToggle } from '@/components/theme-toggle'
-import { AppSidebar } from '@/components/app-sidebar'
+import { AppSidebar, WorkspaceShell } from '@/components/app-sidebar'
 import { WorkspaceHeader } from '@/components/workspace-header'
 import { CurrentAvatar } from '@/components/account-avatar'
 import { AccountMenu } from '@/components/account-menu'
@@ -23,7 +23,7 @@ import { Spinner } from '@/components/spinner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
+import { SidebarInset } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -331,7 +331,6 @@ export function App() {
     ? 'min-h-full w-full min-w-0 bg-background'
     : route === '/smart-routing' ? 'mx-auto w-full min-w-0 max-w-[1560px] px-4 pb-6 pt-3 sm:px-5'
     : 'mx-auto w-full min-w-0 max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 lg:py-7'
-  const [workspaceNav, setWorkspaceNav] = useState(true)
 
   return <TeamName.Provider value={teamName}><TooltipProvider delayDuration={200}>
       <Toaster position="top-center" />
@@ -346,7 +345,7 @@ export function App() {
       ) : <CurrentAvatar.Provider value={user.avatar?.value ?? null}>
         {islandOpen && <IslandDialog trigger={dialogTrigger} close={() => setIslandOpen(false)} />}
         <Button asChild className="fixed left-3 top-3 z-[100] -translate-y-20 focus:translate-y-0"><a href="#admin-main">跳到主要内容</a></Button>
-        <SidebarProvider open={workspaceNav} onOpenChange={setWorkspaceNav} className="service-shell h-dvh overflow-hidden">
+        <WorkspaceShell>
           {/* 个人信息（账户菜单）在页面左下角；触发元素同时交给改密、用户信息与意见反馈三个弹窗，关闭后焦点回到这里。 */}
           <AppSidebar
             key={user.username}
@@ -389,7 +388,7 @@ export function App() {
               </div>
             </div>
           </SidebarInset>
-        </SidebarProvider>
+        </WorkspaceShell>
       </CurrentAvatar.Provider>}
       {user && !needLogin && <ChangePasswordDialog
         trigger={dialogTrigger}

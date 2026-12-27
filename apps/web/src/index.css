@@ -640,6 +640,23 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   --sidebar-accent-foreground: var(--foreground);
   background: var(--sidebar);
 }
+.width-divider::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: 1px;
+  background: var(--border);
+}
+.width-divider:is(:hover,:focus-visible,:active)::before {
+  background: var(--ring);
+  width: 3px;
+}
+.service-shell > .width-divider::before { border-radius: var(--radius); }
+.service-shell > .width-divider:not(:hover,:focus-visible,:active)::before { background: transparent; }
+/* 拖动时导航及正文同步跟手，折叠仍沿用组件原有过渡。 */
+.service-shell:has(> .width-divider:active) :is([data-slot="sidebar-container"],[data-slot="sidebar-gap"]) {
+  transition: none;
+}
 .service-shell [data-slot="sidebar-inset"] { background: var(--card); }
 .service-shell :is([data-sidebar="menu-button"],[data-slot="breadcrumb-list"]) {
   font-size: var(--text-sm);
@@ -659,7 +676,6 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 #model-categories::-webkit-scrollbar,
 #model-form::-webkit-scrollbar { display: none; }
 .service-shell [data-collapsible="icon"] [data-slot="sidebar-header"] { justify-content:center; }
-.service-shell [data-collapsible="icon"] nav { gap:0; }
 .service-shell [data-collapsible="icon"] [data-sidebar="group"] { padding-block: .25rem; }
 @media(min-width:48rem) {
   .service-shell [data-slot="sidebar-inset"] {
