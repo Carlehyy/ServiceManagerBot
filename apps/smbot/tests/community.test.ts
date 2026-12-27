@@ -811,7 +811,7 @@ describe("优秀实践资料与互动", () => {
     expect((await members()).json().members).toEqual([])
   })
 
-  it("按文件统计、按来源案例收藏推荐，分页和首页同序，只有管理员能调整公开资料", async () => {
+  it("按文件统计、按资料独立收藏推荐，分页和首页同序，只有管理员能调整公开资料", async () => {
     const a = await alice(),
       b = await bob(),
       admin = await adminCookie()
@@ -852,7 +852,22 @@ describe("优秀实践资料与互动", () => {
     await get(b, y.src + "?post=" + two)
     expect((await read()).items[0]).toMatchObject({ postId: one, file: { id: y.id }, downloads: 1, saves: 0 })
     await react(b, two, "save")
-    expect((await read()).items[0]).toMatchObject({ postId: two, saves: 1, downloads: 0 })
+    expect((await read()).items[0]).toMatchObject({ file: { id: y.id }, saves: 0 })
+    const savedUrl = "/api/community/material-saves"
+    const bookmark = (postId: string, mediaId: string, active = true, cookie = b) =>
+      app.inject({ method: "PUT", url: savedUrl, headers: { cookie }, payload: { postId, mediaId, active } })
+    expect((await app.inject({ url: savedUrl })).statusCode).not.toBe(200)
+    expect((await get(admin, savedUrl)).statusCode).toBe(403)
+    expect((await app.inject({ method: "PUT", url: savedUrl, headers: { cookie: b, ...EVIL_ORIGIN }, payload: {} })).statusCode).toBe(403)
+    expect((await bookmark(two, "bad")).statusCode).toBe(400)
+    expect((await bookmark(two, x.id)).statusCode).toBe(404)
+    for (let i = 0; i < 2; i++) expect((await bookmark(two, z.id)).statusCode).toBe(200)
+    expect((await read()).items[0]).toMatchObject({ postId: two, saves: 1, downloads: 0, saved: true })
+    expect((await get(a, savedUrl)).json().total).toBe(0)
+    expect((await get(a, url)).json().items[0]).toMatchObject({ saved: false, saves: 1 })
+    expect((await get(b, POSTS_PATH + "/" + two)).json().post.savedMediaIds).toEqual([z.id])
+    expect((await list(b, "?scope=saved")).json().items[0].savedMediaIds).toEqual([z.id])
+    expect((await detail(a, two)).json().post.savedMediaIds).toEqual([])
     expect((await read("?sort=downloads")).items[0].file.id).toBe(y.id)
     expect((await read("?keyword=交接&pageSize=1&page=2")).items[0].file.id).toBe(x.id)
     expect((await read("?keyword=复盘")).total).toBe(1)
@@ -870,11 +885,24 @@ describe("优秀实践资料与互动", () => {
     expect((await read()).items[0].file.id).toBe(x.id)
     expect((await get(b, url + "?sort=no")).statusCode).toBe(400)
     expect((await get(b, url + "?filter=no")).statusCode).toBe(400)
+    await bookmark(one, x.id)
+    expect((await get(b, savedUrl + "?pageSize=1")).json()).toMatchObject({
+      total: 2, savedCounts: { cases: 1, files: 2 }, items: [{ file: { id: x.id }, saved: true }],
+    })
+    expect((await get(b, savedUrl + "?keyword=交接")).json().total).toBe(1)
+    expect((await get(b, savedUrl + "?keyword=%25")).json().total).toBe(0)
+    expect((await read("?keyword=复盘")).items[0].saves).toBe(0)
     await unpublish(a, one, 2)
+    expect((await bookmark(one, x.id)).statusCode).toBe(404)
+    expect((await get(b, savedUrl)).json().items[0]).toMatchObject({ unavailable: true, title: "", author: "" })
     expect((await read()).total).toBe(1)
     expect((await put(admin, 1)).statusCode).toBe(404)
     await publish(a, one, 3)
     expect((await read("?filter=featured")).total).toBe(1)
+    expect((await get(b, savedUrl)).json().items[0]).toMatchObject({ title: "交接", saves: 1 })
+    await bookmark(one, x.id, false)
+    await bookmark(two, z.id, false)
+    expect((await get(b, savedUrl)).json().savedCounts).toEqual({ cases: 1, files: 0 })
     expect((await put(admin, 1, false)).statusCode).toBe(200)
     expect((await read("?filter=featured")).total).toBe(0)
   })
@@ -911,6 +939,12 @@ describe("优秀实践资料与互动", () => {
     const newFile = (await file(a, "新模板.txt")).json().media
     const next = { ...fields, attachments: [{ name: "新模板.txt", id: newFile.id, size: newFile.size }] }
     expect((await save(a, id, { ...input, revision: 3, extras: next })).json().post.hasUnpublishedChanges).toBe(true)
+    const saves = "/api/community/material-saves"
+    const bookmark = (mediaId: string) => app.inject({
+      method: "PUT", url: saves, headers: { cookie: b }, payload: { postId: id, mediaId, active: true },
+    })
+    expect((await bookmark(newFile.id)).statusCode).toBe(404)
+    expect((await bookmark(entry.id)).statusCode).toBe(200)
     expect((await get(b, newFile.src)).statusCode).toBe(404)
     expect((await get(b,"/api/community/materials")).json().items.map((v:{file:unknown})=>v.file)).toEqual([entry])
     expect((await detail(b, id)).json().post.extras).toEqual(extras)
@@ -920,11 +954,15 @@ describe("优秀实践资料与互动", () => {
     expect(JSON.stringify(page)).not.toContain("新模板")
     expect((await get(b, uploaded.src)).statusCode).toBe(200)
     await publish(a, id, 4)
+    expect((await get(b, saves)).json().items).toMatchObject([{ unavailable: true, file: { name: entry.name } }])
+    expect((await detail(b, id)).json().post.savedMediaIds).toEqual([])
     expect((await get(b,"/api/community/materials")).json().items).toMatchObject([{file:{id:newFile.id},downloads:0}])
     expect((await get(b, uploaded.src)).statusCode).toBe(404)
     expect((await get(b, cover)).statusCode).toBe(404)
     expect((await get(b, newFile.src)).statusCode).toBe(200)
     await unpublish(a, id, 5)
+    expect((await bookmark(newFile.id)).statusCode).toBe(404)
+    expect((await bookmark(entry.id)).statusCode).toBe(404)
     expect((await get(b, newFile.src)).statusCode).toBe(404)
     expect((await get(b,"/api/community/materials")).json().items).toEqual([])
     expect((await list(b, "?highlights=1")).json().highlights.files).toEqual([])

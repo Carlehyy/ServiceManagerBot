@@ -19,7 +19,8 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { bestPracticesHash, LIST_HASH, postHash } from './bestPracticesRoute'
 import { line, meta, hover } from './PracticeElements'
 import { formatBytes, postErrorMessage } from './postFormat'
-import { attachmentUrl, type Material, type MaterialFilter, type MaterialSort } from './postsApi'
+import { SavedTabs, MaterialBookmark, materialSavesPath } from './PracticeSaves'
+import { attachmentUrl, type SavedCounts, type Material, type MaterialFilter, type MaterialSort } from './postsApi'
 
 function DownloadFile({ item, compact = false }: { item: Material; compact?: boolean }) {
   const { file, postId } = item
@@ -58,7 +59,7 @@ function Labels({ item, compact = false }: { item: Material; compact?: boolean }
   )
 }
 
-export function MaterialSummary({ files }: { files?: Material[] }) {
+export function MaterialSummary({ files, reload }: { files?: Material[]; reload?: () => void }) {
   return (
     <Frame dense>
       <FrameHeader className="flex-row items-center justify-between gap-2">
@@ -96,7 +97,10 @@ export function MaterialSummary({ files }: { files?: Material[] }) {
                   {formatBytes(item.file.size)} · {item.downloads} 次下载
                 </span>
               </a>
-              <DownloadFile item={item} compact />
+              <div className="flex items-center">
+                <MaterialBookmark postId={item.postId} file={item.file} saved={item.saved} reload={reload} compact />
+                <DownloadFile item={item} compact />
+              </div>
             </div>
           ))
         )}
@@ -115,26 +119,41 @@ const filters = [
   ['pinned', '置顶'],
 ] as const
 const adminPath = '/api/admin/community/materials'
-type Result = { items: Material[]; total: number }
+type Result = { items: Material[]; total: number; savedCounts?: SavedCounts }
 type Control = 'pinned' | 'featured'
 
 const gridColumns = (admin: boolean) =>
   admin
     ? '@min-[52rem]/materials:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_10rem_12rem]'
-    : '@min-[52rem]/materials:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_10rem_5rem]'
+    : '@min-[52rem]/materials:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_10rem_11rem]'
 
 function MaterialRow({
   item,
   admin,
   pending,
+  reload,
   toggle,
 }: {
   item: Material
   admin: boolean
   pending: boolean
+  reload: () => void
   toggle: (item: Material, key: Control) => void
 }) {
   const { file, title, postId, author } = item
+  if (item.unavailable)
+    return (
+      <article aria-label={file.name} className="flex min-w-0 items-center gap-3">
+        <FileType type={getFileType(file.name)} />
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <h3 title={file.name} className="truncate font-medium">
+            {file.name}
+          </h3>
+          <Badge variant="outline">暂不可用</Badge>
+        </div>
+        <MaterialBookmark postId={postId} file={file} saved disabled={pending} reload={reload} />
+      </article>
+    )
   return (
     <article
       aria-label={file.name}
@@ -177,12 +196,18 @@ function MaterialRow({
           <Download className="size-3.5" />
           {item.downloads}
         </span>
-        <span className="flex items-center gap-1" aria-label={'案例收藏 ' + item.saves + ' 次'} title="案例收藏">
+        <span className="flex items-center gap-1" aria-label={'资料收藏 ' + item.saves + ' 次'} title="资料收藏">
           <Bookmark className="size-3.5" />
           {item.saves}
         </span>
       </div>
-      <div className={admin ? 'grid grid-cols-[repeat(2,5.5rem)] items-center justify-end gap-2' : 'flex justify-end'}>
+      <div
+        className={
+          admin
+            ? 'grid grid-cols-[repeat(2,5.5rem)] items-center justify-end gap-2'
+            : 'grid grid-cols-[5rem_4.5rem] items-center justify-end gap-2'
+        }
+      >
         {admin ? (
           (['featured', 'pinned'] as const).map((key) => {
             const label = key === 'featured' ? '精选' : '置顶'
@@ -202,14 +227,25 @@ function MaterialRow({
             )
           })
         ) : (
-          <DownloadFile item={item} />
+          <>
+            <MaterialBookmark postId={postId} file={file} saved={item.saved} disabled={pending} reload={reload} />
+            <DownloadFile item={item} />
+          </>
         )}
       </div>
     </article>
   )
 }
 
-export function MaterialsPage({ admin = false, memory }: { admin?: boolean; memory?: MutableRefObject<MaterialQuery | null> }) {
+export function MaterialsPage({
+  admin = false,
+  memory,
+  saved = false,
+}: {
+  saved?: boolean
+  admin?: boolean
+  memory?: MutableRefObject<MaterialQuery | null>
+}) {
   const [query, setQuery] = useState(() => memory?.current ?? initial)
   const [input, setInput] = useState(query.keyword)
   const [result, setResult] = useState<Result>()
@@ -229,10 +265,17 @@ export function MaterialsPage({ admin = false, memory }: { admin?: boolean; memo
     if (memory) memory.current = query
     const controller = new AbortController()
     const { keyword, sort, filter, page, pageSize } = query
-    const params = new URLSearchParams({ keyword, sort, filter, page: String(page), pageSize: String(pageSize) })
+    const params = new URLSearchParams({
+      keyword,
+      ...(saved ? {} : { sort, filter }),
+      page: String(page),
+      pageSize: String(pageSize),
+    })
     setBusy(true)
     setError('')
-    api<Result>('GET', (admin ? adminPath : '/api/community/materials') + '?' + params, undefined, { signal: controller.signal })
+    api<Result>('GET', (admin ? adminPath : saved ? materialSavesPath : '/api/community/materials') + '?' + params, undefined, {
+      signal: controller.signal,
+    })
       .then((next) => {
         if (controller.signal.aborted) return
         const last = Math.max(1, Math.ceil(next.total / pageSize))
@@ -249,7 +292,7 @@ export function MaterialsPage({ admin = false, memory }: { admin?: boolean; memo
         if (!controller.signal.aborted) setBusy(false)
       })
     return () => controller.abort()
-  }, [admin, query, memory, refresh])
+  }, [admin, saved, query, memory, refresh])
 
   async function toggle(item: Material, key: Control) {
     if (busy || saving || !admin) return
@@ -293,23 +336,36 @@ export function MaterialsPage({ admin = false, memory }: { admin?: boolean; memo
   return (
     <Frame dense className="mx-auto w-full min-w-0 max-w-[74rem] @container/materials">
       <FrameHeader>
-        <div className="grid min-w-0 grid-cols-[1fr_auto] items-center gap-2 @min-[48rem]/materials:grid-cols-[auto_auto_1fr_auto]">
-          <div className={line}>
-            <FrameTitle className={line}>
-              <FolderOpen className="size-4" />
-              实用资料
-            </FrameTitle>
-            {result && <span className={meta}>{result.total} 份</span>}
-          </div>
-          <Tabs value={filter} onValueChange={(v) => change({ filter: v as MaterialFilter })}>
-            <TabsList variant="line" aria-label="资料范围">
-              {filters.map(([id, text]) => (
-                <TabsTrigger key={id} value={id}>
-                  {text}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
+        <div
+          className={cn(
+            'grid min-w-0 items-center gap-2',
+            saved
+              ? 'grid-cols-1 @min-[38rem]/materials:grid-cols-[auto_1fr]'
+              : 'grid-cols-[1fr_auto] @min-[48rem]/materials:grid-cols-[auto_auto_1fr_auto]',
+          )}
+        >
+          {saved ? (
+            <SavedTabs files counts={result?.savedCounts} />
+          ) : (
+            <>
+              <div className={line}>
+                <FrameTitle className={line}>
+                  <FolderOpen className="size-4" />
+                  实用资料
+                </FrameTitle>
+                {result && <span className={meta}>{result.total} 份</span>}
+              </div>
+              <Tabs value={filter} onValueChange={(v) => change({ filter: v as MaterialFilter })}>
+                <TabsList variant="line" aria-label="资料范围">
+                  {filters.map(([id, text]) => (
+                    <TabsTrigger key={id} value={id}>
+                      {text}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
+            </>
+          )}
           <div className="min-w-0 @min-[48rem]/materials:w-72 @min-[48rem]/materials:justify-self-end">
             <InputGroup>
               <InputGroupInput
@@ -331,16 +387,18 @@ export function MaterialsPage({ admin = false, memory }: { admin?: boolean; memo
               )}
             </InputGroup>
           </div>
-          <Select value={sort} onValueChange={(v) => change({ sort: v as MaterialSort })}>
-            <SelectTrigger aria-label="资料排序" className="justify-self-end">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="recommended">综合推荐</SelectItem>
-              <SelectItem value="downloads">下载最多</SelectItem>
-              <SelectItem value="latest">最新发布</SelectItem>
-            </SelectContent>
-          </Select>
+          {!saved && (
+            <Select value={sort} onValueChange={(v) => change({ sort: v as MaterialSort })}>
+              <SelectTrigger aria-label="资料排序" className="justify-self-end">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="recommended">综合推荐</SelectItem>
+                <SelectItem value="downloads">下载最多</SelectItem>
+                <SelectItem value="latest">最新发布</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
         </div>
       </FrameHeader>
       <FramePanel>
@@ -366,8 +424,10 @@ export function MaterialsPage({ admin = false, memory }: { admin?: boolean; memo
           ) : result.items.length === 0 ? (
             <EmptyState
               icon={<FolderOpen />}
-              title={filtered ? '没有符合条件的资料' : '暂无实用资料'}
-              desc={filtered ? '试试其他关键词或筛选条件' : '已发布案例的附件会显示在这里'}
+              title={filtered ? '没有符合条件的资料' : saved ? '还没有收藏资料' : '暂无实用资料'}
+              desc={
+                filtered ? '试试其他关键词或筛选条件' : saved ? '在资料列表或案例附件旁点击收藏' : '已发布案例的附件会显示在这里'
+              }
               action={
                 filtered ? (
                   <Button
@@ -381,7 +441,9 @@ export function MaterialsPage({ admin = false, memory }: { admin?: boolean; memo
                   </Button>
                 ) : !admin ? (
                   <Button asChild variant="outline">
-                    <a href={LIST_HASH}>全部实践</a>
+                    <a href={saved ? bestPracticesHash({ view: 'materials' }) : LIST_HASH}>
+                      {saved ? '浏览实用资料' : '全部实践'}
+                    </a>
                   </Button>
                 ) : undefined
               }
@@ -393,7 +455,7 @@ export function MaterialsPage({ admin = false, memory }: { admin?: boolean; memo
                 <span>来源案例</span>
                 <div className="grid grid-cols-2 gap-4">
                   <span>下载量</span>
-                  <span>案例收藏</span>
+                  <span>资料收藏</span>
                 </div>
                 <span className="text-right">{admin ? '推荐管理' : '操作'}</span>
               </div>
@@ -404,7 +466,14 @@ export function MaterialsPage({ admin = false, memory }: { admin?: boolean; memo
                 )}
               >
                 {result.items.map((item) => (
-                  <MaterialRow key={keyOf(item)} item={item} admin={admin} pending={busy || saving} toggle={toggle} />
+                  <MaterialRow
+                    reload={reload}
+                    key={keyOf(item)}
+                    item={item}
+                    admin={admin}
+                    pending={busy || saving}
+                    toggle={toggle}
+                  />
                 ))}
               </div>
             </>

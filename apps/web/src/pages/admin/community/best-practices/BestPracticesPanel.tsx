@@ -65,13 +65,20 @@ export function PracticeActions({ view }: { view: BestPracticesRoute['view'] }) 
   )
 }
 
-export function BestPracticesPanel({ route }: { route: BestPracticesRoute }) {
+export function BestPracticesPanel({ route, editorActions }: { route: BestPracticesRoute; editorActions?: HTMLElement | null }) {
   // 切换视图时内容区回到顶部，不让上一个视图的滚动位置带过来；首次进入交给壳层。
   const [memory] = useState<Partial<Record<PostListScope, ListPosition>>>({})
   const materials = useRef<MaterialQuery | null>(null)
-  const source = useRef<'list' | 'saved' | 'mine' | 'materials'>('list')
+  const savedFiles = useRef<MaterialQuery | null>(null)
+  const source = useRef<'list' | 'saved' | 'savedFiles' | 'mine' | 'materials'>('list')
   useEffect(() => {
-    if (route.view === 'list' || route.view === 'saved' || route.view === 'mine' || route.view === 'materials')
+    if (
+      route.view === 'list' ||
+      route.view === 'saved' ||
+      route.view === 'savedFiles' ||
+      route.view === 'mine' ||
+      route.view === 'materials'
+    )
       source.current = route.view
   }, [route.view])
   const entered = useRef(false)
@@ -86,19 +93,21 @@ export function BestPracticesPanel({ route }: { route: BestPracticesRoute }) {
 
   switch (route.view) {
     case 'materials':
-      return <MaterialsPage memory={materials} />
+      return <MaterialsPage key="materials" memory={materials} />
+    case 'savedFiles':
+      return <MaterialsPage key="savedFiles" memory={savedFiles} saved />
     case 'saved':
       return <PostListPanel memory={memory} key="saved" scope="saved" />
     case 'weekly':
-      return <PostEditorPage key="weekly" postId={null} weekly />
+      return <PostEditorPage toolbarHost={editorActions} key="weekly" postId={null} weekly />
     case 'mine':
       return <PostListPanel memory={memory} key="mine" scope="mine" />
     case 'new':
-      return <PostEditorPage key="new" postId={null} />
+      return <PostEditorPage toolbarHost={editorActions} key="new" postId={null} />
     case 'post':
       return <PostDetail source={source.current} key={route.id} id={route.id} />
     case 'edit':
-      return <PostEditorPage key={`edit-${route.id}`} postId={route.id} />
+      return <PostEditorPage toolbarHost={editorActions} key={`edit-${route.id}`} postId={route.id} />
     default:
       return <PostListPanel memory={memory} key="all" scope="all" />
   }

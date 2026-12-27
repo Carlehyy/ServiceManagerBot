@@ -1,3 +1,4 @@
+import { MaterialBookmark } from './PracticeSaves'
 import { useState } from 'react'
 import { Bookmark, Heart, Download, MessageCircle, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -71,7 +72,19 @@ export function Category({
     </Select>
   )
 }
-export function Files({ files, remove, postId }: { postId?: string; files: Attachment[]; remove?: (i: number) => void }) {
+export function Files({
+  files,
+  remove,
+  postId,
+  savedMediaIds,
+  reload,
+}: {
+  savedMediaIds?: string[]
+  reload?: () => void
+  postId?: string
+  files: Attachment[]
+  remove?: (i: number) => void
+}) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {files.map(({ name, size, id }, i) => {
@@ -84,6 +97,9 @@ export function Files({ files, remove, postId }: { postId?: string; files: Attac
               </span>
               <span className={meta}>{formatBytes(size)}</span>
             </div>
+            {postId && savedMediaIds && (
+              <MaterialBookmark postId={postId} file={{ id, name }} saved={savedMediaIds.includes(id)} reload={reload} compact />
+            )}
             {remove ? (
               <Button type="button" variant="ghost" size="icon-sm" aria-label={'移除 ' + name} onClick={() => remove(i)}>
                 <X />

@@ -46,7 +46,20 @@ const HOUR = 3_600_000
 const DAY = 24 * HOUR
 
 /** 结构版本：改表结构时加一，并在构造里写升级步骤。 */
-const SCHEMA_VERSION = 4
+const SCHEMA_VERSION = 5
+
+// 仅保留收藏时已公开的文件名。即使附件被移除，用户也可以识别并取消这条收藏。
+const MIGRATION_V5 = `
+CREATE TABLE community_material_saves (
+  post_id TEXT NOT NULL,
+  media_id TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(post_id, media_id, user_id)
+);
+CREATE INDEX idx_community_material_saves_user ON community_material_saves(user_id, created_at DESC);
+`
 
 const MIGRATION_V4 = `
 CREATE TABLE community_materials (
@@ -67,6 +80,20 @@ const PUBLIC_FILES = `community_posts p
   JOIN community_media m ON m.id=json_extract(a.value,'$.id') AND m.owner_id=p.owner_id AND m.kind='attachment'
   LEFT JOIN community_materials c ON c.post_id=p.id AND c.media_id=m.id`
 
+
+const FILE_STATS = `COALESCE(c.downloads,0) AS downloads, COALESCE(c.pinned,0) AS pinned,
+  COALESCE(c.featured,0) AS featured, COALESCE(c.revision,0) AS revision,
+  (SELECT COUNT(*) FROM community_material_saves r WHERE r.post_id=p.id AND r.media_id=m.id) AS saves`
+
+function materialView(row: Record<string, unknown>): Material {
+  return {
+    postId: String(row.id), title: String(row.published_title ?? ""), author: String(row.owner_display_name ?? ""),
+    file: { id: String(row.media_id), name: String(row.name), size: Number(row.size ?? 0) },
+    downloads: Number(row.downloads ?? 0), saves: Number(row.saves ?? 0), featured: row.featured === 1,
+    pinned: row.pinned === 1, revision: Number(row.revision ?? 0), saved: row.saved === 1,
+    ...(row.unavailable ? { unavailable: true } : {}),
+  }
+}
 
 const MIGRATION_V3 = `
 ALTER TABLE community_comments ADD COLUMN reply_to INTEGER;
@@ -564,6 +591,7 @@ export class CommunityStore {
           this.db.prepare("INSERT INTO community_weekly VALUES(1,?,?,0)").run(JSON.stringify(DEFAULT_QUESTIONS), weekStart(this.now()))
         }
         if (version < 4) this.db.exec(MIGRATION_V4)
+        if (version < 5) this.db.exec(MIGRATION_V5)
         this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
       })
     } catch (error) {
@@ -825,7 +853,66 @@ export class CommunityStore {
     }))
   }
 
-  materials(paging: Paging, keyword = "", sort: MaterialSort = "recommended", filter: MaterialFilter = "all") {
+  saveMaterial(viewer: number, postId: string, mediaId: string, active: boolean) {
+    return this.write(() => this.transaction(() => {
+      if (!active) {
+        this.db.prepare("DELETE FROM community_material_saves WHERE user_id=? AND post_id=? AND media_id=?")
+          .run(viewer, postId, mediaId)
+        return true
+      }
+      const file = this.db.prepare(`SELECT m.name FROM ${PUBLIC_FILES} WHERE p.id=? AND m.id=?`).get(postId, mediaId)
+      if (!file) return false
+      this.db.prepare(`INSERT INTO community_material_saves(post_id,media_id,user_id,name,created_at)
+        VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`).run(postId, mediaId, viewer, String(file.name), this.now())
+      return true
+    }))
+  }
+
+  savedMediaIds(viewer: number, posts: string[]) {
+    return this.read(() => {
+      const byPost = new Map<string, string[]>()
+      if (!posts.length) return byPost
+      const rows = this.db.prepare(`SELECT p.id, m.id AS media_id FROM ${PUBLIC_FILES}
+        JOIN community_material_saves b ON b.post_id=p.id AND b.media_id=m.id
+        WHERE b.user_id=? AND p.id IN (SELECT value FROM json_each(?))`).all(viewer, JSON.stringify(posts))
+      for (const row of rows) {
+        const id = String(row.id)
+        byPost.set(id, [...(byPost.get(id) ?? []), String(row.media_id)])
+      }
+      return byPost
+    })
+  }
+
+  savedCounts(viewer: number) {
+    return this.read(() => {
+      const counts = this.db.prepare(`SELECT
+        (SELECT COUNT(*) FROM community_reactions r JOIN community_posts p ON p.id=r.post_id
+          WHERE r.user_id=? AND r.kind='save' AND p.published_doc IS NOT NULL) AS cases,
+        (SELECT COUNT(*) FROM community_material_saves WHERE user_id=?) AS files`).get(viewer, viewer)!
+      return { cases: Number(counts.cases), files: Number(counts.files) }
+    })
+  }
+
+  savedMaterials(viewer: number, paging: Paging, keyword = "") {
+    return this.read(() => {
+      // 只有发布版仍含原附件时才关联案例、作者和统计。禁止从工作副本补全数据。
+      const from = `FROM community_material_saves b
+        LEFT JOIN community_posts p ON p.id=b.post_id AND p.published_doc IS NOT NULL AND EXISTS(
+          SELECT 1 FROM json_each(p.published_extras,'$.attachments') WHERE json_extract(value,'$.id')=b.media_id)
+        LEFT JOIN community_media m ON m.id=b.media_id AND m.owner_id=p.owner_id AND m.kind='attachment'
+        LEFT JOIN community_materials c ON c.post_id=p.id AND c.media_id=m.id
+        WHERE b.user_id=?` + (keyword ? " AND (b.name LIKE ? ESCAPE '\\' OR p.published_title LIKE ? ESCAPE '\\' OR p.owner_display_name LIKE ? ESCAPE '\\')" : "")
+      const args = keyword ? [viewer, ...Array(3).fill(likePattern(keyword))] : [viewer]
+      const total = Number(this.db.prepare(`SELECT COUNT(*) AS n ${from}`).get(...args)!.n)
+      const rows = this.db.prepare(`SELECT b.post_id AS id, b.media_id, b.name, m.size, p.published_title, p.owner_display_name,
+        m.id IS NULL AS unavailable, 1 AS saved, ${FILE_STATS} ${from}
+        ORDER BY b.created_at DESC, b.rowid DESC LIMIT ? OFFSET ?`)
+        .all(...args, paging.pageSize, (paging.page - 1) * paging.pageSize)
+      return { total, items: rows.map(materialView) }
+    })
+  }
+
+  materials(paging: Paging, keyword = "", sort: MaterialSort = "recommended", filter: MaterialFilter = "all", viewer?: number) {
     return this.read(() => {
       const where = [
         filter === "featured" ? "c.featured=1" : filter === "pinned" ? "c.pinned=1" : "1",
@@ -833,34 +920,28 @@ export class CommunityStore {
       ].join(" AND ")
       const params = keyword ? Array(3).fill(likePattern(keyword)) : []
       const total = Number(this.db.prepare(`SELECT COUNT(*) AS n FROM ${PUBLIC_FILES} WHERE ${where}`).get(...params)!.n)
-      return { total, items: this.rankedFiles(paging, where, params, sort) }
+      return { total, items: this.rankedFiles(paging, where, params, sort, viewer) }
     })
   }
 
-  private rankedFiles(paging: Paging, where: string, params: string[], sort: MaterialSort): Material[] {
-    // 每个附件独立计下载，共享来源案例的收藏数。置顶与精选只干预综合推荐。
-    const order = sort === "recommended" ? "pinned DESC, featured DESC, (downloads + 2*saves) DESC, "
+  private rankedFiles(paging: Paging, where: string, params: string[], sort: MaterialSort, viewer?: number): Material[] {
+    // 每个附件独立统计下载和收藏。置顶与精选只干预综合推荐。
+    const order = sort === "recommended" ? "pinned DESC, featured DESC, (downloads + 3*saves) DESC, "
       : sort === "downloads" ? "downloads DESC, " : ""
     const rows = this.db.prepare(`SELECT * FROM (
       SELECT p.id, p.published_title, p.owner_display_name, p.published_at, p.rowid AS sequence,
         m.id AS media_id, m.name, m.size, a.key AS position,
-        COALESCE(c.downloads,0) AS downloads, COALESCE(c.pinned,0) AS pinned,
-        COALESCE(c.featured,0) AS featured, COALESCE(c.revision,0) AS revision,
-        (SELECT COUNT(*) FROM community_reactions r WHERE r.post_id=p.id AND r.kind='save') AS saves
+        ${FILE_STATS},
+        EXISTS(SELECT 1 FROM community_material_saves r WHERE r.post_id=p.id AND r.media_id=m.id AND r.user_id=?) AS saved
       FROM ${PUBLIC_FILES} WHERE ${where}
     ) ORDER BY ${order}published_at DESC, sequence DESC, position LIMIT ? OFFSET ?`)
-      .all(...params, paging.pageSize, (paging.page - 1) * paging.pageSize)
-    return rows.map(row => ({
-      postId: String(row.id), title: String(row.published_title), author: String(row.owner_display_name),
-      file: { id: String(row.media_id), name: String(row.name), size: Number(row.size) },
-      downloads: Number(row.downloads), saves: Number(row.saves), featured: row.featured === 1,
-      pinned: row.pinned === 1, revision: Number(row.revision),
-    }))
+      .all(viewer ?? null, ...params, paging.pageSize, (paging.page - 1) * paging.pageSize)
+    return rows.map(materialView)
   }
 
-  highlights() {
+  highlights(viewer?: number) {
     return this.read(() => {
-      const files = this.rankedFiles({page: 1, pageSize: 3}, "1", [], "recommended")
+      const files = this.rankedFiles({page: 1, pageSize: 3}, "1", [], "recommended", viewer)
       const authors = this.db.prepare(`SELECT owner_id AS ownerId, owner_display_name AS name, COUNT(*) AS count
         FROM community_posts WHERE published_doc IS NOT NULL GROUP BY owner_id ORDER BY count DESC, MAX(published_at) DESC LIMIT 5`).all()
       const participants = this.db.prepare(`SELECT COUNT(DISTINCT owner_id) AS n FROM community_posts

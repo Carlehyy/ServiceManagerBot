@@ -6,6 +6,12 @@ import {
 const ID = '3f6c1b2a-9c4e-4f5a-8b7d-2e1c0a9b8d7e'
 
 describe('优秀实践的页内地址', () => {
+  it('收藏案例和资料均能单独刷新，错误的子地址回到全部实践', () => {
+    for (const view of ['saved', 'savedFiles'] as const)
+      expect(parseBestPracticesRoute(bestPracticesHash({view}))).toEqual({view})
+    expect(parseBestPracticesRoute('#best-practices/saved/materials/extra')).toEqual({view:'list'})
+  })
+
   it('五个视图各有自己的地址，解析与生成互为逆运算', () => {
     const routes = [
       { view: 'list' as const },

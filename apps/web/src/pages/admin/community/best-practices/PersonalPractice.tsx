@@ -172,7 +172,15 @@ export function Creation({
   )
 }
 
-export function SavedCase({ post, onChange }: { post: PostView; onChange: (social: Social) => void }) {
+export function SavedCase({
+  post,
+  onChange,
+  reload,
+}: {
+  reload?: () => void
+  post: PostView
+  onChange: (social: Social) => void
+}) {
   const files = post.extras?.attachments
   return (
     <Entry post={post}>
@@ -186,7 +194,7 @@ export function SavedCase({ post, onChange }: { post: PostView; onChange: (socia
               </Button>
             </PopoverTrigger>
             <PopoverContent aria-label="配套附件" align="end">
-              <Files files={files} postId={post.id} />
+              <Files files={files} savedMediaIds={post.savedMediaIds} reload={reload} postId={post.id} />
             </PopoverContent>
           </Popover>
         )}

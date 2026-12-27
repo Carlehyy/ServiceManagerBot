@@ -3,6 +3,7 @@
  *
  * - #best-practices                       列表（所有人的已发布帖子）
  * - #best-practices/mine                  我的帖子（草稿、已发布、已下线）
+ * - #best-practices/saved[/materials]   收藏的案例 / 资料
  * - #best-practices/materials            实用资料
  * - #best-practices/new                   写帖子
  * - #best-practices/post/<帖子 ID>        阅读页
@@ -19,7 +20,7 @@ const TAB_PREFIX = `${BEST_PRACTICES_TAB}/`
 export type BestPracticesRoute =
   | { view: 'list' }
   | { view: 'mine' }
-  | { view: 'saved' | 'weekly' | 'materials' }
+  | { view: 'saved' | 'savedFiles' | 'weekly' | 'materials' }
   | { view: 'new' }
   | { view: 'post', id: string }
   | { view: 'edit', id: string }
@@ -31,6 +32,7 @@ export function parseBestPracticesRoute(hash: string): BestPracticesRoute | null
   if (!value.startsWith(TAB_PREFIX)) return null
   const rest = value.slice(TAB_PREFIX.length)
   if (rest === '') return { view: 'list' }
+  if (rest === 'saved/materials') return { view: 'savedFiles' }
   if (rest === 'saved' || rest === 'weekly' || rest === 'materials') return { view: rest }
   if (rest === 'mine') return { view: 'mine' }
   if (rest === 'new') return { view: 'new' }
@@ -45,6 +47,7 @@ export function bestPracticesHash(route: BestPracticesRoute): string {
   switch (route.view) {
     case 'list': return `#${BEST_PRACTICES_TAB}`
     case 'weekly': case 'materials': case 'saved': return '#' + TAB_PREFIX + route.view
+    case 'savedFiles': return '#' + TAB_PREFIX + 'saved/materials'
     case 'mine': return `#${TAB_PREFIX}mine`
     case 'new': return `#${TAB_PREFIX}new`
     case 'post': return `#${TAB_PREFIX}post/${route.id}`

@@ -54,6 +54,7 @@ import {
 } from './postsApi'
 
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { SavedTabs } from './PracticeSaves'
 import { MaterialSummary } from './MaterialsPage'
 import { Category, Cover, Portrait, Reactions, column, hover, line, meta, row } from './PracticeElements'
 
@@ -64,7 +65,17 @@ const modes = [
   ['hot', '热门', Flame],
 ] as const
 
-function Aside({ data, filter, onWeekly }: { data?: Highlights; filter: (q: string) => void; onWeekly: () => void }) {
+function Aside({
+  data,
+  filter,
+  onWeekly,
+  reload,
+}: {
+  reload: () => void
+  data?: Highlights
+  filter: (q: string) => void
+  onWeekly: () => void
+}) {
   return (
     <aside aria-label="社区动态" className={column}>
       <Frame dense>
@@ -94,7 +105,7 @@ function Aside({ data, filter, onWeekly }: { data?: Highlights; filter: (q: stri
           <span className={meta}>{data?.participants ? data.participants + ' 人参与' : '分享你的交接经验'}</span>
         </FramePanel>
       </Frame>
-      <MaterialSummary files={data?.files} />
+      <MaterialSummary reload={reload} files={data?.files} />
       {!!data?.authors.length && (
         <Frame dense>
           <FrameHeader>
@@ -202,7 +213,13 @@ export interface ListPosition {
   pageSize: PostPageSize
   top: number
 }
-export function PostListPanel({ scope, memory }: { scope: PostListScope; memory?: Partial<Record<PostListScope, ListPosition>> }) {
+export function PostListPanel({
+  scope,
+  memory,
+}: {
+  scope: PostListScope
+  memory?: Partial<Record<PostListScope, ListPosition>>
+}) {
   const [prior] = useState(() => memory?.[scope])
   const restoreTop = useRef(prior?.top)
   const [sort, setSort] = useState(prior?.sort ?? 'recommended')
@@ -342,7 +359,9 @@ export function PostListPanel({ scope, memory }: { scope: PostListScope; memory?
     } catch (reason) {
       if (!mounted.current) return
       if (isPostNotFound(reason)) setRefresh((n) => n + 1)
-      toast.error(postErrorMessage(reason, action === 'publish' ? '发布没有完成，请打开帖子检查后再试' : '操作没有完成，请稍后重试'))
+      toast.error(
+        postErrorMessage(reason, action === 'publish' ? '发布没有完成，请打开帖子检查后再试' : '操作没有完成，请稍后重试'),
+      )
     } finally {
       if (mounted.current) setBusyId(null)
     }
@@ -407,7 +426,12 @@ export function PostListPanel({ scope, memory }: { scope: PostListScope; memory?
         action: true,
       }
     return searching
-      ? { icon: <Search aria-hidden="true" />, title: '没有找到相关的帖子', desc: '换个关键词，或者清除搜索看看全部帖子', clear: true }
+      ? {
+          icon: <Search aria-hidden="true" />,
+          title: '没有找到相关的帖子',
+          desc: '换个关键词，或者清除搜索看看全部帖子',
+          clear: true,
+        }
       : {
           icon: <BookOpen aria-hidden="true" />,
           title: '还没有人分享实践',
@@ -451,9 +475,11 @@ export function PostListPanel({ scope, memory }: { scope: PostListScope; memory?
                   ))}
                 </TabsList>
               </Tabs>
+            ) : saved ? (
+              <SavedTabs counts={result?.savedCounts} />
             ) : (
               <div className={line}>
-                <FrameTitle>{mine ? '我的创作' : '我的收藏'}</FrameTitle>
+                <FrameTitle>我的创作</FrameTitle>
                 {result && <span className={cn(meta, 'min-w-8 tabular-nums')}>{result.total} 篇</span>}
               </div>
             )}
@@ -609,11 +635,22 @@ export function PostListPanel({ scope, memory }: { scope: PostListScope; memory?
                         returnFocusTo={() => document.getElementById(LIST_FOCUS_ID)}
                       />
                     )
-                  if (saved) return <SavedCase key={post.id} post={post} onChange={(social) => updateSocial(post.id, social)} />
+                  if (saved)
+                    return (
+                      <SavedCase
+                        reload={() => setRefresh((n) => n + 1)}
+                        key={post.id}
+                        post={post}
+                        onChange={(social) => updateSocial(post.id, social)}
+                      />
+                    )
                   const s = post.extras ?? blankExtras()
 
                   return (
-                    <article key={post.id} className={cn('flex min-w-0 flex-col gap-2', list && 'border-b pb-4 last:border-0 last:pb-0')}>
+                    <article
+                      key={post.id}
+                      className={cn('flex min-w-0 flex-col gap-2', list && 'border-b pb-4 last:border-0 last:pb-0')}
+                    >
                       <a
                         href={postHash(post.id)}
                         className={cn(
@@ -640,7 +677,9 @@ export function PostListPanel({ scope, memory }: { scope: PostListScope; memory?
                               </>
                             )}
                           </div>
-                          <h2 className="practice-entry line-clamp-2 text-base leading-6 font-semibold">{post.title || '未命名草稿'}</h2>
+                          <h2 className="practice-entry line-clamp-2 text-base leading-6 font-semibold">
+                            {post.title || '未命名草稿'}
+                          </h2>
                           <p
                             className={cn(
                               'practice-entry text-pretty text-sm leading-6 text-muted-foreground',
@@ -680,14 +719,25 @@ export function PostListPanel({ scope, memory }: { scope: PostListScope; memory?
               {/* 不给分页传加载态：那会把按钮换成骨架，键盘焦点随之丢失。 */}
               <div className="min-w-0 grow">
                 <DataGrid table={table} recordCount={result.total} i18n={POST_GRID_I18N}>
-                  <DataGridPagination className="sm:flex-col @min-[44rem]/feed:flex-row" sizes={PAGE_SIZES} info="第 {from}–{to} 篇" />
+                  <DataGridPagination
+                    className="sm:flex-col @min-[44rem]/feed:flex-row"
+                    sizes={PAGE_SIZES}
+                    info="第 {from}–{to} 篇"
+                  />
                 </DataGrid>
               </div>
             </nav>
           </FrameFooter>
         ) : null}
       </Frame>
-      {scope === 'all' && <Aside data={result?.highlights} filter={filter} onWeekly={() => filter('', true)} />}
+      {scope === 'all' && (
+        <Aside
+          reload={() => setRefresh((n) => n + 1)}
+          data={result?.highlights}
+          filter={filter}
+          onWeekly={() => filter('', true)}
+        />
+      )}
     </div>
   )
 }

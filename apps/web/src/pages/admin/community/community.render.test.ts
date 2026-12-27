@@ -114,7 +114,12 @@ describe('开放社区标签页', () => {
     expect(mine).toContain('data-slot="frame-panel-title">我的创作<')
     expect(mine).toContain('href="#best-practices"')
     const saved = html('#best-practices/saved')
-    expect(saved).toContain('data-slot="frame-panel-title">我的收藏<')
+    expect(saved).toContain('aria-label="收藏类型"')
+    expect(saved).toContain('收藏的案例')
+    const files = html('#best-practices/saved/materials')
+    expect(files).toContain('收藏的资料')
+    expect(files).toContain('搜索资料')
+    expect(files).not.toContain('资料排序')
     expect(saved).toContain('href="#best-practices/mine"')
 
     const reader = html(`#best-practices/post/${POST}`)
@@ -133,8 +138,17 @@ describe('开放社区标签页', () => {
     expect(html('#best-practices/nonsense')).toContain('分享案例')
   })
 
+  it('进入撰写、编辑及周话题分享时保持社区标签的宽度和外层对齐', () => {
+    const header = (hash: string) => html(hash).split('aria-label="开放社区模块"')[0]
+      .match(/class="[^"]*"/g)?.filter(c => c.includes('@container/community') || c.includes('group/tabs-list'))
+    const home = header('#best-practices')
+    expect(home).toHaveLength(2)
+    for (const route of ['new', 'weekly', 'post/3f6c1b2a-9c4e-4f5a-8b7d-2e1c0a9b8d7e/edit'])
+      expect(header('#best-practices/' + route)).toEqual(home)
+  })
+
   it('各列表固定三个导航入口与分享按钮，访问资料库时保留返回全部实践的入口', () => {
-    for (const suffix of ['', '/saved', '/mine', '/materials']) {
+    for (const suffix of ['', '/saved', '/saved/materials', '/mine', '/materials']) {
       const out=html('#best-practices'+suffix)
       const nav=out.match(/<nav aria-label="帖子范围"[^>]*>(.*?)<\/nav>/)?.[1] ?? ''
       expect([...nav.matchAll(/aria-label="([^"]+)"/g)].map(m=>m[1])).toEqual(['全部实践','我的收藏','我的创作','分享案例'])

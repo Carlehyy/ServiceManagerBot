@@ -57,7 +57,7 @@ export function CaseArticle({
   )
 }
 
-export function Materials({ files, postId }: { postId?: string; files?: Attachment[] }) {
+export function Materials({ files, postId, savedMediaIds }: { savedMediaIds?: string[]; postId?: string; files?: Attachment[] }) {
   if (!files?.length) return null
   return (
     <Frame dense spacing="default" aria-label="配套附件">
@@ -71,7 +71,7 @@ export function Materials({ files, postId }: { postId?: string; files?: Attachme
         </div>
       </FrameHeader>
       <FramePanel>
-        <Files files={files} postId={postId} />
+        <Files files={files} savedMediaIds={savedMediaIds} postId={postId} />
       </FramePanel>
     </Frame>
   )

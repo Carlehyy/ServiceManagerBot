@@ -67,6 +67,7 @@ export interface PostMediaCounts {
 
 /** 列表行：不带正文。 */
 export interface PostView {
+  savedMediaIds?: string[]
   downloads?: number
   extras?: PostExtras
   social?: Social
@@ -91,7 +92,9 @@ export interface PostDetailView extends PostView {
   draft: { extras?: PostExtras; title: string; doc: PostDoc; revision: number } | null
 }
 
+export type SavedCounts = { cases: number; files: number }
 export interface PostListResult {
+  savedCounts?: SavedCounts
   highlights?: Highlights
   total: number
   page: number
@@ -147,6 +150,7 @@ function postViewOf(value: unknown): PostView {
   return {
     id: value.id,
     ...extrasOf(value.extras),
+    ...(Array.isArray(value.savedMediaIds) ? { savedMediaIds: value.savedMediaIds.filter((id) => typeof id === 'string') } : {}),
     ...(typeof value.downloads === 'number' ? { downloads: value.downloads } : {}),
     ...(isRecord(value.social) ? { social: value.social as unknown as Social } : {}),
     title: value.title,
@@ -199,6 +203,7 @@ export async function fetchPosts(query: PostListQuery, signal?: AbortSignal): Pr
   const data = await api<unknown>('GET', listQuery(query), undefined, signal ? { signal } : {})
   if (!isRecord(data) || data.ok !== true || typeof data.total !== 'number' || !Array.isArray(data.items)) throw new Error(CONTRACT_ERROR)
   return {
+    savedCounts: data.savedCounts as SavedCounts | undefined,
     highlights: data.highlights as Highlights | undefined,
     total: data.total,
     page: Number(data.page ?? query.page),

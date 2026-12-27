@@ -24,9 +24,22 @@ import { formatPostTime, isApiError, isPostNotFound, postBadge, postErrorMessage
 
 type LoadError = { message: string; missing: boolean }
 
-export function PostDetail({ id, source = 'list' }: { id: string; source?: 'list' | 'mine' | 'saved' | 'materials' }) {
+export function PostDetail({
+  id,
+  source = 'list',
+}: {
+  id: string
+  source?: 'list' | 'mine' | 'saved' | 'savedFiles' | 'materials'
+}) {
   const backHash = bestPracticesHash({ view: source })
-  const backText = source === 'materials' ? '返回实用资料' : source === 'saved' ? '返回我的收藏' : source === 'mine' ? '返回我的创作' : '返回列表'
+  const backText =
+    source === 'materials'
+      ? '返回实用资料'
+      : source === 'saved' || source === 'savedFiles'
+        ? '返回我的收藏'
+        : source === 'mine'
+          ? '返回我的创作'
+          : '返回列表'
   const [post, setPost] = useState<PostDetailView | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<LoadError | null>(null)
@@ -93,7 +106,7 @@ export function PostDetail({ id, source = 'list' }: { id: string; source?: 'list
   )
 
   return (
-    <div className={column}>
+    <div className={cn(column, 'mx-auto w-full max-w-[68rem]')}>
       {!post && <div>{back}</div>}
       <p role="status" className="sr-only">
         {loading ? '正在加载帖子' : error ? '帖子加载失败' : post ? '帖子已加载' : ''}
@@ -201,13 +214,16 @@ export function PostDetail({ id, source = 'list' }: { id: string; source?: 'list
                       </>
                     }
                     notice={
-                      mine && (post.status !== 'published' || post.hasUnpublishedChanges) && <p className={meta}>{ownerNotice(post)}</p>
+                      mine &&
+                      (post.status !== 'published' || post.hasUnpublishedChanges) && <p className={meta}>{ownerNotice(post)}</p>
                     }
                   />
                 </FramePanel>
               </Frame>
             </div>
-            {post.status === 'published' && <Discussion post={post} onChange={(social) => setPost((old) => old && { ...old, social })} />}
+            {post.status === 'published' && (
+              <Discussion post={post} onChange={(social) => setPost((old) => old && { ...old, social })} />
+            )}
           </div>
           <aside
             className={cn(
@@ -215,7 +231,11 @@ export function PostDetail({ id, source = 'list' }: { id: string; source?: 'list
               'empty:hidden @max-[55rem]/community:contents @min-[55rem]/community:sticky @min-[55rem]/community:top-4',
             )}
           >
-            <Materials postId={post.id} files={post.extras?.attachments} />
+            <Materials
+              savedMediaIds={post.status === 'published' ? post.savedMediaIds : undefined}
+              postId={post.id}
+              files={post.extras?.attachments}
+            />
             {post.status === 'published' && <Related post={post} />}
           </aside>
         </div>

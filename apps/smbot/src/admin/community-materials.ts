@@ -16,6 +16,8 @@ export interface Material {
   file: { id: string; name: string; size: number }
   downloads: number
   saves: number
+  saved?: boolean
+  unavailable?: boolean
   pinned: boolean
   featured: boolean
   revision: number

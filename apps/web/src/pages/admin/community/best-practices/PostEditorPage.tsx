@@ -7,6 +7,7 @@
  * - 刷新或关闭页面时还有没保存的内容、或有文件在上传，浏览器会先问一句。
  */
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { ArrowLeft, BookOpen, Ellipsis, EyeOff, Send, Trash2, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -20,12 +21,19 @@ import { Spinner } from '@/components/spinner'
 import { editPostHash, LIST_HASH, MINE_HASH, postHash } from './bestPracticesRoute'
 import { PostEditor, type PostEditorHandle } from './PostEditor'
 import { CONFIRM_DELETE, CONFIRM_OFFLINE, PostConfirmDialog, type PostConfirmRequest } from './PostConfirmDialog'
-import { Frame, FrameHeader, FramePanel } from '@/components/reui/frame'
+import { Frame, FramePanel } from '@/components/reui/frame'
 import { CaseArticle, Materials } from './CaseArticle'
 import { PracticeUploads } from './PracticeUploads'
 import { Category, column, split } from './PracticeElements'
 import { postDocPlainText, postDocHasContent, emptyPostDoc, POST_TITLE_MAX, type PostDoc } from './postDoc'
-import { isApiError, isPostNotFound, isRevisionConflict, postErrorMessage, postSaveStateText, type PostSaveState } from './postFormat'
+import {
+  isApiError,
+  isPostNotFound,
+  isRevisionConflict,
+  postErrorMessage,
+  postSaveStateText,
+  type PostSaveState,
+} from './postFormat'
 import {
   currentQuestion,
   blankExtras,
@@ -45,7 +53,15 @@ const AUTOSAVE_DELAY_MS = 1500
 
 type Phase = 'loading' | 'ready' | 'missing' | 'error'
 
-export function PostEditorPage({ postId, weekly = false }: { postId: string | null; weekly?: boolean }) {
+export function PostEditorPage({
+  postId,
+  weekly = false,
+  toolbarHost,
+}: {
+  postId: string | null
+  weekly?: boolean
+  toolbarHost?: HTMLElement | null
+}) {
   const editing = postId !== null
   const [phase, setPhase] = useState<Phase>(editing ? 'loading' : 'ready')
   const [loadError, setLoadError] = useState('')
@@ -368,13 +384,13 @@ export function PostEditorPage({ postId, weekly = false }: { postId: string | nu
     })
   }
   const toolbar = (
-    <div className="grid min-w-0 grid-cols-[auto_1fr] items-center gap-2 @min-[35rem]/writing:grid-cols-[auto_1fr_auto]">
+    <div className="grid w-full min-w-0 grid-cols-[auto_1fr] @min-[54rem]/community:w-auto items-center gap-2 @min-[35rem]/community:grid-cols-[auto_1fr_auto]">
       <Button type="button" variant="ghost" asChild>
         <a href={home}>
           <ArrowLeft data-icon="inline-start" aria-hidden="true" />
           {id ? (
             <span>
-              返回<span className="sr-only @min-[41rem]/writing:not-sr-only">我的创作</span>
+              返回<span className="sr-only @min-[41rem]/community:not-sr-only">我的创作</span>
             </span>
           ) : (
             '返回列表'
@@ -393,10 +409,10 @@ export function PostEditorPage({ postId, weekly = false }: { postId: string | nu
                   : postSaveStateText(saveState, savedAt)}
           </span>
 
-          <div className="col-span-full flex min-w-0 flex-wrap items-center justify-end gap-2 @min-[35rem]/writing:col-span-1">
+          <div className="col-span-full flex min-w-0 flex-wrap items-center justify-end gap-2 @min-[35rem]/community:col-span-1">
             <Button variant="ghost" disabled={disabled || flow.busy} onClick={() => void flow.run()}>
-              <span className="hidden @sm/writing:inline">保存草稿</span>
-              <span className="@sm/writing:hidden">保存</span>
+              <span className="hidden @sm/community:inline">保存草稿</span>
+              <span className="@sm/community:hidden">保存</span>
             </Button>
             <Button variant="outline" disabled={disabled || pending || uploading} onClick={() => setPreview((v) => !v)}>
               <BookOpen />
@@ -452,9 +468,9 @@ export function PostEditorPage({ postId, weekly = false }: { postId: string | nu
     </div>
   )
   return (
-    <div className="mx-auto flex w-full min-w-0 max-w-[68rem] flex-col gap-5">
+    <div className="mx-auto flex w-full min-w-0 flex-col gap-5">
       <h2 className="sr-only">{editing ? '编辑帖子' : '写帖子'}</h2>
-      {phase !== 'ready' && toolbar}
+      {toolbarHost ? createPortal(toolbar, toolbarHost) : toolbarHost === undefined && toolbar}
       <p role="status" className="sr-only">
         {phase === 'loading' ? '正在加载帖子' : action === 'publish' ? '正在发布' : ''}
       </p>
@@ -555,7 +571,6 @@ export function PostEditorPage({ postId, weekly = false }: { postId: string | nu
       {phase === 'ready' && (
         <div className={split}>
           <Frame dense spacing="default" className="@container/writing">
-            <FrameHeader>{toolbar}</FrameHeader>
             <FramePanel>
               {preview && (
                 <div className="practice-reveal">
@@ -592,7 +607,11 @@ export function PostEditorPage({ postId, weekly = false }: { postId: string | nu
                   </Field>
                   <Field inert={disabled}>
                     <FieldLabel htmlFor="practice-topic">业务场景</FieldLabel>
-                    <Category id="practice-topic" value={extras.topic} onChange={(topic) => setExtras((old) => ({ ...old, topic }))} />
+                    <Category
+                      id="practice-topic"
+                      value={extras.topic}
+                      onChange={(topic) => setExtras((old) => ({ ...old, topic }))}
+                    />
                   </Field>
                 </div>
                 <Field>

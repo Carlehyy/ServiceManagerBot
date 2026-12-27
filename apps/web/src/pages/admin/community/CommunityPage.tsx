@@ -43,7 +43,8 @@ export const TAB_PANEL_REVEAL = [
 export function CommunityPage() {
   const [tab, selectTab] = useHashTabs(TAB_IDS, DEFAULT_TAB)
   const practice = useBestPracticesRoute()
-  const directory = tab === 'hot-topics' || ['list', 'mine', 'saved', 'materials'].includes(practice.view)
+  const [editorActions, setEditorActions] = useState<HTMLDivElement | null>(null)
+  const directory = ['list', 'mine', 'saved', 'savedFiles', 'materials'].includes(practice.view)
   // 首次进入面板不带动画类；标签一旦变过（点击、后退、侧栏回到默认标签都算），此后进来的面板都播揭示动效。
   const [initialTab] = useState(tab)
   const [switched, setSwitched] = useState(false)
@@ -63,22 +64,25 @@ export function CommunityPage() {
     <Tabs
       value={tab}
       onValueChange={value => selectTab(parseHashTab(`#${value}`, TAB_IDS, DEFAULT_TAB))}
-      className={cn('mx-auto w-full min-w-0 gap-4 @container/community', directory ? 'max-w-[74rem]' : 'max-w-[68rem]')}
+      className="mx-auto w-full min-w-0 max-w-[74rem] gap-4 @container/community"
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <TabsList className={directory ? undefined : 'w-full sm:w-fit'} aria-label="开放社区模块">
+        <TabsList aria-label="开放社区模块">
           {COMMUNITY_TABS.map(({ id, label, icon: Icon, tone }) => <TabsTrigger key={id} value={id} className="group/trigger">
             {/* 图标色按模块区分；未选中时略淡，选中后恢复。图标只是装饰，文字已经说明是哪个标签。 */}
             <Icon data-icon="inline-start" aria-hidden="true" className={cn('opacity-70 group-data-[state=active]/trigger:opacity-100', tone)} />{label}
           </TabsTrigger>)}
         </TabsList>
-        {tab === 'best-practices' && directory && <PracticeActions view={practice.view} />}
+        {tab === 'best-practices' && directory && <PracticeActions view={practice.view === 'savedFiles' ? 'saved' : practice.view} />}
+        {tab === 'best-practices' && !directory && practice.view !== 'post' && (
+          <div ref={setEditorActions} className="flex min-w-0 basis-full justify-end @min-[54rem]/community:basis-auto" />
+        )}
       </div>
       <TabsContent value="hot-topics" className={cn(switched && TAB_PANEL_REVEAL)}>
         <HotTopicsPanel />
       </TabsContent>
       <TabsContent value="best-practices" className={cn(switched && TAB_PANEL_REVEAL)}>
-        <BestPracticesPanel route={practice} />
+        <BestPracticesPanel route={practice} editorActions={editorActions} />
       </TabsContent>
     </Tabs>
   </>
