@@ -236,6 +236,17 @@ function attachment(name: string) {
 /** Mount only on the browser application, not the general Bearer or callback listeners. */
 export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) {
   const service = deps.service
+  if (service.configured) {
+    let sweep: Promise<void> | undefined
+    const clean = () => {
+      sweep ??= service.purgeExpired()
+        .catch(() => { app.log.warn("Knowledge trash cleanup incomplete. Retrying on next sweep.") })
+        .finally(() => { sweep = undefined })
+    }
+    const timer = setInterval(clean, 60_000).unref()
+    app.addHook("onReady", async () => { clean() })
+    app.addHook("onClose", async () => { clearInterval(timer); await sweep })
+  }
   const actors = new WeakMap<FastifyRequest, KnowledgeActor>()
   const uploads = new WeakMap<FastifyRequest, { filename: string; timer: NodeJS.Timeout; submit: ReturnType<KnowledgeService["prepareUpload"]> }>()
   const actor = (req: FastifyRequest) => {
@@ -293,6 +304,14 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
     service.updatePersonal(actor(req), libraryId(req.params.libraryId), revision, name.trim(), description.trim(), category)
     return { ok: true }
   })
+  for (const action of ["trash", "restore"]) {
+    app.post<{ Params: LibParams }>(`${LIBRARY}/${action}`, secretRoute, req => {
+      const { revision } = body(req.body, ["revision"])
+      if (typeof revision !== "string" || !DOC_ID.test(revision)) return invalid()
+      service.movePersonal(actor(req), libraryId(req.params.libraryId), revision, action === "restore")
+      return { ok: true }
+    })
+  }
   app.get<{ Params: LibParams }>(`${LIBRARY}/sharing`, memberRoute, req =>
     ({ ok: true, ...service.sharing(actor(req), libraryId(req.params.libraryId)) }))
   app.put<{ Params: LibParams }>(`${LIBRARY}/sharing`, { onRequest: user, bodyLimit: 16384 }, req => {

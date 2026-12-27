@@ -4,6 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { atomicWriteText } from "../config/atomic-write.js"
 
+export const TRASH_RETENTION_MS = 30 * 24 * 60 * 60_000
 export const MAX_GRANTS = 200
 // Quotas are counted per kind, never as one pool: a full private quota must not turn an administrator's shared create into
 // `library_limit`, nor the reverse. parseState holds a loaded registry to the same two numbers. Both quotas filled with the
@@ -25,6 +26,8 @@ export interface PrivateLibrary extends BaseLibrary {
   kind: "private"
   ownerId: number
   category?: LibraryCategory
+  deletedAt?: number
+  purging?: true
   name: string
   description: string
   revision: number
@@ -90,9 +93,17 @@ export function infoRevision(row: PrivateLibrary): string {
   return createHash("sha256").update(JSON.stringify([row.id, row.name, row.description, row.category ?? defaultCategory])).digest("hex")
 }
 
+export function trashRevision(row: PrivateLibrary): string {
+  return createHash("sha256").update(JSON.stringify([infoRevision(row), row.revision, row.deletedAt])).digest("hex")
+}
+
+export function active(row: Library): boolean {
+  return row.kind === "shared" || row.deletedAt === undefined
+}
+
 function checkPrivateName(rows: Library[], ownerId: number, name: string, exceptId?: string) {
   const key = nameKey(name)
-  const prior = rows.find(row => row.kind === "private" && row.ownerId === ownerId && row.id !== exceptId && nameKey(row.name) === key)
+  const prior = rows.find(row => row.kind === "private" && row.ownerId === ownerId && active(row) && row.id !== exceptId && nameKey(row.name) === key)
   if (prior) throw new KnowledgeStoreError(prior.upstreamId ? "library_exists" : "library_pending")
 }
 
@@ -126,16 +137,21 @@ function parseState(value: unknown): KnowledgeState {
       const legacy = onlyKeys(item, ["id", "kind", "upstreamId", "ownerId", "passphraseHash"])
       const { name, description, revision, grants } = legacy
         ? { name: "我的知识库", description: "", revision: 1, grants: [] } : item
-      if ((!legacy && !onlyKeys(item, ["id", "kind", "upstreamId", "ownerId", "name", "description", "category", "revision", "grants"]))
+      if ((!legacy && !onlyKeys(item, ["id", "kind", "upstreamId", "ownerId", "name", "description", "category", "revision", "grants", "deletedAt", "purging"]))
+        || (item.deletedAt !== undefined && (!positiveId(item.deletedAt) || !item.upstreamId || item.deletedAt > 8640000000000000 - TRASH_RETENTION_MS))
+        || (item.purging !== undefined && (item.purging !== true || !item.deletedAt))
         || (item.category !== undefined && !isLibraryCategory(item.category))
         || !positiveId(item.ownerId) || !limitedText(name, 1, 80) || name.trim() !== name
         || !limitedText(description, 0, 240) || !positiveId(revision) || !validGrants(grants)
         || grants.some(g => g.userId === item.ownerId)
         || (item.passphraseHash !== undefined && typeof item.passphraseHash !== "string")) invalid()
       const key = item.ownerId + ":" + nameKey(name)
-      if (owners.has(key)) invalid()
-      owners.add(key)
-      result.push({ ...base, kind: "private", ownerId: item.ownerId, name, description, category: item.category, revision, grants })
+      if (item.deletedAt === undefined) {
+        if (owners.has(key)) invalid()
+        owners.add(key)
+      }
+      result.push({ ...base, kind: "private", ownerId: item.ownerId, name, description, category: item.category, revision, grants,
+        ...(item.deletedAt !== undefined && { deletedAt: item.deletedAt }), ...(item.purging && { purging: true as const }) })
     } else if (item.kind === "shared") {
       if (++counts.shared > MAX_SHARED_LIBRARIES) invalid()
       if (!onlyKeys(item, ["id", "kind", "upstreamId", "name", "description", "revision", "grants"])
@@ -252,10 +268,44 @@ export class KnowledgeStore {
   updatePrivate(ownerId: number, id: string, revision: string, name: string, description: string, category: LibraryCategory) {
     const rows = this.read()
     const row = rows.find(item => item.id === id)
-    if (row?.kind !== "private" || row.ownerId !== ownerId || !row.upstreamId) throw new KnowledgeStoreError("not_found")
+    if (row?.kind !== "private" || row.ownerId !== ownerId || !active(row) || !row.upstreamId) throw new KnowledgeStoreError("not_found")
     if (infoRevision(row) !== revision) throw new KnowledgeStoreError("revision_conflict")
     checkPrivateName(rows, ownerId, name, id)
     this.write(rows.map(item => item.id === id ? { ...row, name, description, category } : item))
+  }
+
+  movePrivate(ownerId: number, id: string, revision: string, restore: boolean, now: number) {
+    const rows = this.read()
+    const row = rows.find(item => item.id === id)
+    if (row?.kind !== "private" || row.ownerId !== ownerId || !row.upstreamId || row.purging
+      || restore === active(row) || (row.deletedAt !== undefined && now >= row.deletedAt + TRASH_RETENTION_MS))
+      throw new KnowledgeStoreError("not_found")
+    if (trashRevision(row) !== revision) throw new KnowledgeStoreError("revision_conflict")
+    if (restore) checkPrivateName(rows, ownerId, row.name)
+    // 两次切换都更新授权版本，删除前已获准的请求在恢复后也不能继续。
+    row.revision++
+    if (restore) delete row.deletedAt
+    else row.deletedAt = now
+    this.write(rows)
+  }
+
+  // 先落盘锁定待清理记录，时钟回拨或进程重启都不能再恢复。
+  claimExpired(id: string, now: number) {
+    const rows = this.read()
+    const row = rows.find(item => item.id === id)
+    if (row?.kind !== "private" || !row.upstreamId || !row.deletedAt || now < row.deletedAt + TRASH_RETENTION_MS) return
+    if (!row.purging) {
+      row.purging = true
+      this.write(rows)
+    }
+    return row.upstreamId
+  }
+
+  finishPurge(id: string, upstreamId: string) {
+    const rows = this.read()
+    const row = rows.find(item => item.id === id)
+    if (row?.kind !== "private" || !row.purging || row.upstreamId !== upstreamId) invalid()
+    this.write(rows.filter(item => item.id !== id))
   }
 
   reserveShared(name: string, description: string, grants: Grant[]): SharedLibrary {
@@ -282,7 +332,7 @@ export class KnowledgeStore {
   updateGrants(id: string, revision: number, grants: Grant[], ownerId?: number) {
     const rows = this.read()
     const row = rows.find(item => item.id === id && (item.kind === "shared" ? ownerId === undefined : item.ownerId === ownerId))
-    if (!row) throw new KnowledgeStoreError("not_found")
+    if (!row || !active(row)) throw new KnowledgeStoreError("not_found")
     if (!row.upstreamId) throw new KnowledgeStoreError("library_pending")
     if (row.revision !== revision) throw new KnowledgeStoreError("revision_conflict")
     this.write(rows.map((item) => item.id === id ? { ...row, revision: revision + 1, grants } : item))

@@ -404,6 +404,16 @@ class WeKnoraStub {
       return 200
     }
     const kb = parts[3] === "knowledge-bases" && this.kbOf(parts[4]!, tenantId)
+    if (parts[3] === "knowledge-bases" && parts.length === 5 && (method === "GET" || method === "DELETE")) {
+      if (!kb) { appError(res, 404, "NOT_FOUND", "missing"); return 404 }
+      if (method === "DELETE") {
+        this.kbs.delete(kb.id)
+        for (const doc of this.docs.values()) if (doc.kbId === kb.id) this.docs.delete(doc.id)
+        for (const tag of this.tags.values()) if (tag.knowledge_base_id === kb.id) this.tags.delete(tag.id)
+      }
+      sendJson(res, 200, { success: true, data: { id: kb.id, name: kb.name } })
+      return 200
+    }
     if (kb && parts[5] === "tags") {
       const docs = this.listDocs(kb.id)
       const tags = [...this.tags.values()].filter(t => t.knowledge_base_id === kb.id)

@@ -22,19 +22,20 @@ export function accessOf(library: KnowledgeLibrary): typeof accessOptions[number
 export function catalogRows(data: KnowledgeLibrariesResult | null, view: CatalogView) {
   const query = view.query.trim().toLowerCase()
   // 先以当前授权为准，再取类型、权限、关键词和星标的交集。
-  const all = accessibleLibraries(data).filter(l =>
-    (view.access === '全部权限' || accessOf(l) === view.access) &&
+  const matches = (l: KnowledgeLibrary) =>
     (view.category === '全部类型' || (l.category ?? defaultCategory) === view.category) &&
-    [l.name, l.description].some(value => value?.toLowerCase().includes(query)))
+    [l.name, l.description].some(value => value?.toLowerCase().includes(query))
+  const all = accessibleLibraries(data).filter(l => matches(l) && (view.access === '全部权限' || accessOf(l) === view.access))
+  const trash = (data?.trash ?? []).filter(matches)
   const starred = all.filter(l => view.starred.includes(l.id))
-  const items = view.scope === '星标' ? starred : all
+  const items = view.scope === '回收站' ? trash : view.scope === '星标' ? starred : all
   items.sort((a, b) => {
     if (view.sort === '名称升序') return a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
     if (view.sort === '文档数量') return (b.count ?? -1) - (a.count ?? -1)
     return (b.updated ?? '').localeCompare(a.updated ?? '')
   })
   return {
-    counts: [{ name: '全部', count: all.length }, { name: '星标', count: starred.length }],
+    counts: [{ name: '全部', count: all.length }, { name: '星标', count: starred.length }, { name: '回收站', count: trash.length }],
     items,
   }
 }

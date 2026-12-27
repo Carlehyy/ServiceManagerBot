@@ -549,15 +549,30 @@ describe('成员目录与详情', () => {
       expect(markup).toContain('aria-label="' + label + '"')
     }
   })
-  it('仅本人创建且有信息版本的库显示编辑入口，可编辑协作者也不能修改库信息', () => {
+  it('仅本人创建且有信息版本的库显示更多操作，可编辑协作者也不能修改库信息', () => {
     const infoRevision = 'a'.repeat(64)
     const markup = renderToStaticMarkup(createElement(Catalog, {
       data: { ...data, owned: [{ ...privateLibrary, infoRevision }, { ...privateLibrary, id: 'old', name: '缺少版本' }],
         shared: [{ ...sharedManage, infoRevision }, sharedReadOnly] },
       error: '', refresh: async () => {}, open: noop, view: initialCatalog, update: noop, refreshing: false,
     }))
-    expect(markup.match(/aria-label="编辑知识库 [^"]+"/g)).toEqual(['aria-label="编辑知识库 我的知识库"'])
-    expect(markup).toMatch(/编辑知识库 我的知识库.*共享 我的知识库.*添加星标 我的知识库.*打开 我的知识库/s)
+    expect(markup.match(/aria-label="更多操作 [^"]+"/g)).toEqual(['aria-label="更多操作 我的知识库"'])
+    expect(markup).toMatch(/共享 我的知识库.*添加星标 我的知识库.*更多操作 我的知识库.*打开 我的知识库/s)
+  })
+  it('回收站与全部、星标隔离，只提供恢复操作，保留搜索和类型筛选', () => {
+    const item = { ...privateLibrary, id: 'trash', name: '交接手册', sharedCount: 2, category: '操作流程' as const,
+      remainingDays: 12, expiresAt: '2027-01-01T00:00:00Z', trashRevision: 'b'.repeat(64) }
+    const source = { ...data, trash: [item] }
+    const view = { ...initialCatalog, scope: '回收站', starred: ['trash'], query: '交接', access: '共享给我 · 仅查看' }
+    for (const scope of ['全部', '星标']) expect(catalogRows(source, { ...view, scope }).items).not.toContain(item)
+    expect(catalogRows(source, { ...view, category: '专业知识' }).items).toEqual([])
+    const markup = renderToStaticMarkup(createElement(Catalog, {
+      data: source, error: '', refresh: async () => {}, open: noop, view, update: noop, refreshing: false,
+    }))
+    expect(markup).toContain('剩余 12 天')
+    expect(markup).toContain('恢复后共享给 2 人')
+    expect(markup).toContain('恢复知识库 交接手册')
+    expect(markup).not.toMatch(/打开 交接手册|共享 交接手册|更多操作|添加星标|新建知识库|按权限筛选/)
   })
   it('个人库才有共享入口，逐行显示协作权限，缺失的统计不显示为零', () => {
     const markup = renderToStaticMarkup(createElement(Catalog, {
@@ -592,7 +607,7 @@ describe('成员目录与详情', () => {
   })
   it('星标和简介搜索都遵循当前授权', () => {
     const view = { ...initialCatalog, starred: [SHARED_ID] }
-    expect(catalogRows(data, view).counts.map(scope => scope.name)).toEqual(['全部', '星标'])
+    expect(catalogRows(data, view).counts.map(scope => scope.name)).toEqual(['全部', '星标', '回收站'])
     const filter = { ...view, scope: '星标', query: ' 共用 ' }
     expect(catalogRows(data, filter).items).toEqual([sharedReadOnly])
     expect(catalogRows(libraries('ready', []), filter).items).toEqual([])

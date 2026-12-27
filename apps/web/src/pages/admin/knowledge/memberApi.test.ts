@@ -170,6 +170,15 @@ describe('成员知识库响应收口', () => {
     expect(result.shared[1].category).toBeUndefined()
   })
 
+  it('只接受有清理期限和版本的自建回收站记录，不能取得编辑文档权限', () => {
+    const row = { id: 'old', kind: 'private', name: '交接', canManage: true, trashRevision: 'b'.repeat(64),
+      expiresAt: '2027-01-01T00:00:00Z', remainingDays: 10 }
+    const result = readKnowledgeLibraries({ shared: [{ ...row, kind: 'shared' }],
+      trash: [row, { ...row, kind: 'shared' }, { ...row, trashRevision: null }, { ...row, remainingDays: 0 }] })
+    expect(result.shared[0].trashRevision).toBeUndefined()
+    expect(result.trash).toMatchObject([{ ...row, canManage: false }])
+  })
+
   it('仅个人库接受有效的基本信息版本，忽略共享库或畸形版本', () => {
     const infoRevision = '1'.repeat(64)
     const item = { id: 'a', name: '手册', infoRevision }

@@ -41,6 +41,11 @@ class FakeWeKnora implements KnowledgeUpstream {
     this.docs.set(id, [])
     return id
   }
+  async deletePrivateLibrary(id: string, name: string) {
+    this.calls.push({ op: "purge", kind: "private", id })
+    expect(this.calls.some(c => c.op === "create" && c.id === name)).toBe(true)
+    this.docs.delete(id)
+  }
   async listDocuments(kind: KnowledgeKind, kbId: string) {
     this.calls.push({ op: "list", kind, id: kbId })
     return this.docs.get(kbId) ?? []
@@ -252,6 +257,101 @@ describe("knowledge governance on the platform session boundary", () => {
     expect((await req("POST", url, alice.cookie, { name: "旧客户端", description: "" })).statusCode).toBe(200)
     expect((await req("GET", url, alice.cookie)).json().owned.map((l: { category: string }) => l.category))
       .toEqual([...categories, "通用资料"])
+  })
+
+  it("restricts trash to the owner, closes every access path and restores the original documents and grants", async () => {
+    const { alice, bob, req, privateLibrary, upload, admin, shared, upstream } = await setup()
+    const id = await privateLibrary()
+    const root = K + "/libraries"
+    const url = root + "/" + id
+    const list = async (cookie = alice.cookie) => (await req("GET", root, cookie)).json()
+    const before = (await list()).owned[0]
+    await upload(id, alice.cookie, privateContent)
+    const grants = [{ userId: bob.id, access: "manage" }]
+    await req("PUT", url + "/sharing", alice.cookie, { revision: 1, grants })
+    const docs = (await req("GET", url + "/documents", bob.cookie)).json().documents
+    expect(docs).toHaveLength(1)
+    const input = { revision: (await list()).owned[0].trashRevision }
+    const trash = url + "/trash"
+    expect((await req("POST", trash, undefined, input)).statusCode).toBe(401)
+    expect((await req("POST", trash, admin, input)).statusCode).toBe(403)
+    expect((await req("POST", trash, bob.cookie, input)).statusCode).toBe(404)
+    expect((await req("POST", trash, alice.cookie, { ...input, deletedAt: 1 })).statusCode).toBe(400)
+    expect((await req("POST", trash, alice.cookie, { revision: before.trashRevision })).statusCode).toBe(409)
+    const team = await shared()
+    expect((await req("POST", root + "/" + team.id + "/trash", alice.cookie, input)).statusCode).toBe(404)
+    expect((await req("POST", trash, alice.cookie, input)).statusCode).toBe(200)
+    const deleted = await list()
+    expect(deleted).toMatchObject({ private: { state: "unavailable" }, owned: [], trash: [{ id, remainingDays: 30, sharedCount: 1 }] })
+    expect(await list(bob.cookie)).toMatchObject({ shared: [], trash: [] })
+    expect((await req("GET", url + "/sharing", alice.cookie)).statusCode).toBe(404)
+    expect((await req("PUT", url, alice.cookie, { revision: before.infoRevision, name: "X", category: "操作流程", description: "" })).statusCode).toBe(404)
+    for (const user of [alice, bob]) {
+      expect((await req("GET", url + "/documents", user.cookie)).statusCode).toBe(404)
+      expect((await upload(id, user.cookie, "no")).statusCode).toBe(404)
+    }
+    const restore = { revision: deleted.trash[0].trashRevision }
+    expect((await req("POST", url + "/restore", bob.cookie, restore)).statusCode).toBe(404)
+    expect((await req("POST", url + "/restore", alice.cookie, restore)).statusCode).toBe(200)
+    expect((await req("POST", trash, alice.cookie, input)).statusCode).toBe(409)
+    expect((await list()).trash).toEqual([])
+    expect((await list(bob.cookie)).shared).toMatchObject([{ id, canManage: true }])
+    expect((await req("GET", url + "/documents", bob.cookie)).json().documents).toEqual(docs)
+    expect(upstream.calls.some(c => c.op === "purge")).toBe(false)
+  })
+
+  it("rejects an admitted upload after a trash and restore cycle and fails closed on invalid deletion times", async () => {
+    const { alice, auth, req, service, privateLibrary, file } = await setup()
+    const id = await privateLibrary()
+    const session = auth.createSession(alice.id).token
+    const upload = service.prepareUpload({ session, user: auth.userBySession(session)! }, id)
+    const root = K + "/libraries"
+    for (const [action, section] of [["trash", "owned"], ["restore", "trash"]] as const) {
+      const revision = (await req("GET", root, alice.cookie)).json()[section][0].trashRevision
+      expect((await req("POST", root + "/" + id + "/" + action, alice.cookie, { revision })).statusCode).toBe(200)
+    }
+    await expect(upload("old.txt", Buffer.from("old"))).rejects.toThrow("not_found")
+    const state = JSON.parse(readFileSync(file, "utf8"))
+    for (const deletedAt of [0, -1, null, "yesterday", true]) {
+      state.libraries[0].deletedAt = deletedAt
+      writeFileSync(file, JSON.stringify(state))
+      expect((await req("GET", root, alice.cookie)).statusCode).toBe(503)
+      await expect(service.purgeExpired()).rejects.toThrow("knowledge_unavailable")
+    }
+  })
+
+  it("retains trash for 30 days, blocks duplicate restores and retries cleanup after outages and restarts", async () => {
+    const { alice, req, privateLibrary, auth, file, tick, upstream, service } = await setup()
+    const id = await privateLibrary()
+    const root = K + "/libraries"
+    const list = async () => (await req("GET", root, alice.cookie)).json()
+    const url = root + "/" + id
+    const revision = (await list()).owned[0].trashRevision
+    await req("POST", url + "/trash", alice.cookie, { revision })
+    const restore = { revision: (await list()).trash[0].trashRevision }
+    const next = await privateLibrary()
+    expect((await req("POST", url + "/restore", alice.cookie, restore)).json().code).toBe("library_exists")
+    tick(30 * 86400000 - 1)
+    await service.purgeExpired()
+    expect(upstream.docs.size).toBe(2)
+    alice.cookie = SESSION_COOKIE + "=" + auth.createSession(alice.id).token
+    expect((await list()).trash[0].remainingDays).toBe(1)
+    tick(1)
+    expect((await req("POST", url + "/restore", alice.cookie, restore)).statusCode).toBe(404)
+    expect((await list()).trash).toEqual([])
+    upstream.probeIds.private = "3"
+    await expect(service.purgeExpired()).rejects.toThrow()
+    expect(upstream.calls.some(c => c.op === "purge")).toBe(false)
+    upstream.probeIds.private = "1"
+    vi.spyOn(upstream, "deletePrivateLibrary").mockRejectedValueOnce(new Error("timeout"))
+    await expect(service.purgeExpired()).rejects.toThrow()
+    const store = new KnowledgeStore(file)
+    expect(store.read().find(row => row.id === id)).toMatchObject({ purging: true })
+    const restart = new KnowledgeService({ auth, upstream, store, now: () => Date.now() + 31 * 86400000 })
+    await restart.purgeExpired()
+    await restart.purgeExpired()
+    expect(store.read().map(row => row.id)).toEqual([next])
+    expect([...upstream.docs.keys()]).toEqual(["upstream-private-2"])
   })
 
   it("edits a legacy personal library in place without changing documents, grants or stars", async () => {

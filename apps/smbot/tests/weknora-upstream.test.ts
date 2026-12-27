@@ -1052,6 +1052,32 @@ describe("严格投影：建库、上传、检索、删除、下载", () => {
     await expectCode(client(fake).search("private", uid(1), "q"), "knowledge_unavailable")
   })
 
+  it("核对上游库标识再清理，拒绝误删、假成功和非契约的 404", async () => {
+    const id = uid(1)
+    const name = "SMBot-" + uid(2)
+    const calls: string[] = []
+    let marker = "other"
+    let status = 200
+    let success = false
+    const fake = await startFake(undefined, (req, res) => {
+      calls.push(req.method + " " + req.path)
+      sendJson(res, status, req.method === "GET" ? { success: true, data: { id, name: marker } } : { success })
+    })
+    const remove = () => client(fake).deletePrivateLibrary(id, name)
+    await expectCode(remove(), "knowledge_unavailable")
+    expect(calls).toEqual(["GET /api/v1/knowledge-bases/" + id])
+    marker = name
+    status = 404
+    await expectCode(remove(), "knowledge_unavailable")
+    status = 200
+    await expectCode(remove(), "knowledge_unavailable")
+    success = true
+    await remove()
+    expect(calls.slice(-2)).toEqual(["GET /api/v1/knowledge-bases/" + id, "DELETE /api/v1/knowledge-bases/" + id])
+    const gone = await startFake(undefined, (_req, res) => sendJson(res, 404, { success: false, error: { code: "NOT_FOUND" } }))
+    await client(gone).deletePrivateLibrary(id, name)
+  })
+
   it("删除只认 success=true：任务已提交的回包才算成功", async () => {
     const ok = await startFake()
     await client(ok).deleteDocument("private", uid(1))

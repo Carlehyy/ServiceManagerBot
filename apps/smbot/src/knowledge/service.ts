@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { WikiAction } from "./wiki.js"
 import { createHash } from "node:crypto"
 import type { AuthService, AuthUser } from "../admin/auth.js"
-import { infoRevision, KnowledgeStore, KnowledgeStoreError, validCatalogPreferences, type Grant, type Library, type ReadyLibrary } from "./store.js"
+import { active, infoRevision, trashRevision, TRASH_RETENTION_MS, KnowledgeStore, KnowledgeStoreError, validCatalogPreferences, type Grant, type Library, type ReadyLibrary } from "./store.js"
 import { UpstreamError, WEKNORA_MAX_DOCUMENTS, WEKNORA_MAX_SEARCH_HITS, type GalleryQuery, type KnowledgeUpstream, type UpstreamDocument } from "./upstream.js"
 
 const WORKSPACE_TTL_MS = 60_000
@@ -133,7 +133,7 @@ export class KnowledgeService {
   private authorize(actor: KnowledgeActor, id: string, write = false): Access {
     this.member(actor)
     const row = this.store.read().find((item) => item.id === id)
-    if (!row?.upstreamId) return notFound()
+    if (!row?.upstreamId || !active(row)) return notFound()
     const ready = { ...row, upstreamId: row.upstreamId }
     if (row.kind === "private" && row.ownerId === actor.user.id) {
       return { row: ready, canManage: true }
@@ -171,7 +171,8 @@ export class KnowledgeService {
     this.member(actor)
     const info = await this.operate(() => this.stats())
     this.member(actor)
-    const rows = this.store.read().filter(row => row.upstreamId)
+    const registered = this.store.read().filter(row => row.upstreamId)
+    const rows = registered.filter(active)
     const displayFields = (row: Library) => {
       const stats = info(row)
       return {
@@ -181,7 +182,16 @@ export class KnowledgeService {
     }
     const owned = rows.flatMap(row => row.kind === "private" && row.ownerId === actor.user.id
       ? [{ ...displayFields(row), id: row.id, name: row.name, description: row.description, kind: "private",
-        infoRevision: infoRevision(row), canManage: true, sharedCount: row.grants.length }] : [])
+        infoRevision: infoRevision(row), trashRevision: trashRevision(row), canManage: true, sharedCount: row.grants.length }] : [])
+    const now = this.now()
+    const trash = registered.flatMap(row => {
+      if (row.kind !== "private" || row.ownerId !== actor.user.id || !row.deletedAt || row.purging) return []
+      const expires = row.deletedAt + TRASH_RETENTION_MS
+      if (now >= expires) return []
+      return [{ ...displayFields(row), id: row.id, name: row.name, description: row.description, kind: "private",
+        sharedCount: row.grants.length, trashRevision: trashRevision(row), expiresAt: new Date(expires).toISOString(),
+        remainingDays: Math.ceil((expires - now) / 86400000) }]
+    })
     const shared = rows.flatMap(row => {
       const grant = row.grants.find(g => g.userId === actor.user.id)
       return grant ? [{ ...displayFields(row), id: row.id, name: row.name, description: row.description, kind: "shared", canManage: grant.access === "manage" }] : []
@@ -190,7 +200,7 @@ export class KnowledgeService {
     try {
       preferences = this.store.preferences(actor.user.id, new Set([...owned, ...shared].map(row => row.id)))
     } catch { /* The catalog remains available in session-only mode. */ }
-    return { preferences, owned, shared, private: owned.length ? { state: "ready", library: owned[0] } : { state: "unavailable" } }
+    return { preferences, owned, shared, trash, private: owned.length ? { state: "ready", library: owned[0] } : { state: "unavailable" } }
   }
 
   saveCatalogPreferences(actor: KnowledgeActor, input: unknown) {
@@ -199,7 +209,7 @@ export class KnowledgeService {
     // Also reject a stale tab if the browser's session has switched to another account.
     if (input.accountId !== actor.user.id) throw new KnowledgeError("role_required")
     this.charge("catalog:" + actor.user.id, 180, 60_000)
-    const visible = new Set(this.store.read().filter(row => row.upstreamId && (
+    const visible = new Set(this.store.read().filter(row => row.upstreamId && active(row) && (
       (row.kind === "private" && row.ownerId === actor.user.id) || row.grants.some(g => g.userId === actor.user.id)
     )).map(row => row.id))
     return this.store.savePreferences(input, visible)
@@ -221,6 +231,39 @@ export class KnowledgeService {
   updatePersonal(actor: KnowledgeActor, id: string, revision: string, name: string, description: string, category: LibraryCategory) {
     this.member(actor)
     this.store.updatePrivate(actor.user.id, id, revision, name, description, category)
+  }
+
+  movePersonal(actor: KnowledgeActor, id: string, revision: string, restore: boolean) {
+    this.member(actor)
+    this.charge("trash:" + actor.user.id, 30, 60_000)
+    if (this.busyLibraries.has(id)) {
+      const row = this.store.read().find(r => r.id === id)
+      if (row?.kind !== "private" || row.ownerId !== actor.user.id) notFound()
+      throw new KnowledgeError("busy")
+    }
+    this.store.movePrivate(actor.user.id, id, revision, restore, this.now())
+  }
+
+  async purgeExpired() {
+    if (!this.configured) return
+    const now = this.now()
+    const expired = this.store.read().filter(row =>
+      row.kind === "private" && row.deletedAt && now >= row.deletedAt + TRASH_RETENTION_MS)
+    if (!expired.length) return
+    this.workspaceUntil = 0
+    await this.ensureWorkspaces()
+    let failed = false
+    for (const { id } of expired) {
+      try {
+        await this.operate(async () => {
+          const kb = this.store.claimExpired(id, this.now())
+          if (!kb) return
+          await this.upstream.deletePrivateLibrary(kb, `SMBot-${id}`)
+          this.store.finishPurge(id, kb)
+        })
+      } catch { failed = true }
+    }
+    if (failed) unavailable()
   }
 
   sharing(actor: KnowledgeActor, id: string) {
@@ -249,7 +292,7 @@ export class KnowledgeService {
       models = await this.upstream.models?.()
     } catch { /* Keep diagnostics available even with no upstream. */ }
     this.admin(actor)
-    const rows = this.store.read()
+    const rows = this.store.read().filter(active)
     const ready = rows.filter(row => row.upstreamId)
     const shared = ready.filter(row => row.kind === "shared" || row.grants.length).length
     const counts = ready.map(row => info?.(row)?.count)

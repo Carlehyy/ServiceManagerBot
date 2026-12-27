@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useState } from 'react'
-import { BookOpen, NotebookTabs, ScrollText, Workflow, Check, ChevronRight, Eye, Files, FolderClosed, FolderOpen, FolderSymlink, LockKeyhole, Pencil, Plus, Star, UserRound, UserRoundPen, Users } from 'lucide-react'
+import { BookOpen, NotebookTabs, ScrollText, Workflow, Check, ChevronRight, Ellipsis, Eye, Files, FolderClosed, FolderOpen, FolderSymlink, LockKeyhole, Pencil, Plus, RotateCcw, Trash2, Star, UserRound, UserRoundPen, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
@@ -10,7 +10,12 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { Card, CardTitle, CardDescription, CardContent } from '@/components/ui/card'
 import { Dialog, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
-import { DialogContent } from '@/components/dialog-content'
+import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter,
+  AlertDialogHeader, AlertDialogMedia, AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { EmptyState } from '@/components/layout'
 import { IconTile } from '@/components/reui/icon-tile'
@@ -43,24 +48,27 @@ const accessIcons = { 我创建的: UserRound, '共享给我 · 可编辑': User
 const root = KNOWLEDGE_PATH + '/libraries'
 type Refresh = () => Promise<void>
 const libraryList = 'flex min-w-0 flex-col gap-(--card-spacing)'
-const emptyTitle: Record<string, string> = { 星标: '还没有星标知识库' }
+const emptyTitle: Record<string, string> = { 星标: '还没有星标知识库', 回收站: '回收站为空' }
 const emptyHint: Record<string, string> = {
+  回收站: '删除的知识库会在这里保留 30 天。',
   星标: '点知识库右侧的星号即可标记，之后登录仍可查看。',
 }
 
-function LibraryRow({ library, refresh, open, edit, starred, toggle }: {
+function LibraryRow({ library, refresh, open, edit, starred, toggle, trash, restore, restoring }: {
+  trash: () => void; restore: () => void; restoring: boolean
   library: KnowledgeLibrary; refresh: Refresh; open: (id: string) => void; edit: () => void; starred: boolean; toggle: () => void
 }) {
   const openId = useId()
   const owned = library.kind === 'private'
-  const Icon = owned ? FolderClosed : FolderSymlink
+  const trashed = !!library.expiresAt
+  const Icon = trashed ? Trash2 : owned ? FolderClosed : FolderSymlink
   const starLabel = starred ? '取消星标' : '添加星标'
   const access = accessOf(library)
   const AccessIcon = owned ? library.sharedCount ? Users : LockKeyhole : accessIcons[access]
   const visibility = owned ? library.sharedCount ? '已共享给 ' + library.sharedCount + ' 人' : '仅自己可见' : undefined
   return <CardContent className="relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 @4xl/library:grid-cols-[minmax(0,1fr)_auto_7.75rem] @4xl/library:gap-6">
-    <Label htmlFor={openId} aria-hidden title={[library.name, library.description].filter(Boolean).join(' · ')}
-      className="absolute inset-x-0 -inset-y-(--card-spacing) cursor-pointer transition-colors hover:bg-muted/50" />
+    {!trashed && <Label htmlFor={openId} aria-hidden title={[library.name, library.description].filter(Boolean).join(' · ')}
+      className="absolute inset-x-0 -inset-y-(--card-spacing) cursor-pointer transition-colors hover:bg-muted/50" />}
     <div className="pointer-events-none relative flex min-w-0 items-center gap-3">
       <IconTile variant="soft" data-swatch={owned ? 'blue' : library.canManage ? 'teal' : 'violet'} aria-hidden>
         <Icon />
@@ -79,27 +87,48 @@ function LibraryRow({ library, refresh, open, edit, starred, toggle }: {
       {library.count !== undefined && <span className="flex items-center gap-1.5">
         <Files aria-hidden className="size-3.5" />{library.count} 份文档
       </span>}
-      <span className="col-start-2 flex items-center gap-1.5">
-        <AccessIcon aria-hidden className="size-3.5" />{visibility ? access + ' · ' + visibility : access}
-      </span>
-      {library.updated && <time className="col-start-3" dateTime={library.updated}>
-        {library.updated.slice(0, 10)} 更新
-      </time>}
+      {trashed ? <>
+        <span className="col-start-2">{library.sharedCount ? '恢复后共享给 ' + library.sharedCount + ' 人' : '仅自己可见'}</span>
+        <time className="col-start-3" dateTime={library.expiresAt} title={library.expiresAt && new Date(library.expiresAt).toLocaleString('zh-CN')}>
+          剩余 {library.remainingDays} 天
+        </time>
+      </> : <>
+        <span className="col-start-2 flex items-center gap-1.5">
+          <AccessIcon aria-hidden className="size-3.5" />{visibility ? access + ' · ' + visibility : access}
+        </span>
+        {library.updated && <time className="col-start-3" dateTime={library.updated}>
+          {library.updated.slice(0, 10)} 更新
+        </time>}
+      </>}
     </div>
     <div className="relative flex items-center justify-end gap-1 justify-self-end">
-      {owned && library.infoRevision && <Button type="button" size="icon-sm" variant="ghost"
-        aria-label={'编辑知识库 ' + library.name} title="编辑知识库" onClick={edit}>
-        <Pencil aria-hidden />
-      </Button>}
-      {owned && <Share library={library} refresh={refresh} compact />}
-      <Button type="button" size="icon-sm" variant="ghost" aria-label={starLabel + ' ' + library.name}
-        title={starLabel} aria-pressed={starred} onClick={toggle}>
-        <Star aria-hidden className={starred ? 'fill-current text-primary' : 'text-muted-foreground'} />
-      </Button>
-      <Button type="button" id={openId} size="icon-sm" variant="ghost"
-        aria-label={'打开 ' + library.name} title={'打开 ' + library.name} onClick={() => open(library.id)}>
-        <ChevronRight aria-hidden />
-      </Button>
+      {trashed ? <Button type="button" size="sm" variant="outline" disabled={restoring}
+        aria-label={'恢复知识库 ' + library.name} onClick={restore}>
+        {restoring ? <Spinner data-icon="inline-start" /> : <RotateCcw data-icon="inline-start" aria-hidden />}恢复
+      </Button> : <>
+        {owned && <Share library={library} refresh={refresh} compact />}
+        <Button type="button" size="icon-sm" variant="ghost" aria-label={starLabel + ' ' + library.name}
+          title={starLabel} aria-pressed={starred} onClick={toggle}>
+          <Star aria-hidden className={starred ? 'fill-current text-primary' : 'text-muted-foreground'} />
+        </Button>
+        {owned && library.infoRevision && <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" size="icon-sm" variant="ghost" title="更多操作" aria-label={'更多操作 ' + library.name}>
+              <Ellipsis aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={edit}><Pencil aria-hidden />编辑知识库</DropdownMenuItem>
+            {library.trashRevision && <DropdownMenuItem variant="destructive" onSelect={trash}>
+              <Trash2 aria-hidden />删除知识库
+            </DropdownMenuItem>}
+          </DropdownMenuContent>
+        </DropdownMenu>}
+        <Button type="button" id={openId} size="icon-sm" variant="ghost"
+          aria-label={'打开 ' + library.name} title={'打开 ' + library.name} onClick={() => open(library.id)}>
+          <ChevronRight aria-hidden />
+        </Button>
+      </>}
     </div>
   </CardContent>
 }
@@ -121,6 +150,9 @@ export function Catalog({
 }) {
   const [category, setCategory] = useState<LibraryCategory>(defaultCategory)
   const [formOpen, setFormOpen] = useState(false)
+  const [deleting, setDeleting] = useState<KnowledgeLibrary | null>(null)
+  const [deleteError, setDeleteError] = useState('')
+  const [moving, setMoving] = useState('')
   const [editing, setEditing] = useState<KnowledgeLibrary | null>(null)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -128,6 +160,31 @@ export function Catalog({
   const [problem, setProblem] = useState('')
   const unchanged = editing && name.trim() === editing.name && category === (editing.category ?? defaultCategory)
     && description.trim() === (editing.description ?? '')
+  async function moveLibrary(library: KnowledgeLibrary, action: 'trash' | 'restore') {
+    if (moving || !library.trashRevision) return
+    setDeleteError('')
+    setMoving(library.id)
+    try {
+      await knowledgeRequest(root + '/' + encodeURIComponent(library.id) + '/' + action, 'POST', { revision: library.trashRevision })
+      setDeleting(null)
+      toast.success(action === 'trash' ? '已移入回收站，30 天内可恢复' : '已恢复「' + library.name + '」')
+      await refresh()
+    } catch (error) {
+      const code = knowledgeErrorCode(error)
+      if (code === 'not_found' || code === 'revision_conflict') {
+        setDeleting(null)
+        toast.error('知识库或共享权限已变更，请核对最新列表')
+        await refresh()
+      } else if (action === 'trash') {
+        setDeleteError(knowledgeErrorMessage(error, '删除失败，请稍后重试'))
+      } else {
+        toast.error(code === 'library_exists' ? '已有同名知识库，请先修改现有库的名称再恢复'
+          : knowledgeErrorMessage(error, '操作失败，请稍后重试'))
+      }
+    } finally {
+      setMoving('')
+    }
+  }
   async function saveLibrary() {
     if (busy || !name.trim() || unchanged) return
     setBusy(true)
@@ -168,8 +225,9 @@ export function Catalog({
   }
   const { items, counts } = catalogRows(data, view)
   const { scope, access, category: filterCategory } = view
+  const inTrash = scope === '回收站'
   const query = view.query.trim()
-  const searching = !!query || view.access !== '全部权限' || view.category !== '全部类型'
+  const searching = !!query || (!inTrash && view.access !== '全部权限') || view.category !== '全部类型'
   const [checked, setChecked] = useState({ scope, query, access, filterCategory })
   const pendingCheck = checked.scope !== scope || checked.query !== query
     || checked.access !== access || checked.filterCategory !== filterCategory
@@ -212,7 +270,7 @@ export function Catalog({
                 ))}
               </SelectContent>
             </Select>
-            <Select value={view.access} onValueChange={access => update({ ...view, access })}>
+            {!inTrash && <Select value={view.access} onValueChange={access => update({ ...view, access })}>
               <SelectTrigger aria-label="按权限筛选"><SelectValue /></SelectTrigger>
               <SelectContent position="popper" align="start">
                 <SelectItem value="全部权限">全部权限</SelectItem>
@@ -221,7 +279,7 @@ export function Catalog({
                   return <SelectItem key={name} value={name}><Icon aria-hidden />{name}</SelectItem>
                 })}
               </SelectContent>
-            </Select>
+            </Select>}
             <Select value={view.category} onValueChange={category => update({ ...view, category })}>
               <SelectTrigger aria-label="按知识库类型筛选"><SelectValue /></SelectTrigger>
               <SelectContent position="popper" align="start">
@@ -239,9 +297,9 @@ export function Catalog({
             <SortMenu label="知识库排序" value={view.sort}
               options={{ 最近更新: '最近更新', 名称升序: '名称升序', 文档数量: '文档数量' }}
               change={sort => update({ ...view, sort })} />
-            <Button type="button" disabled={!data} onClick={() => openForm()}>
+            {!inTrash && <Button type="button" disabled={!data} onClick={() => openForm()}>
               <Plus aria-hidden data-icon="inline-start" />新建知识库
-            </Button>
+            </Button>}
           </div>
         </div>
       </header>
@@ -264,9 +322,9 @@ export function Catalog({
       {data && !items.length && !pendingCheck && !refreshing && <EmptyState
         icon={<FolderOpen aria-hidden />}
         title={searching ? '没有匹配的知识库' : emptyTitle[view.scope] ?? '创建你的第一个知识库'}
-        desc={searching ? '试试其他权限、类型或关键词' : emptyHint[view.scope] ?? '新建后可以上传资料或写文章，默认仅自己可见。'}
+        desc={searching ? inTrash ? '试试其他类型或关键词' : '试试其他权限、类型或关键词' : emptyHint[view.scope] ?? '新建后可以上传资料或写文章，默认仅自己可见。'}
         action={searching
-          ? <Button type="button" variant="outline" onClick={() => update({ ...view, scope: '全部', access: '全部权限', query: '', category: '全部类型' })}>清除筛选</Button>
+          ? <Button type="button" variant="outline" onClick={() => update({ ...view, scope: inTrash ? scope : '全部', access: '全部权限', query: '', category: '全部类型' })}>清除筛选</Button>
           : emptyTitle[view.scope]
             ? <Button type="button" variant="outline" onClick={() => update({ ...view, scope: '全部' })}>查看全部</Button>
             : <Button type="button" variant="outline" onClick={() => openForm()}>开始创建</Button>}
@@ -276,10 +334,36 @@ export function Catalog({
           {items.map((library, index) => <Fragment key={library.id}>
             {index > 0 && <Separator />}
             <LibraryRow library={library} open={open} refresh={refresh} edit={() => openForm(library)}
+              trash={() => { setDeleteError(''); setDeleting(library) }} restoring={moving === library.id}
+              restore={() => void moveLibrary(library, 'restore')}
               starred={view.starred.includes(library.id)} toggle={() => toggleStar(library.id)} />
           </Fragment>)}
         </div>
       </Card>}
+      <AlertDialog open={!!deleting} onOpenChange={next => { if (!next && !moving) setDeleting(null) }}>
+        {deleting && <AlertDialogContent size="sm" returnFocusTo={() => document.getElementById('knowledge-library-heading')}>
+          <AlertDialogHeader>
+            <AlertDialogMedia className="bg-destructive/10 text-destructive"><Trash2 aria-hidden /></AlertDialogMedia>
+            <AlertDialogTitle className="wrap-anywhere">确认删除「{deleting.name}」？</AlertDialogTitle>
+            <AlertDialogDescription>
+              {deleting.count === undefined ? '暂时无法获取文档数量' : '共 ' + deleting.count + ' 份文档'}，
+              {deleting.sharedCount ? '已共享给 ' + deleting.sharedCount + ' 人。删除后，协作者将无法访问。' : '仅自己可见。'}
+              移入回收站后可在 30 天内恢复，逾期将永久删除。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {deleteError && <Alert variant="destructive" role="alert">
+            <AlertTitle>未能确认删除结果</AlertTitle>
+            <AlertDescription>{deleteError}</AlertDescription>
+          </Alert>}
+          <AlertDialogFooter>
+            <AlertDialogCancel type="button" variant="ghost" disabled={!!moving}>取消</AlertDialogCancel>
+            <AlertDialogAction type="button" variant="destructive" disabled={!!moving}
+              onClick={event => { event.preventDefault(); void moveLibrary(deleting, 'trash') }}>
+              {moving ? <Spinner data-icon="inline-start" /> : <Trash2 aria-hidden data-icon="inline-start" />}确认删除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>}
+      </AlertDialog>
       <Dialog
         open={formOpen}
         onOpenChange={(v) => {

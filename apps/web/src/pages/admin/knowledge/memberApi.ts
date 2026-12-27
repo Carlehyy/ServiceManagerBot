@@ -19,6 +19,9 @@ export interface KnowledgeLibrary {
   description?: string
   category?: LibraryCategory
   infoRevision?: string
+  trashRevision?: string
+  expiresAt?: string
+  remainingDays?: number
   kind: KnowledgeLibraryKind
   /** true：本人可以上传、删除（私人库，或被授予维护权限的共享库）；false：只读。 */
   count?: number
@@ -48,6 +51,7 @@ export interface KnowledgeLibrariesResult {
   preferences?: CatalogPreferences | null
   private: PrivateLibraryView
   owned?: KnowledgeLibrary[]
+  trash?: KnowledgeLibrary[]
   shared: KnowledgeLibrary[]
 }
 
@@ -174,6 +178,8 @@ function readLibrary(value: unknown, position: 'private' | 'shared'): KnowledgeL
     name: value.name,
     ...(kind === 'private' && typeof value.infoRevision === 'string' && /^[a-f0-9]{64}$/.test(value.infoRevision)
       ? { infoRevision: value.infoRevision } : {}),
+    ...(kind === 'private' && typeof value.trashRevision === 'string' && /^[a-f0-9]{64}$/.test(value.trashRevision)
+      ? { trashRevision: value.trashRevision } : {}),
     ...(isLibraryCategory(value.category) ? { category: value.category } : {}),
     description: typeof value.description === 'string' ? value.description : undefined,
     kind,
@@ -221,6 +227,13 @@ export function readKnowledgeLibraries(raw: unknown): KnowledgeLibrariesResult {
   return {
     preferences: readPreferences(source.preferences),
     private: { state, ...(library ? { library } : {}) },
+    ...(Array.isArray(source.trash) && { trash: source.trash.flatMap(item => {
+      const row = readLibrary(item, 'private')
+      if (!row?.trashRevision || row.kind !== 'private' || !isRecord(item) || typeof item.expiresAt !== 'string'
+        || !Number.isFinite(Date.parse(item.expiresAt)) || typeof item.remainingDays !== 'number'
+        || !Number.isInteger(item.remainingDays) || item.remainingDays < 1) return []
+      return [{ ...row, canManage: false, expiresAt: item.expiresAt, remainingDays: item.remainingDays }]
+    }) }),
     ...(Array.isArray(source.owned) ? { owned: source.owned.map(item => readLibrary(item, "private")).filter((item): item is KnowledgeLibrary => !!item) } : {}),
     shared,
   }

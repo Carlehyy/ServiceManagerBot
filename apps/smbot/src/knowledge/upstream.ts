@@ -120,6 +120,7 @@ export interface KnowledgeUpstream {
    */
   readonly workspaceOrigin: string
   /** 建库，返回上游知识库 ID。 */
+  deletePrivateLibrary(kbId: string, expectedName: string): Promise<void>
   createLibrary(kind: KnowledgeKind, name: string): Promise<string>
   /** 整个知识库的文档列表；超过 WEKNORA_MAX_DOCUMENTS 时失败而不是截断。 */
   listDocuments(kind: KnowledgeKind, kbId: string): Promise<UpstreamDocument[]>
@@ -915,6 +916,21 @@ class WeKnoraClient implements KnowledgeUpstream {
       return { slug: item.slug, title: item.title, type, links, folder: pageFolder(item), version: isCount(item.version) ? item.version : 0, content: slug ? String(item.content) : "", sources }
     })
     return { pages, total }
+  }
+
+  async deletePrivateLibrary(kbId: string, expectedName: string) {
+    const path = "/api/v1/knowledge-bases/" + requireId(kbId)
+    // Never purge a reassigned upstream ID. The marker is assigned at creation and never user-editable.
+    const response = await this.transmit(this.scope("private").apiKey, { method: "GET", path })
+    const result = parseJsonBody(response.body)
+    if (!isRecord(result)) return malformed()
+    // A previous DELETE may have committed before its response or the registry write was lost.
+    if (response.status === 404 && result.success === false && isRecord(result.error)
+      && (result.error.code === "NOT_FOUND" || result.error.code === "NotFound")) return
+    if (response.status !== 200 || result.success !== true || !isRecord(result.data)
+      || result.data.id !== kbId || result.data.name !== expectedName) return malformed()
+    const deleted = await this.request("private", { method: "DELETE", path })
+    if (deleted.success !== true) return malformed()
   }
 
   async createLibrary(kind: KnowledgeKind, name: string): Promise<string> {
