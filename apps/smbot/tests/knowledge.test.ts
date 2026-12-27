@@ -114,6 +114,48 @@ async function setup({ httpsProxyIp, httpsProxyOrigin, upstream = new FakeWeKnor
 }
 
 describe("knowledge governance on the platform session boundary", () => {
+  it("keeps catalog preferences per account across sessions and enforces grants and revisions", async () => {
+    const { alice, bob, admin, req, auth, shared, privateLibrary, file } = await setup()
+    const owned = await privateLibrary()
+    const team = await shared([{ userId: alice.id, access: "read" }])
+    const url = K + "/catalog-preferences"
+    const get = async (cookie: string) => (await req("GET", K + "/libraries", cookie)).json().preferences
+    const initial = await get(alice.cookie)
+    expect(initial).toEqual({ accountId: alice.id, revision: 0, starred: [], query: "", sort: "最近更新" })
+    const next = { ...initial, starred: [owned, team.id], query: "目录筛选样例", sort: "文档数量" }
+    expect((await req("PUT", url, admin, next)).statusCode).toBe(403)
+    expect((await req("PUT", url, bob.cookie, next)).statusCode).toBe(403)
+    expect((await req("PUT", url, bob.cookie, { ...next, accountId: bob.id })).statusCode).toBe(404)
+    expect((await req("PUT", url, alice.cookie, next)).statusCode).toBe(200)
+    expect((await req("PUT", url, alice.cookie, next)).statusCode).toBe(409)
+    const session = SESSION_COOKIE + "=" + auth.createSession(alice.id).token
+    expect(await get(session)).toEqual({ ...next, revision: 1 })
+    expect(await get(bob.cookie)).toEqual({ ...initial, accountId: bob.id })
+    expect(readFileSync(file, "utf8")).not.toContain(next.query)
+    expect((await req("PUT", A + "/" + team.id + "/grants", admin, { revision: team.revision, grants: [] })).statusCode).toBe(200)
+    expect((await get(session)).starred).toEqual([owned])
+    expect((await req("PUT", url, session, { ...initial, revision: 1 })).statusCode).toBe(200)
+    expect(await get(session)).toEqual({ ...initial, revision: 2 })
+  })
+
+  it("rejects malformed preferences and isolates damaged preferences from the library list", async () => {
+    const { alice, req, file, privateLibrary } = await setup()
+    const id = await privateLibrary()
+    const put = (patch: object) => req("PUT", K + "/catalog-preferences", alice.cookie, {
+      accountId: alice.id, revision: 0, starred: [], query: "", sort: "名称升序", ...patch,
+    })
+    for (const patch of [{ starred: [id, id] }, { starred: ["other"] }, { query: "x".repeat(241) },
+      { revision: -1 }, { sort: "unknown" }, { scope: "个人" }]) expect((await put(patch)).statusCode).toBe(400)
+    expect((await put({})).statusCode).toBe(200)
+    const storage = path.join(file + ".preferences", alice.id + ".json")
+    writeFileSync(storage, "broken")
+    const result = (await req("GET", K + "/libraries", alice.cookie)).json()
+    expect(result.owned[0].id).toBe(id)
+    expect(result.preferences).toBeNull()
+    expect((await put({ revision: 1 })).statusCode).toBe(503)
+    expect(readFileSync(storage, "utf8")).toBe("broken")
+  })
+
   it("creates each member's private library and keeps it outside peer and administrator views", async () => {
     const { auth, alice, bob, admin, req, upload, privateLibrary, file, upstream } = await setup()
     const lib = await privateLibrary()

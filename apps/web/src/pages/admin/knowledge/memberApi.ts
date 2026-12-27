@@ -32,7 +32,16 @@ export interface PrivateLibraryView {
   library?: KnowledgeLibrary
 }
 
+export interface CatalogPreferences {
+  accountId: number
+  revision: number
+  query: string
+  sort: string
+  starred: string[]
+}
+
 export interface KnowledgeLibrariesResult {
+  preferences?: CatalogPreferences | null
   private: PrivateLibraryView
   owned?: KnowledgeLibrary[]
   shared: KnowledgeLibrary[]
@@ -97,6 +106,7 @@ type SendOptions = {
   body?: BodyInit
   headers?: Record<string, string>
   signal?: AbortSignal
+  keepalive?: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -128,6 +138,7 @@ async function send(path: string, options: SendOptions): Promise<unknown> {
     credentials: 'same-origin',
     cache: 'no-store',
     signal: options.signal,
+    keepalive: options.keepalive,
   })
   if (response.status === 401) notifyUnauthorized()
   const text = await response.text()
@@ -167,6 +178,26 @@ function readLibrary(value: unknown, position: 'private' | 'shared'): KnowledgeL
   }
 }
 
+function readPreferences(value: unknown): CatalogPreferences | null {
+  if (!isRecord(value) || typeof value.accountId !== 'number' || !Number.isSafeInteger(value.accountId) || value.accountId <= 0
+    || typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision) || value.revision < 0
+    || typeof value.query !== 'string' || value.query.length > 240
+    || typeof value.sort !== 'string' || !['最近更新', '名称升序', '文档数量'].includes(value.sort)
+    || !Array.isArray(value.starred) || !value.starred.every(id => typeof id === 'string')) return null
+  return { accountId: value.accountId, revision: value.revision, sort: value.sort, query: value.query, starred: value.starred }
+}
+
+export async function saveCatalogPreferences(input: CatalogPreferences) {
+  const data = expectOk(await send(KNOWLEDGE_PATH + '/catalog-preferences', {
+    method: 'PUT', json: input, keepalive: true,
+  }))
+  const saved = readPreferences(data.preferences)
+  if (!saved || saved.accountId !== input.accountId || saved.revision !== input.revision + 1) {
+    throw new KnowledgeApiError('bad_response', 200)
+  }
+  return saved
+}
+
 /**
  * 归一知识库列表。畸形或无法识别的内容一律往「不可用」收：
  * 缺少私人库分区、状态不认识、可用却没有库，都按 unavailable 处理，不给使用入口。
@@ -181,6 +212,7 @@ export function readKnowledgeLibraries(raw: unknown): KnowledgeLibrariesResult {
     ? source.shared.map(item => readLibrary(item, 'shared')).filter((item): item is KnowledgeLibrary => item !== undefined)
     : []
   return {
+    preferences: readPreferences(source.preferences),
     private: { state, ...(library ? { library } : {}) },
     ...(Array.isArray(source.owned) ? { owned: source.owned.map(item => readLibrary(item, "private")).filter((item): item is KnowledgeLibrary => !!item) } : {}),
     shared,

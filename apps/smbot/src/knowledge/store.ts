@@ -134,6 +134,24 @@ function parseState(value: unknown): KnowledgeState {
   return { version: 1, workspaceBinding: value.workspaceBinding, libraries: result }
 }
 
+export interface CatalogPreferences {
+  accountId: number
+  revision: number
+  starred: string[]
+  query: string
+  sort: string
+}
+
+const PREFERENCE_BYTES = 32 * 1024
+export function validCatalogPreferences(value: unknown): value is CatalogPreferences {
+  return isObject(value) && onlyKeys(value, ["accountId", "revision", "starred", "query", "sort"])
+    && positiveId(value.accountId) && (value.revision === 0 || positiveId(value.revision))
+    && Array.isArray(value.starred) && value.starred.length <= MAX_PRIVATE_LIBRARIES + MAX_SHARED_LIBRARIES
+    && value.starred.every(isLocalId) && new Set(value.starred).size === value.starred.length
+    && limitedText(value.query, 0, 240) && value.query.length <= 240
+    && (value.sort === "最近更新" || value.sort === "名称升序" || value.sort === "文档数量")
+}
+
 /** Single-process registry; neither document contents nor queries are written here. */
 export class KnowledgeStore {
   private boundWorkspace?: string
@@ -154,6 +172,43 @@ export class KnowledgeStore {
   }
 
   read(): Library[] { return this.readState().libraries }
+
+  // Independent of the registry: a damaged preference file must never hide the user's libraries.
+  private preferenceFile(accountId: number) {
+    if (!positiveId(accountId)) invalid()
+    return path.join(this.file + ".preferences", accountId + ".json")
+  }
+
+  preferences(accountId: number, visible: Set<string>): CatalogPreferences {
+    const file = this.preferenceFile(accountId)
+    try {
+      const st = fs.lstatSync(file)
+      if (!st.isFile() || st.size > PREFERENCE_BYTES) invalid()
+      const saved: unknown = JSON.parse(fs.readFileSync(file, "utf8"))
+      if (!validCatalogPreferences(saved) || saved.accountId !== accountId) invalid()
+      return { ...saved, starred: saved.starred.filter(id => visible.has(id)) }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+        return { accountId, revision: 0, sort: "最近更新", query: "", starred: [] }
+      }
+      return invalid()
+    }
+  }
+
+  savePreferences(input: CatalogPreferences, visible: Set<string>): CatalogPreferences {
+    if (!validCatalogPreferences(input)) invalid()
+    if (input.starred.some(id => !visible.has(id))) throw new KnowledgeStoreError("not_found")
+    const previous = this.preferences(input.accountId, visible)
+    if (previous.revision !== input.revision) throw new KnowledgeStoreError("revision_conflict")
+    const saved = { ...input, revision: previous.revision + 1 }
+    if (!positiveId(saved.revision)) invalid()
+    const file = this.preferenceFile(input.accountId)
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+      atomicWriteText(file, JSON.stringify(saved), PREFERENCE_BYTES, 0o600)
+      return saved
+    } catch { return invalid() }
+  }
 
   bindWorkspace(binding: string) {
     const state = this.readState()

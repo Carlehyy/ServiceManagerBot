@@ -28,7 +28,7 @@ type Refresh = () => Promise<void>
 const libraryList = 'flex min-w-0 flex-col gap-(--card-spacing)'
 const emptyTitle: Record<string, string> = { 星标: '还没有星标知识库', 共享: '还没有收到共享' }
 const emptyHint: Record<string, string> = {
-  星标: '点知识库右侧的星号即可标记，离开知识治理后清空。',
+  星标: '点知识库右侧的星号即可标记，之后登录仍可查看。',
   共享: '同事授权后，你就可以在这里查看或编辑资料。',
 }
 
@@ -71,7 +71,7 @@ function LibraryRow({ library, refresh, open, starred, toggle }: {
     <div className="relative flex items-center justify-end gap-1 justify-self-end">
       {owned && <Share library={library} refresh={refresh} compact />}
       <Button type="button" size="icon-sm" variant="ghost" aria-label={starLabel + ' ' + library.name}
-        title={starLabel + '（仅本次访问）'} aria-pressed={starred} onClick={toggle}>
+        title={starLabel} aria-pressed={starred} onClick={toggle}>
         <Star aria-hidden className={starred ? 'fill-current text-primary' : 'text-muted-foreground'} />
       </Button>
       <Button type="button" id={openId} size="icon-sm" variant="ghost"
@@ -155,14 +155,14 @@ export function Catalog({
           <ToggleGroup type="single" aria-label="知识库范围" value={view.scope} spacing={1}
             className="max-w-full shrink-0 flex-wrap" onValueChange={scope => { if (scope) update({ ...view, scope }) }}>
             {counts.map(({ name, count }) => (
-              <ToggleGroupItem key={name} value={name} aria-label={name + '知识库'} title={name === '星标' ? '仅本次访问有效' : undefined}>
+              <ToggleGroupItem key={name} value={name} aria-label={name + '知识库'}>
                 {name}{data && count > 0 && <span className="hidden text-xs text-muted-foreground tabular-nums @sm/catalog:inline">{count}</span>}
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-1 @4xl/catalog:flex-1">
             <div className="min-w-32 flex-1 @4xl/catalog:max-w-56">
-              <NameSearch label="搜索知识库" value={view.query} change={query => update({ ...view, query })} />
+              <NameSearch label="搜索知识库" maxLength={240} value={view.query} change={query => update({ ...view, query })} />
             </div>
             <div className="flex items-center gap-1">
               <SortMenu label="知识库排序" value={view.sort}

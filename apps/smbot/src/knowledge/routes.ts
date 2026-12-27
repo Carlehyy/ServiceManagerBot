@@ -416,6 +416,8 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
     }
     return { ok: true, ...await service.publish(actor(req), libraryId(req.params.libraryId), title.trim(), content, edit, folderPath(folder)) }
   })
+  app.put(`${MEMBER_ROOT}/catalog-preferences`, { onRequest: user, bodyLimit: 32 * 1024 }, req =>
+    ({ ok: true, preferences: service.saveCatalogPreferences(actor(req), req.body) }))
   app.get(`${MEMBER_ROOT}/libraries`, memberRoute, async (req) => ({ ok: true, ...(await service.list(actor(req))) }))
   app.get<{ Params: LibParams }>(DOCS, memberRoute, async (req) => ({
     ok: true, documents: await service.documents(actor(req), libraryId(req.params.libraryId)),
