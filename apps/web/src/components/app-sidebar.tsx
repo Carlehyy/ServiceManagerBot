@@ -78,7 +78,7 @@ function Navigation({ route, section, navigate, groups, ariaLabel, badges }: {
                   {path === '/map' && <Badge variant="outline">待建设</Badge>}
                   {/* 徽章本身没有角色，aria-label 不会被播报；数字用隐藏文字说明含义，可见的「99+」只作视觉。 */}
                   {badge > 0 && <Badge variant="outline" radius="full" className="ml-auto tabular-nums">
-                    <span className="sr-only">待处理 {badge} 条</span>
+                    <span className="sr-only">{path === '/todo' ? '未读消息' : '待处理'} {badge} 条</span>
                     <span aria-hidden>{badge > 99 ? '99+' : badge}</span>
                   </Badge>}
                 </SidebarMenuButton>

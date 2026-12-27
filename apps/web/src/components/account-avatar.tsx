@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { Avatar, AvatarBadge, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { isMemberAvatarRef, type MemberAvatarRef, isProfilePreset, type ProfileAvatar, type ProfilePreset } from '../../../smbot/src/admin/profile-avatar-contract'
 
 export const presetNames = {
@@ -56,11 +56,12 @@ function Portrait({ preset }: { preset: ProfilePreset }) {
 
 export const CurrentAvatar = createContext<ProfileAvatar>(null)
 
-export function AccountAvatar({ name, value, avatarRef, title, size = 'default' }: {
+export function AccountAvatar({ name, value, avatarRef, title, online, size = 'default' }: {
   name: string
   value?: ProfileAvatar
   avatarRef?: MemberAvatarRef
   title?: string
+  online?: boolean
   size?: 'sm' | 'default' | 'lg'
 }) {
   const current = useContext(CurrentAvatar)
@@ -72,5 +73,6 @@ export function AccountAvatar({ name, value, avatarRef, title, size = 'default' 
     <AvatarFallback>
       {isProfilePreset(avatar) ? <Portrait preset={avatar}/> : Array.from(name.trim())[0]?.toUpperCase() || '人'}
     </AvatarFallback>
+    {online !== undefined && <AvatarBadge className={online ? "bg-success" : "bg-muted-foreground"} />}
   </Avatar>
 }

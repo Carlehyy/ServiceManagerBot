@@ -5,6 +5,7 @@ import { island, closeIslandStream } from '@/lib/island'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ElementType } from 'react'
 import { api, type AuthRole, type AuthUserView } from '@/lib/api'
 import { isManagedPath, needsAnchorNotify, normalizeRoute, BEFORE_PAGE_CHANGE, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath } from '@/lib/router'
+import { useChatInbox } from '@/lib/team-chat'
 import { FEEDBACK_CHANGED_EVENT } from '@/lib/feedback'
 import { fetchPendingFeedbackCount } from '@/lib/feedbackApi'
 import { SMART_ROUTING_CHANGED_EVENT, getSmartRoutingAttentionCount } from '@/pages/admin/smart-routing/smartRoutingApi'
@@ -126,6 +127,7 @@ export function App() {
   const [feedbackMounted, setFeedbackMounted] = useState(false)
   // 管理员侧栏的待处理反馈计数；平台用户不显示，非管理员一律保持 0。
   const [pendingFeedback, setPendingFeedback] = useState(0)
+  const [chatUnread, setChatUnread] = useState(0)
   // 平台用户侧栏的事件中枢待办计数：只有需要本人处理的事项才计数，助手顺利完成的不打扰。
   const [pendingRouting, setPendingRouting] = useState(0)
   // 弹窗的触发按钮：关闭后把焦点交还给它。强制改密时没有工作区，保持为 null。
@@ -168,6 +170,7 @@ export function App() {
     setIslandOpen(false)
     setFeedbackOpen(false)
     setPendingFeedback(0)
+    setChatUnread(0)
     setDialogTrigger(null)
   }, [])
 
@@ -322,11 +325,15 @@ export function App() {
     }
   }, [user, route])
 
+  const inMembers = route === '/todo' && section.split('/')[0] === 'members'
+  const chatUser = !island && user?.role === 'user' && !user.mustChangePassword ? user.username : undefined
+  useChatInbox(inMembers ? undefined : chatUser, setChatUnread)
+
   const RoutePage = ROUTE_PAGES[route] ?? DashboardPage
   const isChat = route === '/digital-employee'
   const activeWebTitle = route === '/apps' ? webTitle : ''
   const fillsWorkspace = isChat || route === '/notes' || Boolean(activeWebTitle)
-  const fitProjectView = route === '/todo' && ['calendar', 'projects', 'mine'].includes(section.split('/')[0])
+  const fitProjectView = route === '/todo' && ['calendar', 'projects', 'mine', 'members'].includes(section.split('/')[0])
   const pageLayout = fillsWorkspace ? 'h-full min-w-0' : route === '/map'
     ? 'min-h-full w-full min-w-0 bg-background'
     : route === '/smart-routing' ? 'mx-auto w-full min-w-0 max-w-[1560px] px-4 pb-6 pt-3 sm:px-5'
@@ -354,7 +361,7 @@ export function App() {
             section={section}
             navigate={navigate}
             role={user.role}
-            badges={{ '/admin/feedback': pendingFeedback, '/smart-routing': pendingRouting }}
+            badges={{ '/admin/feedback': pendingFeedback, '/smart-routing': pendingRouting, '/todo': chatUnread }}
             account={<AccountMenu
               user={user}
               onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}
@@ -381,6 +388,7 @@ export function App() {
                 {/* 用户管理页要知道当前登录账号：自己所在的一行不给重置密码与停用（规则见 PlatformUsersTable 的 accountActions）。 */}
                 <div key={route} className={fillsWorkspace || fitProjectView ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
                   {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
+                    : route === '/todo' ? <ProjectsPage key={user.username} username={user.username} unread={chatUnread} onUnread={setChatUnread} />
                     : route === '/notes' ? <NotesPage key={user.username} username={user.username} />
                     : route === '/integrations' ? <IntegrationsPage key={user.username} username={user.username} />
                     : isChat ? <DigitalEmployeePage key={user.username} username={user.username} /> : route === '/apps' ? <SharedAppsPage key={user.username} onWebTitle={setWebTitle} /> : <RoutePage />}

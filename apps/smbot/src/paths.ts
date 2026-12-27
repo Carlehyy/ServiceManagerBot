@@ -95,6 +95,7 @@ export const RUNTIME_FILES = {
   digital_employee: "smbot_digital_employee.db",
   smart_routing: "smbot_smart_routing.db",
   projects: "smbot_projects.db",
+  teamChat: "smbot_team_chat.db",
   notes: "smbot_notes.db",
   shared_apps: "smbot_shared_apps.db",
   outbox: "smbot-outbox.jsonl",

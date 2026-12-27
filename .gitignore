@@ -141,6 +141,7 @@ data/smbot_sessions.db
 data/smbot_sessions.db-*
 data/smbot_digital_employee.db*
 data/smbot_projects.db*
+data/smbot_team_chat.db*
 data/smbot_notes.db*
 data/smbot_shared_apps.db*
 data/smbot_smart_routing.db*

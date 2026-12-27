@@ -1,12 +1,13 @@
 import { isValid, parseISO } from 'date-fns'
 import { projectRequest } from './request'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarDays, ChartNoAxesCombined, FolderPlus, ListChecks, RefreshCw } from 'lucide-react'
+import { CalendarDays, ChartNoAxesCombined, FolderPlus, ListChecks, RefreshCw, UsersRound } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { useHashTabs, subscribeHashChange } from '@/hooks/use-hash-tabs'
 import { WorkspaceTabs } from '@/components/workspace-tabs'
 import { EmptyState } from '@/components/layout'
+import { Badge } from '@/components/reui/badge'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
@@ -21,10 +22,12 @@ import { Home } from './ProjectHome'
 import { portfolio } from './portfolio'
 import { TaskDetail } from './TaskDetail'
 const ProjectCalendar = lazy(() => import('./Schedules').then((m) => ({ default: m.ProjectCalendar })))
+const TeamChat = lazy(() => import('./team-chat/TeamChat'))
 const nav = {
   overview: ['项目总览', ChartNoAxesCombined],
   projects: ['项目任务', ListChecks],
   calendar: ['项目日历', CalendarDays],
+  members: ['团队成员', UsersRound],
 } as const
 
 function Loading() {
@@ -37,9 +40,14 @@ function Loading() {
   )
 }
 
-export default function ProjectsPage() {
+export default function ProjectsPage({ username, unread, onUnread }: {
+  username: string
+  unread: number
+  onUnread: (count: number) => void
+}) {
   const [route, select] = useHashTabs(tabs, 'overview')
   const tab = route === 'mine' ? 'projects' : route
+  const chatting = tab === 'members'
   const [address, setAddress] = useState(() => (typeof window === 'undefined' ? '' : location.hash))
   const returnHash = useRef('')
   useEffect(
@@ -105,6 +113,7 @@ export default function ProjectsPage() {
     }
   }, [])
   useEffect(() => {
+    if (chatting) return
     void refresh()
     const active = () => {
       if (!document.hidden) void refresh()
@@ -118,7 +127,7 @@ export default function ProjectsPage() {
       window.removeEventListener('smbot:projects-changed', active)
       request.current?.abort()
     }
-  }, [refresh])
+  }, [refresh, chatting])
   const complete = useCallback(
     async (task: Row) => {
       setPending(true)
@@ -159,7 +168,7 @@ export default function ProjectsPage() {
     document.getElementById('admin-main')?.scrollTo({ top: 0 })
   }
   const props = { refresh, edit, complete, pending, go }
-  const current = detailTask(data?.projects ?? [], editor, selected, linkedTask)
+  const current = !chatting && detailTask(data?.projects ?? [], editor, selected, linkedTask)
   return (
     <WorkspaceProjectIds.Provider value={projectIds}>
       <h1 className="sr-only">项目管理</h1>
@@ -179,23 +188,33 @@ export default function ProjectsPage() {
                     <TabsTrigger value={key} key={key}>
                       <Icon aria-hidden className="hidden sm:block" />
                       {title}
+                      {key === 'members' && unread > 0 && (
+                        <Badge variant="outline" radius="full">
+                          <span className="sr-only">未读消息 {unread} 条</span>
+                          <span aria-hidden>{unread > 99 ? '99+' : unread}</span>
+                        </Badge>
+                      )}
                     </TabsTrigger>
                   )
                 })}
             </TabsList>
           </div>
-          <div className="flex items-center gap-2">
+          {!chatting && (
             <Button type="button" variant="ghost" size="icon-sm" aria-label="刷新项目" onClick={refresh}>
               <RefreshCw />
             </Button>
-          </div>
+          )}
         </div>
         <TabsContent
           key={tab}
           value={tab}
-          className={tab === 'projects' ? 'flex min-h-96 min-w-0 flex-col' : 'flex min-w-0 flex-col gap-4'}
+          className={chatting ? 'flex min-h-0 min-w-0 flex-col' : tab === 'projects' ? 'flex min-h-96 min-w-0 flex-col' : 'flex min-w-0 flex-col gap-4'}
         >
-          {failed ? (
+          {chatting ? (
+            <Suspense fallback={<Skeleton className="flex-1" />}>
+              <TeamChat viewer={username} onUnread={onUnread} />
+            </Suspense>
+          ) : failed ? (
             <Alert variant="destructive">
               <AlertTitle>项目加载失败</AlertTitle>
               <AlertDescription>请稍后重试</AlertDescription>

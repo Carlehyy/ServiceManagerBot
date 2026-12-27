@@ -32,11 +32,14 @@ const project: Project = {
   tasks: [task, { ...task, id: 'b', mine: false, progress: 12, completedAt: null, due: '2028-02-28' }],
 }
 
-it('项目默认总览，三个页签完整，原项目和日历书签仍可用', () => {
-  const html = renderToStaticMarkup(createElement(ProjectsPage))
-  for (const name of ['项目总览', '项目任务', '项目日历']) expect(html).toContain(name)
-  expect(html.match(/role="tab"/g)).toHaveLength(3)
-  for (const id of ['calendar', 'projects', 'mine']) expect(parseHashTab('#' + id, tabs, 'overview')).toBe(id)
+it('项目默认总览，团队成员在项目日历后，原项目和日历书签仍可用', () => {
+  const html = renderToStaticMarkup(createElement(ProjectsPage, { username: 'user1', unread: 127, onUnread: () => {} }))
+  for (const name of ['项目总览', '项目任务', '项目日历', '团队成员']) expect(html).toContain(name)
+  expect(html.match(/role="tab"/g)).toHaveLength(4)
+  expect(html).toContain('未读消息 127 条')
+  expect(html).toContain('99+')
+  expect(html.indexOf('团队成员')).toBeGreaterThan(html.indexOf('项目日历'))
+  for (const id of ['calendar', 'projects', 'mine', 'members']) expect(parseHashTab('#' + id, tabs, 'overview')).toBe(id)
   expect(parseHashTab('', tabs, 'overview')).toBe('overview')
 })
 

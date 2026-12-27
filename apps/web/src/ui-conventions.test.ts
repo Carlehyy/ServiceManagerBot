@@ -24,7 +24,7 @@ const DARK_VARIANT_ALLOWLIST = new Set(['./components/theme-toggle.tsx'])
  * 所以只有这些文件里的 Button 允许 h-auto 加 min-h-*（最小高度与同尺寸按钮相当）；圆角、字号、阴影照旧由风格拥有。
  * 新增这类按钮先在 DESIGN.md「最高优先级约束」登记理由，再把文件加进来。
  */
-const CONTENT_BLOCK_BUTTONS = new Set(['./pages/admin/notes/BoardPanel.tsx', './pages/admin/map/components/MapRows.tsx', './pages/admin/map/components/bits.tsx', './pages/admin/digital-employee/EmployeeContacts.tsx', './pages/admin/projects/ProjectHome.tsx'])
+const CONTENT_BLOCK_BUTTONS = new Set(['./pages/admin/notes/BoardPanel.tsx', './pages/admin/map/components/MapRows.tsx', './pages/admin/map/components/bits.tsx', './pages/admin/digital-employee/EmployeeContacts.tsx', './pages/admin/projects/ProjectHome.tsx', './pages/admin/projects/team-chat/Contacts.tsx'])
 /** 通栏表头的对话框：正文要贴着对话框边缘滚动，所以内容区不写内边距，页眉与正文各自留白。 */
 const EDGE_TO_EDGE_DIALOGS = new Set(['./pages/admin/map/components/DetailDialog.tsx'])
 /** 受控对话框的内容部件：只有 dialog-content 这一处会在关闭后把焦点交还给触发元素。 */
@@ -100,8 +100,14 @@ const LINE_RULES: LineRule[] = [
   },
   {
     id: 'raw-structure-elements',
-    pattern: /<(?:table|thead|tbody|tr|th|td|hr|dialog|img|progress)\b/,
+    pattern: /<(?:table|thead|tbody|tr|th|td|hr|dialog|progress)\b/,
     hint: '分别使用 Table / Separator / Dialog / Avatar / Progress 等组件，不要直接写原生结构元素',
+  },
+  {
+    id: 'content-image',
+    pattern: /<img\b/,
+    hint: '头像用 Avatar，只有聊天附件正文展示原图，保留原图比例和浏览器懒加载',
+    allowlist: new Set(['./pages/admin/projects/team-chat/Attachment.tsx']),
   },
   {
     id: 'loader-icon',

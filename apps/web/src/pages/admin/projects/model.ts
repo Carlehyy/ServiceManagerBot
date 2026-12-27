@@ -10,7 +10,7 @@ export type {
 } from '../../../../../smbot/src/admin/project-contract'
 export const root = '/api/admin/projects'
 export const priorities = { low: '低', normal: '普通', high: '高', urgent: '紧急' }
-export const tabs = ['overview', 'mine', 'projects', 'calendar'] as const
+export const tabs = ['overview', 'mine', 'projects', 'calendar', 'members'] as const
 export type Tab = (typeof tabs)[number]
 export type Row = ProjectTask & { project: Project }
 export type Editor =
