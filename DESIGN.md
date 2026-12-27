@@ -341,6 +341,7 @@
 - 没有 `DialogTrigger` 的受控对话框，`DialogContent` / `AlertDialogContent` 从 `@/components/dialog-content` 取：它在安装版之上补了“关闭后把焦点交还给打开它的元素”，即使首个字段带 `autoFocus` 也记得住触发元素。触发元素不可用时（深链直接打开，或触发它的那一行已经不在页面里）交给 `returnFocusTo` 返回的元素。只有要自己决定焦点去向时才直接用安装版，并写出 `onCloseAutoFocus`。
 - 对话框默认限制在视口内（最高 `100dvh - 2rem`），内容超出时整体滚动。长表单需要固定标题和操作区时，`DialogContent` 用 `flex flex-col overflow-hidden`，头尾放在滚动区外，正文用 `min-h-0 flex-1 overflow-y-auto overscroll-contain`。
 - 含表单控件的独立滚动正文给焦点环和错误环预留至少 4px。正文与标题、页脚同栏对齐时，在正文容器上用 `-mx-1 px-1 py-1`。用 `FieldGroup` 作正文时同时写 `w-auto`，让滚动区向两侧等量展开。已有足量内边距的正文沿用原间距。滚动容器会裁切越界的 3px 焦点环，控件的宽度、焦点和错误样式由原组件提供。
+- `ui-conventions.test.ts` 会检查对话框和抽屉里的滚动表单，基本样式和响应式覆盖都要保留这 4px。`npm test` 和云端发布前都会运行这项检查。文本框自身的文字滚动不受这条约束。
 - 在桌面和 390px 窄屏用 Tab 走到首尾控件，检查两侧、首尾的焦点环和错误环是否完整，底部操作是否可见。校验失败时焦点回到首个错误控件，错误文字与控件一同滚入视野。
 - 所有可关闭的弹层支持 `Esc`；打开时焦点进入首个字段或标题，关闭后回到触发元素。
 

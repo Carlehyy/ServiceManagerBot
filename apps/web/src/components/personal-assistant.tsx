@@ -627,7 +627,7 @@ function Workspace({ linkedRoom, username, displayName, assistantName, setAssist
           <DialogTitle>超级助理设置</DialogTitle>
           <DialogDescription>仅对你的超级助理生效。</DialogDescription>
         </DialogHeader>
-        {settings && <div className="-mx-1 min-h-0 overflow-y-auto overscroll-contain px-1"><FieldGroup>
+        {settings && <div className="-mx-1 min-h-0 overflow-y-auto overscroll-contain px-1 py-1"><FieldGroup>
           <Field>
             <FieldLabel htmlFor="assistant-name">助理名称</FieldLabel>
             <Input id="assistant-name" maxLength={16} autoComplete="off" value={settings.assistantName}

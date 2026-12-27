@@ -23,6 +23,8 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
+      - name: Check web UI conventions
+        run: npx vitest run apps/web/src/ui-conventions.test.ts
       - run: npm run build:daemon
       - name: Check Windows executable
         shell: pwsh

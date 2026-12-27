@@ -4,6 +4,7 @@ import { parse } from '@babel/parser'
 /** 只依赖 Babel AST 的结构形状，不引入 @babel/types 的类型声明。 */
 type Node = { type: string; [key: string]: unknown }
 type JsxAttribute = { type: 'JSXAttribute'; name: { name: string }; value?: unknown }
+type JsxOpening = Node & { name: { type: string; name?: string }; attributes: JsxAttribute[] }
 
 /**
  * 界面约定守卫：本后台的界面统一走 ReUI（`components/reui` 原语 + ReUI 风格下的 `components/ui`）与 `index.css` 的语义令牌。
@@ -30,6 +31,13 @@ const EDGE_TO_EDGE_DIALOGS = new Set(['./pages/admin/map/components/DetailDialog
 const DIALOG_CONTENTS = new Set(['DialogContent', 'AlertDialogContent'])
 const DIALOG_CONTENT_SOURCE = '@/components/dialog-content'
 const DIALOG_CONTENT_WRAPPER = './components/dialog-content.tsx'
+const OVERLAY_CONTENTS = new Set([...DIALOG_CONTENTS, 'SheetContent'])
+const OTHER_PORTAL_CONTENTS = new Set(['PopoverContent', 'DropdownMenuContent', 'SelectContent'])
+const FORM_LAYOUT = new Set(['form', 'Field', 'FieldGroup'])
+const FORM_CONTROLS = new Set([
+  'input', 'textarea', 'select', 'Input', 'InputGroup', 'Textarea', 'SelectTrigger', 'Checkbox', 'Switch',
+  'RadioGroup', 'RadioGroupItem', 'ComboboxInput', 'CommandInput',
+])
 /** ReUI 规定的行内状态文字成对写法（浅色用 -foreground、深色用裸色），是页面里唯一允许的 dark: 覆盖。 */
 const DARK_STATUS_TEXT_PAIR = /\bdark:text-(?:success|warning|info|destructive)(?=["'`\s])/g
 
@@ -157,12 +165,12 @@ const PADDING_CLASS = /(^|\s)(?:p|px|py|pt|pb|pl|pr)-\S+/
 const PANEL_SURFACE = /(^|\s)bg-(?:card|popover|background|muted)(?:\/|\s|$)/
 
 const SKIP_KEYS = new Set(['loc', 'start', 'end', 'range', 'extra', 'leadingComments', 'trailingComments', 'innerComments'])
-function walk(node: Node, visit: (node: Node) => void) {
-  visit(node)
+function walk(node: Node, visit: (node: Node, parent?: Node) => void | false, parent?: Node) {
+  if (visit(node, parent) === false) return
   for (const [key, value] of Object.entries(node)) {
     if (SKIP_KEYS.has(key)) continue
-    if (Array.isArray(value)) value.forEach(child => child && typeof child.type === 'string' && walk(child as Node, visit))
-    else if (value && typeof (value as Node).type === 'string') walk(value as Node, visit)
+    if (Array.isArray(value)) value.forEach(child => child && typeof child.type === 'string' && walk(child as Node, visit, node))
+    else if (value && typeof (value as Node).type === 'string') walk(value as Node, visit, node)
   }
 }
 
@@ -204,11 +212,110 @@ function stringConstants(program: Node): Map<string, string[]> {
 
 type AstViolation = { id: string; message: string }
 
+function classesOf(element: JsxOpening) {
+  return element.attributes.find(attr => attr.type === 'JSXAttribute' && attr.name.name === 'className')?.value as Node | undefined
+}
+
+/** 分开检查 cn() 和条件表达式的布局，条件分支的 padding 不能替别的分支兜底。 */
+function classOptions(node: Node | undefined, values: Map<string, Node>, resolving = new Set<string>()): string[][] {
+  if (!node) return [[]]
+  switch (node.type) {
+    case 'JSXExpressionContainer': return classOptions(node.expression as Node, values, resolving)
+    case 'StringLiteral': return [String(node.value).split(/\s+/).filter(Boolean)]
+    case 'Identifier': {
+      const name = String(node.name)
+      return resolving.has(name) ? [[]] : classOptions(values.get(name), values, new Set([...resolving, name]))
+    }
+    case 'ConditionalExpression':
+      return [node.consequent, node.alternate].flatMap(part => classOptions(part as Node, values, resolving))
+    case 'LogicalExpression':
+      return [node.operator === '&&' ? undefined : node.left as Node, node.right as Node]
+        .flatMap(part => classOptions(part, values, resolving))
+    case 'TemplateLiteral':
+      return [(node.quasis as Array<{ value: { cooked: string | null } }>)
+        .flatMap(part => (part.value.cooked ?? '').split(/\s+/).filter(Boolean))]
+    case 'CallExpression':
+      if ((node.callee as Node).name === 'cn') {
+        return (node.arguments as Node[]).reduce<string[][]>((options, argument) =>
+          options.flatMap(left => classOptions(argument, values, resolving).map(right => [...left, ...right])), [[]])
+      }
+  }
+  return [[]]
+}
+
+const SCROLL_CLASS = /(?:^|:)overflow(?:-[xy])?-(?:auto|scroll)$/
+const PADDING_SIDES: Record<string, string> = {
+  p: 'trbl', px: 'rl', py: 'tb', pt: 't', pr: 'r', pb: 'b', pl: 'l', ps: 'l', pe: 'r',
+}
+
+function hasFocusClearance(tokens: string[]) {
+  const sides = new Set<string>()
+  for (const token of tokens) {
+    const padding = /^(.*:)?!?(p[xytrblse]?)-(.+?)!?$/.exec(token)
+    if (!padding) continue
+    const [, variant, direction, size] = padding
+    const pixels = size === 'px' ? 1 : /^\[\d+(?:\.\d+)?px\]$/.test(size) ? parseFloat(size.slice(1)) : Number(size) * 4
+    // 基础和各响应式状态都要留足空间；小于 4px 的覆盖不能被另一行类名掩盖。
+    if (!(pixels >= 4)) return false
+    if (!variant) for (const side of PADDING_SIDES[direction]) sides.add(side)
+  }
+  return sides.size === 4
+}
+
+function hasUnpaddedForm(
+  body: Node, componentOf: (tag: string) => string, values: Map<string, Node>, parts: Map<string, Node>,
+  visited = new Set<Node>(),
+) {
+  if (visited.has(body)) return false
+  const trail = new Set([...visited, body])
+  let hasForm = false
+  walk(body, (node, parent) => {
+    if (hasForm || node.type === 'JSXOpeningElement') return false
+    if (node.type === 'JSXElement') {
+      const element = node.openingElement as JsxOpening
+      const component = componentOf(element.name.name ?? '')
+      // 内层弹窗通过 Portal 渲染，有独立的裁切边界。
+      if (node !== body && (OVERLAY_CONTENTS.has(component) || OTHER_PORTAL_CONTENTS.has(component))) return false
+      if (node !== body && /^(?:div|form|section|article|FieldGroup)$/.test(component)) {
+        const padded = classOptions(classesOf(element), values).every(classes =>
+          hasFocusClearance(classes) && !classes.some(token => /(?:^|:)-m[xytrblse]?-/.test(token)))
+        if (padded) return false
+      }
+      if (FORM_LAYOUT.has(component) || FORM_CONTROLS.has(component) || /Form$/.test(component)) hasForm = true
+      const part = parts.get(component)
+      if (!hasForm && part) hasForm = hasUnpaddedForm(part, componentOf, values, parts, trail)
+    }
+    if (parent?.type === 'JSXExpressionContainer' && node.type === 'Identifier') {
+      const value = values.get(String(node.name))
+      if (node.name === 'children' || (value && hasUnpaddedForm(value, componentOf, values, parts, trail))) hasForm = true
+    }
+  })
+  return hasForm
+}
+
 function checkJsxAst(name: string, source: string): AstViolation[] {
   const violations: AstViolation[] = []
   const ast = parse(source, { sourceType: 'module', plugins: ['typescript', 'jsx'] }) as unknown as { program: Node }
   const imported = new Map<string, string>()
-  walk(ast.program, node => {
+  const parents = new WeakMap<Node, Node>()
+  const values = new Map<string, Node>()
+  const parts = new Map<string, Node>()
+  walk(ast.program, (node, parent) => {
+    if (parent) parents.set(node, parent)
+    if (node.type === 'FunctionDeclaration' && node.id) {
+      const id = String((node.id as Node).name)
+      if (/^[A-Z]/.test(id)) parts.set(id, node.body as Node)
+    }
+    if (node.type === 'VariableDeclarator') {
+      const id = node.id as Node
+      const init = node.init as Node | undefined
+      if (id.type === 'Identifier' && init && parent?.kind === 'const') {
+        values.set(String(id.name), init)
+        if (/^[A-Z]/.test(String(id.name)) && ['ArrowFunctionExpression', 'FunctionExpression'].includes(init.type)) {
+          parts.set(String(id.name), init.body as Node)
+        }
+      }
+    }
     if (node.type !== 'ImportDeclaration') return
     const from = String((node.source as { value: string }).value)
     for (const specifier of node.specifiers as Array<{ type: string; local: { name: string }; imported?: { name?: string; value?: string } }>) {
@@ -219,13 +326,33 @@ function checkJsxAst(name: string, source: string): AstViolation[] {
   })
   const line = (node: Node) => ((node as { loc?: { start: { line: number } } }).loc?.start.line ?? 0)
   const constants = stringConstants(ast.program)
+  const componentOf = (tag: string) => imported.get(tag)?.split(' @ ')[0] ?? tag
+  function insideOverlay(node: Node) {
+    for (let ancestor = parents.get(node); ancestor; ancestor = parents.get(ancestor)) {
+      if (ancestor.type !== 'JSXElement') continue
+      const opening = ancestor.openingElement as JsxOpening
+      const tag = componentOf(opening.name.name ?? '')
+      if (OTHER_PORTAL_CONTENTS.has(tag)) return false
+      if (OVERLAY_CONTENTS.has(tag)) return true
+    }
+    return false
+  }
   walk(ast.program, node => {
     if (node.type !== 'JSXOpeningElement') return
-    const element = node as unknown as { name: { type: string; name?: string }; attributes: JsxAttribute[] }
+    const element = node as JsxOpening
     if (element.name.type !== 'JSXIdentifier' || !element.name.name) return
     const attribute = element.attributes.find(attr => attr.type === 'JSXAttribute' && attr.name.name === 'className') as JsxAttribute | undefined
     const tokens = attribute ? classNameTokens(attribute.value, constants) : []
     const where = `${name}:${line(node)} <${element.name.name}>`
+    const body = parents.get(node)
+    const tag = componentOf(element.name.name)
+    // 输入框自己的内容可以滚动，外部的焦点环不会被它自己的 overflow 裁掉。
+    if (body?.type === 'JSXElement' && !OVERLAY_CONTENTS.has(tag) && !FORM_CONTROLS.has(tag) && insideOverlay(body)) {
+      const scrollLayouts = classOptions(classesOf(element), values).filter(classes => classes.some(token => SCROLL_CLASS.test(token)))
+      if (scrollLayouts.some(classes => !hasFocusClearance(classes)) && hasUnpaddedForm(body, componentOf, values, parts)) {
+        violations.push({ id: 'dialog-scroll-focus-clearance', message: `${where}：滚动表单正文四周需留至少 4px，保证焦点环和错误环完整（使用 px-1 py-1 或等效留白）` })
+      }
+    }
     // 原生容器不来自 import，必须在 origin 判断之前检查。
     if (/^(div|section|article)$/.test(element.name.name)) {
       const has = (pattern: RegExp) => tokens.some(token => pattern.test(` ${token}`))
@@ -304,7 +431,7 @@ describe('界面约定', () => {
     })
   }
 
-  it('部件与槽位上不写风格拥有的尺寸类，面板不用 div 手写', () => {
+  it('部件尺寸、弹窗留白和面板结构遵循 DESIGN.md', () => {
     const violations = files.flatMap(({ name, source }) => checkJsxAst(name, source).map(v => v.message))
     expect(violations).toEqual([])
   })
@@ -341,6 +468,58 @@ describe('界面约定', () => {
     ].join('\n')
     expect(checkJsxAst('./pages/admin/map/components/DetailDialog.tsx', page)).toEqual([])
     expect(checkJsxAst('./pages/admin/users/Other.tsx', page).map(v => v.id)).toEqual(['slot-padding', 'slot-padding'])
+  })
+
+  describe('滚动弹窗的焦点和错误环留白', () => {
+    const name = './pages/admin/users/Example.tsx'
+    const fixture = (body: string, content = '<Input aria-invalid={invalid} />', dialog = 'Modal') => [
+      "import { DialogContent as Modal } from '@/components/dialog-content'",
+      "import { SheetContent } from '@/components/ui/sheet'",
+      "import { Input } from '@/components/ui/input'",
+      "import { Textarea } from '@/components/ui/textarea'",
+      "const SCROLL_BODY = 'min-h-0 overflow-y-auto'",
+      `export const Example = () => <${dialog}>`,
+      `  <div className={${body}}>${content}</div>`,
+      `</${dialog}>`,
+    ].join('\n')
+    const clipped = (source: string) => checkJsxAst(name, source).filter(v => v.id === 'dialog-scroll-focus-clearance')
+
+    it.each([
+      "'overflow-y-auto'",
+      "'overflow-auto px-1'",
+      "'overflow-scroll p-0.5'",
+      "'overflow-y-auto p-1 sm:py-0'",
+      "'overflow-y-auto p-1 pb-[2px]'",
+      "cn(SCROLL_BODY, active && 'p-1')",
+    ])('报告不足 4px 的滚动层和位置（%s）', body => {
+      expect(clipped(fixture(body))).toEqual([{ id: 'dialog-scroll-focus-clearance', message: expect.stringContaining(`${name}:7 <div>`) }])
+    })
+
+    it.each([
+      "cn(SCROLL_BODY, '-mx-1 px-1 py-1')",
+      "'overflow-auto p-2 sm:px-4'",
+      "wide ? 'overflow-y-auto p-2' : 'overflow-y-auto p-1'",
+      "scroll ? 'overflow-y-auto p-1' : 'min-w-0'",
+    ])('允许滚动时四周都有足量留白（%s）', body => {
+      expect(clipped(fixture(body))).toEqual([])
+    })
+
+    it('检查表单控件、通过 children 传入的表单以及侧滑抽屉', () => {
+      expect(clipped(fixture("'overflow-y-auto'", '{children}'))).toHaveLength(1)
+      expect(clipped(fixture("'overflow-y-auto'", '<Input />', 'SheetContent'))).toHaveLength(1)
+      expect(clipped(fixture("'overflow-y-auto'", '<form><Input /></form>'))).toHaveLength(1)
+      expect(clipped(fixture("'overflow-y-auto'", '<GrantEditor />')
+        + '\nfunction GrantEditor() { return <Input /> }')).toHaveLength(1)
+      expect(clipped(fixture("'overflow-y-auto'", '{body}') + '\nconst body = <Input />')).toHaveLength(1)
+      expect(clipped(fixture("'overflow-y-auto'", '<div className="-mx-1 p-1"><Input /></div>'))).toHaveLength(1)
+    })
+
+    it('允许弹窗自身留白、内层等效留白、只读正文和文本框内部滚动', () => {
+      expect(clipped(fixture("'overflow-y-auto'", '<div className="p-1"><Input /></div>'))).toEqual([])
+      expect(clipped(fixture("'overflow-y-auto'", '<p>处理记录</p>'))).toEqual([])
+      expect(clipped(fixture("'min-w-0'", '<Textarea className="overflow-auto" />'))).toEqual([])
+      expect(clipped(fixture("'min-w-0'").replace('<Modal>', '<Modal className="overflow-y-auto">'))).toEqual([])
+    })
   })
 
   it('安装产物不得手改', () => {

@@ -185,7 +185,7 @@ export function ChannelSheet({ kind, view, close, onChange }: Props) {
       </SheetHeader>
       {exit.confirmation}
       {token && row ? <>
-        <FieldGroup className="min-h-0 flex-1 overflow-y-auto px-4"><HookInfo row={row} token={token} /></FieldGroup>
+        <FieldGroup className="min-h-0 flex-1 overflow-y-auto px-4 py-1"><HookInfo row={row} token={token} /></FieldGroup>
         <SheetFooter className="shrink-0 border-t bg-muted/30"><Button type="button" onClick={close}>已保存密钥，完成</Button></SheetFooter>
       </> : <>
         <form ref={form} className="min-h-0 flex-1 overflow-y-auto px-4 py-1" onSubmit={e => { e.preventDefault(); void submit('save') }}>
