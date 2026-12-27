@@ -651,8 +651,7 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   background: var(--ring);
   width: 3px;
 }
-.service-shell > .width-divider::before { border-radius: var(--radius); }
-.service-shell > .width-divider:not(:hover,:focus-visible,:active)::before { background: transparent; }
+.service-shell > .width-divider::before { content: none; }
 /* 拖动时导航及正文同步跟手，折叠仍沿用组件原有过渡。 */
 .service-shell:has(> .width-divider:active) :is([data-slot="sidebar-container"],[data-slot="sidebar-gap"]) {
   transition: none;

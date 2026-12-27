@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
 export function readWidth(storageKey: string) {
@@ -8,7 +8,7 @@ export function readWidth(storageKey: string) {
   } catch { /* Private browsing */ }
 }
 
-export function WidthDivider({ label, storageKey, side, min, width, max, resize, className }: {
+export function WidthDivider({ label, storageKey, side, min, width, max, resize, className, children }: {
   label: string
   storageKey: string
   side: 'left' | 'right'
@@ -17,6 +17,7 @@ export function WidthDivider({ label, storageKey, side, min, width, max, resize,
   max: number
   resize: (value?: number) => void
   className: string
+  children?: ReactNode
 }) {
   const adjust = (start: number, delta: number) =>
     Math.max(min, Math.min(max, Math.round(start + (side === 'left' ? delta : -delta))))
@@ -54,5 +55,7 @@ export function WidthDivider({ label, storageKey, side, min, width, max, resize,
       const next = adjust(width, delta)
       resize(next)
       save(next)
-    }} />
+    }}>
+    {children}
+  </div>
 }

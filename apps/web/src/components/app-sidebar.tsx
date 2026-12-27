@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, GripVertical } from 'lucide-react'
 import { routeLabel, type RoutePath } from '@/lib/router'
 import { NAV_GROUPS, ROUTE_ICONS, USER_MANAGEMENT_NAV_GROUPS, isAdminWorkspaceRoute, sectionsOf, type NavGroup } from '@/lib/nav'
 import { usePersonalAssistant } from '@/components/personal-assistant'
@@ -146,7 +146,9 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
     {children}
     {open && <WidthDivider label="调整平台导航宽度" storageKey={navigationWidthKey} side="left"
       {...size} resize={setPreferred}
-      className="fixed inset-y-2 left-(--sidebar-width) z-20 hidden w-4 -translate-x-1/2 focus-visible:outline-hidden md:block" />}
+      className="fixed top-1/2 left-(--sidebar-width) z-20 hidden h-8 w-6 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:bg-sidebar-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden active:bg-sidebar-accent active:text-foreground md:grid">
+      <GripVertical aria-hidden="true" className="pointer-events-none size-4" />
+    </WidthDivider>}
   </SidebarProvider>
 }
 
