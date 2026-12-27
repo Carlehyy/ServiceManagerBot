@@ -259,8 +259,9 @@
 
 - 一屏尽量只用一种容器家族。既有指标又有表格时：指标用 `Card`、表格用 `Frame`。`Card` 与 `Frame` 不互相嵌套。
 - 同一屏加框的块（`Card`、`Frame`、`Alert`）以两个为上限，弹出的提示条与对话框不计。运营看板使用 Signal 首页源码及其布局、图表、交互和示例数据，文案汉化，圆角采用 Tempo 的 0.625rem 基准。项目总览采用专用布局，顶部为项目指标、完成趋势、近期交付三张等高概况卡，下方是通栏项目进展清单。容器变窄时先将指标独占一行，再将图表改为单列。项目数只影响清单与分页，跟进、待办、风险、单日交付与更多统计在对话框中查看。一列里连续两张以上的 `Card` 合并成一张，用卡内节标题分隔；静态说明写成 `p.text-xs.text-muted-foreground`，不拿 `Alert` 当说明文字的容器。
+- 「我的任务」用一行工具栏切换待办和已完成，搜索、筛选、时间轴和新建任务靠右。下方单个通栏 `Frame` 按截止时间分组，行内展开进展编辑。窄屏将搜索移到第二行，状态和日期移到任务名下。
 - 面板永远是 `Frame` 或 `Card`，不是带 `rounded-* border bg-card` 的 `div`。
-- 槽位（`CardHeader`、`CardContent`、`FramePanel`、`DialogHeader`、`DialogFooter` 等）不写内边距类，密度由容器控制。通栏网格例外：`Frame` 里的 `data-grid`、甘特图和项目日历外层写 `<FramePanel className="p-0">`。
+- 槽位（`CardHeader`、`CardContent`、`FramePanel`、`DialogHeader`、`DialogFooter` 等）不写内边距类，密度由容器控制。通栏网格例外：`Frame` 里的 `data-grid`、甘特图、个人任务清单和项目日历外层写 `<FramePanel className="p-0">`。
 - 密度：操作面默认用默认密度；筛选行里的控件一律默认尺寸（与输入框同高），只有表格行内的操作用 `size="sm"`；信息密度高的面板用 `Card size="sm"` 或 `Frame spacing="sm"`。
 
 ### 工具栏与筛选行

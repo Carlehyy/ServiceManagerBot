@@ -249,6 +249,8 @@ export function ProjectTimeline({
         resources={resources}
         events={events}
         defaultScale="month"
+        // Range buffering can shift the initial viewport away from today on narrow desktops.
+        infiniteScroll={!personal}
         defaultDate={parseISO(today)}
         getSummaryProgress={({ resource }) => rates.get(resource.id) ?? null}
         locale={zhCN}

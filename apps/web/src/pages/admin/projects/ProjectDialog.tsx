@@ -1,3 +1,4 @@
+import { creationProject } from './taskList'
 import { projectRequest } from './request'
 import { useState } from 'react'
 import { Trash2 } from 'lucide-react'
@@ -52,7 +53,8 @@ export function ProjectDialog({
   const task = !projectMode ? editor.task : undefined
   const owned = data.projects.filter((p) => p.owned && editable(p))
   const project = editor.project
-  const [projectId, setProjectId] = useState(project?.id ?? owned[0]?.id)
+  const [projectId, setProjectId] = useState(() => project?.id ?? creationProject(owned, '')?.id ?? '')
+  const destination = owned.find((p) => p.id === projectId)
   const [title, setTitle] = useState(projectMode ? (project?.name ?? '') : (task?.title ?? ''))
   const [description, setDescription] = useState(task?.description ?? '')
   const [priority, setPriority] = useState(task?.priority ?? 'normal')
@@ -77,7 +79,7 @@ export function ProjectDialog({
         : root
       : root + '/' + projectId + '/tasks'
   async function save(remove = false) {
-    if (pending) return
+    if (pending || (!projectMode && !task && !destination)) return
     setPending(true)
     setError('')
     try {
@@ -97,11 +99,21 @@ export function ProjectDialog({
         await projectRequest(task ? 'PUT' : 'POST', url, {
           ...input,
           milestone,
-          projectRevision: owned.find((p) => p.id === projectId)?.revision,
+          projectRevision: destination?.revision,
           revision: task?.revision,
         })
       }
-      toast.success(remove ? (projectMode ? '已删除' : '任务已取消') : projectMode ? '项目已保存' : '任务已保存')
+      toast.success(
+        remove
+          ? projectMode
+            ? '已删除'
+            : '任务已取消'
+          : projectMode
+            ? '项目已保存'
+            : !task && destination
+              ? '任务已添加到「' + destination.name + '」'
+              : '任务已保存',
+      )
       saved(created)
     } catch (e) {
       setConfirm(false)
@@ -152,12 +164,19 @@ export function ProjectDialog({
             </Field>
             {!projectMode && (
               <>
-                {!task && owned.length > 1 && (
+                {!task && (
                   <Field>
-                    <FieldLabel htmlFor="project">所属项目</FieldLabel>
-                    <Select value={projectId} onValueChange={setProjectId}>
+                    <FieldLabel htmlFor="project">
+                      所属项目
+                      <RequiredMark />
+                    </FieldLabel>
+                    <Select
+                      value={destination?.id ?? ''}
+                      onValueChange={setProjectId}
+                      disabled={owned.length === 1 && !!destination}
+                    >
                       <SelectTrigger id="project" className="w-full">
-                        <SelectValue />
+                        <SelectValue placeholder="请选择所属项目" />
                       </SelectTrigger>
                       <SelectContent>
                         {owned.map((p) => (
@@ -210,7 +229,12 @@ export function ProjectDialog({
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="criteria">完成条件</FieldLabel>
-                    <Textarea id="criteria" maxLength={2000} value={criteria} onChange={(e) => setCriteria(e.target.value)} />
+                    <Textarea
+                      id="criteria"
+                      maxLength={2000}
+                      value={criteria}
+                      onChange={(e) => setCriteria(e.target.value)}
+                    />
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="target">目标日期</FieldLabel>
@@ -273,7 +297,10 @@ export function ProjectDialog({
             <Button type="button" variant="ghost" disabled={pending} onClick={close}>
               关闭
             </Button>
-            <Button type="submit" disabled={pending || !title.trim() || (!projectMode && !assignee.username)}>
+            <Button
+              type="submit"
+              disabled={pending || !title.trim() || (!projectMode && (!assignee.username || (!task && !destination)))}
+            >
               {pending && <Spinner data-icon="inline-start" />}保存
             </Button>
           </Footer>
