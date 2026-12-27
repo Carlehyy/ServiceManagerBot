@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { AccountStorage } from "../../config/account-storage.js"
 import { manifest, PluginError } from "./archive.js"
+import { customPackage, octopPackage, unavailable } from "./download.js"
 import { common } from "./http-contract.js"
 import { marketId, releases } from "./octop.js"
 
@@ -8,6 +9,7 @@ import { marketId, releases } from "./octop.js"
 // credentials, checks and grants always belong to one active installation.
 export const snapshot = z.strictObject({
   manifest,
+  archive: z.string().min(1).max(349528).optional(),
   instructions: z.string().min(1).max(4096).optional(),
   digest: z.string().length(64).optional(), // legacy v1 installations have no digest
 })
@@ -106,6 +108,14 @@ export class PluginMarketStore {
     doc.hidden = doc.hidden.filter((key) => key !== id)
     if (!listed) doc.hidden.push(id)
     this.save(doc, revision)
+  }
+  download(id: string, version: string, audience: "member" | "admin") {
+    const doc = this.read()
+    if (audience === "member" && doc.hidden.includes(id)) return unavailable()
+    if (marketId.safeParse(id).success) return octopPackage(id, version)
+    const pkg = doc.packages.find((p) => p.manifest.id === id && p.manifest.version === version)
+    if (!pkg) return unavailable()
+    return customPackage(pkg)
   }
   history(id: string) {
     const doc = this.read()

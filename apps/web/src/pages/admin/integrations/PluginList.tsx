@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { PluginDownload } from './PluginDownload'
 import { Badge } from '@/components/reui/badge'
 import { PluginMarket, type Entry } from './PluginMarket'
 import { Spinner } from '@/components/spinner'
@@ -42,6 +43,7 @@ export type List = {
   page: string
   revision: number
   items: (Pick<Item, 'id' | 'source' | 'status' | 'enabled' | 'canEnable'> & {
+    canDownload: boolean
     manifest: Summary
   })[]
   item?: Item
@@ -50,7 +52,7 @@ export type List = {
   username: string
 }
 const pluginLayout = 'mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-4'
-function PluginStatus({ item }: { item: List['items'][number] }) {
+function PluginStatus({ item }: { item: Pick<Item, 'status' | 'enabled' | 'canEnable'> }) {
   return (
     <Badge
       variant={
@@ -418,17 +420,21 @@ export function PluginList({ username }: { username: string }) {
                         />
                         <span className="text-sm">超级助理使用</span>
                       </div>
-                      <Button
-                        variant="outline"
-                        disabled={busy}
-                        aria-label={'管理' + m.name}
-                        onClick={(event) => {
-                          trigger.current = event.currentTarget
-                          void manage(i.id)
-                        }}
-                      >
-                        {i.canEnable ? '管理' : '配置'}
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        {i.canDownload && <PluginDownload source={{ installation: i.id }} plugin={m} disabled={busy} />}
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={busy}
+                          aria-label={'管理' + m.name}
+                          onClick={(event) => {
+                            trigger.current = event.currentTarget
+                            void manage(i.id)
+                          }}
+                        >
+                          {i.canEnable ? '管理' : '配置'}
+                        </Button>
+                      </div>
                     </CardFooter>
                   </Card>
                 </li>
@@ -498,6 +504,12 @@ export function PluginList({ username }: { username: string }) {
                         ))}
                       </SelectContent>
                     </Select>
+                    <PluginDownload
+                      source={{ installation: item.id }}
+                      plugin={item.manifest}
+                      versions={[targetVersion]}
+                      disabled={busy}
+                    />
                     <Button
                       type="button"
                       variant="outline"

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import type { Skin } from '@/lib/theme'
 import { Button } from '@/components/ui/button'
+import { PluginDownload } from './PluginDownload'
 import { Badge } from '@/components/reui/badge'
 import { Card, CardAction, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
@@ -28,7 +29,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { pluginGroups, type PluginGroup } from '../../../../../smbot/src/integrations/plugins/groups'
 import { category, groupLabels, PluginIcon, type Summary } from './PluginDetails'
 
-export type Entry = Summary & { group: PluginGroup; digest: string; example?: string; tools: string[] }
+export type Entry = Summary & {
+  group: PluginGroup
+  versions?: string[]
+  digest: string
+  example?: string
+  tools: string[]
+}
 type Installed = { source: string; id: string; manifest: Summary; enabled: boolean }
 const groups = ['all', ...pluginGroups] as const
 type Group = (typeof groups)[number]
@@ -223,14 +230,14 @@ export function PluginMarket({
                         <span className="text-xs text-muted-foreground">
                           {entry.kind === 'octop' ? 'Octop' : '插件市场'} · v{entry.version}
                         </span>
-                        {owned ? (
-                          installed ? (
-                            <div className="flex items-center gap-2">
-                              <Badge variant={owned.enabled ? 'success-light' : 'outline'}>
-                                {owned.enabled ? '已启用' : '已安装'}
-                              </Badge>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {installed && <Badge variant="success-light">{owned?.enabled ? '已启用' : '已安装'}</Badge>}
+                          <PluginDownload source="market" plugin={entry} versions={entry.versions} disabled={busy} />
+                          {owned ? (
+                            installed ? (
                               <Button
                                 variant="outline"
+                                size="sm"
                                 disabled={busy}
                                 aria-label={
                                   (owned.manifest.version === entry.version ? '管理' : '切换版本') + entry.name
@@ -239,20 +246,21 @@ export function PluginMarket({
                               >
                                 {owned.manifest.version === entry.version ? '管理' : '切换版本'}
                               </Button>
-                            </div>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">个人插件已占用此标识</span>
+                            )
                           ) : (
-                            <span className="text-xs text-muted-foreground">个人插件已占用此标识</span>
-                          )
-                        ) : (
-                          <Button
-                            variant="outline"
-                            disabled={busy}
-                            aria-label={'安装' + entry.name}
-                            onClick={(e) => onInstall(entry, e.currentTarget)}
-                          >
-                            安装
-                          </Button>
-                        )}
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={busy}
+                              aria-label={'安装' + entry.name}
+                              onClick={(e) => onInstall(entry, e.currentTarget)}
+                            >
+                              安装
+                            </Button>
+                          )}
+                        </div>
                       </CardFooter>
                     </Card>
                   </li>

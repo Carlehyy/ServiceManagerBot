@@ -3,6 +3,7 @@ import { RefreshCw, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { Alert, AlertTitle, AlertDescription, AlertAction } from '@/components/reui/alert'
+import { PluginDownload } from './PluginDownload'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader, CardAction, CardTitle, CardDescription, CardFooter } from '@/components/ui/card'
@@ -110,6 +111,7 @@ export default function AdminPluginsPage() {
                       {entry.kind === 'octop' && 'Octop · '}v{entry.version}
                       {entry.versions.length > 1 && <p>历史版本 {entry.versions.slice(1).join('、')}</p>}
                     </div>
+                    <PluginDownload source="management" plugin={entry} versions={entry.versions} disabled={busy} />
                     <Button
                       type="button"
                       variant="outline"

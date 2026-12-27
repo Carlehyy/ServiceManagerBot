@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { randomUUID } from "node:crypto"
-import { zipSync, strToU8 } from "fflate"
+import { zipSync, unzipSync, strToU8 } from "fflate"
 import Fastify from "fastify"
 import { AuthService } from "../src/admin/auth.js"
 import { Plugins, instance } from "../src/integrations/plugins/service.js"
@@ -298,6 +298,19 @@ it("rejects foreign instances on every route, stale revisions, wrong sessions, a
     const market = (await call(a, "GET", "/market")).json()
     expect((await call(admin, "GET", "/market")).statusCode).toBe(403)
     expect((await call(b, "GET", "/market")).json().entries).toEqual(market.entries)
+    expect((await call(a, "GET", foreign + "/download?version=1.0.0")).statusCode).toBe(404)
+    for (const { manifest, digest } of releases) {
+      const name = manifest.id + "-" + manifest.version + ".zip"
+      const path = "/market/" + manifest.id + "/download?version=" + manifest.version
+      const response = await call(b, "GET", path)
+      expect(response.statusCode).toBe(200)
+      expect(response.headers).toMatchObject({
+        "content-disposition": 'attachment; filename="' + name + '"',
+        "content-type": "application/zip",
+        "cache-control": "no-store",
+      })
+      expect(plugins.inspect(response.rawPayload.toString("base64"))).toMatchObject({ manifest, digest })
+    }
     const entry = market.entries.find((e: { id: string }) => e.id === "qrcode")
     const install = { page: market.page, revision: market.revision, data: { market: entry.id, digest: entry.digest } }
     expect((await call(b, "POST", "", install)).statusCode).toBe(403)
@@ -324,6 +337,15 @@ it("rejects foreign instances on every route, stale revisions, wrong sessions, a
     ).json()
     const summary = detail.items.find((row: { id: string }) => row.id === detail.installed).manifest
     expect(summary.group).toBe("ops")
+    expect(JSON.stringify(detail)).not.toContain(custom)
+    const url = "/" + detail.installed + "/download?version=" + summary.version
+    expect((await call(a, "GET", url)).rawPayload.toString("base64")).toBe(custom)
+    expect((await call(b, "GET", url)).statusCode).toBe(404)
+    for (const denied of [admin, ""]) expect((await call(denied, "GET", url)).statusCode).toBe(403)
+    expect((await call(a, "GET", url, undefined, { "sec-fetch-site": "cross-site" })).statusCode).toBe(403)
+    expect((await call(a, "GET", url + "&version=1.0.0")).statusCode).toBe(400)
+    expect((await call(a, "GET", url + "%0d%0a")).statusCode).toBe(400)
+    expect((await call(a, "GET", url + "5")).statusCode).toBe(404)
     expect(summary).not.toHaveProperty("fields")
     for (const member of [a, b]) {
       const publicItems = (await call(member, "GET", "/market")).json().entries
@@ -841,6 +863,9 @@ it("stages private versions by numeric order, revokes active tools and never res
         status: "待配置",
         instructions: "synthetic revision 1.10.0",
       })
+      expect(restarted.download(upgraded, "1.0.0").toString("base64")).toBe(sample("weekly-notes"))
+      expect(restarted.download(upgraded, "1.2.0").toString("base64")).toBe(second.archive)
+      expect(restarted.view(me, upgraded)).not.toHaveProperty("archive")
       expect(upgraded.history?.every((r) => !("secret" in r || "grant" in r))).toBe(true)
       restarted.switchVersion(me, saved, upgraded, "1.0.0")
       expect(restarted.view(me, instance(restarted.read(me), item.id))).toMatchObject({
@@ -850,6 +875,26 @@ it("stages private versions by numeric order, revokes active tools and never res
       })
     } finally {
       await active.close()
+    }
+  } finally {
+    f.close()
+  }
+})
+
+it("rebuilds old packages from the manifest and skill only and rejects damaged originals", async () => {
+  const f = setup()
+  try {
+    for (const name of ["weekly-notes", "notes-read"]) {
+      const { item, configure } = f.install(1, name)
+      await configure(randomUUID(), ["read"])
+      const original = inspectArchive(sample(name))
+      expect(() => f.store.download({ ...item, archive: sample("weekly-report") }, original.manifest.version)).toThrow(/校验/)
+      const legacy = { ...item, archive: undefined, digest: undefined, source: undefined }
+      const bytes = f.store.download(legacy, original.manifest.version)
+      expect(Object.keys(unzipSync(bytes)).sort()).toEqual(original.instructions ? ["SKILL.md", "plugin.json"] : ["plugin.json"])
+      expect(inspectArchive(bytes.toString("base64"))).toMatchObject({
+        manifest: original.manifest, instructions: original.instructions,
+      })
     }
   } finally {
     f.close()
@@ -914,6 +959,13 @@ it("allows only admin browser sessions to publish and list versions without chan
     const newer = nextPackage(id, "2.0.0")
     expect((await call(admin, manage, "POST", { page, revision: 1, data: newer })).statusCode).toBe(200)
     const path = "/" + own.installed
+    const old = "/" + id + "/download?version=1.0.0"
+    const latest = "/" + id + "/download?version=2.0.0"
+    expect((await call(b, "/market" + old)).rawPayload.toString("base64")).toBe(data.archive)
+    expect((await call(b, "/market" + latest)).rawPayload.toString("base64")).toBe(newer.archive)
+    expect((await call(b, manage + old)).statusCode).toBe(403)
+    expect((await call(admin, manage)).body).not.toContain(newer.archive)
+    expect((await call(a, path + "/download?version=2.0.0")).rawPayload.toString("base64")).toBe(newer.archive)
     const detail = (await call(a, path)).json()
     expect(detail.item).toMatchObject({ manifest: { version: "1.0.0" }, versions: ["2.0.0", "1.0.0"] })
     const change = { page: first.page, revision: 1, data: "2.0.0" }
@@ -929,6 +981,11 @@ it("allows only admin browser sessions to publish and list versions without chan
     ).toBe("1.0.0")
     expect((await call(admin, manage, "PUT", { ...hide, revision: 2 })).statusCode).toBe(200)
     expect((await market(b)).entries).toHaveLength(11)
+    expect((await call(a, "/market" + old)).statusCode).toBe(404)
+    expect((await call(a, path + "/download?version=1.0.0")).statusCode).toBe(404)
+    expect((await call(a, "")).json().items[0].canDownload).toBe(false)
+    expect((await call(admin, manage + old)).rawPayload.toString("base64")).toBe(data.archive)
+    expect((await call(admin, manage + latest)).rawPayload.toString("base64")).toBe(newer.archive)
     expect(
       (await call(b, "", "POST", { page: second.page, revision: 0, data: { market: id, digest: newer.digest } }))
         .statusCode,
@@ -938,6 +995,8 @@ it("allows only admin browser sessions to publish and list versions without chan
     expect(f.create().market.list()[0]?.version).toBe("2.0.0")
     writeFileSync(join(f.path + "-market", "1.enc"), "broken")
     expect((await call(a, "/market")).statusCode).toBe(503)
+    expect((await call(a, path + "/download?version=1.0.0")).statusCode).toBe(503)
+    expect((await call(a, "")).json().items[0].canDownload).toBe(false)
     expect((await call(admin, manage, "PUT", { ...hide, revision: 4 })).statusCode).toBe(503)
     expect((await call(a, "")).json().items).toHaveLength(1)
     expect((await call(a, path)).json().item.versions).toEqual(["1.0.0"])

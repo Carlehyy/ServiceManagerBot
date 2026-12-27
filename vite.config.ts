@@ -47,9 +47,22 @@ function boardFonts(): Plugin {
   }
 }
 
+// Keep pinned plugin packages outside the public web root. Only the authenticated
+// download routes can serve them, including in the cloud image that copies dist/.
+function pluginPackages(): Plugin {
+  return {
+    name: 'server-plugin-packages',
+    apply: 'build',
+    async writeBundle() {
+      const dir = 'integrations/plugins/octop-packages'
+      await cp(resolve(root, 'apps/smbot/src', dir), resolve(root, 'dist/smbot', dir), { recursive: true })
+    },
+  }
+}
+
 export default defineConfig({
   root: resolve(root, 'apps/web'),
-  plugins: [react(), tailwindcss(), boardFonts(), compressedAssets()],
+  plugins: [react(), tailwindcss(), boardFonts(), compressedAssets(), pluginPackages()],
   resolve: {
     alias: { '@': resolve(root, 'apps/web/src') },
   },

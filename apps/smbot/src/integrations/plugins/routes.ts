@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify"
 import { z } from "zod"
 import { isSameOriginRequest, type AuthService } from "../../admin/auth.js"
 import { PluginError } from "./archive.js"
-import { configSchema, instance, type Plugins } from "./service.js"
+import { configSchema, details, instance, type Plugins } from "./service.js"
 
 import { common } from "./http-contract.js"
 import { PluginDebug } from "./debug.js"
@@ -110,6 +110,26 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
       },
       async handler(req, reply) {
         reply.header("cache-control", "no-store")
+        if (action === "download") {
+          const admin = path.startsWith("/management/")
+          const user = admin ? session(req, "admin").user : session(req, "user").user
+          const { version } = z.strictObject({ version: common.version }).parse(req.query)
+          const { id } = z.strictObject({ id: z.string() }).parse(req.params)
+          let bytes: Buffer, name: string
+          if (admin || path.startsWith("/market/")) {
+            name = common.id.parse(id)
+            bytes = plugins.market.download(name, version, admin ? "admin" : "member")
+          } else {
+            const item = instance(plugins.read(plugins.member(user.id)), z.uuid().parse(id))
+            name = details(item).id
+            bytes = plugins.download(item, version)
+          }
+          return reply
+            .type("application/zip")
+            .header("content-disposition", `attachment; filename="${name}-${version}.zip"`)
+            .header("x-content-type-options", "nosniff")
+            .send(bytes)
+        }
         if (path.startsWith("/management")) return manageMarket(req, action)
         const { member, page } = requireMember(req)
         const { id } = req.params as { id?: string }
@@ -119,6 +139,20 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
         )
           throw new PluginError("功能未开放", 404)
         const doc = plugins.read(member)
+        // Look up listing status once per response. A broken catalog should
+        // hide market downloads without blocking local management or export.
+        let listed: Set<string> | undefined
+        function downloadable(source: string, id: string) {
+          if (source !== "market") return source === "personal"
+          if (!listed) {
+            try {
+              listed = new Set(plugins.market.list().map((entry) => entry.id))
+            } catch {
+              listed = new Set()
+            }
+          }
+          return listed.has(id)
+        }
         const list = () => ({
           visible: plugins.visible,
           username: req.authUser!.username,
@@ -126,10 +160,12 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
           page,
           items: doc.items.map((i) => {
             const v = plugins.view(member, i)
-            if (!("target" in v.manifest)) return v
+            const canDownload = downloadable(v.source, v.manifest.id)
+            if (!("target" in v.manifest)) return { ...v, canDownload }
             const { name, version, kind, description, id, group } = v.manifest
             return {
               id: v.id,
+              canDownload,
               source: v.source,
               status: v.status,
               enabled: v.enabled,
@@ -249,6 +285,9 @@ export function registerPlugins(app: FastifyInstance, auth: AuthService, baseDir
       },
     })
   }
+  route("GET", "/management/:id/download", "download")
+  route("GET", "/market/:id/download", "download")
+  route("GET", "/:id/download", "download")
   route("GET", "/management", "catalog")
   route("POST", "/management/inspect", "inspect")
   route("POST", "/management", "publish")

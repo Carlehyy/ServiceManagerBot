@@ -1,5 +1,6 @@
 import { knownRelease, marketId, releases, type MarketManifest } from "./octop.js"
 import { compareVersions, PluginMarketStore, snapshot, type Snapshot } from "./market.js"
+import { customPackage, octopPackage, unavailable } from "./download.js"
 import { CallJournal } from "./calls.js"
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
@@ -17,6 +18,7 @@ const installation = z.strictObject({
   id: z.uuid(),
   source: z.enum(["market", "personal"]).optional(),
   history: z.array(snapshot).optional(),
+  archive: snapshot.shape.archive,
   manifest: z.union([manifest, z.literal("xiaoluban"), marketId]),
   instructions: z.string().min(1).max(4096).optional(),
   selected: z.array(z.string()).max(16),
@@ -188,7 +190,7 @@ export class Plugins {
     const release = inspectArchive(archive)
     if (release.digest !== digest) throw changed()
     this.validate(release.manifest)
-    this.market.publish(revision, release)
+    this.market.publish(revision, { ...release, archive })
   }
   private fresh(id: string, release: Snapshot, source: "market" | "personal"): Installation {
     const { manifest: m, instructions, digest } = release
@@ -199,7 +201,7 @@ export class Plugins {
         : "target" in m
           ? m.tools.filter((t) => t.effect === "read").map((t) => t.name)
           : [...m.tools]
-    return { id, source, manifest: m, instructions, digest, selected }
+    return { id, source, manifest: m, instructions, digest, selected, archive: source === "personal" ? release.archive : undefined }
   }
   install(
     member: Identity,
@@ -221,7 +223,7 @@ export class Plugins {
       item =
         m.kind === "octop"
           ? { id, source, manifest: m.id, digest, selected: [...m.tools] }
-          : this.fresh(id, { manifest: m, instructions, digest }, source)
+          : this.fresh(id, { manifest: m, instructions, digest, archive: market ? undefined : input.archive }, source)
     }
     if (doc.items.some((i) => details(i).id === details(item).id))
       throw new PluginError("已安装此插件，请在列表中管理", 409)
@@ -240,8 +242,19 @@ export class Plugins {
     const latest = this.versions(item)[0]!
     if (compareVersions(release.manifest.version, latest) <= 0)
       throw new PluginError("请使用高于 " + latest + " 的新版本号", 409)
-    item.history = [release, ...(item.history ?? [])]
+    item.history = [{ ...release, archive: input.archive }, ...(item.history ?? [])]
     this.save(member, doc)
+  }
+  download(item: Installation, version: string) {
+    const m = details(item)
+    if (m.kind === "builtin") return unavailable()
+    if (item.source === "market" || (m.kind === "octop" && !item.source))
+      return this.market.download(m.id, version, "member")
+    if (m.kind === "octop") return octopPackage(m.id, version)
+    if (m.version === version) return customPackage({ ...item, manifest: m })
+    const pkg = item.history?.find((p) => p.manifest.id === m.id && p.manifest.version === version)
+    if (!pkg) return unavailable()
+    return customPackage(pkg)
   }
   private history(item: Installation): Snapshot[] {
     if (typeof item.manifest === "string") return []
@@ -269,7 +282,7 @@ export class Plugins {
     if (!release) throw new PluginError("该版本不可用，请刷新后重试", 404)
     const next = this.fresh(item.id, release, item.source ?? "personal")
     if (item.source !== "market") {
-      next.history = [{ manifest, instructions, digest }, ...history.filter((r) => r !== release)]
+      next.history = [{ manifest, instructions, digest, archive: item.archive }, ...history.filter((r) => r !== release)]
     }
     doc.items[doc.items.indexOf(item)] = next
     this.save(member, doc, item.id)
