@@ -144,10 +144,10 @@ describe('外部集成列表', () => {
   it('市场展示全部用途，按本人的安装状态和关键词查找，隔离同标识的个人上传包', () => {
     const entries = releases.map(({manifest, digest})=>({...manifest,digest}))
     const github = entries.find(e=>e.id==='github-trending')!
-    const installed = {id:'one',manifest:github,status:'已启用',enabled:true}
-    const other = {...installed,manifest:{...github,kind:'mcp' as const}}
+    const installed = {source:'market',id:'one',manifest:github,status:'已启用',enabled:true}
+    const other = {...installed,source:'personal',manifest:{...github,kind:'mcp' as const}}
     const render = (items:Parameters<typeof PluginMarket>[0]['items']) => renderToStaticMarkup(createElement(PluginMarket,{
-      entries, items, busy:false, onBack:vi.fn(), onUpload:vi.fn(), onManage:vi.fn(), onInstall:vi.fn(),
+      entries, items, busy:false, onBack:vi.fn(), onManage:vi.fn(), onInstall:vi.fn(),
     }))
     const html=render([installed])
     const nav = html.match(/<nav\b.*?<\/nav>/)?.[0] ?? ''
@@ -158,7 +158,8 @@ describe('外部集成列表', () => {
       expect(html).toContain('aria-label="'+label+'"')
     }
     expect(html).not.toMatch(/<h[12]\b|安装后仅本人可见|共 \d+ 个插件/)
-    expect(html).toMatch(/aria-label="搜索插件".*aria-label="安装状态".*我的插件.*上传插件.*aria-label="市场插件"/)
+    expect(html).toMatch(/aria-label="搜索插件".*aria-label="安装状态".*我的插件.*aria-label="市场插件"/)
+    expect(html).not.toContain('上传插件')
     expect(html).toContain('管理GitHub 趋势')
     expect(render([])).toContain('安装GitHub 趋势')
     expect(render([other])).toContain('个人插件已占用此标识')
@@ -169,6 +170,9 @@ describe('外部集成列表', () => {
     expect(matchesEntry(github,'all','GitHub','available',installed)).toBe(false)
     expect(matchesEntry(github,'all','','installed',other)).toBe(false)
     expect(matchesEntry(github,'all','小鲁班','all')).toBe(false)
+    const custom = { ...other,source:'market' }
+    expect(matchesEntry({...github,kind:'mcp'},'all','','installed',custom)).toBe(true)
+    expect(render([{...custom,manifest:{...custom.manifest,version:'0.0.1'}}])).toContain('切换版本GitHub 趋势')
   })
 
   it('直接加载当前账号的插件清单，不展示连接页签或预置服务', () => {

@@ -14,7 +14,6 @@ import {
   Smile,
   Sparkles,
   Store,
-  Upload,
   Wrench,
   X,
   type LucideIcon,
@@ -26,12 +25,11 @@ import { Card, CardAction, CardDescription, CardFooter, CardHeader, CardTitle } 
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { pluginGroups } from '../../../../../smbot/src/integrations/plugins/groups'
-import type { MarketManifest } from '../../../../../smbot/src/integrations/plugins/octop'
+import { pluginGroups, type PluginGroup } from '../../../../../smbot/src/integrations/plugins/groups'
 import { category, groupLabels, PluginIcon, type Summary } from './PluginDetails'
 
-export type Entry = MarketManifest & { digest: string }
-type Installed = { id: string; manifest: Summary; enabled: boolean }
+export type Entry = Summary & { group: PluginGroup; digest: string; example?: string; tools: string[] }
+type Installed = { source: string; id: string; manifest: Summary; enabled: boolean }
 const groups = ['all', ...pluginGroups] as const
 type Group = (typeof groups)[number]
 const cardGrid = 'grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2'
@@ -56,9 +54,12 @@ function installation(entry: Entry, items: Installed[]) {
   return items.find((item) => item.manifest.id === entry.id)
 }
 type Filter = 'all' | 'available' | 'installed'
+function fromMarket(owned?: Installed) {
+  return owned?.source === 'market'
+}
 export function matchesEntry(entry: Entry, group: Group, query: string, filter: Filter, owned?: Installed) {
   if (group !== 'all' && entry.group !== group) return false
-  if (filter === 'installed' && owned?.manifest.kind !== 'octop') return false
+  if (filter === 'installed' && !fromMarket(owned)) return false
   if (filter === 'available' && owned) return false
   const fields = [entry.name, entry.id, category(entry), entry.description, entry.example, ...entry.tools]
     .join(' ')
@@ -75,7 +76,6 @@ export function PluginMarket({
   items,
   busy,
   onBack,
-  onUpload,
   onInstall,
   onManage,
 }: {
@@ -83,7 +83,6 @@ export function PluginMarket({
   items: Installed[]
   busy: boolean
   onBack: () => void
-  onUpload: () => void
   onInstall: (entry: Entry, button: HTMLButtonElement) => void
   onManage: (id: string, button: HTMLButtonElement) => void
 }) {
@@ -183,10 +182,6 @@ export function PluginMarket({
                   <ArrowLeft data-icon="inline-start" />
                   我的插件
                 </Button>
-                <Button disabled={busy} onClick={onUpload}>
-                  <Upload data-icon="inline-start" />
-                  上传插件
-                </Button>
               </div>
             </div>
           </div>
@@ -196,7 +191,7 @@ export function PluginMarket({
                 <EmptyMedia variant="icon">{emptyGroup ? <Store /> : <Search />}</EmptyMedia>
                 <EmptyTitle>{emptyGroup ? '该分类暂无上架插件' : '没有匹配的插件'}</EmptyTitle>
                 <EmptyDescription>
-                  {emptyGroup ? '可上传自己的插件包，安装后在「我的插件」中管理。' : '试试其他关键词或安装状态。'}
+                  {emptyGroup ? '可切换到其他分类查看已上架插件。' : '试试其他关键词或安装状态。'}
                 </EmptyDescription>
               </EmptyHeader>
               <EmptyContent>
@@ -208,7 +203,7 @@ export function PluginMarket({
           ) : (
             <ul aria-label="市场插件" className={cardGrid}>
               {shown.map(({ entry, owned }) => {
-                const installed = owned?.manifest.kind === 'octop'
+                const installed = fromMarket(owned)
                 return (
                   <li key={entry.id} className="flex min-w-0">
                     <Card className="min-w-0 flex-1">
@@ -225,7 +220,9 @@ export function PluginMarket({
                         </CardAction>
                       </CardHeader>
                       <CardFooter className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs text-muted-foreground">Octop · v{entry.version}</span>
+                        <span className="text-xs text-muted-foreground">
+                          {entry.kind === 'octop' ? 'Octop' : '插件市场'} · v{entry.version}
+                        </span>
                         {owned ? (
                           installed ? (
                             <div className="flex items-center gap-2">
@@ -235,10 +232,12 @@ export function PluginMarket({
                               <Button
                                 variant="outline"
                                 disabled={busy}
-                                aria-label={'管理' + entry.name}
+                                aria-label={
+                                  (owned.manifest.version === entry.version ? '管理' : '切换版本') + entry.name
+                                }
                                 onClick={(e) => onManage(owned.id, e.currentTarget)}
                               >
-                                管理
+                                {owned.manifest.version === entry.version ? '管理' : '切换版本'}
                               </Button>
                             </div>
                           ) : (
