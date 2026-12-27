@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, Check, Pencil } from 'lucide-react'
-import { api, ApiError } from '@/lib/api'
+import { noteRequest, noteTrace } from './noteRequest'
+import { ApiError } from '@/lib/api'
 import { requestId } from '@/lib/request-id'
 import { PAGE_ANCHOR_EVENT, BEFORE_PAGE_CHANGE } from '@/lib/router'
 import { Badge } from '@/components/reui/badge'
@@ -31,7 +32,17 @@ const labels = { clean: '', dirty: '待保存', saving: '保存中', saved: '已
 async function openNote(hash: string, signal: AbortSignal): Promise<Note> {
   const [, value] = hash.split('/')
   if (hash.startsWith('#note/') && /^[a-f0-9-]{36}$/.test(value))
-    return api('GET', '/api/notes/' + value, undefined, { signal })
+    return noteRequest<Note>(
+      'detail',
+      '/api/notes/' + value,
+      undefined,
+      signal,
+      (note) =>
+        note?.id === value &&
+        Object.hasOwn(noteKinds, note.template) &&
+        typeof note.title === 'string' &&
+        !!note.content,
+    )
   if (!hash.startsWith('#new/') || !Object.hasOwn(templates, value)) throw new Error()
   const template = value as TemplateId
   const content =
@@ -60,7 +71,13 @@ function Editor({ initial, username }: { initial: Note; username: string }) {
         initial,
         async (note) => {
           const { id, template, title, content, revision } = note
-          const result = await api<Saved>('PUT', '/api/notes/' + id, { template, title, content, revision, username })
+          const result = await noteRequest<Saved>('save', '/api/notes/' + id, {
+            template,
+            title,
+            content,
+            revision,
+            username,
+          })
           if (active.current && !note.revision && location.hash === current.current) {
             current.current = '#note/' + id
             history.replaceState(history.state, '', current.current)
@@ -267,17 +284,18 @@ function Editor({ initial, username }: { initial: Note; username: string }) {
 
 function Detail({ hash, username }: { hash: string; username: string }) {
   const [note, setNote] = useState<Note>()
-  const [error, setError] = useState('')
+  const [error, setError] = useState<{ message: string; trace?: string }>()
   const [retry, setRetry] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
-    setError('')
+    setError(undefined)
     void openNote(hash, controller.signal)
       .then((value) => {
         if (!controller.signal.aborted) setNote(value)
       })
       .catch((e) => {
-        if (!controller.signal.aborted) setError(e instanceof ApiError ? e.message : '无法打开笔记')
+        if (!controller.signal.aborted)
+          setError({ message: e instanceof ApiError ? e.message : '无法打开笔记', trace: noteTrace(e) })
       })
     return () => controller.abort()
   }, [hash, retry])
@@ -291,7 +309,7 @@ function Detail({ hash, username }: { hash: string; username: string }) {
         </a>
       </Button>
       {error ? (
-        <Retry message={error} retry={() => setRetry((r) => r + 1)} />
+        <Retry {...error} retry={() => setRetry((r) => r + 1)} />
       ) : (
         <div className="w-full">
           <Loading />

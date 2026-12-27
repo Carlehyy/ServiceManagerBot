@@ -27,6 +27,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
 import { categories, templates, noteKinds, type TemplateId, type NoteRow } from './templates'
 import { catalogErrorMessage, readCatalogPage } from './catalogRead'
+import { noteTrace } from './noteRequest'
 import { NoteActions } from './NoteActions'
 import { Preview } from './Preview'
 
@@ -43,11 +44,12 @@ export function Loading() {
   )
 }
 
-export function Retry({ retry, message }: { retry: () => void; message: string }) {
+export function Retry({ retry, message, trace }: { retry: () => void; message: string; trace?: string }) {
   return (
     <Alert variant="destructive">
       <AlertTitle>{message}</AlertTitle>
       <AlertDescription>
+        {trace && <p>排查编号 {trace}</p>}
         <Button type="button" variant="outline" size="sm" onClick={retry}>
           重试
         </Button>
@@ -118,7 +120,12 @@ const Entry = memo(function Entry({
           <div className="flex items-center gap-2">
             <Badge variant={doc ? 'outline' : 'secondary'}>{doc ? '文档' : '白板'}</Badge>
             <span className="min-w-0 truncate text-xs text-muted-foreground tabular-nums sm:hidden" title={time}>
-              {updated.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
+              {updated.toLocaleString('zh-CN', {
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
             </span>
             <Button
               type="button"
@@ -267,7 +274,7 @@ export function Catalog({ hidden, username, archived }: { hidden: boolean; usern
   const [notes, setNotes] = useState<NoteRow[]>([])
   const [offset, setOffset] = useState(0)
   const [retry, setRetry] = useState(0)
-  const [state, setState] = useState<'loading' | 'more' | 'end' | { error: string }>('loading')
+  const [state, setState] = useState<'loading' | 'more' | 'end' | { error: string; trace?: string }>('loading')
   const list = useRef<HTMLDivElement>(null)
   const scroll = useRef(0)
   const refresh = useRef(true)
@@ -307,7 +314,7 @@ export function Catalog({ hidden, username, archived }: { hidden: boolean; usern
           setNotes((prev) => (start ? [...prev.slice(0, start), ...rows] : rows))
           setState(more ? 'more' : 'end')
         } catch (error) {
-          if (!signal.aborted) setState({ error: catalogErrorMessage(error) })
+          if (!signal.aborted) setState({ error: catalogErrorMessage(error), trace: noteTrace(error) })
         }
       },
       search ? 180 : 0,
@@ -346,7 +353,7 @@ export function Catalog({ hidden, username, archived }: { hidden: boolean; usern
         {state === 'loading' ? (
           <Loading />
         ) : typeof state === 'object' ? (
-          <Retry message={state.error} retry={() => setRetry((v) => v + 1)} />
+          <Retry message={state.error} trace={state.trace} retry={() => setRetry((v) => v + 1)} />
         ) : !notes.length ? (
           <NoMatch reset={() => filter('', 'all')} />
         ) : (

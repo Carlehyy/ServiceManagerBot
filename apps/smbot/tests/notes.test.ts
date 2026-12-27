@@ -4,11 +4,12 @@ import { randomUUID } from "node:crypto"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, expect, it } from "vitest"
+import { afterEach, expect, it, vi } from "vitest"
 import { registerNoteRoutes } from "../src/admin/notes.js"
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const close of cleanup.splice(0)) await close()
 })
 
@@ -47,6 +48,7 @@ function setup() {
   return {
     send,
     file,
+    app,
     restart: async () => {
       await app.close()
       app = start()
@@ -245,4 +247,64 @@ it("升级旧库时保留原版本、标题和内容，默认在未归档目录"
   expect((await send(1)).json().notes).toMatchObject([{ id, revision: 7, description: "", title: doc.title }])
   await restart()
   expect((await send(1, "/" + id)).json()).toMatchObject({ revision: 7, archived: false, content: doc.content })
+})
+
+it("区分数据库初始化失败、目录预览损坏和版本冲突，只输出可关联的安全字段", async () => {
+  const output = vi.spyOn(console, "log").mockImplementation(() => {})
+  const trace = "abcdef0123456789"
+  const headers = { member: "1", "x-client-trace": trace + ".2" }
+  const broken = setup()
+  writeFileSync(broken.file, "invalid database")
+  expect((await broken.app.inject({ url: "/api/notes?archived=true&q=private-search", headers })).statusCode).toBe(503)
+  const { file, send, app } = setup()
+  const path = "/" + randomUUID()
+  await send(1, path, doc)
+  expect(output).toHaveBeenCalledTimes(1)
+  await send(1, path, { ...doc, revision: 42 })
+  const db = new DatabaseSync(file)
+  db.exec("UPDATE notes SET preview='private-preview'")
+  db.close()
+  const result = await app.inject({ url: "/api/notes", headers: { ...headers, "x-client-trace": "private-value" } })
+  expect(result.statusCode).toBe(503)
+  const lines = output.mock.calls.map(([line]) => String(line))
+  const events = lines.map((line) => JSON.parse(line.split("[notes] ")[1]!))
+  expect(events).toMatchObject([
+    { source: "server", trace, attempt: 2, operation: "archive", status: 503, stage: "database_init", sqliteCode: 26 },
+    { operation: "save", status: 409, cause: "revision_conflict" },
+    { operation: "catalog", status: 503, cause: "invalid_preview", row: 0 },
+  ])
+  expect(lines.join("")).not.toMatch(/private-|member1|notes-test-|交付|回退演练/)
+  expect(result.body).not.toMatch(/preview|private-/)
+})
+
+it("浏览器报告仅允许同源普通成员提交固定字段，按成员限流，数据库损坏也能记录", async () => {
+  const { app, file } = setup()
+  writeFileSync(file, "invalid database")
+  const output = vi.spyOn(console, "log").mockImplementation(() => {})
+  const report = {
+    trace: "abcdef0123456789",
+    operation: "detail",
+    online: true,
+    attempts: [{ result: "network", ms: 5 }],
+  }
+  const post = (payload: object, member = "1", origin?: string) =>
+    app.inject({
+      method: "POST",
+      url: "/api/notes/diagnostics",
+      headers: { member, ...(origin && { origin }) },
+      payload,
+    })
+  for (const member of ["0", "3", "4"]) expect((await post(report, member)).statusCode).toBe(403)
+  expect((await post(report, "1", "https://other.invalid")).statusCode).toBe(403)
+  for (const bad of [
+    { q: "private-query" },
+    { trace: "private-text" },
+    { attempts: [{ result: "network", ms: 1, body: "private" }] },
+  ])
+    expect((await post({ ...report, ...bad })).statusCode).toBe(400)
+  expect(output).not.toHaveBeenCalled()
+  for (let i = 0; i < 20; i++) expect((await post(report)).statusCode).toBe(204)
+  expect((await post(report)).statusCode).toBe(429)
+  expect((await post(report, "2")).statusCode).toBe(204)
+  expect(output.mock.calls[0]![0]).toContain('"source":"browser"')
 })

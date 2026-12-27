@@ -4,8 +4,8 @@ import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import type { FastifyInstance, FastifyRequest } from "fastify"
 import { z } from "zod"
-import { isSameOriginRequest } from "./auth.js"
-import { noteKinds, type TemplateId, type ShapePreview } from "./note-contract.js"
+import { logNoteFailure, noteException, noteMember, NoteDataError, registerNoteDiagnostics } from "./note-diagnostics.js"
+import { noteKinds, type TemplateId, type ShapePreview, type NoteOperation } from "./note-contract.js"
 import {
   postDocPlainText,
   sanitizePostDoc,
@@ -151,10 +151,28 @@ function openNotes(file: string) {
 const missing = { ok: false, error: "笔记不存在或无法访问" }
 const conflict = { ok: false, error: "这篇笔记已在其他窗口修改", code: "revision_conflict" }
 
+function storedTemplate(value: unknown, row?: number) {
+  const parsed = templateId.safeParse(value)
+  if (!parsed.success) throw new NoteDataError("invalid_template", row)
+  return parsed.data
+}
+
+function storedJson(value: unknown, row?: number) {
+  try {
+    const parsed = JSON.parse(String(value))
+    if (row !== undefined && !Array.isArray(parsed)) throw new NoteDataError("invalid_preview", row)
+    return parsed
+  } catch {
+    throw new NoteDataError(row === undefined ? "invalid_content_json" : "invalid_preview", row)
+  }
+}
+
 export function registerNoteRoutes(app: FastifyInstance, file: string) {
+  registerNoteDiagnostics(app)
   let db: DatabaseSync | undefined
   app.addHook("onClose", async () => db?.close())
   function route(
+    operation: NoteOperation,
     method: "GET" | "PUT" | "PATCH" | "DELETE",
     path: string,
     run: (db: DatabaseSync, owner: number, id: string, req: FastifyRequest) => [number, object],
@@ -162,25 +180,26 @@ export function registerNoteRoutes(app: FastifyInstance, file: string) {
     app.route({
       method,
       url: "/api/notes" + path,
+      onResponse: logNoteFailure(operation),
       bodyLimit: 4 * 1024 * 1024,
       async handler(req, reply) {
         reply.header("cache-control", "no-store")
-        const user = req.authUser
-        if (req.headers.authorization || user?.role !== "user" || user.mustChangePassword || !isSameOriginRequest(req))
-          return reply.code(403).send({ ok: false, error: "请使用普通成员账号登录" })
+        const user = noteMember(req)
+        if (!user) return reply.code(403).send({ ok: false, error: "请使用普通成员账号登录" })
         const { id = "" } = req.params as { id?: string }
         if (path && !z.uuid().safeParse(id).success) return reply.code(404).send(missing)
         try {
           const [status, response] = run((db ??= openNotes(file)), user.id, id, req)
           return reply.code(status).send(response)
-        } catch {
+        } catch (error) {
+          noteException(req, db ? "operation" : "database_init", error)
           return reply.code(503).send({ ok: false, error: "笔记暂时不可用，请稍后重试" })
         }
       },
     })
   }
 
-  route("GET", "", (db, owner, _, req) => {
+  route("catalog", "GET", "", (db, owner, _, req) => {
     const result = query.safeParse(req.query)
     if (!result.success) return [400, { error: "搜索条件无效" }]
     const { q, kind, offset, archived } = result.data
@@ -197,23 +216,23 @@ export function registerNoteRoutes(app: FastifyInstance, file: string) {
       200,
       {
         more: rows.length > 30,
-        notes: rows.slice(0, 30).map((row) => ({
+        notes: rows.slice(0, 30).map((row, index) => ({
           ...row,
-          template: templateId.parse(row.template),
-          preview: JSON.parse(String(row.preview)),
+          template: storedTemplate(row.template, offset + index),
+          preview: storedJson(row.preview, offset + index),
         })),
       },
     ]
   })
 
-  route("GET", "/:id", (db, owner, id) => {
+  route("detail", "GET", "/:id", (db, owner, id) => {
     const row = db
       .prepare("SELECT id, title, template, content, revision, archived FROM notes WHERE owner=? AND id=?")
       .get(owner, id)
     if (!row) return [404, missing]
-    const template = templateId.parse(row.template)
-    const normalized = normalize(template, JSON.parse(String(row.content)))
-    if (!normalized) throw new Error()
+    const template = storedTemplate(row.template)
+    const normalized = normalize(template, storedJson(row.content))
+    if (!normalized) throw new NoteDataError("invalid_content")
     return [200, { ...row, archived: Boolean(row.archived), content: normalized.content }]
   })
 
@@ -222,7 +241,7 @@ export function registerNoteRoutes(app: FastifyInstance, file: string) {
     return db.prepare("SELECT 1 FROM notes WHERE owner=? AND id=?").get(owner, id) ? [409, conflict] : [404, missing]
   }
 
-  route("PATCH", "/:id", (db, owner, id, req) => {
+  route("metadata", "PATCH", "/:id", (db, owner, id, req) => {
     const parsed = metadata.safeParse(req.body)
     if (!parsed.success) return [400, { error: "请检查标题、简介和归档状态" }]
     const { username, revision, title, description, archived } = parsed.data
@@ -236,7 +255,7 @@ export function registerNoteRoutes(app: FastifyInstance, file: string) {
     return mutationResult(db, owner, id, result.changes)
   })
 
-  route("DELETE", "/:id", (db, owner, id, req) => {
+  route("delete", "DELETE", "/:id", (db, owner, id, req) => {
     const parsed = target.safeParse(req.body)
     if (!parsed.success) return [400, { error: "删除请求无效" }]
     if (parsed.data.username !== req.authUser?.username) return [403, { error: "登录账号已切换，请重新登录" }]
@@ -247,7 +266,7 @@ export function registerNoteRoutes(app: FastifyInstance, file: string) {
   })
 
   // 每篇笔记的 UUID 在客户端首次输入前生成。丢失响应后重发相同版本，不重复新增或推进版本。
-  route("PUT", "/:id", (db, owner, id, req) => {
+  route("save", "PUT", "/:id", (db, owner, id, req) => {
     const parsed = input.safeParse(req.body)
     if (!parsed.success) return [400, { error: "请检查标题和笔记格式" }]
     const { username, title, template, revision } = parsed.data

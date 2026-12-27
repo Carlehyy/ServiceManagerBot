@@ -9,8 +9,9 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T = any>(method: string, url: string, body?: unknown, options: { signal?: AbortSignal; requestId?: string } = {}): Promise<T> {
+export async function api<T = any>(method: string, url: string, body?: unknown, options: { signal?: AbortSignal; requestId?: string; clientTrace?: string } = {}): Promise<T> {
   const headers: Record<string, string> = {}
+  if (options.clientTrace) headers['x-client-trace'] = options.clientTrace
   if (options.requestId) headers['idempotency-key'] = options.requestId
   if (body !== undefined) headers['content-type'] = 'application/json'
   const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin', signal: options.signal })

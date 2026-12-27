@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { Archive, ArchiveRestore, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { api, ApiError } from '@/lib/api'
+import { noteRequest } from './noteRequest'
+import { ApiError } from '@/lib/api'
 import { Alert, AlertTitle } from '@/components/reui/alert'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
@@ -49,9 +50,14 @@ export function NoteActions({ note, username, archived, close, refresh }: Props)
     try {
       const target = { username, revision: note.revision }
       const url = '/api/notes/' + note.id
-      if (action === 'delete') await api('DELETE', url, target)
+      if (action === 'delete') await noteRequest('delete', url, target)
       else
-        await api('PATCH', url, { ...target, title, description, archived: action === 'move' ? !archived : archived })
+        await noteRequest('metadata', url, {
+          ...target,
+          title,
+          description,
+          archived: action === 'move' ? !archived : archived,
+        })
       toast.success(action === 'delete' ? '笔记已删除' : action === 'save' ? '笔记信息已保存' : '笔记已' + move)
       refresh()
     } catch (e) {
