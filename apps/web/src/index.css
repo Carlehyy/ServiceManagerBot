@@ -662,6 +662,7 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   background: var(--muted-foreground);
   opacity: 0;
 }
+.service-shell[data-sidebar-edge-hover] > .width-divider::before,
 .service-shell > .width-divider:is(:hover,:focus-visible,:active)::before { opacity: 1; }
 /* 拖动时导航及正文同步跟手，折叠仍沿用组件原有过渡。 */
 .service-shell:has(> .width-divider:active) :is([data-slot="sidebar-container"],[data-slot="sidebar-gap"]) {
