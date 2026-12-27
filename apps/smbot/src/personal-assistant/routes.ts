@@ -1,3 +1,4 @@
+import { turnScope } from "./action-scope.js"
 import { DailyBriefs, briefAction, briefQuery } from "./briefs.js"
 import { assistantAccess, eventBrief } from "./routing.js"
 import type { SmartRoutingRuntime } from "../smart-routing/runtime.js"
@@ -725,7 +726,8 @@ export function registerAssistant(
                 finishTurn()
                 return
               }
-              if (!file && !cmd.simulateRateLimit) {
+              const scope = turnScope(main, current.messages)
+              if (scope !== "none" && !file && !cmd.simulateRateLimit) {
                 await connect(state, signal, check, current.id, undefined, requestId)
                 if (!selected && current.messages.length) providers.push(history.search(current))
               }
@@ -733,6 +735,7 @@ export function registerAssistant(
                 state,
                 {
                   roomId: current.id,
+                  scope,
                   explicit: !!selected,
                   httpAliases: snapshot?.extensions.httpAliases,
                   providers,
@@ -746,7 +749,7 @@ export function registerAssistant(
                   switched: (label) => switched.set(id, label),
                   ...history.workingSet(current),
                   text: main,
-                  eventBrief: routing && !selected && !file && !continuation && !cmd.simulateRateLimit
+                  eventBrief: scope !== "none" && routing && !selected && !file && !continuation && !cmd.simulateRateLimit
                     ? (briefs && briefQuery(briefs, id, main)) ?? eventBrief(routing, projects(id), id, main) : undefined,
                   file,
                   signal,

@@ -1,3 +1,4 @@
+import { actionScope, commandText } from "./action-scope.js"
 import { assignment } from "./practice-trials.js"
 import { createHash, randomUUID } from "node:crypto"
 import { z } from "zod"
@@ -76,25 +77,23 @@ export function recordRequest(d: Ledger, id: string, binding?: string) {
 }
 
 export function intentOf(text: string) {
-  const subject = text.replace(/「[^」]*」|“[^”]*”|"[^"]*"|『[^』]*』|《[^》]*》/gu, "")
+  const subject = commandText(text)
+  const scope = actionScope(subject)
   const lookup =
     /找.{0,10}原文|比较|翻译|检索|搜索|区别|叫什么|怎么写|如何|解释|不要写|别写|不要生成|只查|只读|查询|查看|回查/u.test(
       subject,
     )
   const draft =
     !lookup && /写|起草|草拟|拟一|整理|生成|编写|撰写|汇总|总结|复盘|列一份|做一份|出一版|draft\b/iu.test(subject)
-  const denyWrite =
-    /不要(?:再)?(?:写|创建|提交|发送|发出|执行|修改|更新)|别(?:写|发|提交|改)|仅(?:查询|起草)|只(?:查|读|拟)|先不(?:发|提交)|不执行|不提交/u.test(
-      subject,
-    )
-  const mutation =
+  const denyWrite = scope === "read" || scope === "none"
+  const mutation = !denyWrite && (scope !== "normal" || (
     !lookup &&
-    !denyWrite &&
     !/草稿|起草|草拟|示例|假设|如果|请问|怎么|能否|是否|模板/u.test(subject) &&
     /(?:创建|新增|新建|建立|添加|修改|更新|删除|分派|补充).{0,20}(?:任务|项目|进度)|(?:任务|项目|进度).{0,12}(?:更新为|修改为|删除)|(?:发送给|发给|提交到|保存笔记|小鲁班发送)/u.test(
       subject,
     )
-  const delegation = /委派|委托.{0,8}助手|交给.{0,8}助手|让.{0,8}助手/u.test(subject)
+  ))
+  const delegation = !denyWrite && /委派|委托.{0,8}助手|交给.{0,8}助手|让.{0,8}助手/u.test(subject)
   return { lookup, draft: draft && !mutation && !delegation, denyWrite, mutation }
 }
 
@@ -151,7 +150,7 @@ export function verifyReply(
     /(?:已经?|成功)(?:为你|帮你|帮您)?(?:创建|新增|新建|删除|保存|发送|分派|修改|提交|更新)|(?:创建|发送|提交|更新|保存)成功/u.test(
       result.text,
     )
-  if (result.blocked || intent.mutation || (claim && !intent.lookup && !intent.draft && !result.generated)) {
+  if (result.blocked || intent.mutation || (claim && !intent.lookup && (!intent.draft || intent.denyWrite) && !result.generated)) {
     const text =
       result.blocked || (!claim && /[?？]|请(?:确认|提供|明确|检查)|无法|未能/.test(result.text))
         ? result.text
@@ -234,6 +233,9 @@ export function splitRequest(text: string) {
   const last = lines.at(-1)!.trim()
   const main = lines.slice(0, -1).join("\n").trim()
   if (main && (!intentOf(main).draft || !/^(?:帮我|请|起草|写|整理|汇总|生成|出一版)/u.test(main)))
+    return { main: text }
+  if (main && intentOf(main).denyWrite && /待办|提醒|跟进|工具|操作|写入|执行|示例/u.test(commandText(main))) return { main: text }
+  if (/(?:(?:撤销|取消|撤回|作废)(?:这条|提醒|待办|跟进|了|[。！!]|$)|算了|(?:别|不要|不用|无需|不再)(?:再)?(?:提醒|添加|创建|记下|跟进))/u.test(commandText(last)))
     return { main: text }
   const reminder = taskRequest(last)
   return reminder ? { main, reminder } : { main: text }

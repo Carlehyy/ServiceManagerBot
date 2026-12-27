@@ -1318,6 +1318,49 @@ it("advises from verified task completion across conversations and drops the hin
   expect(find(await view())).toBeUndefined()
 }, 45000)
 
+it("交班撤回后旧预览失效，含糊续问不恢复写入，明确改口才允许新预览", async () => {
+  let s = (await openSpace()).json()
+  let room: string | undefined
+  const ask = async (text: string) => {
+    const response = await post({ ...send(s), requestId: randomUUID(), room, text })
+    expect(response.statusCode).toBe(200)
+    s = response.json()
+    room = s.rooms[0].id
+    return s.rooms[0].messages.at(-1)
+  }
+  const exposed = () => {
+    const body = JSON.parse(String(transport.mock.calls.at(-1)?.[1]?.body))
+    return (body.tools ?? []).map((tool: { function: { name: string } }) => tool.function.name) as string[]
+  }
+  const before = execute.mock.calls.length
+  expect((await ask("创建项目：夜班复核")).outcome.effect).toBe("prepared")
+  const revision = s.revision
+  const draft = await ask("刚才的项目先不建了。整理两条交班提醒，不用工具，不创建任务，也不要委派助手。")
+  expect(draft.outcome).toMatchObject({ goal: "answered", effect: "none" })
+  expect(exposed()).toEqual([])
+  expect(execute.mock.calls.length).toBe(before)
+  expect((await post({ action: "decision", accept: true, room, revision })).statusCode).toBe(409)
+  s = (await openSpace()).json()
+  await ask("再短一点。")
+  await ask("就按刚才的来，继续。")
+  expect(exposed()).not.toContain("create_project")
+  expect(exposed()).not.toContain("message_bot")
+  await ask("不要创建任务，只将现有任务进度更新为60%，不外发。")
+  expect(exposed()).toContain("update_task_progress")
+  expect(exposed()).not.toContain("create_task")
+  expect(exposed()).not.toContain("create_project")
+  expect(exposed()).not.toContain("message_bot")
+  expect((await ask("创建项目：夜班复核")).outcome.effect).toBe("prepared")
+  await post({ action: "decision", accept: false, room, revision: s.revision })
+  expect((await app.inject({ url: "/api/admin/projects", headers: { cookie: owner } })).body).not.toContain("夜班复核")
+}, 30000)
+
+it("仅提及不保存笔记，不要求连接笔记插件，不用写入回执替代稿件", async () => {
+  const s = (await openSpace()).json()
+  const reply = await post({ ...send(s), text: "改成给客户的两句回复，暂不发出，不保存为笔记。" })
+  expect(reply.json().rooms[0].messages.at(-1).outcome).toMatchObject({ goal: "answered", effect: "none" })
+})
+
 it("keeps the workspace usable if the optional counter is damaged", async () => {
   const dir = runtimeDataPath(baseDir, "personalAssistant", "isolated")
   writeFileSync(path.join(dir, "activity", ownerId + ".enc"), "bad")
