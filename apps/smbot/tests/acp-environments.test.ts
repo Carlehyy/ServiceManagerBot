@@ -182,6 +182,21 @@ describe("createAcpEnvironments.inspect", () => {
     expect(result.environments.find((item) => item.id === "codeagent")).not.toHaveProperty("missing")
   })
 
+  it("Mac 提示识别两个桌面端，Linux 仍需手动准备适配器", async () => {
+    const service = createAcpEnvironments(fakeChannel({ inspect: {
+      installed: [], missing: [{ id: "zcode", code: null }, { id: "deepseek", code: null }],
+    } }).channel)
+    const mac = await service.inspect("h1", "macos")
+    const linux = await service.inspect("h2", "linux")
+    for (const [id, app] of [["zcode", "ZCode.app"], ["deepseek", "DeepSeek Harness.app"]] as const) {
+      const entry = mac.environments.find(item => item.id === id)!
+      expect(entry.instructions).toContain(app)
+      expect(entry.instructions).toContain("~/Applications")
+      expect(entry.installPackages).toEqual([])
+      expect(linux.environments.find(item => item.id === id)!.instructions).toContain("加入 PATH")
+    }
+  })
+
   it("Codex 按目标系统提供安装方式，未报告新预设时引导升级", async () => {
     const service = createAcpEnvironments(fakeChannel({ inspect: {
       home: null, installed: [], missing: [{ id: "codex", code: "package" }],

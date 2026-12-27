@@ -8,6 +8,7 @@ import type { TurnCommand, TurnStart, TurnState } from "../../smbot/src/agent/ac
 import type { Logger } from "./log.js"
 import { isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
 import { desktopTurn, openMacDesktop, openSharedDesktop, prepareMacDesktop } from "./codex-desktop.js"
+import { DesktopSettings } from "./desktop-settings.js"
 import { CodexSettings } from "./codex-settings.js"
 import { checkCodexOwner, loadCodexSession, personalBinding } from "./codex-session.js"
 import { openZcodeSession } from "./session-guards.js"
@@ -15,6 +16,8 @@ import { StreamManager, type StreamLauncher } from "./streams.js"
 
 interface RunnerOptions {
   serverNow?: () => number
+  desktopOnline?: () => boolean
+  desktopChanged?: (scope: string) => void
   watching?: () => boolean
   changed?: (scope: string) => void
   desktop?: typeof openMacDesktop
@@ -42,6 +45,9 @@ const RETENTION = 24 * 3600_000
 
 /** The socket owns neither the ACP process nor its output. Never persist or replay a prompt. */
 export class TurnRunner {
+  private readonly live?: DesktopSettings
+  get desktopAvailable() { return this.live?.available }
+  async syncDesktop(params: unknown) { return this.live?.sync(params) ?? { state: "unavailable" as const } }
   private readonly settings: CodexSettings
   syncSettings(params: unknown) { return this.settings.sync(params) }
   private readonly db: DatabaseSync
@@ -71,6 +77,14 @@ export class TurnRunner {
       CREATE INDEX IF NOT EXISTS expiry ON tasks(expires);
     `)
     this.settings = new CodexSettings(this.db, options)
+    if (process.platform === "darwin" && options.desktopOnline) {
+      try {
+        this.live = new DesktopSettings(this.db, join(options.home, "live"), options,
+          scope => [...this.jobs.values()].some(job => job.state.scope === scope))
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") options.log.warn("turns", "桌面设置同步未启动")
+      }
+    }
     this.cleanup()
     for (const row of this.db.prepare("SELECT id FROM tasks WHERE snapshot IS NOT NULL").all()) {
       const state = this.read(String(row.id))
@@ -236,7 +250,7 @@ export class TurnRunner {
           stderrBytes: 0,
         }
       },
-      { sessionCwd: frame.cwd, model: frame.model },
+      { sessionCwd: frame.cwd, model: frame.model, preset: frame.preset },
     )
   }
 
@@ -302,7 +316,7 @@ export class TurnRunner {
           state.bound = true
         }
         if (policy === "verified-alias") {
-          job.session = await openZcodeSession(this.db, connection, signal, scope, frame.cwd, native ? String(native) : undefined, bind)
+          job.session = await openZcodeSession(this.db, connection, signal, scope, frame.cwd, native ? String(native) : undefined, bind, frame.thought)
           state.bound = true
         } else if (native) {
           const thread = String(native)
@@ -353,7 +367,8 @@ export class TurnRunner {
           return
         }
       }
-      if (frame.thought) await connection.applyThought(job.session, frame.thought, signal)
+      if (frame.thought && (frame.preset !== "zcode" || native))
+        await connection.applyThought(job.session, frame.thought, signal)
       if (frame.text === "/compact") {
         if (!native && history) throw new AcpError("compact_unavailable")
         await connection.requireCompact()
@@ -393,6 +408,8 @@ export class TurnRunner {
         throw new AcpError(/1310|使用上限/.test(result.text) ? "quota" : "zcode")
       state.text = result.text + (result.stopReason === "max_tokens" ? "\n\n（已达到回复长度上限，可发送“继续”）" : "")
       state.status = "complete"
+      if (state.bound && !native && frame.preset === "deepseek" && personal() && this.live)
+        connection.onClose(() => { if (!this.closed && personal()) this.live?.announce(scope, frame.cwd) })
       if (!state.bound && connection.alive && this.idle.size < 8 && this.size < this.options.capacity() - 1)
         this.idle.set(scope, { connection, session: job.session, model: frame.model, expires: Date.now() + 30 * 60_000 })
     } catch (error) {
@@ -400,7 +417,7 @@ export class TurnRunner {
       state.status = signal.aborted || code === ACP_ERROR.ABORTED ? "interrupted" : "failed"
       state.error = signal.aborted
         ? ACP_ERROR.TIMEOUT
-        : restoring && ![ACP_ERROR.MODEL_UNAVAILABLE, ACP_ERROR.SESSION_BUSY, "codex_session_busy", "zcode_binding_invalid"].includes(code)
+        : restoring && ![ACP_ERROR.SELECTION_MISMATCH, ACP_ERROR.MODEL_UNAVAILABLE, ACP_ERROR.SESSION_BUSY, "codex_session_busy", "zcode_binding_invalid"].includes(code)
           ? "session_restore_failed"
           : code
     } finally {
@@ -424,6 +441,7 @@ export class TurnRunner {
     }
     for (const lease of this.idle.values()) lease.connection.close()
     this.streams.closeAll("stop")
+    this.live?.close()
     this.settings.close()
     this.db.close()
   }

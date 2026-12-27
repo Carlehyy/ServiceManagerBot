@@ -746,6 +746,15 @@ describe("连接测试", () => {
     } finally { for (const connection of connections) connection.close() }
   })
 
+  it("未声明隔离能力的旧 Daemon 不得写入 DeepSeek 默认模型", async () => {
+    const w = await setup({ daemon: true })
+    w.seed()
+    await w.pair("pc-b", w.otherId, { computerName: "OTHER-PC" })
+    const agent = w.registry.catalog().agents.get("other-helper")!
+    expect(() => w.registry.open({ ...agent, profile: { ...agent.profile, model: "flash" } }))
+      .toThrow(ACP_ERROR.SELECTION_UNSUPPORTED)
+  })
+
   it("电脑在线时经 Daemon 启动 agent 并完成 ACP 握手", { timeout: 30_000 }, async () => {
     const w = await setup({ daemon: true })
     w.seed()

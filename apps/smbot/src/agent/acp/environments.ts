@@ -169,6 +169,11 @@ export function createAcpEnvironments(channel: AcpEnvironmentChannel): AcpEnviro
           return { ...entry, command, installPackages: [], missing: upgrade, instructions: "" }
         }
         if (!posix) return entry
+        if (os === "macos" && (id === "zcode" || id === "deepseek")) {
+          const app = id === "zcode" ? "ZCode.app" : "DeepSeek Harness.app"
+          return { ...entry, command, installPackages: [],
+            instructions: `请将 ${app} 安装到 /Applications 或 ~/Applications，打开并完成登录后重新检测。Daemon 0.17.0 起内置适配器。旧版请升级，或将 ${command} 加入 PATH 后重启 Daemon。` }
+        }
         return { ...entry, command, installPackages: [],
           instructions: "在目标电脑安装 " + INSTALL_SPECS[id].posixSetup + "，将 " + command + " 加入 PATH，或设置 SMBOT_ACP_" + id.toUpperCase() + " 为可执行文件绝对路径，然后重启 Daemon。" }
       })

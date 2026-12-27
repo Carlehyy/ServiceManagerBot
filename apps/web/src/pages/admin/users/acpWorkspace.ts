@@ -120,7 +120,7 @@ export type AcpWorkspaceView = {
   nodes: Record<string, AcpNodeState>
 }
 
-export type AcpTestOutcome = { ok: true; models: string[] } | { ok: false; error: string }
+export type AcpTestOutcome = { ok: true; models: string[]; verified?: true } | { ok: false; error: string }
 
 export type AcpPairing = {
   ok: true
@@ -466,7 +466,8 @@ export function selectableModels(ids: readonly string[]): string[] {
   return [...new Set(ids.filter(id => /^[A-Za-z0-9][A-Za-z0-9._:/()\\+-]{0,199}$/.test(id)))]
 }
 
-export function testOutcomeText(models: readonly string[]): string {
+export function testOutcomeText(models: readonly string[], verified = false): string {
+  if (verified) return '连接成功 · 已回读模型和思考深度'
   return models.length > 0 ? `连接成功 · 可用模型 ${models.length} 个` : '连接成功 · 未报告模型列表，使用默认模型'
 }
 
@@ -762,9 +763,9 @@ export async function upgradeAcpHost(hostId: string, revision: string): Promise<
 
 export async function testAcpAgent(workspace: AcpWorkspaceView, agentId: string): Promise<AcpTestOutcome> {
   try {
-    const result = await botApi<{ ok: true; models?: unknown }>('POST', '/acp/test', { revision: workspace.revision, agentId })
+    const result = await botApi<{ ok: true; models?: unknown; verified?: unknown }>('POST', '/acp/test', { revision: workspace.revision, agentId })
     const models = Array.isArray(result?.models) ? result.models.filter((model): model is string => typeof model === 'string') : []
-    return { ok: true, models }
+    return { ok: true, models, ...(result?.verified === true ? { verified: true as const } : {}) }
   } catch (error) {
     return { ok: false, error: errorText(error, '测试连接失败') }
   }

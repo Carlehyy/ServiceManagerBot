@@ -1,0 +1,92 @@
+import { createConnection, type Socket } from "node:net"
+
+export type Selection = { model: string; thought: string }
+export type Snapshot = Selection & { revision: number }
+export interface Query {
+  requestId: string
+  id: string
+  cwd: string
+  expected?: Snapshot
+  target?: Selection
+  deadline: number
+}
+
+export function receive(socket: Socket, handle: (value: any) => void) {
+  let rest = ""
+  socket.on("error", () => socket.destroy())
+  socket.setEncoding("utf8").on("data", (chunk: string) => {
+    const frames = (rest + chunk).split("\n")
+    rest = frames.pop()!
+    if (rest.length > 16384) return socket.destroy()
+    for (const frame of frames) {
+      if (frame.length > 16384) return socket.destroy()
+      try {
+        handle(JSON.parse(frame))
+      } catch {
+        socket.destroy()
+        return
+      }
+    }
+  })
+}
+
+export function connectDesktop(
+  path: string,
+  preset: string,
+  ids: () => Iterable<string>,
+  dispatch: (q: Query, signal: AbortSignal) => Promise<Snapshot>,
+  discover?: (id: string, cwd: string, signal: AbortSignal) => Promise<void>,
+) {
+  let socket: Socket,
+    lifetime: AbortController,
+    timer: NodeJS.Timeout,
+    closed = false
+  function changed(id: string, removed = false) {
+    if (!closed && socket.readyState === "open" && socket.writableLength < 256 * 1024)
+      socket.write(JSON.stringify({ preset, id, removed }) + "\n")
+  }
+  function open() {
+    const client = (socket = createConnection(path))
+    client.unref()
+    lifetime = new AbortController()
+    client.on("connect", () => {
+      if (closed) return
+      try {
+        if (discover) client.write(JSON.stringify({ preset, discovery: true }) + "\n")
+        for (const id of ids()) changed(id)
+      } catch {
+        // An unloading desktop host can revoke services before socket callbacks run.
+        client.destroy()
+      }
+    })
+    receive(client, (q: Query & { discover?: true }) => {
+      if (closed || client.destroyed) return
+      if (q.discover) {
+        if (discover && typeof q.id === "string" && typeof q.cwd === "string")
+          void discover(q.id, q.cwd, AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)])).catch(() => {})
+        return
+      }
+      const { id, requestId, deadline } = q
+      if (!Number.isSafeInteger(deadline) || deadline < Date.now() || deadline > Date.now() + 3000 || !id || !requestId)
+        return
+      const reply = (value?: Snapshot) => {
+        if (!client.destroyed) client.write(JSON.stringify({ requestId, id, value }) + "\n")
+      }
+      void dispatch(q, lifetime.signal).then(reply, () => reply())
+    })
+    client.on("close", () => {
+      lifetime.abort()
+      if (!closed) timer = setTimeout(open, 1000).unref()
+    })
+  }
+  open()
+  return {
+    changed,
+    close() {
+      closed = true
+      lifetime.abort()
+      clearTimeout(timer)
+      socket.destroy()
+    },
+  }
+}

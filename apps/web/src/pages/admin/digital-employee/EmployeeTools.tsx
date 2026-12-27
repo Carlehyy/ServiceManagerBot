@@ -23,7 +23,7 @@ const depthLabels: Record<string, string> = {
   minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', none: '关闭', off: '关闭', max: '最高', ultra: '超强',
 }
 
-function ModelDepth({ agent, candidate, current, thought, disabled, onChange, back }: ModelProps & {
+function ModelDepth({ agent, model, candidate, current, thought, disabled, onChange, back }: ModelProps & {
   candidate: string; current: boolean; back: () => void
 }) {
   const backButton = useRef<HTMLDivElement>(null)
@@ -36,7 +36,8 @@ function ModelDepth({ agent, candidate, current, thought, disabled, onChange, ba
   const selected = current ? thought ?? levels?.current : undefined
   const unavailable = state?.ids && !state.ids.includes(candidate)
   const save = (value: string) => {
-    if (!disabled && (!current || value !== (selected ?? ''))) void onChange(candidate, value)
+    const explicit = (agent.description === 'zcode' || agent.description === 'deepseek') && (!model || !thought)
+    if (!disabled && (explicit || !current || value !== (selected ?? ''))) void onChange(candidate, value)
   }
 
   return <>
@@ -95,8 +96,8 @@ export function ModelItems({ agent, model, disabled, onChange, thought }: ModelP
   if (candidate) return <DropdownMenuGroup onKeyDown={event => {
     if (event.key === 'ArrowLeft') { event.preventDefault(); back() }
   }}>
-    <ModelDepth agent={agent} candidate={candidate} current={candidate === selectedModel} thought={thought}
-      disabled={disabled} back={back} onChange={(id, value) => onChange(id === defaultModel && agent.description !== 'codex' ? '' : id, value)} />
+    <ModelDepth agent={agent} model={model} candidate={candidate} current={candidate === selectedModel} thought={thought}
+      disabled={disabled} back={back} onChange={(id, value) => onChange(id === defaultModel && agent.description === 'codeagent' ? '' : id, value)} />
   </DropdownMenuGroup>
   if (error) return <DropdownMenuItem onSelect={event => { event.preventDefault(); refresh?.() }}>{error} · 重试</DropdownMenuItem>
   if (!ids) return <DropdownMenuItem disabled>读取模型中…{elapsed >= 2 && ` 已等待 ${elapsed} 秒，最多 30 秒`}</DropdownMenuItem>

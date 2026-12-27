@@ -1,0 +1,147 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { expect, it, vi } from "vitest"
+import { StreamManager } from "../src/streams.js"
+import { silentLogger } from "../src/log.js"
+
+it("DeepSeek 并发探测和正式切换只改变各自的默认模型，重启仍能读取原会话", async () => {
+  const home = mkdtempSync(join(tmpdir(), "dsh-choice-"))
+  const file = join(home, "acp-standalone-model.json")
+  writeFileSync(file, "flash")
+  mkdirSync(join(home, "sessions"))
+  writeFileSync(join(home, "sessions", "conversation"), "existing")
+  const results = new Map<string, string[]>()
+  let next = ""
+  const manager = new StreamManager({
+    log: silentLogger,
+    launch: async () => ({
+      file: process.execPath, env: { DSH_HOME: home, CHOICE: next },
+      args: ["-e", `
+        const fs=require('fs'), path=require('path'), home=process.env.DSH_HOME
+        const file=path.join(home,'acp-standalone-model.json')
+        const before=fs.readFileSync(file,'utf8')
+        const live=fs.existsSync(path.join(home,'sessions','conversation'))
+        fs.writeFileSync(file,process.env.CHOICE)
+        setTimeout(()=>console.log(JSON.stringify([home,before,fs.readFileSync(file,'utf8'),String(live)])),80)
+      `, "--"],
+    }),
+    sink: {
+      stdout(id, line) { results.set(id, JSON.parse(line)) },
+      spawned() {}, stderr() {}, failed() {}, exit() {},
+    },
+  })
+  try {
+    for (const id of ["preview", "one", "two"]) {
+      next = id
+      manager.open({ preset: "deepseek", streamId: id, cwd: home, probe: id === "preview" })
+    }
+    await vi.waitFor(() => expect(manager.size).toBe(0), { timeout: 5000 })
+    expect(readFileSync(file, "utf8")).toBe("flash")
+    expect(results.size).toBe(3)
+    for (const [id, [dir, ...values]] of results) {
+      expect(values).toEqual(["flash", id, String(id !== "preview")])
+      await vi.waitFor(() => expect(existsSync(dir!)).toBe(false))
+    }
+    expect(readFileSync(join(home, "sessions", "conversation"), "utf8")).toBe("existing")
+  } finally {
+    manager.closeAll("stop")
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it("DeepSeek 不安全的偏好文件和探测存储覆盖都不能回退到共享启动", async () => {
+  const { prepareLaunch } = await import("../src/session-guards.js")
+  const home = mkdtempSync(join(tmpdir(), "dsh-invalid-"))
+  const launch = { file: process.execPath, args: [], env: { DSH_HOME: home } }
+  const signal = AbortSignal.timeout(3000)
+  try {
+    mkdirSync(join(home, "acp-standalone-model.json"))
+    await expect(prepareLaunch("deepseek", launch, signal, false)).rejects.toMatchObject({ code: "acp_probe_unsupported" })
+    writeFileSync(join(home, "cordis.patch.yml"), "- id: session-persistence-jsonl")
+    await expect(prepareLaunch("deepseek", launch, signal, true)).rejects.toMatchObject({ code: "acp_probe_unsupported" })
+    expect(launch.env).toEqual({ DSH_HOME: home })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it("DeepSeek 桌面适配器仅导入模型，探测和正式会话都用桌面默认值且不改原文件", async () => {
+  const { prepareLaunch } = await import("../src/session-guards.js")
+  const home = mkdtempSync(join(tmpdir(), "dsh-profile-"))
+  const profile = join(home, "profiles", "desktop")
+  const source = join(profile, "cordis.patch.yml")
+  const filename = "acp-standalone-model.json"
+  const launch = { file: "electron", args: [], env: { DSH_HOME: home }, dshDesktopCli: "/desktop/bin/dsh" }
+  const signal = AbortSignal.timeout(3000)
+  const current = { provider: "custom", model: "demo", reasoningEffort: "high" }
+  const patch = `
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      custom:
+        apiKeyEnv: DEMO_KEY
+        models: [{id: demo, reasoningEfforts: [low, high]}]
+    unrelated: ignore
+- id: agent-default-model
+  config: ${JSON.stringify(current)}
+- id: session-persistence-jsonl
+  config: {root: ignore}
+- insert: [{id: ignore}]
+`
+  try {
+    mkdirSync(profile, { recursive: true })
+    writeFileSync(source, patch)
+    writeFileSync(join(home, filename), "{}")
+    for (const probe of [true, false]) {
+      const stream = await prepareLaunch("deepseek", launch, signal, probe)
+      try {
+        const local = stream.launch.env.DSH_HOME!
+        expect(stream.launch).toMatchObject({ file: launch.dshDesktopCli, args: ["--profile", "acp"] })
+        const data = readFileSync(join(local, "profiles", "acp", "cordis.patch.yml"), "utf8")
+        expect(JSON.parse(data)).toContainEqual({ id: "agent-default-model", config: current })
+        expect(data).toContain("DEMO_KEY")
+        expect(data).not.toContain("ignore")
+        expect(data.includes("session-persistence-jsonl")).toBe(probe)
+        writeFileSync(join(local, filename), "{}")
+      } finally { stream.release() }
+    }
+    expect(readFileSync(source, "utf8")).toBe(patch)
+    expect(readFileSync(join(home, filename), "utf8")).toBe("{}")
+    writeFileSync(source, "- id: llm-pi-ai\n  config: [")
+    await expect(prepareLaunch("deepseek", launch, signal, true)).rejects.toMatchObject({ code: "acp_probe_unsupported" })
+    const external = await prepareLaunch("deepseek", { ...launch, dshDesktopCli: undefined }, signal, false)
+    try { expect(external.launch.args).toEqual([]) } finally { external.release() }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+it.runIf(process.platform === "darwin")("Mac ZCode 探测共享提供商配置，隔离会话索引和后端目录", async () => {
+  const { prepareLaunch } = await import("../src/session-guards.js")
+  const home = mkdtempSync(join(tmpdir(), "zcode-profile-"))
+  const launch = { file: "zcode", args: [], env: {} }
+  try {
+    vi.stubEnv("ZCODE_HOME", home)
+    vi.stubEnv("SMBOT_ACP_ZCODE", undefined)
+    vi.stubEnv("ZCODE_BIN", undefined)
+    mkdirSync(join(home, "v2"))
+    writeFileSync(join(home, "v2", "provider_config.json"), "catalog")
+    writeFileSync(join(home, "v2", "acp-lazy-sessions.json"), "existing")
+    const probe = await prepareLaunch("zcode", launch, AbortSignal.timeout(3000), true)
+    const env: Record<string, string> = probe.launch.env
+    const root = env.ZCODE_DATA_BASE_DIR!
+    try {
+      expect(env.ZCODE_HOME).toBe(join(root, ".zcode"))
+      expect(readFileSync(join(root, ".zcode/v2/provider_config.json"), "utf8")).toBe("catalog")
+      writeFileSync(join(root, ".zcode/v2/acp-lazy-sessions.json"), "probe")
+      expect(readFileSync(join(home, "v2/acp-lazy-sessions.json"), "utf8")).toBe("existing")
+      expect((await prepareLaunch("zcode", launch, AbortSignal.timeout(3000), false)).launch).toBe(launch)
+    } finally { probe.release() }
+    await vi.waitFor(() => expect(existsSync(root)).toBe(false))
+  } finally {
+    vi.unstubAllEnvs()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

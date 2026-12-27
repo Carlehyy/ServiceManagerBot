@@ -276,7 +276,7 @@ it.each([
     log: silentLogger,
     capacity: () => 2,
     send: (s) => states.push(s),
-    launch: async () => ({ file: process.execPath, args: ["-e", fixture.replace("unknown", message)], env: {} }),
+    launch: async () => ({ file: process.execPath, args: ["-e", fixture.replace("unknown", message)], env: { DSH_HOME: join(home, ".dsh") } }),
   })
   const run = async () => {
     runner.handle({

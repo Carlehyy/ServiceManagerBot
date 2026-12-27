@@ -211,6 +211,7 @@ describe('展示与筛选', () => {
     expect(hostUsageText(0)).toBe('未被使用')
     expect(hostUsageText(2)).toBe('已被 2 个助手使用')
     expect(testOutcomeText(['glm-4.7', 'glm-4.6'])).toBe('连接成功 · 可用模型 2 个')
+    expect(testOutcomeText(['qa'], true)).toContain('已回读模型和思考深度')
     expect(testOutcomeText([])).toContain('默认模型')
     expect(testModelsText(['a', 'b'])).toBe('a、b')
   })

@@ -39,6 +39,7 @@ export interface DaemonRpcEntry<M extends DaemonRpcMethod> {
 export type DaemonRpcMethodTable = { readonly [M in DaemonRpcMethod]: DaemonRpcEntry<M> }
 
 export interface RpcDispatchOptions {
+  desktopSettings?: DaemonRpcEntry<"desktopSettings">["handle"]
   codexSettings?: DaemonRpcEntry<"codexSettings">["handle"]
   pairingIdentity?: string
   posix?: boolean
@@ -92,6 +93,10 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
 
 export function createRpcDispatch(options: RpcDispatchOptions): DaemonRpcDispatch {
   const table: DaemonRpcMethodTable = {
+    desktopSettings: {
+      timeoutMs: 5000,
+      handle: options.desktopSettings ?? (async () => ({ state: "unavailable" })),
+    },
     codexSettings: {
       timeoutMs: 10000,
       handle: options.codexSettings ?? (async () => ({ state: "unavailable" })),

@@ -259,8 +259,20 @@ export type CodexSettingsResult =
   | { state: "ready"; at: number; model: string; thought: string }
   | { state: "pending" | "unavailable" }
 
-export type DaemonRpcMethod = "codexSettings" | "openbot" | "workspace" | "inspect" | "install" | "listDirs" | "agentConfig"
+export interface DesktopSettingsRequest {
+  scope: string
+  preset: "zcode" | "deepseek"
+  cwd: string
+  conversationId: string
+  personal: NonNullable<CodexSettingsRequest["personal"]>
+  at: number
+  model?: string
+  thought?: string
+}
+
+export type DaemonRpcMethod = "desktopSettings" | "codexSettings" | "openbot" | "workspace" | "inspect" | "install" | "listDirs" | "agentConfig"
 export type DaemonRpcParams = {
+  desktopSettings: DesktopSettingsRequest
   codexSettings: CodexSettingsRequest
   openbot: OpenBotRequest
   inspect: Record<string, never>
@@ -270,6 +282,7 @@ export type DaemonRpcParams = {
   agentConfig: DaemonAgentConfigParams
 }
 export type DaemonRpcResults = {
+  desktopSettings: CodexSettingsResult
   codexSettings: CodexSettingsResult
   openbot: OpenBotResult
   inspect: DaemonInspectResult
@@ -295,8 +308,11 @@ export type DaemonStreamErrorCode = (typeof DAEMON_STREAM_ERROR)[keyof typeof DA
 
 export interface DaemonHelloFrame {
   personalSettings?: true
+  isolatedZcodeProbe?: true
+  isolatedSelection?: true
   sessionGuards?: true
   sessionControls?: true
+  desktopSettings?: true
   codexSettings?: true
   turns?: true
   t: "hello"
@@ -320,6 +336,7 @@ export interface DaemonRpcResultFrame {
 }
 
 export type DaemonFrame =
+  | { t: "desktop.changed"; scope: string }
   | { t: "codex.changed"; scope: string }
   | import("./turn-protocol.js").TurnState
   | DaemonHelloFrame
@@ -353,6 +370,7 @@ export interface DaemonPairedFrame {
 }
 
 export interface DaemonWelcomeFrame {
+  desktopSettings?: true
   codexSettings?: true
   turns?: true
   t: "welcome"

@@ -6,7 +6,7 @@ import { registerRoster } from "./employee-roster.js"
 import { normalizeDirectoryPath } from "../agent/acp/directories.js"
 import { posixDirectory } from "../agent/acp/daemon-protocol.js"
 import { randomUUID } from "node:crypto"
-import { sessionPolicy } from "../agent/acp/presets.js"
+import { resolveModelId, sessionPolicy } from "../agent/acp/presets.js"
 import { EmployeeTurns } from "./employee-turns.js"
 import { ACP_HOST_BUSY, ACP_HOST_BUSY_MESSAGE } from "../agent/acp/daemon-service.js"
 import { ACP_MODEL_ID } from "../agent/acp/launch.js"
@@ -345,11 +345,16 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         }
       }
       const connection = (cached?.connection ?? probe)!
-      const ids = [...new Set(connection.models.filter(id => ACP_MODEL_ID.test(id)))]
       // 临时探测结束即关闭连接，给异步命令通知留一个短窗口，不阻塞实际对话。
       if (probe && !connection.skillNames && connection.waitForSkills)
         await connection.waitForSkills(350)
-      const defaultModel = connection.initialModel && ids.includes(connection.initialModel) ? connection.initialModel : undefined
+      connection.checkSelection?.()
+      const ids = [...new Set(connection.models.filter(id => ACP_MODEL_ID.test(id)))]
+      // Keep the user's identifier stable across the two ZCode catalog dialects.
+      const resolved = model && resolveModelId(agent.profile.preset, ids, model)
+      if (model && resolved && resolved !== model) ids[ids.indexOf(resolved)] = model
+      const initial = connection.initialModel
+      const defaultModel = initial && resolveModelId(agent.profile.preset, ids, initial)
       const thought = model ? (ids.includes(model) ? connection.thought : undefined)
         : cached ? connection.initialThought : connection.thought
       return { ids, defaultModel, thought, compact: connection.compact || undefined, skills: agent.profile.preset === "deepseek" ? connection.skillNames ?? [] : [] }
@@ -662,7 +667,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
     const { conversation: c, agent, who } = scope
-    if (!scope.usable || agent.ownerId !== who.userId || agent.profile?.preset !== "codex")
+    if (!scope.usable || agent.ownerId !== who.userId || !["codex", "zcode", "deepseek"].includes(agent.profile?.preset ?? ""))
       return reply.code(404).send({ error: NO_CONVERSATION })
     return { model: c.model, thought: c.thought, settingsAt: c.settingsAt, watching: !!runtime.turns?.settingsTarget(c) }
   })
@@ -1171,6 +1176,8 @@ function publicRunError(error: unknown): string {
     case "thought_unavailable": return "当前模型不支持所选思考深度，请重新选择"
     case ACP_HOST_BUSY: return ACP_HOST_BUSY_MESSAGE
     case ACP_ERROR.AUTH_REQUIRED: return "助手认证失败，请在目标电脑检查当前模型的登录状态或 API 配置后重试"
+    case ACP_ERROR.SELECTION_MISMATCH: return "助手回读的模型或思考深度与选择不一致，请重新选择。本轮未发送"
+    case ACP_ERROR.SELECTION_UNSUPPORTED: return "请将目标电脑上的 Daemon 升级到 0.18.0 或更高版本后再读取模型"
     case ACP_ERROR.PROBE_UNSUPPORTED: return "请将目标电脑上的 Daemon 升级到 0.9.0 或更高版本后再读取模型"
     case ACP_ERROR.SESSION_BUSY: return "原生会话正被占用，请等待其他客户端结束操作后重试"
     case ACP_ERROR.MODEL_UNAVAILABLE: return "所选模型不可用，请检查助手模型配置"

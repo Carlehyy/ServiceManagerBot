@@ -155,7 +155,8 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 ### Windows Agent 检测与启动
 
 - **安装位置分两层检测**：先按 PATH、`CLI_INSTALL_DIR`、`NVM_SYMLINK`、默认目录和 npm 全局根快速定位，未命中再依次查 HKCU / HKLM / WOW6432Node 卸载登记、开始菜单快捷方式目标和运行中进程。候选必须通过文件校验，所以自选目录且未加入 PATH 的安装也可识别；快路径命中时不执行第二层。`C:\nvm4w\nodejs` 仅作为 nvm4w 默认符号链接目录保留，不代表要求安装到该目录。
-- **安装前提**：ZCode 需要 Node.js 22+ 与 `npm install -g zcode-acp-server`；CodeAgent 3.x 需使用安装程序；DeepSeek 需要桌面端和 `@openma/deepseek-harness-acp`，适配包可单独全局安装或随 `zcode-acp-server` 的依赖提供。Codex 需要 Daemon 0.6.0+、Node.js 22+、全局安装的 `@agentclientprotocol/codex-acp` 与同账号的 `codex-acp cli login`。macOS 和 Linux 上可用 `SMBOT_ACP_CODEX` 指定 `codex-acp` 的绝对路径。HKCU、用户开始菜单和进程可见性以**运行 Daemon 的那个 Windows 账号**为准；没有卸载登记、快捷方式且未运行的解压版本无法可靠定位，应改用安装程序。
+- **Mac 桌面端**：Daemon 0.17.0 起随包提供 ZCode 和 DeepSeek Harness 适配器。按显式路径（`SMBOT_ACP_ZCODE`、`SMBOT_ACP_DEEPSEEK`）、PATH、桌面端的顺序选择入口。桌面端依次查找 `/Applications` 和 `~/Applications`。使用自定义 `ZCODE_BIN`、`DSH_PATH` 或 `DSH_ACP_HOST` 时请同时提供对应外部适配器。
+- **Windows 安装前提**：ZCode 需要 Node.js 22+ 与 `npm install -g zcode-acp-server`；CodeAgent 3.x 需使用安装程序；DeepSeek 需要桌面端和 `@openma/deepseek-harness-acp`，适配包可单独全局安装或随 `zcode-acp-server` 的依赖提供。Codex 需要 Daemon 0.6.0+、Node.js 22+、全局安装的 `@agentclientprotocol/codex-acp` 与同账号的 `codex-acp cli login`。macOS 和 Linux 上可用 `SMBOT_ACP_CODEX` 指定 `codex-acp` 的绝对路径。HKCU、用户开始菜单和进程可见性以**运行 Daemon 的那个 Windows 账号**为准；没有卸载登记、快捷方式且未运行的解压版本无法可靠定位，应改用安装程序。
 - **缺失原因与复检**：电脑列表和安装说明弹窗优先显示未找到 Node.js、适配包、程序本体或 DeepSeek Harness 桌面端等具体原因。安装后复检仍失败时返回具体原因，没有原因才给通用建议。
 - **实际 ACP 启动**：Daemon 先以 `powershell.exe -EncodedCommand` 定位运行时（脚本与平台原格式一致，过长时走 gzip 载荷 + 短引导脚本），随后 `shell:false` 直接拉起原生可执行文件——不写临时 `.cmd`，PowerShell 也不驻留 stdio。DeepSeek 使用常驻的 `run\electron-console-shim.cjs` 只把 `console.*` 重定向到 stderr，不是每次启动都生成临时文件。
 - **部署形态**：Daemon 是目标机上的**用户级**进程，后台启动与「登录后自启动」都指向 GUI 子系统副本 `smbot-daemon-run.exe`，不弹控制台窗口；`smbot-daemon.exe run` 在前台常驻时会占用一个控制台窗口，属正常。目标机不需要 OpenSSH Server，也不需要开放入站端口。
@@ -506,6 +507,48 @@ python earobot.py
 ```
 
 查"什么时候谁改了配置"：看这个文件 + 文件 mtime。
+
+## Mac 后台读取模型
+
+配套平台与 Mac 版 Daemon 0.20.0 支持在客户端未打开时读取当前系统账号的模型配置。请先用该账号完成桌面端的首次登录或提供商配置。运行时仍需有效授权和可用的模型服务。Daemon 会启动后台 ACP 进程，检测和切换模型都不会打开应用窗口。
+
+- ZCode 通过临时目录加载完整模型列表。探测时只引用本机配置，临时会话不会加入日常任务列表。
+- DeepSeek Harness 有桌面默认模型和配套 CLI 时使用内置 ACP。提供商配置和新会话的默认模型、思考深度取自本机 desktop 配置。变更设置只针对当前会话。手动指定外部适配器时仍由该适配器决定可用模型。
+- 已经打开的普通窗口需要有同步组件才能实时联动。单凭模型菜单相同无法确认已同步。ZCode 启动器检测到现有进程或无法判断进程状态时会停止启动。DeepSeek 桌面插件必须由桌面进程加载。
+
+## Mac 桌面会话同步
+
+使用配套平台和 Mac 版 Daemon 0.19.0 或更高版本。已在 ZCode 4.2.1 和 DeepSeek Harness 0.3.0-rc.4 上演练。自动检测助手与开启同步是两个独立操作。同步只适用于已绑定、本人拥有的数字员工会话，不会按标题匹配。先在网页完成首轮对话，在桌面端打开同一工作目录中的原会话。原会话没有出现在列表时，先在桌面端打开工作区，检查该会话是否已被客户端收录。新建同名对话不会继承绑定。
+
+**DeepSeek Harness**。使用已安装并运行的 Mac 版 Daemon 0.21.0 或更高版本，先正常打开过一次标准安装的客户端。首次接入时完全退出客户端，等 Daemon 日志提示 `DeepSeek 桌面接入 installed` 或 `ready` 后正常打开。以后从访达或程序坞打开即可。Daemon 不退出或另启客户端。插件更新在下次正常启动时加载。自定义 ACP 可执行文件不自动安装。网页新会话可能不会出现在桌面列表，只有桌面已打开同一条原会话时才能确认同步。
+
+在网页切换只更新当前 Agent。桌面端手动切换仍遵循客户端的默认值保存规则，可能改变以后新建会话的默认值。桌面持有原会话写锁时，两端仍能调整设置，可在桌面直接提问。网页通过独立 ACP 进程发送时需等待写锁释放。退出客户端后可回到原会话重试。
+
+设置 `SMBOT_DEEPSEEK_DESKTOP=0` 并重启 Daemon 可关闭自动安装和同步。手动停用插件后不会自动重新启用。需移除时完全退出客户端，执行以下命令。恢复安装可将 `remove` 换成 `install`。若已在插件管理器停用，请在那里重新启用。
+
+```sh
+d="${SMBOT_DAEMON_HOME:-$HOME/ServiceManagerBot/daemon}"
+node "$d/smbot-daemon.cjs" desktop-sync remove
+```
+
+**ZCode 首次准备**。在没有运行任务时执行以下命令。升级后重新生成组件并重启相关程序。
+
+```sh
+d="${SMBOT_DAEMON_HOME:-$HOME/ServiceManagerBot/daemon}"
+node "$d/smbot-daemon.cjs" desktop-sync prepare
+node "$d/smbot-daemon.cjs" stop
+node "$d/smbot-daemon.cjs" start
+```
+
+**ZCode**。完全退出 ZCode 后，用下面的启动器打开标准安装的应用。后续要启用同步时也从这个入口启动。正常从访达启动可停用本次接入。
+
+```sh
+"$d/live/start-zcode"
+```
+
+启动器使用 Electron 私有调试管道，能控制它启动的应用，不开放网络端口。它只在本机打包的 ZCode 主界面读取当前会话和模型控件，网页写入会操作对应的模型菜单。切换时菜单可能短暂出现。会话需在任务列表和输入区可识别，窗口布局或客户端升级可能影响识别。无法唯一匹配、模型菜单已被打开、档位不可用或窗口正在切换时，先等待或重新选择。选择前要确保两端配置中都有该模型。
+
+**检查同步**。让两端同时显示 A 会话，分别在两端变更模型和思考深度，确认另一端菜单自动显示相同选择。无需刷新或发送消息。再核对 B 会话保持原设置。网页提示「已保存」仅说明平台已保存，「已同步」表示已从对应桌面会话回读一致的选择。同步范围不包括两端的消息记录。
 
 ## Codex 本人授权
 

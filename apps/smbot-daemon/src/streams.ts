@@ -12,11 +12,11 @@
  * 单行上限与 ACP 一致（1 MiB）：超限说明对端没有按行分帧，继续转发只会把 WebSocket 撑断，
  * 所以直接回 `stream.failed frame_too_large` 并结束整棵进程树。
  */
-import { prepareProbe } from "./session-guards.js"
+import { prepareLaunch } from "./session-guards.js"
 import { posixLaunch } from "./posix.js"
 import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs"
-import os from "node:os"
+import { macDesktop } from "./mac-adapters.js"
 import path from "node:path"
 import type { WindowsRuntimeId } from "./agent-scripts.js"
 import { isWindowsRuntimeId } from "./agent-scripts.js"
@@ -39,6 +39,7 @@ const DRAIN_GRACE_MS = 250
 const EMPTY = Buffer.alloc(0)
 
 export interface StreamLaunch {
+  dshDesktopCli?: string
   file: string
   args: string[]
   env: Record<string, string>
@@ -119,21 +120,21 @@ class AcpStream {
   ) {}
 
   /** 不与调用方竞争：定位与启动都在后台完成，期间的 stdin 先进缓存。 */
-  private pendingProbe?: AbortController
+  private pendingLaunch?: AbortController
 
   start(probe = false): void {
     void this.options.launch(this.preset).then(
       async (launch) => {
-        if (!probe) return this.spawn(launch)
+        if (!probe && this.preset !== "deepseek") return this.spawn(launch)
         if (this.finished) return
         try {
-          this.pendingProbe = new AbortController()
-          const prepared = await prepareProbe(this.preset, launch, this.pendingProbe.signal)
+          this.pendingLaunch = new AbortController()
+          const prepared = await prepareLaunch(this.preset, launch, this.pendingLaunch.signal, probe)
           this.spawn(prepared.launch)
           if (this.child) this.child.once("close", prepared.release)
           else prepared.release()
         } catch {
-          this.fail("spawn_failed", "无法安全初始化助手探测")
+          this.fail("spawn_failed", "无法安全初始化助手环境")
         }
       },
       // 定位失败一律是 `spawn_failed`（协议里流错误的固定取值），具体原因放 message。
@@ -262,7 +263,7 @@ class AcpStream {
   }
 
   private stopPendingWork(): void {
-    this.pendingProbe?.abort()
+    this.pendingLaunch?.abort()
     if (this.stderrTimer !== null) clearInterval(this.stderrTimer)
     if (this.drainTimer !== null) clearTimeout(this.drainTimer)
     this.stderrTimer = null
@@ -504,13 +505,10 @@ export function createRuntimeLauncher(options: RuntimeLauncherOptions): StreamLa
   return async (preset) => {
     const platform = options.platform ?? process.platform
     if (platform === "linux") return posixLaunch(preset)
-    if (platform === "darwin") return posixLaunch(preset, process.env, {
-      applications: ["/Applications", path.join(os.homedir(), "Applications")],
-      shim: () => {
-        ensureElectronShim(options.home)
-        return electronShimPath(options.home)
-      },
-    })
+    if (platform === "darwin") return posixLaunch(preset, process.env, macDesktop(() => {
+      ensureElectronShim(options.home)
+      return electronShimPath(options.home)
+    }))
     if (platform !== "win32") {
       throw new RpcError("daemon_not_supported", "当前平台不支持启动 ACP 运行时")
     }

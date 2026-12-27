@@ -5,10 +5,25 @@
  * 用退出码表达结果。`process.exitCode` 而不是 `process.exit()`：常驻命令要等所有句柄关闭，
  * 直接退出会丢掉尚未落盘的日志。
  */
+import { daemonHome } from "./paths.js"
+import { harnessOptions, reconcileHarness } from "./live/install.js"
+import { prepareLive } from "./live/prepare.js"
 import { bridgeDesktop } from "./codex-bridge.js"
 import { runCli } from "./cli.js"
 
 async function main(): Promise<void> {
+  if (process.platform === "darwin" && process.argv[2] === "desktop-sync") {
+    const action = process.argv[3]
+    if (action === "prepare") return prepareLive()
+    if (action !== "install" && action !== "remove") throw Error("desktop-sync 需要 install、remove 或 prepare")
+    const opts = harnessOptions(daemonHome(), process.env)
+    if (!opts) throw Error("请先安装并打开一次 DeepSeek Harness")
+    const status = await reconcileHarness(opts, action).catch(() => { throw Error("DeepSeek 桌面插件操作失败") })
+    if (status === "waiting") throw Error("请完全退出 DeepSeek Harness 后再操作")
+    if (status === "conflict" || status === "disabled") throw Error("保留已有插件或停用设置")
+    console.log("DeepSeek 桌面同步组件 " + status)
+    return
+  }
   if (process.platform === "darwin" && process.argv[2] === "codex-bridge") return bridgeDesktop(process.argv.slice(3))
   process.exitCode = await runCli(process.argv.slice(2))
 }

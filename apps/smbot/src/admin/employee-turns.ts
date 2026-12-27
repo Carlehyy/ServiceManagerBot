@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises"
 import { DAEMON_RPC_ERROR } from "../agent/acp/daemon-protocol.js"
-import { AcpError } from "../agent/acp/stdio.js"
+import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
 import { needsSessionGuards } from "../agent/acp/presets.js"
 import { ACP_MODEL_ID, planSession } from "../agent/acp/launch.js"
 import type { ManagedAgent } from "../agent/acp/registry.js"
@@ -88,14 +88,17 @@ export class EmployeeTurns {
   settingsTarget(c: EmployeeConversation, node?: string) {
     if (this.closed || c.archived) return
     const agent = this.deps.loader.acpRegistry.catalog().agents.get(c.agentId)
-    if (!agent || agent.profile.preset !== "codex" || agent.ownerId !== c.ownerId) return
+    if (!agent || agent.ownerId !== c.ownerId) return
+    const preset = agent.profile.preset
+    if (preset !== "codex" && preset !== "zcode" && preset !== "deepseek") return
     const target = this.target(c, agent)
-    if (!target || (node && target.nodeId !== node) || !this.hub.nodeStatus(target.nodeId).hello?.codexSettings ||
+    const hello = target && this.hub.nodeStatus(target.nodeId).hello
+    if (!target || (node && target.nodeId !== node) || !(preset === "codex" ? hello?.codexSettings : hello?.desktopSettings) ||
         this.store.binding(c.id) !== target.scope ||
         !this.current({ ...target, conversationId: c.id, ownerId: c.ownerId })) return
-    const personal = this.hub.nodeStatus(target.nodeId).hello?.personalSettings
+    const personal = preset !== "codex" || hello?.personalSettings
       ? { ownerId: c.ownerId, agentId: agent.id, hostId: agent.host.id } : undefined
-    return { ...target, agentName: agent.name, personal }
+    return { ...target, preset, agentName: agent.name, personal }
   }
 
   async syncSettings(c: EmployeeConversation, node?: string): Promise<"ready" | "pending" | "unavailable" | undefined> {
@@ -114,10 +117,13 @@ export class EmployeeTurns {
   private async reconcile(c: EmployeeConversation, target: NonNullable<ReturnType<EmployeeTurns["settingsTarget"]>>) {
     const { nodeId, scope, cwd, agentName } = target
     const at = c.settingsAt ?? 0
-    const send = () => this.hub.rpc(nodeId, "codexSettings", {
+    const send = () => target.preset === "codex" ? this.hub.rpc(nodeId, "codexSettings", {
       scope, cwd, preset: "codex", at, model: c.model ?? (at ? target.model : undefined), thought: c.thought,
       codexOwner: { conversationId: c.id, agentName }, personal: target.personal,
-    }, 11000)
+    }, 11000) : this.hub.rpc(nodeId, "desktopSettings", {
+      scope, cwd, preset: target.preset as "zcode" | "deepseek", at, conversationId: c.id,
+      personal: target.personal!, model: c.model ?? (at ? target.model : undefined), thought: c.thought,
+    }, 6000)
     // One RPC slot per machine. Give a competing directory read or another scope time to finish.
     let result
     for (let attempt = 0; ; attempt++) {
@@ -208,6 +214,8 @@ export class EmployeeTurns {
         this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.13.0 或更高版本，本轮未发送")
       else if (needsSessionGuards(start.preset) && !this.hub.nodeStatus(row.nodeId).hello?.sessionGuards)
         this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.9.0 或更高版本，本轮未发送")
+      else if ((start.model || start.thought) && needsSessionGuards(start.preset) && !this.hub.nodeStatus(row.nodeId).hello?.isolatedSelection)
+        this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.18.0 或更高版本，本轮未发送")
       else if (!current || !this.hub.sendTurn(row.nodeId, start))
         this.cancel(ticket, "电脑不可用或助手权限已变化，本轮未发送")
       else ticket.last = Date.now()
@@ -277,7 +285,9 @@ export class EmployeeTurns {
       this.store.finishRun(
         conversationId,
         id,
-        complete ? text : this.reason(state.error),
+        complete ? text : state.error === ACP_ERROR.SESSION_BUSY && current.agent.profile.preset === "deepseek"
+          ? "DeepSeek Harness 正占用这条会话。模型与思考深度仍可同步。请在桌面端继续提问，或等它释放会话后在网页重试。"
+          : this.reason(state.error),
         complete ? "complete" : status === "interrupted" ? "interrupted" : "failed",
       )
       this.finish(ticket)

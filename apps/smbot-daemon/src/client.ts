@@ -1,3 +1,4 @@
+import { isolatedZcodeProbe } from "./session-guards.js"
 import { TurnRunner } from "./turns.js"
 import { turnCommand } from "../../smbot/src/agent/acp/turn-protocol.js"
 /**
@@ -96,6 +97,7 @@ export class DaemonClient {
   private generation = 0
   private negotiated = false
   private clockOffset = 0
+  private desktopEnabled = false
   private settingsEnabled = false
   private streams: StreamManager
   /** RPC 方法登记表：分发只按方法名查表，未登记的一律回 daemon_not_supported。 */
@@ -117,6 +119,8 @@ export class DaemonClient {
 
   constructor(private readonly options: DaemonClientOptions) {
     this.rpc = createRpcDispatch({
+      desktopSettings: async params => this.desktopEnabled && this.online && this.turns
+        ? this.turns.syncDesktop(params) : { state: "unavailable" },
       codexSettings: async params => this.settingsEnabled && this.online && this.turns
         ? this.turns.syncSettings(params) : { state: "unavailable" },
       pairingIdentity: options.authorization, posix: (options.platform ?? process.platform) !== "win32", runner: options.runner, log: options.log })
@@ -148,6 +152,11 @@ export class DaemonClient {
       ...options.turns, log:options.log, launch:options.launch,
       pairingGeneration: () => this.generation,
       serverNow: () => Date.now() - this.clockOffset,
+      desktopOnline: () => this.online && this.desktopEnabled,
+      desktopChanged: scope => {
+        if (this.online && this.desktopEnabled && this.socket && this.socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES)
+          this.send({ t: "desktop.changed", scope })
+      },
       watching: () => this.online && this.settingsEnabled,
       changed: scope => {
         if (this.online && this.settingsEnabled && this.socket && this.socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES)
@@ -252,8 +261,10 @@ export class DaemonClient {
         this.options.log.info("client", `已连接 ${this.options.endpoint.wsUrl}`)
         const rolledBack = this.update?.pendingRollback() ?? null
         this.send({
+          ...(this.turns && isolatedZcodeProbe() ? { isolatedZcodeProbe: true } : {}),
+          ...(this.turns?.desktopAvailable ? { desktopSettings: true } : {}),
           ...(this.turns && process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP !== "0" ? { codexSettings: true, personalSettings: true } : {}),
-          t: "hello", ...(this.turns ? { turns: true, sessionGuards: true, sessionControls: true } : {}),
+          t: "hello", ...(this.turns ? { turns: true, sessionGuards: true, sessionControls: true, isolatedSelection: true } : {}),
           protocol: DAEMON_PROTOCOL_VERSION,
           daemonVersion: this.options.version,
           os: { name: platformOsName(this.options.platform), release: os.release(), arch: process.arch },
@@ -476,6 +487,7 @@ export class DaemonClient {
       return
     }
     if (this.options.turns && this.options.turns.nodeId !== nodeId) return this.stop("unauthorized")
+    this.desktopEnabled = frame.turns === true && frame.desktopSettings === true
     this.settingsEnabled = process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP !== "0" &&
       frame.turns === true && frame.codexSettings === true
     this.generation = generation

@@ -38,7 +38,7 @@ export type AdminOwnerPredicate = (ownerId: number) => boolean
  * 打开一条 agent 连接。返回 null 表示无法启动（acp_spawn_failed）；
  * 主机不在线或已被撤销时抛 AcpError（acp_host_offline / acp_host_revoked）。
  */
-export type AcpAgentOpener = (agent: ManagedAgent) => AcpConnection | null
+export type AcpAgentOpener = (agent: ManagedAgent, purpose?: { probe: true }) => AcpConnection | null
 
 /** Daemon 通道在注册表上的最小依赖：由 AcpDaemonService 提供，未接线（自测、迁移工具）时为 null。 */
 export interface AcpDaemonChannel {
@@ -81,7 +81,7 @@ export class AcpRegistry {
 
   /** 会话与连接测试共用同一入口：参数校验通过后经 Daemon 通道在主机上启动 agent。 */
   open(agent: ManagedAgent, purpose?: { probe: true }): AcpConnection | null {
-    if (this.opener) return this.opener(agent)
+    if (this.opener) return this.opener(agent, purpose)
     const options = planSession(agent.profile, agent.host)
     if (options === null || this.daemon === null) return null
     return this.daemon.open(agent, { ...options, ...purpose })
