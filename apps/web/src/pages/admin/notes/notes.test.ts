@@ -51,11 +51,11 @@ it('没有修改时退出不建笔记，保存中连续输入只补存最新版�
   expect(save.dirty).toBe(false)
 })
 
-it('失败保留输入，重试遇到冲突时不继续覆盖，可另存副本', async () => {
+it.each([409, 404])('失败保留输入，重试遇到冲突或原笔记被删除（%i）可另存副本', async (status) => {
   const write = vi
     .fn(async (n: Note) => ({ ...n, revision: n.revision + 1 }))
     .mockRejectedValueOnce(new Error())
-    .mockRejectedValueOnce(new ApiError('冲突', 409))
+    .mockRejectedValueOnce(new ApiError('冲突', status))
   const save = new NoteSave({ ...draft, revision: 3 }, write, () => {})
   save.edit({ title: '原稿' })
   expect(await save.flush()).toBe(false)

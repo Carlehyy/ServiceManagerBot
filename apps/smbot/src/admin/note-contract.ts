@@ -34,6 +34,8 @@ export interface ShapePreview {
 export interface NoteRow {
   id: string
   title: string
+  revision: number
+  description: string
   template: TemplateId
   updated: number
   excerpt: string

@@ -1,5 +1,7 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
+  Archive,
+  ArrowLeft,
   CalendarDays,
   Goal,
   LayoutGrid,
@@ -25,6 +27,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
 import { categories, templates, noteKinds, type TemplateId, type NoteRow } from './templates'
+import { NoteActions } from './NoteActions'
 import { Preview } from './Preview'
 
 const icons = [LayoutGrid, Lightbulb, CalendarDays, RefreshCw, Search, Goal, Waypoints]
@@ -71,10 +74,22 @@ function SearchBox({ value, change, label }: { value: string; change: (value: st
   )
 }
 
-const Entry = memo(function Entry({ id, note }: { id: TemplateId; note: NoteRow }) {
+const Entry = memo(function Entry({
+  note,
+  manage,
+  search,
+}: {
+  note: NoteRow
+  manage: (note: NoteRow) => void
+  search: string
+}) {
+  const id = note.template
+  const showExcerpt =
+    search && note.excerpt.toLowerCase().includes(search) && !note.description.toLowerCase().includes(search)
   const doc = noteKinds[id] === 'doc'
   const title = note.title
-  const time = new Date(note.updated).toLocaleString('zh-CN', {
+  const updated = new Date(note.updated)
+  const time = updated.toLocaleString('zh-CN', {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -82,24 +97,43 @@ const Entry = memo(function Entry({ id, note }: { id: TemplateId; note: NoteRow 
     minute: '2-digit',
   })
   return (
-    <a href={'#note/' + note.id} className="group block min-w-0 focus-visible:ring-2 focus-visible:ring-ring">
-      <Card size="sm" className="transition-colors group-hover:bg-muted/40">
-        <CardContent className="flex min-w-0 items-center gap-3">
-          <Preview id={id} doc={doc} preview={note.preview} excerpt={note.excerpt} />
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <div className="flex items-start justify-between gap-2">
-              <CardTitle className="truncate">{title}</CardTitle>
-              <span className="hidden shrink-0 text-xs text-muted-foreground tabular-nums sm:inline">{time}</span>
-            </div>
-            <p className="truncate text-sm text-muted-foreground">{note.excerpt || templates[id][1]}</p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={doc ? 'outline' : 'secondary'}>{doc ? '文档' : '白板'}</Badge>
-              <span className="text-xs text-muted-foreground tabular-nums sm:hidden">{time}</span>
-            </div>
+    <Card
+      size="sm"
+      className="relative min-w-0 transition-colors hover:bg-muted/40 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
+    >
+      <CardContent className="flex min-w-0 items-center gap-3">
+        <Preview id={id} doc={doc} preview={note.preview} excerpt={note.excerpt} />
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div className="flex items-start justify-between gap-2">
+            <CardTitle className="truncate">
+              <a href={'#note/' + note.id} className="after:absolute after:inset-0">
+                {title}
+              </a>
+            </CardTitle>
+            <span className="hidden shrink-0 text-xs text-muted-foreground tabular-nums sm:inline">{time}</span>
           </div>
-        </CardContent>
-      </Card>
-    </a>
+          <p className="truncate text-sm text-muted-foreground">
+            {showExcerpt ? note.excerpt : note.description || note.excerpt || templates[id][1]}
+          </p>
+          <div className="flex items-center gap-2">
+            <Badge variant={doc ? 'outline' : 'secondary'}>{doc ? '文档' : '白板'}</Badge>
+            <span className="min-w-0 truncate text-xs text-muted-foreground tabular-nums sm:hidden" title={time}>
+              {updated.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-haspopup="dialog"
+              className="relative ml-auto"
+              onClick={() => manage(note)}
+            >
+              更多操作
+            </Button>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
   )
 })
 
@@ -226,7 +260,8 @@ export function TemplateDialog({ open }: { open: boolean }) {
   )
 }
 
-export function Catalog({ hidden }: { hidden: boolean }) {
+export function Catalog({ hidden, username, archived }: { hidden: boolean; username: string; archived: boolean }) {
+  const [selected, setSelected] = useState<NoteRow>()
   const [keyword, setKeyword] = useState('')
   const [kind, setKind] = useState('all')
   const [notes, setNotes] = useState<NoteRow[]>([])
@@ -246,12 +281,13 @@ export function Catalog({ hidden }: { hidden: boolean }) {
   }
   useEffect(() => {
     if (hidden) {
+      setSelected(undefined)
       refresh.current = true
       return
     }
     const controller = new AbortController()
     const signal = controller.signal
-    const params = new URLSearchParams({ q: search, kind })
+    const params = new URLSearchParams({ q: search, kind, archived: String(archived) })
     setState('loading')
     const timer = setTimeout(
       async () => {
@@ -282,39 +318,33 @@ export function Catalog({ hidden }: { hidden: boolean }) {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [hidden, search, kind, offset, retry])
+  }, [hidden, search, kind, offset, retry, archived])
   useEffect(() => {
     if (!hidden && list.current && (state === 'end' || state === 'more')) list.current.scrollTop = scroll.current
   }, [hidden, state])
   if (hidden) return null
   const empty = !notes.length && !keyword && kind === 'all' && state === 'end'
-  const create = (
-    <Button asChild type="button" className={empty ? undefined : 'ml-auto'}>
-      <a id="new-note" href="#templates">
-        <Plus />
-        新建笔记
-      </a>
-    </Button>
-  )
+  function reload() {
+    setSelected(undefined)
+    refresh.current = true
+    setRetry((v) => v + 1)
+  }
   let content: ReactNode
   if (empty)
     content = (
       <Empty className="flex-1">
         <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <NotebookPen />
-          </EmptyMedia>
-          <EmptyTitle>还没有笔记</EmptyTitle>
-          <EmptyDescription>写一篇文档，或在白板上整理想法</EmptyDescription>
+          <EmptyMedia variant="icon">{archived ? <Archive /> : <NotebookPen />}</EmptyMedia>
+          <EmptyTitle>{archived ? '归档库为空' : '还没有笔记'}</EmptyTitle>
+          <EmptyDescription>{archived ? '归档的笔记会显示在这里' : '写一篇文档，或在白板上整理想法'}</EmptyDescription>
         </EmptyHeader>
-        {create}
       </Empty>
     )
   else
     content = (
       <>
         {(offset > 0 || state === 'end' || state === 'more') &&
-          notes.map((note) => <Entry key={note.id} id={note.template} note={note} />)}
+          notes.map((note) => <Entry key={note.id} note={note} manage={setSelected} search={search} />)}
         {state === 'loading' ? (
           <Loading />
         ) : state === 'error' ? (
@@ -332,9 +362,22 @@ export function Catalog({ hidden }: { hidden: boolean }) {
     )
   return (
     <div className="mx-auto flex h-full w-full max-w-6xl min-w-0 flex-col lg:flex-row">
-      <section aria-label="全部笔记" className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 p-4 sm:p-6 lg:px-8">
-        {!empty && (
-          <div className="flex items-center gap-2 px-0.5">
+      <section
+        aria-label={archived ? '归档库' : '全部笔记'}
+        className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 p-4 sm:p-6 lg:px-8"
+      >
+        <div className="flex flex-col gap-2 px-0.5 sm:flex-row sm:items-center">
+          {archived && (
+            <div className="flex items-center gap-2 sm:mr-auto">
+              <Button variant="ghost" size="icon" asChild>
+                <a id="notes-library" href="/notes" aria-label="返回个人笔记">
+                  <ArrowLeft />
+                </a>
+              </Button>
+              <h2 className="text-base font-medium">归档库</h2>
+            </div>
+          )}
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <SearchBox value={keyword} change={(v) => filter(v)} label="搜索标题和内容" />
 
             <Select value={kind} onValueChange={(v) => filter(keyword, v)}>
@@ -350,8 +393,32 @@ export function Catalog({ hidden }: { hidden: boolean }) {
                 <SelectItem value="board">白板</SelectItem>
               </SelectContent>
             </Select>
-            {create}
           </div>
+          {!archived && (
+            <div className="ml-auto flex items-center gap-2">
+              <Button variant="outline" asChild>
+                <a id="notes-library" href="#archive">
+                  <Archive />
+                  归档库
+                </a>
+              </Button>
+              <Button asChild>
+                <a id="new-note" href="#templates">
+                  <Plus />
+                  新建笔记
+                </a>
+              </Button>
+            </div>
+          )}
+        </div>
+        {selected && (
+          <NoteActions
+            note={selected}
+            username={username}
+            archived={archived}
+            close={() => setSelected(undefined)}
+            refresh={reload}
+          />
         )}
         <div
           ref={list}

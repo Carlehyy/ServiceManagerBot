@@ -3,6 +3,7 @@ import { ArrowLeft, Check, Pencil } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { requestId } from '@/lib/request-id'
 import { PAGE_ANCHOR_EVENT, BEFORE_PAGE_CHANGE } from '@/lib/router'
+import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import { InputGroupInput } from '@/components/ui/input-group'
 import { Spinner } from '@/components/spinner'
@@ -58,8 +59,8 @@ function Editor({ initial, username }: { initial: Note; username: string }) {
       new NoteSave(
         initial,
         async (note) => {
-          const { id, ...body } = note
-          const result = await api<Saved>('PUT', '/api/notes/' + id, { ...body, username })
+          const { id, template, title, content, revision } = note
+          const result = await api<Saved>('PUT', '/api/notes/' + id, { template, title, content, revision, username })
           if (active.current && !note.revision && location.hash === current.current) {
             current.current = '#note/' + id
             history.replaceState(history.state, '', current.current)
@@ -118,7 +119,11 @@ function Editor({ initial, username }: { initial: Note; username: string }) {
     setPending(false)
     if (!ok || !active.current) return
     if (leave) {
-      history.pushState({}, '', save.note.revision ? '/notes' : '/notes#templates')
+      history.pushState(
+        {},
+        '',
+        initial.archived ? '/notes#archive' : save.note.revision ? '/notes' : '/notes#templates',
+      )
       window.dispatchEvent(new PopStateEvent('popstate'))
     } else {
       setTitle(save.note.title)
@@ -168,7 +173,9 @@ function Editor({ initial, username }: { initial: Note; username: string }) {
         {views}
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {tools}
-          {editing ? (
+          {initial.archived ? (
+            <Badge variant="secondary">已归档</Badge>
+          ) : editing ? (
             <Button type="button" size="sm" onClick={() => void finish()} disabled={pending || status === 'conflict'}>
               {pending ? <Spinner /> : <Check />}完成
             </Button>
@@ -311,7 +318,12 @@ export default function NotesPage({ username }: { username: string }) {
   const picker = hash === '#templates'
   return (
     <>
-      <Catalog hidden={detail} />
+      <Catalog
+        key={hash === '#archive' ? 'archive' : 'active'}
+        username={username}
+        archived={hash === '#archive'}
+        hidden={detail}
+      />
       <TemplateDialog open={picker} />
       {detail && <Detail key={hash} hash={hash} username={username} />}
     </>

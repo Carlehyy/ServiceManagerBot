@@ -4,7 +4,14 @@ import type { TemplateId } from './templates'
 import { ApiError } from '@/lib/api'
 
 export type Content = PostDoc | readonly ExcalidrawElement[]
-export type Note = { id: string; revision: number; template: TemplateId; title: string; content: Content }
+export type Note = {
+  id: string
+  archived?: boolean
+  revision: number
+  template: TemplateId
+  title: string
+  content: Content
+}
 export type Saved = Pick<Note, 'id' | 'revision' | 'title'>
 export type Status = 'clean' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
 
@@ -66,9 +73,13 @@ export class NoteSave {
       return true
     } catch (e) {
       clearTimeout(this.timer)
-      this.status = e instanceof ApiError && e.status === 409 ? 'conflict' : 'error'
+      this.status = e instanceof ApiError && (e.status === 409 || e.status === 404) ? 'conflict' : 'error'
       this.notify(
-        e instanceof ApiError ? (e.status === 413 ? '内容超过 4 MB，请精简后再试' : e.message) : '保存失败，请检查连接后重试',
+        e instanceof ApiError
+          ? e.status === 413
+            ? '内容超过 4 MB，请精简后再试'
+            : e.message
+          : '保存失败，请检查连接后重试',
       )
       return false
     }
