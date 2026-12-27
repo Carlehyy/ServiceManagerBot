@@ -1,3 +1,4 @@
+import { assignment, assign, evaluate, type Assignment } from "./practice-trials.js"
 // Learn only from member-confirmed project transactions. Read progress back
 // from the project store, so a reopened/deleted task cannot leave a stale win.
 import { randomUUID } from "node:crypto"
@@ -19,11 +20,17 @@ const rules = {
   },
 }
 const deadlineHint = "先核对临近截止的普通任务，同时确认紧急需求的影响与时限"
+const checks = {
+  diagnosis: "提交定位结论前，用原复现步骤复测并记录结果",
+  milestone: "中期检查时列出未完成项，最终交付前逐项复核",
+  priority: "确定顺序前，逐项复核截止时间和延期影响",
+}
 const sample = z.strictObject({
   room: z.uuid(),
   request: z.uuid(),
   project: z.uuid(),
   signature: z.hex().length(64),
+  trial: assignment.optional(),
   prompted: z.enum(["usual", "deadline"]).optional(),
 })
 export const practices = z
@@ -106,6 +113,10 @@ function proposal(plan: Plan, memberId?: number) {
     if (ids.length !== parsed.data.length || new Set(ids).size !== ids.length) return
     return {
       kind: pair.kind,
+      size: parsed.data.length,
+      append: step.tool === "create_tasks",
+      first: parsed.data[pair.a]!.due,
+      second: parsed.data[pair.b]!.due,
       project: projectId,
       signature: signature(parsed.data.map((t, i) => ({ ...t, id: ids[i]! }))),
     }
@@ -121,6 +132,7 @@ export function recordPractice(
   plan: Plan,
   labels: string[] = [],
   memberId?: number,
+  trial?: Assignment,
 ) {
   if (doc.reflectionOff) return
   const info = proposal(plan, memberId)
@@ -128,7 +140,14 @@ export function recordPractice(
     return
   const list = (doc.practices ??= [])
   let group = list.find((p) => p.kind === info.kind)
-  if (group?.paused) return
+  if (group?.paused || (trial && group?.id !== trial.group)) return
+  if (trial) {
+    if (info.kind === "release" || trial.size !== info.size || trial.append !== info.append) return
+    const baseline = trial.method === "deadline" ? deadlineHint : rules[info.kind].hint
+    const expected = trial.variant === "review" ? checks[info.kind] : baseline
+    if (trial.shown !== labels.includes(expected)) return
+    if (trial.second && !group?.samples.some((s) => s.trial?.pair === trial.pair && !s.trial.second)) return
+  }
   if (!group) {
     if (list.length >= kinds.length) return
     group = { id: randomUUID(), kind: info.kind, paused: false, samples: [] }
@@ -139,6 +158,7 @@ export function recordPractice(
     request,
     project: info.project,
     signature: info.signature,
+    trial,
     prompted: labels.includes(rules[info.kind].hint)
       ? "usual"
       : info.kind === "priority" && labels.includes(deadlineHint)
@@ -149,12 +169,20 @@ export function recordPractice(
   return true
 }
 
-function assess(sample: Sample, kind: Kind, projects: Map<string, ProjectWorkspace["projects"][number]>, now: number) {
+function assess(
+  sample: Sample,
+  kind: Kind,
+  projects: Map<string, ProjectWorkspace["projects"][number]>,
+  now: number,
+  reworked?: Set<string>,
+) {
   const project = projects.get(sample.project)
   if (
     !project?.owned ||
     project.tasks.length > 20 ||
-    project.tasks.some((t) => !t.mine) ||
+    project.phase === "paused" ||
+    project.phase === "terminated" ||
+    project.tasks.some((t) => !t.mine || t.cancelled || t.group) ||
     signature(project.tasks) !== sample.signature
   )
     return "unknown"
@@ -179,34 +207,55 @@ function assess(sample: Sample, kind: Kind, projects: Map<string, ProjectWorkspa
     return "unknown"
   if (tasks.some((t) => day.format(t.completedAt ?? now) > t.due)) return "late"
   if (tasks.some((t) => t.completedAt === null)) return "pending"
+  if (reworked?.has(project.id)) return "reworked"
   if (a.completedAt === b.completedAt) return "unknown"
   if (deadlineFirst) return b.completedAt! < a.completedAt! ? "deadline" : "deviation"
   return a.completedAt! < b.completedAt! ? "onTime" : "deviation"
 }
 
-export function practiceReport(doc: PracticeStore, read?: () => ProjectWorkspace, now = Date.now()) {
+export function practiceReport(
+  doc: PracticeStore,
+  read?: () => ProjectWorkspace & { reworked?: Set<string> },
+  now = Date.now(),
+) {
+  let reworked: Set<string> | undefined
   const groups = doc.practices ?? []
   const projects = new Map<string, ProjectWorkspace["projects"][number]>()
   if (groups.some((g) => !g.paused) && read && !doc.reflectionOff) {
     try {
       const space = read()
+      reworked = space.reworked
       for (const p of space.projects) if (p.owned && p.owner.username === space.me.username) projects.set(p.id, p)
     } catch {
       projects.clear()
     }
   }
   return groups.map(({ kind, id, paused, samples }) => {
-    const statuses = samples.map((s) => (paused ? ("unknown" as const) : assess(s, kind, projects, now)))
+    const statuses = samples.map((s) => (paused ? ("unknown" as const) : assess(s, kind, projects, now, reworked)))
     const count = (v: (typeof statuses)[number]) => statuses.filter((s) => s === v).length
     // A new, incompatible plan, late delivery or changed scope interrupts
     // the streak. A pending project contributes neither a win nor a loss.
     const resolved = statuses.filter((s) => s !== "pending")
     const last = resolved.at(-1)
+    const method =
+      kind === "priority" && resolved.filter((s) => s === "onTime" || s === "deadline").at(-1) === "deadline"
+        ? "deadline"
+        : "usual"
+    const policy = evaluate(
+      samples.map((s, i) => ({ trial: s.trial, result: statuses[i]! })),
+      method,
+    )
+    const streak = (last === "onTime" || last === "deadline") && last === resolved.at(-2)
     const active =
-      !paused && !doc.reflectionOff && (last === "onTime" || last === "deadline") && last === resolved.at(-2)
+      !paused &&
+      !doc.reflectionOff &&
+      (policy.stage === "original"
+        ? streak
+        : policy.stage === "promoted" && last !== "unknown" && last !== "alternative")
     const results = {
       onTime: count("onTime"),
       deadlineFirst: count("deadline"),
+      reworked: count("reworked"),
       late: count("late"),
       pending: count("pending"),
       unknown: count("unknown"),
@@ -217,10 +266,16 @@ export function practiceReport(doc: PracticeStore, read?: () => ProjectWorkspace
         (s, i) => s.prompted && statuses[i] === (s.prompted === "deadline" ? "deadline" : "onTime"),
       ).length,
     }
-    const hint = last === "deadline" ? deadlineHint : rules[kind].hint
+    const hint =
+      policy.stage === "promoted" && kind !== "release"
+        ? checks[kind]
+        : method === "deadline"
+          ? deadlineHint
+          : rules[kind].hint
     const facts = [
       results.onTime && (kind === "priority" ? "紧急优先且准时 " : "按顺序准时完成 ") + results.onTime,
       results.deadlineFirst && "截止优先且准时 " + results.deadlineFirst,
+      results.reworked && "重开或撤销完成 " + results.reworked,
       results.late && "逾期 " + results.late,
       results.deviation && "未按计划顺序完成 " + results.deviation,
       results.alternative && "其他排期 " + results.alternative,
@@ -240,7 +295,9 @@ export function practiceReport(doc: PracticeStore, read?: () => ProjectWorkspace
       kind,
       scene: rules[kind].scene,
       hint,
-      label,
+      label: label + (paused || doc.reflectionOff || results.unknown === samples.length ? "" : policy.detail),
+      policy,
+      method,
       active,
       paused,
       results,
@@ -250,13 +307,11 @@ export function practiceReport(doc: PracticeStore, read?: () => ProjectWorkspace
 }
 export type PracticeReport = ReturnType<typeof practiceReport>
 
+const overrides =
+  /这次|本次|例外|临时|不按|不要|忽略|无需|不用|跳过|原样|先(?!级)|优先做|别参考|不参考|不沿用|别沿用|照旧|按原|一律|必须|禁止|我想|我希望|假如|引用|领导说|客户说|只要/u
+
 export function practiceHint(report: PracticeReport, text: string, plan?: Plan, memberId?: number) {
-  if (
-    /这次|本次|例外|临时|不按|不要|忽略|无需|不用|跳过|原样|先(?!级)|优先做|别参考|不参考|不沿用|别沿用|照旧|按原|一律|必须|禁止|我想|我希望|假如|引用|领导说|客户说|只要|[“”「」`"]/u.test(
-      text,
-    )
-  )
-    return
+  if (overrides.test(text) || /[“”「」`"]/u.test(text)) return
   if (plan) {
     const match = proposal(plan, memberId)
     if (match) return report.find((p) => p.active && p.kind === match.kind)?.hint
@@ -270,4 +325,25 @@ export function practiceHint(report: PracticeReport, text: string, plan?: Plan, 
   const matches = kinds.filter((k) => rules[k].match.test(text))
   const kind = matches[0]
   if (kind && matches.length === 1) return report.find((p) => p.active && p.kind === kind)?.hint
+}
+
+// Only vary an optional preview label. No tool, argument or authorization
+// ever depends on the arm, and release safety guidance never participates.
+export function practicePreview(
+  report: PracticeReport,
+  text: string,
+  plan: Plan,
+  memberId: number,
+): { hint?: string; trial?: Assignment } {
+  const info = proposal(plan, memberId)
+  if (!info) return {}
+  if (info.kind === "release") return { hint: practiceHint(report, text, plan, memberId) }
+  if (overrides.test(text)) return {}
+  const item = report.find((p) => p.kind === info.kind && !p.paused)
+  if (!item || item.results.unknown === item.sources.length || info.first === info.second) return {}
+  const method = info.first > info.second ? "deadline" : "usual"
+  if (item.method !== method || (method === "deadline" && info.kind !== "priority")) return {}
+  const trial = assign(item.policy, { group: item.id, method, size: info.size, append: info.append }, plan.id)
+  if (!trial || (!item.active && !trial.second && item.policy.stage !== "review")) return {}
+  return { trial, hint: trial.shown ? (trial.variant === "review" ? checks[info.kind] : item.hint) : undefined }
 }

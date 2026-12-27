@@ -1,4 +1,4 @@
-import { practiceHint, type PracticeReport } from "./practices.js"
+import { practiceHint, practicePreview, type PracticeReport } from "./practices.js"
 import { styleDeliveries, previewDelivery } from "./reflection.js"
 import { limitedDraft, reviewDraft } from "./draft-review.js"
 import { leadOf } from "./learning.js"
@@ -27,7 +27,13 @@ export async function executeTurn(
       : { source: "local" as const, hits: [] }
   turn.check()
   const elapsed = Math.round(performance.now() - started)
-  const { method, memory, memoryText, matched, ranked } = personalization(state, turn.text, task?.text, recall, ordinary)
+  const { method, memory, memoryText, matched, ranked } = personalization(
+    state,
+    turn.text,
+    task?.text,
+    recall,
+    ordinary,
+  )
   const canAdvise = work && ordinary && !state.reflectionOff && !task && !method && !memory && !turn.skills.length
   const advice = canAdvise && !intentOf(turn.text).mutation ? practiceHint(work.report, turn.text) : undefined
   const suggestions =
@@ -64,12 +70,12 @@ export async function executeTurn(
     if (note) deliveries.push(note)
   }
   const labels = deliveries.map((d) => d.label)
-  const hint =
-    result.plan && canAdvise
-      ? practiceHint(work.report, turn.text, result.plan, work.memberId)
-      : outcome.evidence === "reply" && !result.calls.length
-        ? advice
-        : undefined
+  const preview =
+    result.plan && canAdvise && !advice
+      ? practicePreview(work.report, turn.text, result.plan, work.memberId)
+      : undefined
+  if (preview?.trial) outcome.practiceTrial = preview.trial
+  const hint = result.plan ? preview?.hint : outcome.evidence === "reply" && !result.calls.length ? advice : undefined
   if (hint) labels.push(hint)
   if (labels.length) outcome.experience = labels
   outcome.retrieval = recall.source

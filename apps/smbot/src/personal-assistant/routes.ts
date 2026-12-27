@@ -1,5 +1,5 @@
 import { activate, conversations, cursor as listCursor, lookup, rotate } from "./conversations.js"
-import { practiceReport } from "./practices.js"
+import { PracticeReview } from "./practice-review.js"
 import { attribution, trackDelivery, followUpEffect } from "./attribution.js"
 import {
   reflectTurn,
@@ -126,6 +126,7 @@ export function registerAssistant(
   hindsight = new Hindsight(undefined),
 ) {
   const projects = projectAccess(app, auth, runtimeDataPath(baseDir, "projects", "isolated"), "超级助理")
+  const reviews = new PracticeReview(projects, (id) => auth.pluginIdentity?.(id)?.owner)
   const directoryPath = runtimeDataPath(baseDir, "personalAssistant", "isolated")
   const spaces = new ModelStorage(directoryPath)
   const activity = new AssistantActivity(directoryPath)
@@ -143,6 +144,7 @@ export function registerAssistant(
 
   const training = trainingQueue(read, catalog, spaces, busy, previewFetch)
   app.addHook("preClose", async () => {
+    reviews.close()
     scheduler.shutdown()
     training.close()
     hindsight.close()
@@ -274,7 +276,7 @@ export function registerAssistant(
             return []
           }
         }
-        const practices = (d: z.infer<typeof space>) => (owner ? practiceReport(d, () => projects(id).workspace()) : [])
+        const practices = (d: z.infer<typeof space>) => (owner ? reviews.get(id, owner, d) : [])
         const view = (d: z.infer<typeof space>) => {
           const selected = "focus" in cmd ? cmd.focus : undefined
           const visible = selected === undefined ? d.rooms.slice(0, 40) : d.rooms.slice(0, 1)
@@ -304,7 +306,7 @@ export function registerAssistant(
             reflectionEnabled: reflection.reflectionEnabled,
             insights: [
               ...reflection.insights,
-              ...practices(d).map((p) => ({
+              ...practices(d).map(({ policy, method, ...p }) => ({
                 ...p,
                 retry: 0,
                 effect: attribution({ effects: [] }),

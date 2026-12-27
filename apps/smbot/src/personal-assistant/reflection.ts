@@ -369,7 +369,8 @@ export function reflectReceipt(doc: Store, room: string, plan: Plan | undefined,
     /这次|本次|例外|临时|仅限|(?:不要|别|不必|无需)(?:记|学|参考|保留|归纳)/u.test(prompt.text)
   )
     return
-  if (recordPractice(doc, room, answer.requestId, plan, result.experience, memberId)) result.reflection = "observed"
+  if (recordPractice(doc, room, answer.requestId, plan, result.experience, memberId, result.practiceTrial))
+    result.reflection = "observed"
   const shape = projectShape(plan)
   if (!shape) return
   const prior = doc.insights?.find((i) => i.scene === shape.scene)

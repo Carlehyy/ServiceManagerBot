@@ -4,7 +4,7 @@ import type { PlatformAccount } from "../../src/admin/auth.js"
 import { projectAccess } from "../../src/admin/projects.js"
 import { projectProvider, projectReceipt } from "../../src/personal-assistant/project-mcp.js"
 import { Registry } from "../../src/personal-assistant/registry.js"
-import { practiceHint, practiceReport } from "../../src/personal-assistant/practices.js"
+import { practiceHint, practicePreview, practiceReport } from "../../src/personal-assistant/practices.js"
 import { reflectReceipt } from "../../src/personal-assistant/reflection.js"
 import { settle, type Outcome } from "../../src/personal-assistant/harness.js"
 import { space, type Workspace } from "../../src/personal-assistant/workspace.js"
@@ -61,6 +61,7 @@ export async function projectCycle(
   index: number,
   week: number,
   result: "pending" | "onTime" | "late" | "reverse" | "cancel" | "deadline" = "onTime",
+  trials = false,
 ) {
   const spec = cases[index]!
   const start = 7 * week
@@ -80,7 +81,16 @@ export async function projectCycle(
     const plan = registry.plan()!
     const room = randomUUID()
     const read = () => owner.workspace()
-    const hint = practiceHint(practiceReport(doc, read, epoch + start * 86400000), "创建项目", plan, 1)
+    const report = practiceReport(
+      doc,
+      trials
+        ? () => owner.practiceWorkspace(doc.practices?.flatMap((g) => g.samples.map((s) => s.project)) ?? [])
+        : read,
+      epoch + start * 86400000,
+    )
+    const { hint, trial } = trials
+      ? practicePreview(report, "创建项目", plan, 1)
+      : { hint: practiceHint(report, "创建项目", plan, 1), trial: undefined }
     const answer = {
       role: "assistant" as const,
       text: "预览",
@@ -90,6 +100,7 @@ export async function projectCycle(
         effect: "prepared",
         evidence: "plan",
         planId: plan.id,
+        practiceTrial: trial,
         experience: hint ? [hint] : undefined,
       } as Outcome,
     }

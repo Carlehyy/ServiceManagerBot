@@ -1,3 +1,4 @@
+import { assignment } from "./practice-trials.js"
 import { createHash, randomUUID } from "node:crypto"
 import { z } from "zod"
 import { TurnError, type Plan } from "./registry.js"
@@ -24,6 +25,7 @@ export const outcome = z.strictObject({
   draftReview: z.enum(["aligned", "reordered"]).optional(),
   direct: z.boolean().optional(),
   reflection: z.enum(["observed", "pending", "failed", "skipped"]).optional(),
+  practiceTrial: assignment.optional(),
   experience: z.array(z.string().max(80)).max(3).optional(),
   natural: z.boolean().optional(),
   corrected: z.boolean().optional(),

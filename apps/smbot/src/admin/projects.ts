@@ -129,21 +129,23 @@ function member(row: PlatformAccount): ProjectMember {
   return { username: row.username, name: row.name?.trim() || row.username, ...(row.avatarRef && { avatarRef: row.avatarRef }) }
 }
 
-function workspace(db: DatabaseSync, me: PlatformAccount, members: PlatformAccount[]): ProjectWorkspace {
+function workspace(db: DatabaseSync, me: PlatformAccount, members: PlatformAccount[], ids?: string[]): ProjectWorkspace {
   const names = new Map(members.map((row) => [row.id, member(row)]))
   const lookup = (id: number) => names.get(id) ?? { username: "", name: "成员已停用" }
   const projects = new Map<string, Project>()
   // 只要仍有一项任务分给本人（包括已完成的），就能读该项目的全部任务。
-  const visible = visibleSQL
+  // A background assessment may only project the member's own receipt IDs.
+  const visible = ids ? "owner=? AND id IN (SELECT value FROM json_each(?))" : visibleSQL
+  const filter = ids ? JSON.stringify(ids) : me.id
   for (const raw of db
     .prepare(`SELECT *,(${lastActivitySQL}) activity FROM projects WHERE ${visible} ORDER BY rowid DESC`)
-    .all(me.id, me.id)) {
+    .all(me.id, filter)) {
     const row = projectRow.parse(raw)
     projects.set(row.id, { ...row, owned: row.owner === me.id, owner: lookup(row.owner), tasks: [] })
   }
   for (const raw of db
     .prepare(`SELECT * FROM tasks WHERE project IN (SELECT id FROM projects WHERE ${visible}) ORDER BY rowid DESC`)
-    .all(me.id, me.id)) {
+    .all(me.id, filter)) {
     const { project, assignee, isGroup, undo, ...task } = taskRow.parse(raw)
     projects
       .get(project)!
@@ -272,6 +274,26 @@ export function projectAccess(
             grouped = false
           }
         })
+      },
+      practiceVersion() {
+        // data_version covers other connections (the project page), while
+        // total_changes covers writes through this MCP connection.
+        const db = store()
+        const row = db.prepare("SELECT data_version, total_changes() n FROM pragma_data_version").get()!
+        return [row.data_version, row.n].join("/")
+      },
+      practiceWorkspace(ids: string[]) {
+        const { me, members } = account()
+        const db = store()
+        const selected = z.array(z.uuid()).max(48).parse(ids)
+        const space = workspace(db, me, members, selected)
+        const reworked = new Set<string>()
+        for (const row of db.prepare(
+          `SELECT DISTINCT e.project FROM project_events e
+           WHERE e.project IN (SELECT id FROM projects WHERE owner=? AND id IN (SELECT value FROM json_each(?)))
+           AND e.action IN ('重开任务','撤销完成')`,
+        ).all(me.id, JSON.stringify(selected))) reworked.add(String(row.project))
+        return { ...space, reworked }
       },
       workspace() {
         const { me, members } = account()
