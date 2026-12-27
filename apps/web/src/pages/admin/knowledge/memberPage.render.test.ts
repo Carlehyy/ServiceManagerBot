@@ -549,14 +549,18 @@ describe('成员目录与详情', () => {
       expect(markup).toContain('aria-label="' + label + '"')
     }
   })
-  it('仅本人创建且有信息版本的库显示更多操作，可编辑协作者也不能修改库信息', () => {
+  it('创建者有信息版本、协作者有退出版本时才显示更多操作', () => {
     const infoRevision = 'a'.repeat(64)
     const markup = renderToStaticMarkup(createElement(Catalog, {
       data: { ...data, owned: [{ ...privateLibrary, infoRevision }, { ...privateLibrary, id: 'old', name: '缺少版本' }],
-        shared: [{ ...sharedManage, infoRevision }, sharedReadOnly] },
+        shared: [{ ...sharedManage, leaveRevision: 'b'.repeat(64) }, { ...sharedReadOnly, leaveRevision: 'c'.repeat(64) },
+          { ...sharedManage, id: 'old-shared', name: '缺少退出版本', infoRevision }] },
       error: '', refresh: async () => {}, open: noop, view: initialCatalog, update: noop, refreshing: false,
     }))
-    expect(markup.match(/aria-label="更多操作 [^"]+"/g)).toEqual(['aria-label="更多操作 我的知识库"'])
+    expect(markup.match(/aria-label="更多操作 [^"]+"/g)).toEqual([
+      'aria-label="更多操作 我的知识库"', 'aria-label="更多操作 产品手册"', 'aria-label="更多操作 网点服务规范"',
+    ])
+    expect(markup).not.toMatch(/aria-label="共享 (产品手册|网点服务规范)"/)
     expect(markup).toMatch(/共享 我的知识库.*添加星标 我的知识库.*更多操作 我的知识库.*打开 我的知识库/s)
   })
   it('回收站与全部、星标隔离，只提供恢复操作，保留搜索和类型筛选', () => {

@@ -312,6 +312,16 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
       return { ok: true }
     })
   }
+  app.post<{ Params: LibParams }>(`${LIBRARY}/leave`, secretRoute, req => {
+    const { revision } = body(req.body, ["revision"])
+    if (typeof revision !== "string" || !DOC_ID.test(revision)) return invalid()
+    const id = libraryId(req.params.libraryId)
+    const member = actor(req)
+    if (service.leaveSharing(member, id, revision) === "shared") {
+      recordAdminAudit({ baseDir: deps.baseDir, operator: member.user.username, category: "名单与策略", action: "knowledge-shared-leave", target: id, scope: "成员退出共享知识库" })
+    }
+    return { ok: true }
+  })
   app.get<{ Params: LibParams }>(`${LIBRARY}/sharing`, memberRoute, req =>
     ({ ok: true, ...service.sharing(actor(req), libraryId(req.params.libraryId)) }))
   app.put<{ Params: LibParams }>(`${LIBRARY}/sharing`, { onRequest: user, bodyLimit: 16384 }, req => {

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useState } from 'react'
-import { BookOpen, NotebookTabs, ScrollText, Workflow, Check, ChevronRight, Ellipsis, Eye, Files, FolderClosed, FolderOpen, FolderSymlink, LockKeyhole, Pencil, Plus, RotateCcw, Trash2, Star, UserRound, UserRoundPen, Users } from 'lucide-react'
+import { BookOpen, NotebookTabs, ScrollText, Workflow, Check, ChevronRight, Ellipsis, Eye, Files, FolderClosed, FolderOpen, FolderSymlink, LockKeyhole, LogOut, Pencil, Plus, RotateCcw, Trash2, Star, UserRound, UserRoundPen, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
@@ -54,8 +54,8 @@ const emptyHint: Record<string, string> = {
   星标: '点知识库右侧的星号即可标记，之后登录仍可查看。',
 }
 
-function LibraryRow({ library, refresh, open, edit, starred, toggle, trash, restore, restoring }: {
-  trash: () => void; restore: () => void; restoring: boolean
+function LibraryRow({ library, refresh, open, edit, starred, toggle, remove, restore, restoring }: {
+  remove: () => void; restore: () => void; restoring: boolean
   library: KnowledgeLibrary; refresh: Refresh; open: (id: string) => void; edit: () => void; starred: boolean; toggle: () => void
 }) {
   const openId = useId()
@@ -111,16 +111,20 @@ function LibraryRow({ library, refresh, open, edit, starred, toggle, trash, rest
           title={starLabel} aria-pressed={starred} onClick={toggle}>
           <Star aria-hidden className={starred ? 'fill-current text-primary' : 'text-muted-foreground'} />
         </Button>
-        {owned && library.infoRevision && <DropdownMenu>
+        {(owned ? library.infoRevision : library.leaveRevision) && <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button type="button" size="icon-sm" variant="ghost" title="更多操作" aria-label={'更多操作 ' + library.name}>
               <Ellipsis aria-hidden />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={edit}><Pencil aria-hidden />编辑知识库</DropdownMenuItem>
-            {library.trashRevision && <DropdownMenuItem variant="destructive" onSelect={trash}>
-              <Trash2 aria-hidden />删除知识库
+            {owned ? <>
+              <DropdownMenuItem onSelect={edit}><Pencil aria-hidden />编辑知识库</DropdownMenuItem>
+              {library.trashRevision && <DropdownMenuItem variant="destructive" onSelect={remove}>
+                <Trash2 aria-hidden />删除知识库
+              </DropdownMenuItem>}
+            </> : <DropdownMenuItem variant="destructive" onSelect={remove}>
+              <LogOut aria-hidden />退出共享
             </DropdownMenuItem>}
           </DropdownMenuContent>
         </DropdownMenu>}
@@ -150,8 +154,8 @@ export function Catalog({
 }) {
   const [category, setCategory] = useState<LibraryCategory>(defaultCategory)
   const [formOpen, setFormOpen] = useState(false)
-  const [deleting, setDeleting] = useState<KnowledgeLibrary | null>(null)
-  const [deleteError, setDeleteError] = useState('')
+  const [removing, setRemoving] = useState<KnowledgeLibrary | null>(null)
+  const [removeError, setRemoveError] = useState('')
   const [moving, setMoving] = useState('')
   const [editing, setEditing] = useState<KnowledgeLibrary | null>(null)
   const [name, setName] = useState('')
@@ -160,23 +164,28 @@ export function Catalog({
   const [problem, setProblem] = useState('')
   const unchanged = editing && name.trim() === editing.name && category === (editing.category ?? defaultCategory)
     && description.trim() === (editing.description ?? '')
-  async function moveLibrary(library: KnowledgeLibrary, action: 'trash' | 'restore') {
-    if (moving || !library.trashRevision) return
-    setDeleteError('')
+  const leaving = removing?.kind === 'shared'
+  const RemoveIcon = leaving ? LogOut : Trash2
+  const confirmLabel = leaving ? '确认退出' : '确认删除'
+  async function changeLibrary(library: KnowledgeLibrary, action: 'trash' | 'restore' | 'leave') {
+    const revision = action === 'leave' ? library.leaveRevision : library.trashRevision
+    if (moving || !revision) return
+    setRemoveError('')
     setMoving(library.id)
     try {
-      await knowledgeRequest(root + '/' + encodeURIComponent(library.id) + '/' + action, 'POST', { revision: library.trashRevision })
-      setDeleting(null)
-      toast.success(action === 'trash' ? '已移入回收站，30 天内可恢复' : '已恢复「' + library.name + '」')
+      await knowledgeRequest(root + '/' + encodeURIComponent(library.id) + '/' + action, 'POST', { revision })
+      setRemoving(null)
+      const message = action === 'leave' ? '已退出「' + library.name + '」的共享' : '已恢复「' + library.name + '」'
+      toast.success(action === 'trash' ? '已移入回收站，30 天内可恢复' : message)
       await refresh()
     } catch (error) {
       const code = knowledgeErrorCode(error)
       if (code === 'not_found' || code === 'revision_conflict') {
-        setDeleting(null)
+        setRemoving(null)
         toast.error('知识库或共享权限已变更，请核对最新列表')
         await refresh()
-      } else if (action === 'trash') {
-        setDeleteError(knowledgeErrorMessage(error, '删除失败，请稍后重试'))
+      } else if (action !== 'restore') {
+        setRemoveError(knowledgeErrorMessage(error, action === 'leave' ? '退出失败，请稍后重试' : '删除失败，请稍后重试'))
       } else {
         toast.error(code === 'library_exists' ? '已有同名知识库，请先修改现有库的名称再恢复'
           : knowledgeErrorMessage(error, '操作失败，请稍后重试'))
@@ -334,32 +343,34 @@ export function Catalog({
           {items.map((library, index) => <Fragment key={library.id}>
             {index > 0 && <Separator />}
             <LibraryRow library={library} open={open} refresh={refresh} edit={() => openForm(library)}
-              trash={() => { setDeleteError(''); setDeleting(library) }} restoring={moving === library.id}
-              restore={() => void moveLibrary(library, 'restore')}
+              remove={() => { setRemoveError(''); setRemoving(library) }} restoring={moving === library.id}
+              restore={() => void changeLibrary(library, 'restore')}
               starred={view.starred.includes(library.id)} toggle={() => toggleStar(library.id)} />
           </Fragment>)}
         </div>
       </Card>}
-      <AlertDialog open={!!deleting} onOpenChange={next => { if (!next && !moving) setDeleting(null) }}>
-        {deleting && <AlertDialogContent size="sm" returnFocusTo={() => document.getElementById('knowledge-library-heading')}>
+      <AlertDialog open={!!removing} onOpenChange={next => { if (!next && !moving) setRemoving(null) }}>
+        {removing && <AlertDialogContent size="sm" returnFocusTo={() => document.getElementById('knowledge-library-heading')}>
           <AlertDialogHeader>
-            <AlertDialogMedia className="bg-destructive/10 text-destructive"><Trash2 aria-hidden /></AlertDialogMedia>
-            <AlertDialogTitle className="wrap-anywhere">确认删除「{deleting.name}」？</AlertDialogTitle>
+            <AlertDialogMedia className="bg-destructive/10 text-destructive"><RemoveIcon aria-hidden /></AlertDialogMedia>
+            <AlertDialogTitle className="wrap-anywhere">{confirmLabel}「{removing.name}」？</AlertDialogTitle>
             <AlertDialogDescription>
-              {deleting.count === undefined ? '暂时无法获取文档数量' : '共 ' + deleting.count + ' 份文档'}，
-              {deleting.sharedCount ? '已共享给 ' + deleting.sharedCount + ' 人。删除后，协作者将无法访问。' : '仅自己可见。'}
-              移入回收站后可在 30 天内恢复，逾期将永久删除。
+              {leaving ? '退出后，你将无法访问该知识库。如需再次访问，请联系共享人重新授权。' : <>
+                {removing.count === undefined ? '暂时无法获取文档数量' : '共 ' + removing.count + ' 份文档'}，
+                {removing.sharedCount ? '已共享给 ' + removing.sharedCount + ' 人。删除后，协作者将无法访问。' : '仅自己可见。'}
+                移入回收站后可在 30 天内恢复，逾期将永久删除。
+              </>}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {deleteError && <Alert variant="destructive" role="alert">
-            <AlertTitle>未能确认删除结果</AlertTitle>
-            <AlertDescription>{deleteError}</AlertDescription>
+          {removeError && <Alert variant="destructive" role="alert">
+            <AlertTitle>未能确认{leaving ? '退出' : '删除'}结果</AlertTitle>
+            <AlertDescription>{removeError}</AlertDescription>
           </Alert>}
           <AlertDialogFooter>
             <AlertDialogCancel type="button" variant="ghost" disabled={!!moving}>取消</AlertDialogCancel>
             <AlertDialogAction type="button" variant="destructive" disabled={!!moving}
-              onClick={event => { event.preventDefault(); void moveLibrary(deleting, 'trash') }}>
-              {moving ? <Spinner data-icon="inline-start" /> : <Trash2 aria-hidden data-icon="inline-start" />}确认删除
+              onClick={event => { event.preventDefault(); void changeLibrary(removing, leaving ? 'leave' : 'trash') }}>
+              {moving ? <Spinner data-icon="inline-start" /> : <RemoveIcon aria-hidden data-icon="inline-start" />}{confirmLabel}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>}

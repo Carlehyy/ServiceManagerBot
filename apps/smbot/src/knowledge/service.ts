@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { WikiAction } from "./wiki.js"
 import { createHash } from "node:crypto"
 import type { AuthService, AuthUser } from "../admin/auth.js"
-import { active, infoRevision, trashRevision, TRASH_RETENTION_MS, KnowledgeStore, KnowledgeStoreError, validCatalogPreferences, type Grant, type Library, type ReadyLibrary } from "./store.js"
+import { active, infoRevision, leaveRevision, trashRevision, TRASH_RETENTION_MS, KnowledgeStore, KnowledgeStoreError, validCatalogPreferences, type Grant, type Library, type ReadyLibrary } from "./store.js"
 import { UpstreamError, WEKNORA_MAX_DOCUMENTS, WEKNORA_MAX_SEARCH_HITS, type GalleryQuery, type KnowledgeUpstream, type UpstreamDocument } from "./upstream.js"
 
 const WORKSPACE_TTL_MS = 60_000
@@ -194,7 +194,8 @@ export class KnowledgeService {
     })
     const shared = rows.flatMap(row => {
       const grant = row.grants.find(g => g.userId === actor.user.id)
-      return grant ? [{ ...displayFields(row), id: row.id, name: row.name, description: row.description, kind: "shared", canManage: grant.access === "manage" }] : []
+      return grant ? [{ ...displayFields(row), id: row.id, name: row.name, description: row.description, kind: "shared",
+        leaveRevision: leaveRevision(row, actor.user.id), canManage: grant.access === "manage" }] : []
     })
     let preferences = null
     try {
@@ -264,6 +265,18 @@ export class KnowledgeService {
       } catch { failed = true }
     }
     if (failed) unavailable()
+  }
+
+  leaveSharing(actor: KnowledgeActor, id: string, revision: string) {
+    const { row } = this.authorize(actor, id)
+    const accountId = actor.user.id
+    if (row.kind === "private" && row.ownerId === accountId) return notFound()
+    if (leaveRevision(row, accountId) !== revision) throw new KnowledgeError("revision_conflict")
+    const remaining = row.grants.filter(grant => grant.userId !== accountId)
+    this.store.updateGrants(id, row.revision, remaining, row.kind === "private" ? row.ownerId : undefined)
+    // 权限已撤销。独立偏好文件损坏时也不能阻止退出，目录仍按当前授权过滤。
+    try { this.store.forgetStar(accountId, id) } catch { /* session-only preferences */ }
+    return row.kind
   }
 
   sharing(actor: KnowledgeActor, id: string) {

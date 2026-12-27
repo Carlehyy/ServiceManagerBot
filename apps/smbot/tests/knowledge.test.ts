@@ -259,6 +259,56 @@ describe("knowledge governance on the platform session boundary", () => {
       .toEqual([...categories, "通用资料"])
   })
 
+  it("lets an editor leave only their own grant, clears their star and rejects stale requests after re-sharing", async () => {
+    const { alice, bob, req, privateLibrary, upload, admin } = await setup()
+    const root = K + "/libraries"
+    const list = async (cookie: string) => (await req("GET", root, cookie)).json()
+    const id = await privateLibrary()
+    const other = await privateLibrary(bob.cookie)
+    const url = root + "/" + id
+    const grants = [{ userId: bob.id, access: "manage" }]
+    await req("PUT", url + "/sharing", alice.cookie, { revision: 1, grants })
+    await upload(id, bob.cookie, privateContent)
+    const docs = (await req("GET", url + "/documents", bob.cookie)).json().documents
+    expect(docs).toHaveLength(1)
+    const catalog = await list(bob.cookie)
+    const prefs = { ...catalog.preferences, starred: [other, id], query: "交接", sort: "名称升序" }
+    expect((await req("PUT", K + "/catalog-preferences", bob.cookie, prefs)).statusCode).toBe(200)
+    const input = { revision: catalog.shared[0].leaveRevision }
+    const leave = url + "/leave"
+    expect((await req("POST", leave, undefined, input)).statusCode).toBe(401)
+    expect((await req("POST", leave, admin, input)).statusCode).toBe(403)
+    expect((await req("POST", leave, alice.cookie, input)).statusCode).toBe(404)
+    expect((await req("POST", leave, bob.cookie, { ...input, userId: alice.id })).statusCode).toBe(400)
+    expect((await req("POST", leave, bob.cookie, { revision: "bad" })).statusCode).toBe(400)
+    expect((await req("POST", leave, bob.cookie, input)).statusCode).toBe(200)
+    expect(await list(bob.cookie)).toMatchObject({ shared: [], trash: [], preferences: { starred: [other], query: prefs.query, sort: prefs.sort } })
+    expect(await list(alice.cookie)).toMatchObject({ owned: [{ id, sharedCount: 0 }], trash: [] })
+    expect((await req("GET", url + "/documents", alice.cookie)).json().documents).toEqual(docs)
+    expect((await req("GET", url + "/documents", bob.cookie)).statusCode).toBe(404)
+    expect((await upload(id, bob.cookie, "no")).statusCode).toBe(404)
+    expect((await req("POST", leave, bob.cookie, input)).statusCode).toBe(404)
+    expect((await req("PUT", url + "/sharing", alice.cookie, { revision: 2, grants })).statusCode).toBe(409)
+    expect((await req("PUT", url + "/sharing", alice.cookie, { revision: 3, grants })).statusCode).toBe(200)
+    expect((await req("POST", leave, bob.cookie, input)).statusCode).toBe(409)
+    expect(await list(bob.cookie)).toMatchObject({ shared: [{ id }], preferences: { starred: [other] } })
+    expect((await req("GET", url + "/documents", bob.cookie)).json().documents).toEqual(docs)
+  })
+
+  it("lets a reader leave a team library without changing another member's access", async () => {
+    const { alice, bob, req, shared, admin } = await setup()
+    const editor = { userId: bob.id, access: "manage" }
+    const team = await shared([{ userId: alice.id, access: "read" }, editor])
+    const root = K + "/libraries"
+    const url = root + "/" + team.id
+    const input = { revision: (await req("GET", root, alice.cookie)).json().shared[0].leaveRevision }
+    expect((await req("POST", url + "/leave", bob.cookie, input)).statusCode).toBe(409)
+    expect((await req("POST", url + "/leave", alice.cookie, input)).statusCode).toBe(200)
+    expect((await req("GET", url + "/documents", alice.cookie)).statusCode).toBe(404)
+    expect((await req("GET", root, bob.cookie)).json().shared).toMatchObject([{ id: team.id, canManage: true }])
+    expect((await req("GET", A, admin)).json().libraries[0]).toMatchObject({ grants: [editor], revision: team.revision + 1 })
+  })
+
   it("restricts trash to the owner, closes every access path and restores the original documents and grants", async () => {
     const { alice, bob, req, privateLibrary, upload, admin, shared, upstream } = await setup()
     const id = await privateLibrary()

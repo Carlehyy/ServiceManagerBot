@@ -145,7 +145,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | 文件 | 职责 |
 |---|---|
 | `knowledge/KnowledgePage.tsx` | 成员页状态、切库隔离、上传与检索 |
-| `knowledge/Catalog.tsx`、`catalogFlow.ts`、`catalogSession.ts`、`KnowledgeControls.tsx` | 统一列表、类型与权限筛选、建库、创建者编辑库信息、共享、删除与回收站恢复，按账号保存星标、搜索词和排序 |
+| `knowledge/Catalog.tsx`、`catalogFlow.ts`、`catalogSession.ts`、`KnowledgeControls.tsx` | 统一列表、类型与权限筛选、建库、创建者编辑库信息、共享、删除与回收站恢复，协作者退出共享，按账号保存星标、搜索词和排序 |
 | `knowledge/Reader.tsx`、`DocumentList.tsx` | 切库、文档、Wiki、图谱和画廊页签、阅读编辑、文档表格与窄屏列表 |
 | `knowledge/DocumentQuality.tsx`、`ProcessingTimeline.tsx` | 元数据和摘要修订、取消解析、处理记录和阶段诊断 |
 | `knowledge/DocumentSheet.tsx`、`DocumentContent.tsx`、`Rebuild.tsx` | 文档详情抽屉、原版预览（复用 FilePreview）、图文阅读、分块、失败诊断与重建确认 |

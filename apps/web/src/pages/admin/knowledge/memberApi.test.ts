@@ -181,13 +181,15 @@ describe('成员知识库响应收口', () => {
 
   it('仅个人库接受有效的基本信息版本，忽略共享库或畸形版本', () => {
     const infoRevision = '1'.repeat(64)
-    const item = { id: 'a', name: '手册', infoRevision }
+    const item = { id: 'a', name: '手册', infoRevision, leaveRevision: '2'.repeat(64) }
     const result = readKnowledgeLibraries({
       owned: [item, { ...item, id: 'b', infoRevision: '无效' }],
-      shared: [{ ...item, id: 'c', canManage: true }],
+      shared: [{ ...item, id: 'c', canManage: true }, { ...item, id: 'd', leaveRevision: 'bad' }],
     })
     expect(result.owned?.map(l => l.infoRevision)).toEqual([infoRevision, undefined])
     expect(result.shared[0].infoRevision).toBeUndefined()
+    expect(result.owned?.[0].leaveRevision).toBeUndefined()
+    expect(result.shared.map(l => l.leaveRevision)).toEqual([item.leaveRevision, undefined])
   })
 
   it('库的权限缺省按只读；有一处说共享就按共享提示；畸形条目跳过', () => {

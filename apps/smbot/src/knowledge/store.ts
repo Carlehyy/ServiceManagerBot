@@ -97,6 +97,11 @@ export function trashRevision(row: PrivateLibrary): string {
   return createHash("sha256").update(JSON.stringify([infoRevision(row), row.revision, row.deletedAt])).digest("hex")
 }
 
+// 同一浏览器切换账号、共享名单变更或库改名后，旧弹窗不能退出新的授权。
+export function leaveRevision(row: Library, accountId: number): string {
+  return createHash("sha256").update(JSON.stringify([row.id, row.name, row.revision, accountId])).digest("hex")
+}
+
 export function active(row: Library): boolean {
   return row.kind === "shared" || row.deletedAt === undefined
 }
@@ -209,14 +214,14 @@ export class KnowledgeStore {
     return path.join(this.file + ".preferences", accountId + ".json")
   }
 
-  preferences(accountId: number, visible: Set<string>): CatalogPreferences {
+  private readPreferences(accountId: number): CatalogPreferences {
     const file = this.preferenceFile(accountId)
     try {
       const st = fs.lstatSync(file)
       if (!st.isFile() || st.size > PREFERENCE_BYTES) invalid()
       const saved: unknown = JSON.parse(fs.readFileSync(file, "utf8"))
       if (!validCatalogPreferences(saved) || saved.accountId !== accountId) invalid()
-      return { ...saved, starred: saved.starred.filter(id => visible.has(id)) }
+      return saved
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
         return { accountId, revision: 0, sort: "最近更新", query: "", starred: [] }
@@ -225,12 +230,28 @@ export class KnowledgeStore {
     }
   }
 
+  preferences(accountId: number, visible: Set<string>): CatalogPreferences {
+    const saved = this.readPreferences(accountId)
+    return { ...saved, starred: saved.starred.filter(id => visible.has(id)) }
+  }
+
+  forgetStar(accountId: number, id: string) {
+    const saved = this.readPreferences(accountId)
+    if (saved.starred.includes(id)) {
+      this.writePreferences({ ...saved, starred: saved.starred.filter(value => value !== id) })
+    }
+  }
+
   savePreferences(input: CatalogPreferences, visible: Set<string>): CatalogPreferences {
     if (!validCatalogPreferences(input)) invalid()
     if (input.starred.some(id => !visible.has(id))) throw new KnowledgeStoreError("not_found")
-    const previous = this.preferences(input.accountId, visible)
+    const previous = this.readPreferences(input.accountId)
     if (previous.revision !== input.revision) throw new KnowledgeStoreError("revision_conflict")
-    const saved = { ...input, revision: previous.revision + 1 }
+    return this.writePreferences(input)
+  }
+
+  private writePreferences(input: CatalogPreferences) {
+    const saved = { ...input, revision: input.revision + 1 }
     if (!positiveId(saved.revision)) invalid()
     const file = this.preferenceFile(input.accountId)
     try {

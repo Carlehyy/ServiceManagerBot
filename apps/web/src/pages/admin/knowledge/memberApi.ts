@@ -20,6 +20,7 @@ export interface KnowledgeLibrary {
   category?: LibraryCategory
   infoRevision?: string
   trashRevision?: string
+  leaveRevision?: string
   expiresAt?: string
   remainingDays?: number
   kind: KnowledgeLibraryKind
@@ -178,6 +179,8 @@ function readLibrary(value: unknown, position: 'private' | 'shared'): KnowledgeL
     name: value.name,
     ...(kind === 'private' && typeof value.infoRevision === 'string' && /^[a-f0-9]{64}$/.test(value.infoRevision)
       ? { infoRevision: value.infoRevision } : {}),
+    ...(position === 'shared' && typeof value.leaveRevision === 'string' && /^[a-f0-9]{64}$/.test(value.leaveRevision)
+      ? { leaveRevision: value.leaveRevision } : {}),
     ...(kind === 'private' && typeof value.trashRevision === 'string' && /^[a-f0-9]{64}$/.test(value.trashRevision)
       ? { trashRevision: value.trashRevision } : {}),
     ...(isLibraryCategory(value.category) ? { category: value.category } : {}),
