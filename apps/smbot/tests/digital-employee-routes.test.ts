@@ -1776,6 +1776,79 @@ describe("个人会话归档、模型与工作空间", () => {
     } finally { await f.close() }
   })
 
+  it("Mac 三个模型列表同时冷启动，等待不启动额外进程，正式任务结束后分别恢复", async () => {
+    const agents = ["codex", "zcode", "deepseek"].map(preset =>
+      makeAgent(OWNER.id, { id: preset, fingerprint: "fp-" + preset, profile: { preset } as never }))
+    for (const a of agents) a.host = { ...a.host, os: "macos" }
+    const first = new FakeConnection(), formal = new FakeConnection(), z = new FakeConnection(), d = new FakeConnection()
+    const f = await start({ agents, connections: [first, formal, z, d] })
+    const url = (id: string) => AGENTS + "/" + id + "/models?recover=1"
+    const exit = first.close.bind(first)
+    first.close = vi.fn()
+    let finish!: () => void
+    const hold = new Promise<void>(resolve => { finish = resolve })
+    formal.script = async () => { await hold; return { text: "done", stopReason: "end_turn" } }
+    z.models.splice(0, 2, "z/only")
+    d.models.splice(0, 2, "d/only")
+    z.initialize = vi.fn(async () => {})
+    try {
+      expect((await f.get(url("codex"))).statusCode).toBe(200)
+      for (const id of ["zcode", "deepseek"]) {
+        const res = await f.get(url(id))
+        expect(res.statusCode).toBe(202)
+        expect(res.json()).toEqual({ pending: true, revision: "fp-" + id })
+      }
+      const c = await f.createConversation("codex")
+      const send = await f.post(CONVERSATIONS + "/" + c + "/messages", { text: "执行", clientMessageId: "work-001" })
+      expect(send.statusCode).toBe(200)
+      await vi.waitFor(() => expect(formal.prompts).toHaveLength(1))
+      exit()
+      expect((await f.get(url("deepseek"))).statusCode).toBe(202)
+      expect(z.initialize).not.toHaveBeenCalled()
+      finish()
+      await f.waitForRun(c)
+      const views = await Promise.all([1, 2].map(() => f.get(url("zcode") + "&revision=fp-zcode")))
+      for (const v of views) expect(v.json().ids).toEqual(["z/only"])
+      expect(z.initialize).toHaveBeenCalledOnce()
+      expect((await f.get(url("deepseek") + "&revision=fp-deepseek")).json().ids).toEqual(["d/only"])
+      expect(formal.prompts).toHaveLength(1)
+      expect(f.connection.closed).toBe(false)
+    } finally { finish(); exit(); await f.close() }
+  })
+
+  it("暂忙只回显同一配置上次核实的名称，过期清单不能切换模型，认证失败或配置变化不补试", async () => {
+    const first = Object.assign(new FakeConnection(), { thought: { values: ["high"], current: "high" }, compact: true })
+    const busy = () => Object.assign(new FakeConnection(), {
+      async initialize() { throw new AcpError(ACP_ERROR.HOST_BUSY) },
+    })
+    const denied = new FakeConnection()
+    denied.initialize = async () => { throw new AcpError(ACP_ERROR.AUTH_REQUIRED) }
+    const agent = makeAgent(OWNER.id, { profile: { preset: "zcode" } as never })
+    const f = await start({ agent, connections: [first, busy(), busy(), busy(), denied] })
+    const now = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(now)
+    const url = AGENTS + "/" + agent.id + "/models?recover=1"
+    try {
+      const c = await f.createConversation()
+      expect((await f.get(url)).json().thought.current).toBe("high")
+      clock.mockReturnValue(now + 61_000)
+      const deferred = await f.get(url)
+      expect(deferred.statusCode).toBe(202)
+      expect(deferred.json()).toEqual({ pending: true, revision: agent.fingerprint, previousIds: first.models })
+      expect((await f.patch(CONVERSATIONS + "/" + c, { model: first.models[0] })).statusCode).toBe(400)
+      expect((await f.get(url + "&model=demo%2Ffast")).json()).not.toHaveProperty("previousIds")
+      clock.mockReturnValue(now + 601_000)
+      expect((await f.get(url)).json()).not.toHaveProperty("previousIds")
+      const failure = await f.get(url)
+      expect(failure.statusCode).toBe(409)
+      expect(failure.json()).not.toHaveProperty("pending")
+      f.agents.set(agent.id, { ...agent, fingerprint: "changed" })
+      expect((await f.get(url + "&revision=" + agent.fingerprint)).statusCode).toBe(409)
+      f.agents.delete(agent.id)
+      expect((await f.get(url)).statusCode).toBe(404)
+      expect(f.connection.closed).toBe(false)
+    } finally { clock.mockRestore(); await f.close() }
+  })
+
   it("前一份模型列表已返回但进程尚未退出时，不抢占名额", async () => {
     const first = new FakeConnection(), busy = new FakeConnection(), retry = new FakeConnection()
     const exited = first.close.bind(first)

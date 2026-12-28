@@ -121,6 +121,7 @@ class AcpStream {
   private exitSignal: string | null = null
   private finished = false
   private exited = false
+  private yielding = false
   /** `stream.stdin.end` 已经到达：进程起来后要立刻关闭它的 stdin。 */
   private inputEnded = false
 
@@ -267,7 +268,8 @@ class AcpStream {
     // 协议只允许送完整行：流结束时没有换行的残行直接丢弃（与 agent 直接接管道时的行为一致）。
     this.pending = EMPTY
     this.reportStderr(true)
-    this.options.sink.exit(this.streamId, finalCode, finalSignal)
+    if (this.yielding) this.options.sink.failed(this.streamId, "too_many_streams")
+    else this.options.sink.exit(this.streamId, finalCode, finalSignal)
     this.options.log.info("stream", `进程退出 streamId=${this.streamId} code=${finalCode ?? "-"} signal=${finalSignal ?? "-"} stderr=${this.stderrBytes}B`)
     this.onDone(this.streamId)
   }
@@ -384,6 +386,14 @@ class AcpStream {
     }
   }
 
+  // 只有被正式任务回收的探测才上报忙。已启动的进程必须等实际退出后才能释放名额。
+  yieldForTask(): void {
+    if (!this.probe || this.finished || this.exited || this.yielding) return
+    if (!this.child) return this.fail("too_many_streams")
+    this.yielding = true
+    this.killTree()
+  }
+
   /** 断线/停止时忘记该流；进程仍在则结束整棵树。 */
   dispose(): void {
     if (this.finished) {
@@ -493,7 +503,7 @@ export class StreamManager {
         if (!retired) {
           retired = true
           const probes = [...this.streams.values()].filter(s => s.probe)
-          for (const stream of probes.slice(keep)) stream.kill(true)
+          for (const stream of probes.slice(keep)) stream.yieldForTask()
         }
       }
       await delay(50, undefined, { signal })

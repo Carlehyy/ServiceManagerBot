@@ -42,6 +42,19 @@ describe('数字员工页面静态结构', () => {
     expect(appSource).toContain("'/digital-employee': DigitalEmployeePage")
   })
 
+  it('目标电脑忙时提示自动恢复，旧清单只展示不可选', () => {
+    for (const ids of [undefined, ['old/model']]) {
+      const html = renderToStaticMarkup(createElement(EmployeeCatalogContext.Provider, {
+        value: { state: { key: 'writer', started: 0, ids, waiting: true }, refresh: noop },
+      }, createElement(DropdownMenu.Root, { open: true }, createElement(DropdownMenu.Content, null,
+        createElement(ModelItems, { agent: agents[0], disabled: false, onChange: async () => {} }),
+      ))))
+      expect(html).toContain('空闲后自动更新')
+      expect(html).not.toContain('重试')
+      if (ids) expect(html.match(/<div[^>]*title="old\/model"[^>]*>/)?.[0]).toContain('aria-disabled="true"')
+    }
+  })
+
   it('模型菜单只标识当前模型，未单独指定时跟随默认模型', () => {
     const menu = (model?: string) => renderToStaticMarkup(createElement(EmployeeCatalogContext.Provider, {
       value: { state: { key: 'writer', started: 0, ids: ['default', 'fast'], defaultModel: 'default' }, refresh: noop },

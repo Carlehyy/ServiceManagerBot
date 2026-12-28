@@ -255,7 +255,7 @@ describe("StreamManager", () => {
 })
 
 it("等待名额可取消，超时只结束未退出的探测，不终止正在工作的任务", async () => {
-  const { manager, waitFor } = createManager()
+  const { manager, events, waitFor } = createManager()
   manager.open(frame("task"))
   manager.open({ ...frame("catalog"), probe: true })
   await waitFor(e => e.t === "spawned" && e.streamId === "task")
@@ -269,4 +269,19 @@ it("等待名额可取消，超时只结束未退出的探测，不终止正在�
   expect(manager.has("catalog")).toBe(false)
   manager.write("task","still here\n")
   await waitFor(e => e.t === "stdout" && e.streamId === "task" && e.data === "echo:still here")
+  expect(events.filter(e => e.streamId === "catalog" && (e.t === "failed" || e.t === "exit")))
+    .toMatchObject([{ t: "failed", code: "too_many_streams" }])
+})
+
+it("让出名额的待启动探测可恢复，手动终止的探测仍按正常退出处理", async () => {
+  const { manager, events } = createManager({ delayMs: 200 })
+  manager.open({ ...frame("cancelled"), probe: true })
+  manager.kill("cancelled", true)
+  manager.open({ ...frame("deferred"), probe: true })
+  expect(await manager.yieldProbes(0, AbortSignal.timeout(4000), true, 0)).toBe(true)
+  expect(events).toMatchObject([
+    { t: "exit", streamId: "cancelled", signal: "SIGKILL" },
+    { t: "failed", streamId: "deferred", code: "too_many_streams" },
+  ])
+  expect(manager.size).toBe(0)
 })

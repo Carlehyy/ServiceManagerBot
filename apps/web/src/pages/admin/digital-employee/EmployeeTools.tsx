@@ -46,7 +46,8 @@ function ModelDepth({ agent, model, candidate, current, thought, disabled, onCha
       <span className="min-w-0 truncate font-medium" title={candidate}>{modelLabel(candidate)}</span>
     </DropdownMenuItem>
     <DropdownMenuSeparator />
-    {state?.error || unavailable
+    {state?.waiting ? <DropdownMenuItem disabled>电脑正忙，空闲后自动更新</DropdownMenuItem>
+      : state?.error || unavailable
       ? <DropdownMenuItem onSelect={event => { event.preventDefault(); catalog?.refresh() }}>
           {unavailable ? '模型已不可用' : state?.error} · 重试
         </DropdownMenuItem>
@@ -73,7 +74,7 @@ function ModelDepth({ agent, model, candidate, current, thought, disabled, onCha
 
 export function ModelItems({ agent, model, disabled, onChange, thought }: ModelProps) {
   const catalog = useContext(EmployeeCatalogContext)
-  const { ids, error, started } = catalog?.state ?? {}
+  const { ids, error, started, waiting, refreshing } = catalog?.state ?? {}
   const defaultModel = agent.defaultModel || catalog?.state?.defaultModel
   const selectedModel = model || defaultModel
   const refresh = catalog?.refresh
@@ -81,8 +82,8 @@ export function ModelItems({ agent, model, disabled, onChange, thought }: ModelP
   const [candidate, setCandidate] = useState<string>()
   const previous = useRef<string | undefined>(undefined)
   useEffect(() => {
-    if (!started || error) return
-    // 模型目录的缓存时间和等待秒数都相对于请求发起时的时间戳计算。
+    if (!started || error || refreshing) return
+    // 只在菜单打开后的 effect 中读时钟，计算缓存有效期和已等待秒数。
     if (ids) {
       if (Date.now() - started >= 60_000) refresh?.()
       return
@@ -91,7 +92,7 @@ export function ModelItems({ agent, model, disabled, onChange, thought }: ModelP
     update()
     const timer = window.setInterval(update, 1000)
     return () => clearInterval(timer)
-  }, [started, ids, error, refresh])
+  }, [started, ids, error, refresh, refreshing])
   const back = () => { previous.current = candidate; setCandidate(undefined) }
   if (candidate) return <DropdownMenuGroup onKeyDown={event => {
     if (event.key === 'ArrowLeft') { event.preventDefault(); back() }
@@ -100,10 +101,12 @@ export function ModelItems({ agent, model, disabled, onChange, thought }: ModelP
       disabled={disabled} back={back} onChange={(id, value) => onChange(id === defaultModel && agent.description === 'codeagent' ? '' : id, value)} />
   </DropdownMenuGroup>
   if (error) return <DropdownMenuItem onSelect={event => { event.preventDefault(); refresh?.() }}>{error} · 重试</DropdownMenuItem>
+  if (waiting && !ids) return <DropdownMenuItem disabled>电脑正忙，空闲后自动更新</DropdownMenuItem>
   if (!ids) return <DropdownMenuItem disabled>读取模型中…{elapsed >= 2 && ` 已等待 ${elapsed} 秒，最多 30 秒`}</DropdownMenuItem>
   if (!ids.length) return <DropdownMenuItem disabled>仅检测到默认模型，请检查电脑上的模型配置</DropdownMenuItem>
   return <DropdownMenuGroup aria-label="模型">
-    {ids.map(id => <DropdownMenuItem key={id} title={id} disabled={disabled}
+    {waiting && <DropdownMenuItem disabled>上次读取的模型，空闲后自动更新</DropdownMenuItem>}
+    {ids.map(id => <DropdownMenuItem key={id} title={id} disabled={disabled || refreshing || waiting}
       aria-current={selectedModel === id || undefined}
       className={selectedModel === id
         ? 'bg-accent font-semibold text-accent-foreground focus-visible:inset-ring-2 focus-visible:inset-ring-ring'

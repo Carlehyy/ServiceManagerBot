@@ -9,6 +9,7 @@ type CatalogState = {
   skills?: string[]
   thought?: { values: string[]; current: string }
   refreshing?: boolean
+  waiting?: boolean
   requiresControlUpdate?: boolean
   compact?: boolean
   error?: string
@@ -31,22 +32,22 @@ export function useEmployeeCatalog(agent?: DigitalEmployeeAgent | null, model?: 
     if (!id) { setState(undefined); return }
     let current = true
     const controller = new AbortController()
-    // 与菜单显示的等待时间和缓存过期时间使用同一个时钟。
     const started = Date.now()
-    const timeout = window.setTimeout(() => controller.abort(), 30000)
     // 到期后只保留模型清单，档位等待本次探测结果。
     setState(previous => previous?.key === key && previous.ids?.length
-      ? { ...previous, started, thought: undefined, refreshing: true }
+      ? { key, started, ids: previous.ids, refreshing: true }
       : { key, started })
-    void employeeCatalog(id, controller.signal, model).then(
-      data => { if (current) setState({ key, started, ...data }) },
+    void employeeCatalog(id, controller.signal, model, ids => {
+      if (current) setState({ key, started, ids, waiting: true, refreshing: true })
+    }).then(
+      data => { if (current) setState({ key, started: Date.now(), ...data }) },
       reason => {
         if (!current) return
-        const error = controller.signal.aborted ? '读取超时' : reason instanceof Error ? reason.message : '读取失败'
+        const error = reason instanceof Error ? reason.message : '读取失败'
         setState({ key, started, error })
       },
-    ).finally(() => clearTimeout(timeout))
-    return () => { current = false; clearTimeout(timeout); controller.abort() }
+    )
+    return () => { current = false; controller.abort() }
   }, [key, id, attempt, model])
   return { state: state?.key === key ? state : undefined, refresh }
 }

@@ -247,14 +247,59 @@ export async function employeeModels(id: string, signal?: AbortSignal): Promise<
   return (await employeeCatalog(id, signal)).ids
 }
 
-export async function employeeCatalog(id: string, signal?: AbortSignal, model?: string) {
-  const query = model ? '?model=' + encodeURIComponent(model) : ''
-  const result = await api<{ ids: unknown; defaultModel?: unknown; skills?: unknown; requiresControlUpdate?: boolean; thought?: { values: string[]; current: string }; compact?: boolean }>('GET', `${DIGITAL_EMPLOYEE_PATH}/agents/${encodeURIComponent(id)}/models${query}`, undefined, { signal })
+type CatalogResponse = {
+  ids?: unknown; defaultModel?: unknown; skills?: unknown; requiresControlUpdate?: boolean
+  thought?: { values: string[]; current: string }; compact?: boolean
+  pending?: boolean; previousIds?: unknown; revision?: unknown
+}
+
+function modelIds(ids: unknown): ids is string[] {
+  return Array.isArray(ids) && ids.every(id => typeof id === 'string' && id.trim())
+}
+
+function waitForCatalog(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    signal?.throwIfAborted()
+    const abort = () => { clearTimeout(timer); reject(signal?.reason) }
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve() }, ms)
+    signal?.addEventListener('abort', abort, { once: true })
+  })
+}
+
+export async function employeeCatalog(id: string, signal?: AbortSignal, model?: string, waiting?: (previousIds?: string[]) => void) {
+  const params = new URLSearchParams()
+  if (model) params.set('model', model)
+  if (waiting) params.set('recover', '1')
+  const deadline = Date.now() + 10 * 60_000
+  let backoff = 1000
+  let result: CatalogResponse
+  for (;;) {
+    signal?.throwIfAborted()
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) throw Error('等待超时')
+    const query = params.size ? '?' + params.toString() : ''
+    const timeout = AbortSignal.timeout(Math.min(30_000, remaining))
+    const request = signal ? AbortSignal.any([signal, timeout]) : timeout
+    try {
+      result = await api<CatalogResponse>('GET', `${DIGITAL_EMPLOYEE_PATH}/agents/${encodeURIComponent(id)}/models${query}`, undefined, { signal: request })
+    } catch (reason) {
+      if (timeout.aborted) throw Error(Date.now() >= deadline ? '等待超时' : '读取超时')
+      throw reason
+    }
+    if (!waiting || result?.pending !== true) break
+    // Only a pending read can be repeated. Never retry settings, prompts or other errors.
+    if (typeof result.revision !== 'string' || !result.revision || result.revision.length > 128 ||
+        (params.has('revision') && params.get('revision') !== result.revision)) throw Error('助手配置已变化')
+    params.set('revision', result.revision)
+    waiting(modelIds(result.previousIds) && result.previousIds.length ? result.previousIds : undefined)
+    await waitForCatalog(Math.min(backoff, deadline - Date.now()), signal)
+    backoff = Math.min(backoff * 2, 5000)
+  }
   const ids = result?.ids
-  if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string' && id.trim())) throw Error('模型列表格式错误')
+  if (!modelIds(ids)) throw Error('模型列表格式错误')
   const skills: string[] = Array.isArray(result.skills) ? result.skills.filter(name => typeof name === 'string') : []
   const defaultModel = typeof result.defaultModel === 'string' && ids.includes(result.defaultModel) ? result.defaultModel : undefined
-  return { ids: ids as string[], skills, defaultModel, thought: result.thought, compact: result.compact, requiresControlUpdate: result.requiresControlUpdate }
+  return { ids, skills, defaultModel, thought: result.thought, compact: result.compact, requiresControlUpdate: result.requiresControlUpdate }
 }
 
 export function takeQueuedMessage(id: string, removeQueued: string) {

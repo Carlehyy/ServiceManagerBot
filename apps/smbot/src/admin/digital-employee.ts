@@ -22,6 +22,8 @@ const MAX_TEXT = 12_000
 const MAX_TITLE = 120
 const POLL_MAX = 200
 const RUN_TIMEOUT_MS = 10 * 60_000
+const CATALOG_FRESH_MS = 60_000
+const CATALOG_DISPLAY_MS = 10 * 60_000
 /**
  * 冷会话接续上下文：新开 agent 会话时，把本会话此前的对话记录随本次消息一并带给助手。
  * 只带回有正文的完整消息（失败、中断的回复正文是提示语，不能当作助手说过的话）。
@@ -319,12 +321,14 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         : current.profile.cwd === agent.profile.cwd)
   })
   type ModelCatalog = { thought?: AcpConnection["thought"]; compact?: boolean; ids: string[]; defaultModel?: string; skills: readonly string[] }
-  const modelLists = new Map<string, ModelCatalog & { ownerId: number; fingerprint: string; expires: number }>()
+  const modelLists = new Map<string, ModelCatalog & { ownerId: number; fingerprint: string; fetchedAt: number }>()
   let lastSettingsRequest = 0
   type CatalogAgent = NonNullable<ReturnType<typeof owned>>
   const pendingModels = new Map<string, { result: Promise<ModelCatalog | undefined>; replies: Set<FastifyReply> }>()
   const activeProbes = new Map<string, { released: Promise<boolean>; claimed: boolean }>()
   const probeHost = (agent: CatalogAgent) => JSON.stringify([agent.ownerId, agent.host.id])
+  const macTaskActive = (agent: CatalogAgent) => agent.host.os === "macos" &&
+    [...activeRuns.values()].some(run => run.hostId === agent.host.id)
   const modelKey = (id: string, model?: string) => JSON.stringify([id, model])
   function currentAgent(agent: CatalogAgent) {
     const current = registry.catalog().agents.get(agent.id)
@@ -393,26 +397,46 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return { ids, defaultModel, skills, thought, compact }
   }
 
-  app.get<{ Params: { id: string }; Querystring: { model?: string } }>("/api/admin/digital-employee/agents/:id/models", async (req, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { model?: string; recover?: string; revision?: string } }>("/api/admin/digital-employee/agents/:id/models", async (req, reply) => {
     const agent = owned(req, reply, req.params.id)
     if (!agent) return
     const model = req.query.model ?? agent.profile.model
     if (model !== undefined && (typeof model !== "string" || !ACP_MODEL_ID.test(model)))
       return reply.code(400).send({ error: "请选择当前助手提供的模型" })
-    const catalog = await modelCatalog(agent, model, reply)
+    if (req.query.revision !== undefined && req.query.revision !== agent.fingerprint)
+      return reply.code(409).send({ error: "助手配置已变化，请重新读取模型" })
+    const recover = req.query.recover === "1" && agent.profile.preset !== "codeagent"
+    if (recover && hostOffline(agent)) return reply.code(409).send({ error: HOST_OFFLINE })
+    const catalog = await modelCatalog(agent, model, reply, recover)
     if (catalog) return visibleModels(agent, catalog)
   })
 
-  async function modelCatalog(agent: CatalogAgent, model: string | undefined, reply: FastifyReply) {
+  async function modelCatalog(agent: CatalogAgent, model: string | undefined, reply: FastifyReply, recover = false) {
     const cacheKey = modelKey(agent.id, model)
-    const previous = modelLists.get(cacheKey)
-    if (previous?.ownerId === agent.ownerId && previous.fingerprint === agent.fingerprint && previous.expires > Date.now()) return previous
+    const cached = modelLists.get(cacheKey)
+    const previous = cached?.ownerId === agent.ownerId && cached.fingerprint === agent.fingerprint ? cached : undefined
+    if (previous && previous.fetchedAt + CATALOG_FRESH_MS > Date.now()) return previous
+
+    // Only a live picker asks again. Do not hold a daemon stream or enqueue a
+    // background probe after the viewer leaves. Expired IDs are display-only.
+    function defer() {
+      if (!currentAgent(agent)) { reply.code(404).send({ error: NO_AGENT }); return }
+      if (hostOffline(agent)) { reply.code(409).send({ error: HOST_OFFLINE }); return }
+      const visible = previous && previous.fetchedAt + CATALOG_DISPLAY_MS > Date.now()
+      reply.header("Cache-Control", "no-store").code(202).send({
+        pending: true, revision: agent.fingerprint, previousIds: visible ? previous.ids : undefined,
+      })
+    }
 
     const key = JSON.stringify([agent.ownerId, cacheKey, agent.fingerprint])
     let pending = pendingModels.get(key)
     if (!pending) {
       // 只等请求开始前已在同一电脑上的探测，避免相互等待。正式任务不走这条路径。
       const previousProbe = activeProbes.get(probeHost(agent))
+      if (recover && (macTaskActive(agent) || (agent.host.os === "macos" && previousProbe))) {
+        defer()
+        return
+      }
       const replies = new Set<FastifyReply>()
       const signal = AbortSignal.timeout(25_000)
       const result = readModels(agent, model, signal).catch(async error => {
@@ -423,7 +447,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         // Mac 在探测退出后还要复查负载。补试即使最终被拒，也会在复查期间短暂占用名额。
         for (;;) {
           if (signal.aborted || ![...replies].some(r => !r.raw.destroyed)) throw error
-          if (agent.host.os !== "macos" || ![...activeRuns.values()].some(run => run.hostId === agent.host.id)) break
+          if (!macTaskActive(agent)) break
           await delay(200, undefined, { signal }).catch(() => { throw error })
         }
         const current = currentAgent(agent)
@@ -439,11 +463,17 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         reply.code(404).send({ error: NO_AGENT })
         return
       }
-      for (const [id, entry] of modelLists) if (entry.expires <= Date.now()) modelLists.delete(id)
-      const entry = { ownerId: agent.ownerId, fingerprint: agent.fingerprint, ...catalog, expires: Date.now() + 60_000 }
+      const now = Date.now()
+      for (const [id, entry] of modelLists)
+        if (entry.fetchedAt + CATALOG_DISPLAY_MS <= now) modelLists.delete(id)
+      const entry = { ownerId: agent.ownerId, fingerprint: agent.fingerprint, ...catalog, fetchedAt: now }
       if (catalog.ids.length) modelLists.set(cacheKey, entry)
+      else modelLists.delete(cacheKey)
       return entry
-    } catch (error) { reply.code(409).send({ error: publicRunError(error) }) }
+    } catch (error) {
+      if (recover && error instanceof AcpError && error.code === ACP_HOST_BUSY) defer()
+      else reply.code(409).send({ error: publicRunError(error) })
+    }
     finally { pending.replies.delete(reply) }
   }
 
@@ -631,7 +661,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       }
       const list = modelLists.get(modelKey(agent.id, model))
       if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.model !== "string" ||
-        (body.model && (list?.ownerId !== agent.ownerId || list.fingerprint !== agent.fingerprint || !list.ids.includes(body.model)))) {
+        (body.model && (list?.ownerId !== agent.ownerId || list.fingerprint !== agent.fingerprint ||
+          list.fetchedAt + CATALOG_FRESH_MS <= Date.now() || !list.ids.includes(body.model)))) {
         return reply.code(400).send({ error: "请选择当前助手提供的模型" })
       }
       if (body.model === (conversation.model ?? "")) return { conversation }

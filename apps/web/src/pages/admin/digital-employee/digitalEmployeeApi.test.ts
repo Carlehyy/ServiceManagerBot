@@ -28,6 +28,63 @@ const mockedApi = vi.mocked(api)
 beforeEach(() => mockedApi.mockReset())
 
 describe('数字员工 API', () => {
+  it('忙碌跨过 30 秒后仍能自动恢复模型、档位和技能，始终只读同一助手的同一候选模型', async () => {
+    vi.useFakeTimers()
+    try {
+      const waiting = vi.fn()
+      const revision = 'first'
+      const ready = { ids: ['new/model'], skills: ['doc'], thought: { values: ['high'], current: 'high' }, compact: true }
+      const start = Date.now()
+      mockedApi.mockImplementation(async () => Date.now() - start < 45_000
+        ? { pending: true, revision, previousIds: ['old/model'] } : ready)
+      const result = employeeCatalog('abc', new AbortController().signal, 'new/model', waiting)
+      await vi.advanceTimersByTimeAsync(32_000)
+      expect(waiting).toHaveBeenCalledWith(['old/model'])
+      expect(mockedApi.mock.calls.length).toBeLessThan(13)
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(await result).toEqual(ready)
+      for (const [i, call] of mockedApi.mock.calls.entries()) {
+        expect(call[0]).toBe('GET')
+        const url = new URL(call[1], 'https://test.invalid')
+        expect(url.pathname).toBe(DIGITAL_EMPLOYEE_PATH + '/agents/abc/models')
+        expect(url.searchParams.get('model')).toBe('new/model')
+        expect(url.searchParams.get('recover')).toBe('1')
+        expect(url.searchParams.get('revision')).toBe(i ? revision : null)
+      }
+    } finally { vi.useRealTimers() }
+  })
+
+  it('离开时中止等待，不继续发请求，普通错误不重试', async () => {
+    vi.useFakeTimers()
+    try {
+      const controller = new AbortController()
+      mockedApi.mockResolvedValueOnce({ pending: true, revision: 'v1' })
+      const aborted = expect(employeeCatalog('abc', controller.signal, undefined, vi.fn())).rejects.toMatchObject({ name: 'AbortError' })
+      await vi.advanceTimersByTimeAsync(50)
+      controller.abort()
+      await aborted
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mockedApi).toHaveBeenCalledOnce()
+      mockedApi.mockRejectedValueOnce(new ApiError('登录失效', 409))
+      await expect(employeeCatalog('abc', new AbortController().signal, undefined, vi.fn())).rejects.toThrow('登录失效')
+      expect(mockedApi).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('持续繁忙也有截止时间，超时后不再自动探测', async () => {
+    vi.useFakeTimers()
+    try {
+      mockedApi.mockResolvedValue({ pending: true, revision: 'v1' })
+      const timedOut = expect(employeeCatalog('abc', new AbortController().signal, undefined, vi.fn())).rejects.toThrow('等待超时')
+      await vi.advanceTimersByTimeAsync(601_000)
+      await timedOut
+      const calls = mockedApi.mock.calls.length
+      expect(calls).toBeLessThan(130)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mockedApi).toHaveBeenCalledTimes(calls)
+    } finally { vi.useRealTimers() }
+  })
+
   it('一次读取模型和运行时 Skill，兼容只返回模型的服务端', async () => {
     mockedApi.mockResolvedValueOnce({ ids: ['demo'], skills: ['dsh-doc'] })
     await expect(employeeCatalog('a')).resolves.toEqual({ ids: ['demo'], skills: ['dsh-doc'] })
