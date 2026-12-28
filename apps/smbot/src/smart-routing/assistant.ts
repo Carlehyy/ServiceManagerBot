@@ -19,10 +19,15 @@ const profileSchema = z.strictObject({
   enabled: z.boolean(),
   agentId: z.union([agent, z.literal(""), z.literal(PERSONAL)]),
   principles: multiline.refine(text => text.length <= 4000),
-  delegates: z.array(z.strictObject({
-    agentId: agent,
-    capability: multiline.refine(text => text.length > 0 && text.length <= 300),
-  })).max(30),
+  askWhen: multiline.refine(text => text.length <= 1000).optional(),
+  delegates: z
+    .array(
+      z.strictObject({
+        agentId: agent,
+        capability: multiline.refine(text => text.length > 0 && text.length <= 300),
+      }),
+    )
+    .max(30),
 })
 function validProfile(value: z.infer<typeof profileSchema>) {
   const ids = new Set(value.delegates.map(entry => entry.agentId))
@@ -73,7 +78,7 @@ export function handoff(db: DatabaseSync, owner: number, active: AssistantSettin
   const previous = assistantRequest.parse(JSON.parse(String(row.previous)))
   const { revision, ...profile } = previous
   if (!previous.enabled || hashText(JSON.stringify(profile)) !== revision ||
-      previous.principles !== active.principles ||
+      previous.principles !== active.principles || previous.askWhen!==active.askWhen ||
       previous.agentId !== (active.agentId === PERSONAL ? legacyId : PERSONAL)) return { legacyId }
   const delegates = previous.delegates.filter(d => active.delegates.some(
     a => a.agentId === d.agentId && a.capability === d.capability))
@@ -95,7 +100,7 @@ export function writeAssistant(db: DatabaseSync, owner: number, input: Assistant
   const switching = current.agentId && next.agentId && (current.agentId === PERSONAL) !== (next.agentId === PERSONAL)
   if (switching) {
     const legacyId = current.agentId === PERSONAL ? next.agentId : current.agentId
-    const compatible = current.enabled && next.enabled && current.principles === next.principles &&
+    const compatible = current.enabled && next.enabled && current.principles === next.principles && current.askWhen===next.askWhen &&
       next.delegates.every(d => current.delegates.some(a => a.agentId === d.agentId && a.capability === d.capability))
     const returning = compatible ? handoff(db, owner, current)?.previous : undefined
     // Returning after pruning a delegate changes the profile hash. Retain the same lead and

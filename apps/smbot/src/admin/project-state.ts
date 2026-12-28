@@ -27,15 +27,15 @@ export function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
 
 export const revision = z.int().positive()
 export const date = z.union([z.literal(""), z.iso.date().refine((d) => d >= "1900-01-01")])
-export const accessSQL = "assignee=? AND cancelled=0 AND isGroup=0"
+export const accessSQL = "assignee=? AND cancelled=0 AND isGroup=0 AND eventArchived=0"
 export const visibleSQL = "owner=? OR id IN (SELECT project FROM tasks WHERE " + accessSQL + ")"
 
 // Empty strings represent absent dates on the wire and in the original STRICT tables.
 // Preserve old IDs, NOT NULL constraints and receipt history in a single migration.
 export function migrate(db: DatabaseSync) {
   const version = Number(db.prepare("PRAGMA user_version").get()?.user_version)
-  if (version > 1) throw Error("unsupported_project_schema")
-  if (version === 1) return
+  if (version > 2) throw Error("unsupported_project_schema")
+  if (version >= 1) return
   db.exec(`BEGIN IMMEDIATE;
   ALTER TABLE projects ADD COLUMN phase TEXT NOT NULL DEFAULT 'planning';
   ALTER TABLE projects ADD COLUMN previous TEXT NOT NULL DEFAULT 'planning';

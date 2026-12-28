@@ -1,11 +1,14 @@
-// npx tsx scripts/assistant-load.ts [days] — isolated, accelerated. No model, gateway or network.
+// npx tsx scripts/assistant-load.ts [days] [--archive] — isolated, accelerated. No model, gateway or network.
 import assert from "node:assert/strict"
+import { DatabaseSync } from "node:sqlite"
 import { mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setImmediate } from "node:timers/promises"
 import Fastify from "fastify"
-import { projectAccess } from "../apps/smbot/src/admin/projects.js"
+import { projectAccess, projectService } from "../apps/smbot/src/admin/projects.js"
+import { eventDigest } from "../apps/smbot/src/smart-routing/models.js"
+import { events } from "../apps/smbot/src/smart-routing/ledger.js"
 import { DailyBriefs } from "../apps/smbot/src/personal-assistant/briefs.js"
 import { createSmartRoutingRuntime } from "../apps/smbot/src/smart-routing/runtime.js"
 import { SmartRoutingStore } from "../apps/smbot/src/smart-routing/store.js"
@@ -16,9 +19,10 @@ const base = Date.parse("2026-12-28T00:00:00+08:00")
 const dir = mkdtempSync(join(tmpdir(), "assistant-load-"))
 const file = join(dir, "routing.db")
 const app = Fastify()
-const projects = projectAccess(app, { listPlatformAccounts: () => [1, 2].map(id => ({
+const accounts = { listPlatformAccounts: () => [1, 2].map(id => ({
   id, username: "manager" + id, name: "测试成员" + id, role: "user" as const, enabled: true, email: "", mustChangePassword: false,
-})) }, join(dir, "projects.db"))
+})) }
+const projects = projectAccess(app, accounts, join(dir, "projects.db"))
 const owner = projects(1)
 const original = Date.now
 let now = base
@@ -129,9 +133,81 @@ async function runDay(day: number) {
   }
 }
 
+// A second profile measures both SQLite stores with a fixed set of 40 open tasks.
+// Every day adds 250 completed assessments and updates all 40 threads. No model latency.
+function runArchive() {
+  const path = join(dir, "projects.db")
+  const service = projectService(accounts, path)
+  const store = new SmartRoutingStore(file, () => now)
+  const intake: number[] = [], dispatch: number[] = []
+  function stats(values: number[]) {
+    values.sort((a, b) => a - b)
+    const quantile = (p: number) => +values[Math.floor(p * values.length)]!.toFixed(3)
+    return { p50: quantile(.5), p95: quantile(.95) }
+  }
+  function sampleWorkspace() {
+    return stats(Array.from({ length: 40 }, () => {
+      const t = performance.now()
+      const view = service.access(1).workspace()
+      assert.equal(view.projects.length, 1)
+      assert.equal(view.projects[0]!.tasks.length, 40)
+      return performance.now() - t
+    }))
+  }
+  try {
+    const keyId = store.createKey(1, "工单", 1).key.id
+    const rule = { id: crypto.randomUUID(), name: "跟进", enabled: true, source: "tickets", eventType: "", keyword: "", agentId: "helper", attention: "needed" as const }
+    const supervisor = { revision: "trial", agentId: "helper", name: "助理", fingerprint: "fake" }
+    for (let day = 0; day < days; day++) {
+      for (let i = 0; i < 290; i++) {
+        now = base + day * 86400000 + i * 290000
+        const event = { source: "tickets", thread_id: "issue-" + i, event_id: day + "-" + i, title: "合成工单 " + i, type: "created" }
+        const input = { ownerId: 1, keyId, event, digest: eventDigest(event), enabled: true, revision: "v", agentName: "助理",
+          ...(i < 40 ? { rule } : { rule: null, supervisor }) }
+        const t = performance.now()
+        const receipt = store.accept(input)
+        assert(!receipt.replayed)
+        const accepted = performance.now()
+        intake.push(accepted - t)
+        const run = store.nextAccepted([])
+        assert(run && run.id === receipt.id)
+        store.register(run, service)
+        assert(store.startRun(run.id, "fake"))
+        dispatch.push(performance.now() - accepted)
+        if (i < 40) store.settle(run.id, { status: "completed", summary: "合成回复", options: [] })
+        else store.planResult(run, "例行巡检无需跟进")
+        store.flush(service)
+        if (i % 5 === 0) {
+          assert(store.accept(input).replayed)
+          repeats++
+        }
+        if (!day && i === 39) console.log({ beforeArchiveMs: sampleWorkspace() })
+      }
+    }
+    assert(!store.nextAccepted([]))
+    const db = new DatabaseSync(path, { readOnly: true })
+    try {
+      const archived = db.prepare("SELECT count(*) n FROM tasks WHERE eventArchived=1").get()?.n
+      assert.equal(archived, days * 250)
+      const t = performance.now()
+      const received = events(store.db, 1, 1, "").total
+      const pageMs = performance.now() - t
+      assert.equal(received, days * 290)
+      assert.equal(events(store.db, 1, 1, "", undefined, true).total, 0)
+      const size = (name: string) => +(statSync(name).size / 1048576).toFixed(2)
+      console.log({ received, repeats, archived, intakeMs: stats(intake), dispatchMs: stats(dispatch), pageMs,
+        afterArchiveMs: sampleWorkspace(), routingMiB: size(file), projectsMiB: size(path), rssMiB: Math.round(process.memoryUsage().rss / 1048576) })
+    } finally { db.close() }
+  } finally {
+    store.close()
+    service.close()
+  }
+}
+
 try {
   Date.now = () => now
-  for (let day = 0; day < days; day++) await runDay(day)
+  if (process.argv.includes("--archive")) runArchive()
+  else for (let day = 0; day < days; day++) await runDay(day)
 } finally {
   Date.now = original
   await app.close()

@@ -1,3 +1,5 @@
+import { EventResults } from './EventResults'
+import { TaskEvents } from '../smart-routing/EventsPanel'
 import { Person } from './MemberPicker'
 import { differenceInCalendarDays, parseISO } from 'date-fns'
 import { ProgressEditor, useTaskProgress } from './TaskProgress'
@@ -62,6 +64,7 @@ export function TaskDetail({
             </a>
             {parent && ' / ' + parent}
           </SheetDescription>
+          <TaskEvents task={task.id}/>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <span className="flex min-w-0 items-center gap-1">
               <Person member={task.assignee} /> 负责
@@ -110,7 +113,8 @@ export function TaskDetail({
             </div>
           )}
           {task.mine && canEdit && <ProgressEditor task={task} editor={editor} />}
-          <Files
+          {task.mine && project.owned && <EventResults key={task.id} change={change} task={task.id} project={project.name} onAdopt={()=>setChange(c=>c+1)} />}
+          <Files change={change}
             project={project}
             task={task}
             event={composing ? undefined : event}

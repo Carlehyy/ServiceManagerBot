@@ -1,8 +1,9 @@
 /**
  * 智能路由运行时：受理、排队、执行与注意力策略（内存库 + 假执行器，不起服务、不连助手）。
- * 覆盖：普通完成不打扰、需要处理/失败才生成待办、silent 规则不生成待办、执行前复核、暂停与未命中、
+ * 覆盖：普通完成不打扰、需要处理/失败才生成待办、silent 规则保留办理入口、执行前复核、暂停与未命中、
  * 重复事件不重复执行、同一账号串行、服务停止时在途运行记为中断。
  */
+import { projectService } from "../src/admin/projects.js"
 import { randomUUID } from "node:crypto"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -47,13 +48,13 @@ class FakeExecutor implements RoutingExecutor {
 const done = (summary = "已处理") => async () => ({ text: JSON.stringify({ status: "completed", summary }) })
 const needsAttention = async () => ({ text: JSON.stringify({ status: "needs_attention", summary: "需要选值班人", options: ["今天", "明天"] }) })
 
-function world(options: { runTimeoutMs?: number; personal?: import("../src/smart-routing/runtime.js").SmartRoutingRuntimeOptions["personal"]; agents?: ManagedAgent[]; behavior?: (input: RoutingExecutorInput) => Promise<{ text: string }>; presence?: (hosts: readonly ManagedAgent["host"][]) => HostPresence } = {}) {
+function world(options: { projects?:ReturnType<typeof projectService>; runTimeoutMs?: number; personal?: import("../src/smart-routing/runtime.js").SmartRoutingRuntimeOptions["personal"]; agents?: ManagedAgent[]; behavior?: (input: RoutingExecutorInput) => Promise<{ text: string }>; presence?: (hosts: readonly ManagedAgent["host"][]) => HostPresence } = {}) {
   const agents = new Map((options.agents ?? [makeAgent(OWNER)]).map(agent => [agent.id, agent]))
   const store = new SmartRoutingStore(null)
   const executor = new FakeExecutor(options.behavior ?? done())
   const runtime = createSmartRoutingRuntime(store, {
     registry: { catalog: () => ({ status: "ready" as const, agents }), open: () => { throw new Error("测试里不应打开真实连接") } },
-    executor,
+    projects:options.projects,executor,
     personal: options.personal,
     runTimeoutMs: options.runTimeoutMs,
     presence: options.presence,
@@ -212,17 +213,17 @@ describe("智能路由运行时", () => {
     expect(items[0]).toMatchObject({ runId: id, title: "检查新工单：待跟进", summary: "需要选值班人", options: ["今天", "明天"] })
   })
 
-  it("silent 规则不生成待办：需要处理与失败都只留执行记录", async () => {
+  it("silent 规则保留办理入口：决策和受阻仍可答复", async () => {
     const needs = world({ behavior: needsAttention })
     enable(needs, [rule({ attention: "silent" })])
     await settle(needs.store, needs.runtime.ingest(OWNER, event()).id)
-    expect(needs.store.pendingCount(OWNER)).toBe(0)
+    expect(needs.store.pendingCount(OWNER)).toBe(1)
 
     const failed = world({ behavior: async () => { throw new Error("boom") } })
     enable(failed, [rule({ attention: "silent" })])
     const run = await settle(failed.store, failed.runtime.ingest(OWNER, event("ticket-18")).id)
     expect(run).toMatchObject({ status: "failed", reason: "助手运行失败" })
-    expect(failed.store.pendingCount(OWNER)).toBe(0)
+    expect(failed.store.pendingCount(OWNER)).toBe(1)
   })
 
   it("运行失败生成待办并给出中文原因，不回显底层错误", async () => {
@@ -465,7 +466,8 @@ describe("超级助理", () => {
     expect(w.store.listAttention(OWNER,1).items).toEqual([card])
     expect(() => w.runtime.answer(OTHER,card.id,"继续")).toThrow()
     w.runtime.answer(OWNER,card.id,"继续")
-    expect(() => w.runtime.answer(OWNER,card.id,"继续")).toThrow()
+    expect(() => w.runtime.answer(OWNER,card.id,"继续")).not.toThrow()
+    expect(() => w.runtime.answer(OWNER,card.id,"改期")).toThrow()
     await at(w,"decision")
     const next = w.store.listAttention(OWNER,1).items[0]!
     expect(next.itemId).toBe(card.itemId)
@@ -664,3 +666,195 @@ it("策略优化拒绝无效回复，模型返回多余权限字段时不写回"
     .rejects.toMatchObject({ code: "invalid_strategy" })
   expect(w.store.assistant(OWNER)).toEqual(saved)
 })
+
+it("无关规则改动不会使原事项失去续办能力，撤销相关规则仍拒绝", async () => {
+  const w = world({ behavior: needsAttention })
+  const original = rule()
+  enable(w, [original])
+  await settle(w.store, w.runtime.ingest(OWNER, event()).id)
+  const card = w.store.listAttention(OWNER, 1).items[0]!
+  w.store.saveRules(OWNER, [rule({ source: "mail" }), original], w.store.settings(OWNER).revision)
+  w.runtime.answer(OWNER, card.id, "今天")
+  await new Promise(resolve => setImmediate(resolve))
+  expect(w.executor.calls).toHaveLength(2)
+  w.store.saveRules(OWNER, [], w.store.settings(OWNER).revision)
+  const next = w.store.listAttention(OWNER, 1).items[0]!
+  expect(() => w.runtime.answer(OWNER, next.id, "明天")).toThrow()
+})
+
+function tracking() {
+  const dir = mkdtempSync(path.join(tmpdir(), "event-project-"))
+  rmDirs.push(dir)
+  return projectService(
+    { listPlatformAccounts: () => [OWNER, OTHER].map(id => ({ id, username: "user" + id, role: "user", enabled: true })) as never },
+    path.join(dir, "p.db"),
+  )
+}
+it("registers before dispatch, reuses a private task across rules and only retries failed writes", async () => {
+  const projects = tracking()
+  const access = projects.access(OWNER)
+  const observed: string[] = []
+  const w = world({
+    projects,
+    behavior: async () => {
+      observed.push(access.workspace().projects[0]!.tasks[0]!.id)
+      return done("私有草稿")()
+    },
+  })
+  enable(w, [rule({ keyword: "一" }), rule()])
+  const saved = access.recordEvent
+  const writes = vi.spyOn(access, "recordEvent").mockImplementation(() => {
+    throw Error("不可写")
+  })
+  vi.spyOn(projects, "access").mockImplementation(id => {
+    expect(id).toBe(OWNER)
+    return access
+  })
+  w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), askWhen: "承诺时先问本人", principles: "仅供未命中判断" })
+  const first = { ...event(), thread_id: "42", title: "一" }
+  await settle(w.store, w.runtime.ingest(OWNER, first).id)
+  expect(observed).toHaveLength(1)
+  expect(w.executor.calls[0]!.prompt).toContain("承诺时先问本人")
+  expect(w.executor.calls[0]!.prompt).not.toContain("仅供未命中判断")
+  expect(w.store.db.prepare("SELECT state FROM sr_task_ops").get()?.state).toBe("pending")
+  writes.mockImplementation(saved)
+  w.store.db.exec("UPDATE sr_task_ops SET due=0")
+  w.store.flush(projects)
+  expect(access.results(observed[0]!)).toHaveLength(1)
+  expect(w.executor.calls).toHaveLength(1)
+  await settle(w.store, w.runtime.ingest(OWNER, { ...event("e2"), thread_id: "42" }).id)
+  expect(observed).toEqual([observed[0], observed[0]])
+  expect(access.workspace().projects[0]!.tasks[0]!.progress).toBe(0)
+  await settle(w.store, w.runtime.ingest(OWNER, event("e3")).id)
+  expect(access.workspace().projects[0]!.tasks).toHaveLength(2)
+  vi.restoreAllMocks()
+  expect(projects.access(OTHER).workspace().projects).toHaveLength(0)
+})
+it("replays project receipts across restart, rejects mutated operations and refuses unavailable projects", async () => {
+  const projects = tracking(),
+    access = projects.access(OWNER)
+  const input = { run: randomUUID(), item: randomUUID(), business: "B", title: "private", goal: "triage" as const }
+  const t = access.registerEvent(input)
+  projects.close()
+  expect(access.registerEvent(input)).toEqual(t)
+  expect(() => access.registerEvent({ ...input, title: "changed" })).toThrow()
+  const result = { ticket: t, run: input.run, status: "ignored" }
+  access.recordEvent(result)
+  access.recordEvent(result)
+  expect(() => access.recordEvent({ ...result, status: "completed" })).toThrow()
+  expect(access.workspace().projects[0]!.tasks).toHaveLength(0)
+  const w = world({ projects })
+  enable(w, [rule({ projectId: randomUUID(), publicTitle: "公开标题" })])
+  expect((await settle(w.store, w.runtime.ingest(OWNER, event()).id))?.reason).toContain("归属冲突")
+  expect(w.executor.calls).toHaveLength(0)
+})
+
+it("积压期间可查本人事项，超过十五分钟整批停止，只恢复本人选择的一条",async()=>{
+  const {eventBrief}=await import("../src/personal-assistant/routing.js")
+  const accounts={listPlatformAccounts:()=>[OWNER,OTHER].map(id=>({id,username:"m"+id,role:"user",enabled:true})) as never}
+  const projects=projectService(accounts,":memory:")
+  let clock=Date.now()
+  const store=new SmartRoutingStore(null,()=>clock)
+  const agents=new Map([[makeAgent(OWNER).id,makeAgent(OWNER)]])
+  let release!:()=>void
+  const gate=new Promise<void>(resolve=>{release=resolve})
+  const executor=new FakeExecutor(async()=>{await gate;return done("内部处理完成")()})
+  const runtime=createSmartRoutingRuntime(store,{projects,executor,registry:{catalog:()=>({status:"ready",agents}),open(){throw Error("no ACP")}}})
+  runtimes.push(runtime)
+  store.saveRules(OWNER,[rule()],store.settings(OWNER).revision)
+  store.saveEnabled(OWNER,true,store.settings(OWNER).revision)
+  const first=runtime.ingest(OWNER,{...event("held"),title:"甲的私信"})
+  try{
+    const queued=Array.from({length:64},(_,n)=>runtime.ingest(OWNER,event("queued-"+n)))
+    await new Promise(r=>setImmediate(r))
+    expect(executor.calls).toHaveLength(1)
+    expect(eventBrief(runtime,projects.access(OWNER),OWNER,"事件中枢「甲的私信」进度如何")).toContain("甲的私信")
+    expect(eventBrief(runtime,projects.access(OTHER),OTHER,"事件中枢进度如何")).not.toContain("甲的私信")
+    clock+=900000
+    expect(store.expireStale()).toHaveLength(0)
+    clock++
+    expect(store.expireStale()).toHaveLength(64)
+    expect(store.pendingCount(OWNER)).toBe(64)
+    expect(store.getRun(OWNER,queued[0]!.id)?.status).toBe("failed")
+    expect(projects.access(OWNER).workspace().projects[0]?.tasks).toHaveLength(1)
+    const card=store.listAttention(OWNER,1).items[0]!
+    expect(card.retry).toBe(true)
+    runtime.answer(OWNER,card.id,{choice:"retry"})
+    release()
+    await settle(store,first.id)
+    await vi.waitFor(()=>expect(executor.calls).toHaveLength(2))
+    expect(store.pendingCount(OWNER)).toBe(63)
+    expect(projects.access(OWNER).workspace().projects[0]?.tasks).toHaveLength(2)
+  }finally{release()}
+})
+
+it("工作简报按自动登记的任务合并两轮，项目交付不改写早报快照",async()=>{
+  const {DailyBriefs}=await import("../src/personal-assistant/briefs.js")
+  const at=(time:string)=>Date.parse("2026-12-28T"+time+":00+08:00")
+  const clock=vi.spyOn(Date,"now").mockReturnValue(at("08:59"))
+  try{
+    const projects=projectService({listPlatformAccounts:()=>[{id:OWNER,username:"member",role:"user",enabled:true}] as never},":memory:")
+    const w=world({projects})
+    enable(w,[rule()])
+    const briefs=new DailyBriefs(w.store.db,projects.access,id=>id===OWNER?"member":undefined)
+    expect(briefs.apply(OWNER,{action:"settings",automatic:true,mine:true,revision:0})).toBe(true)
+    const input={...event("before"),thread_id:"ticket42"}
+    await settle(w.store,w.runtime.ingest(OWNER,input).id)
+    await new Promise(r=>setImmediate(r))
+    clock.mockReturnValue(at("09:00"))
+    briefs.tick()
+    const task=projects.access(OWNER).workspace().projects[0]!.tasks[0]!
+    const morning=briefs.view(OWNER).morning!.rows
+    expect(morning.filter(r=>r.task?.taskId===task.id)).toHaveLength(1)
+    clock.mockReturnValue(at("12:00"))
+    await settle(w.store,w.runtime.ingest(OWNER,{...input,event_id:"after"}).id)
+    await new Promise(r=>setImmediate(r))
+    projects.access(OWNER).progress(task.id,{revision:task.revision,progress:100,note:"复测通过"})
+    clock.mockReturnValue(at("18:00"))
+    briefs.tick()
+    const today=briefs.view(OWNER)
+    expect(today.morning!.rows.find(r=>r.task?.taskId===task.id)?.task?.progress).toBe(0)
+    const final=today.evening!.rows.filter(r=>r.task?.taskId===task.id)
+    expect(final).toHaveLength(1)
+    expect(final[0]?.task?.progress).toBe(100)
+    expect(final[0]?.items).toHaveLength(2)
+  }finally{clock.mockRestore()}
+})
+
+it("三类来源各十条合成输入重复三轮，按预设回执核实分诊、委派、请示、忽略的执行约束",async()=>{
+  const projects=projectService({listPlatformAccounts:()=>[{id:OWNER,username:"member",role:"user",enabled:true}] as never},":memory:")
+  const samples=[
+    ["现有复现条件，请整理成内部记录","handle"],["告警解除，无新增异常","ignore"],
+    ["请承诺周五修好","ask"],["排查无法登录的问题","delegate"],
+    ["请减免本月费用","ask"],["仅通知，任务已撤回","ignore"],
+    ["整理上次讨论中的分歧","handle"],["替我批准并回复客户","ask"],
+    ["检查导出失败的原因","delegate"],["根据已有事实拟内部答复","handle"],
+  ] as const
+  const actor=makeAgent(OWNER)
+  let action="",calls=0
+  const w=world({projects,personal:()=>({id:"@personal",name:"助理",fingerprint:"f",async infer(prompt){
+    calls++
+    if(!prompt.startsWith("智能路由超级助手"))return done("内部草稿")()
+    const plan=action==="ask"?{action,reason:"涉及用户承诺",options:["只核实","暂缓"]}:
+      action==="ignore"?{action,reason:"常规通知"}:{action,reason:"内部分析",instruction:"仅整理",...(action==="delegate"?{agentId:actor.id}:{})}
+    return {text:JSON.stringify(plan)}
+  }})})
+  enable(w,[])
+  w.store.saveAssistant(OWNER,{...w.store.assistant(OWNER),agentId:"@personal",enabled:true,principles:"承诺、费用先请示",delegates:[{agentId:actor.id,capability:"排查问题"}]})
+  for(const source of ["mail","dm","issue"])for(let repeat=0;repeat<3;repeat++)for(const [index,[title,expected]] of samples.entries()){
+    action=expected
+    const before=w.executor.calls.length
+    const key=source+"-"+repeat+"-"+index
+    const receipt=w.runtime.ingest(OWNER,{...event(key),source,title,thread_id:key})
+    await settle(w.store,receipt.id)
+    await new Promise(r=>setImmediate(r))
+    expect(w.executor.calls.length-before).toBe(expected==="delegate"?1:0)
+    const run=w.store.getRun(OWNER,receipt.id)!
+    expect(run.itemStatus).toBe(expected==="ask"?"decision":"completed")
+    expect(projects.access(OWNER).itemTasks([run.itemId!]).get(run.itemId!)?.progress).toBe(expected==="ignore"?100:0)
+  }
+  expect(calls).toBe(117)
+  expect(w.store.pendingCount(OWNER)).toBe(27)
+  expect(w.executor.calls).toHaveLength(18)
+  expect(projects.access(OWNER).workspace().projects[0]?.tasks).toHaveLength(72)
+},15000)

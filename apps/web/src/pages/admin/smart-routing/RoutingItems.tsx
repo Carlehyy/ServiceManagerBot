@@ -16,7 +16,7 @@ import type { ItemOverview, RoutingItem, SmartRoutingPage } from './smartRouting
 
 const stages = {
   queued: '排队中', running: '处理中', decision: '等你决定', waiting: '等待复查',
-  completed: '已完成', blocked: '受阻', closed: '已关闭',
+  completed: '本轮已处理', blocked: '受阻', closed: '已关闭',
 }
 type Recent = ItemOverview['recent'][number]
 

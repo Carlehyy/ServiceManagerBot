@@ -1,3 +1,4 @@
+import { routingTrace } from '../../../../../smbot/src/smart-routing/matcher'
 import type { AssistantSettings, SmartRoutingAgent, SmartRoutingAttentionPolicy, SmartRoutingRule, SmartRoutingRunStatus } from './smartRoutingApi'
 
 /** 纯逻辑：规则草稿校验、条件摘要、状态映射、时间与示例。不依赖 React，页面与测试共用。 */
@@ -15,11 +16,15 @@ export function emptyRuleDraft(agentId: string): RuleDraft {
 export function ruleDraftError(draft: RuleDraft): string | null {
   if (!draft.name.trim()) return '请填写规则名称'
   if (draft.name.trim().length > 64) return '规则名称最多 64 个字符'
-  if (!draft.source.trim() && !draft.eventType.trim() && !draft.keyword.trim()) return '至少填写一个条件：来源、类型或关键词'
+  if (draft.projectId && !draft.publicTitle?.trim()) return '请填写公开任务标题'
+  if (draft.eventTypes?.some(t => !IDENTIFIER.test(t) || t.length > 100) || (draft.eventTypes?.length ?? 0) > 30)
+    return '请核对消息类型，最多 30 项'
+  if (!draft.channelId && !draft.eventTypes?.length && !draft.source.trim() && !draft.eventType.trim() && !draft.keyword.trim())
+    return '至少填写一个条件：来源、类型或关键词'
   if (draft.source.trim() && !IDENTIFIER.test(draft.source.trim())) return '来源只能包含字母、数字与 . : / - _'
   if (draft.eventType.trim() && !IDENTIFIER.test(draft.eventType.trim())) return '类型只能包含字母、数字与 . : / - _'
   if (draft.keyword.trim().length > 100) return '关键词最多 100 个字符'
-  if (!draft.agentId) return '请选择一个已启用的助手'
+  if ((!draft.action || draft.action==='direct') && !draft.agentId) return '请选择一个已启用的助手'
   return null
 }
 
@@ -112,11 +117,32 @@ export function ingestExample(url: string): string {
 }
 
 /** 与服务端 matcher 的首条命中逻辑一致。预览不投递、不保存。 */
-export function previewRule(rules: readonly SmartRoutingRule[], source: string, type: string, title: string, body = '') {
-  return rules.find(rule => rule.enabled && !rule.semantic && !rule.judgeId && (rule.source || rule.eventType || rule.keyword)
-    && (!rule.source || rule.source === source.trim())
-    && (!rule.eventType || rule.eventType === type.trim())
-    && (!rule.keyword || [title, body].some(text => text.toLowerCase().includes(rule.keyword.toLowerCase()))))
+export function previewTrace(
+  rules: readonly SmartRoutingRule[],
+  source: string,
+  type: string,
+  title: string,
+  body = '',
+  summary = '',
+  channel?: string,
+) {
+  return routingTrace(
+    rules.map(rule => ({ ...rule, id: rule.id ?? '' })),
+    { source: source.trim(), type: type.trim(), title, body, summary, event_id: 'sample' },
+    channel,
+  )
+}
+export function previewRule(
+  rules: readonly SmartRoutingRule[],
+  source: string,
+  type: string,
+  title: string,
+  body = '',
+  summary = '',
+  channel?: string,
+) {
+  const { index } = previewTrace(rules, source, type, title, body, summary, channel)
+  return index === null ? undefined : rules[index]
 }
 
 export function legacyPrinciple(rule: SmartRoutingRule, agents: readonly SmartRoutingAgent[]) {

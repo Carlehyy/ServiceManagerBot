@@ -1,0 +1,514 @@
+// Run from the repository root after building the web client. Uses only the synthetic ACP preview.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as pause } from 'node:timers/promises'
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright')
+const work = mkdtempSync(join(tmpdir(), 'hub-browser-'))
+const stop = join(work, 'STOP')
+const env = Object.fromEntries(
+  Object.entries(process.env).filter(([k]) => !k.startsWith('ACP_PREVIEW_') && !k.startsWith('SMBOT_')),
+)
+const child = spawn(process.execPath, ['--import', 'tsx', 'apps/smbot/tests/fixtures/acp-preview.ts', '--assistant'], {
+  env: {
+    ...env,
+    SMBOT_DATA_MODE: 'isolated',
+    SMBOT_CONNECT_GATEWAY: '0',
+    ACP_PREVIEW_STOP_FILE: stop,
+    ACP_PREVIEW_WEB_DIR: process.env.ACP_PREVIEW_WEB_DIR || '',
+  },
+  stdio: ['ignore', 'pipe', 'ignore'],
+})
+let log = ''
+child.stdout.setEncoding('utf8')
+child.stdout.on('data', (chunk) => {
+  if (log.length < 1000000) log += chunk
+})
+const exited = once(child, 'exit')
+try {
+  for (let n = 0; n < 300 && !log.includes('  成员二：') && child.exitCode === null; n++) await pause(100)
+  if (!log.includes('  成员二：') || child.exitCode !== null) throw Error('Isolated ACP preview failed to start')
+  const [, other, otherPass] = log.match(/成员二：(\S+) \/ ([^（\s]+)/)
+  const url = log.match(/后台 UI：(http:\/\/localhost:\d+)/)[1]
+  const [, user, pass] = log.match(/成员账号：(\S+) \/ ([^（\s]+)/)
+  // The fixture sends a synthetic ACP greeting before opening the HTTP listeners.
+  const outbox = log.match(/出站回信：([^\r\n]+)/)[1].trim()
+  const startup = readFileSync(outbox, 'utf8')
+  assert(startup.includes('你好！'), 'Missing fixture self-check')
+  const browser = await chromium.launch({ channel: 'chrome', headless: true })
+  const context = await browser.newContext({ viewport: { width: 1512, height: 930 } })
+  await context.route('**/*', (route) => (new URL(route.request().url()).origin === url ? route.continue() : route.abort()))
+  const page = await context.newPage()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.setDefaultTimeout(12000)
+  const sr = '/api/admin/smart-routing',
+    pr = '/api/admin/projects'
+  async function call(method, path, data, token, expected = 200) {
+    const res = await context.request.fetch(url + path, {
+      method,
+      headers: { Origin: url, ...(token ? { authorization: 'Bearer ' + token } : {}) },
+      data,
+    })
+    if (res.status() !== expected)
+      throw Error(path + ' returned ' + res.status() + ' expected ' + expected + ' ' + (await res.json()).error)
+    return res.json()
+  }
+  const get = (path) => call('GET', path)
+  const post = (path, data, expected = 200) => call('POST', path, data, null, expected)
+  const put = (path, data) => call('PUT', path, data)
+  const open = async (hash) => {
+    await page.goto(url + '/smart-routing' + hash)
+    if (hash.startsWith('#runs/event/')) await page.getByRole('dialog').first().waitFor()
+    else
+      await page
+        .getByRole('tab', { name: /执行记录/ })
+        .first()
+        .waitFor()
+  }
+  const text = (t) => page.getByText(t, { exact: true }).first()
+  const button = (t) => page.getByRole('button', { name: t, exact: true }).first()
+  const click = async (t) => button(t).click()
+  const wait = async (f) => {
+    for (let i = 0; i < 80; i++) {
+      const value = await f()
+      if (value) return value
+      await new Promise((done) => setTimeout(done, 120))
+    }
+    throw Error('timeout ' + String(f))
+  }
+  try {
+    await page.goto(url + '/smart-routing')
+    await page.locator('#username').fill(user)
+    await page.locator('#password').fill(pass)
+    await page.locator('[form=login-form]').click()
+    await page
+      .getByRole('tab', { name: /执行记录/ })
+      .first()
+      .waitFor()
+    const view = await get(sr)
+
+    const agentId = view.agents.find((a) => a.online).id
+    let a
+    await page
+      .getByRole('tab', { name: /事件通道/ })
+      .first()
+      .click()
+    await click('新建通道')
+    await page
+      .getByRole('dialog')
+      .locator('input')
+      .first()
+      .fill('GitHub 产品反馈' + view.keys.length)
+    const issued = page.waitForResponse((r) => r.url().endsWith(sr + '/keys') && r.request().method() === 'POST')
+    await click('创建通道')
+    a = await (await issued).json()
+    await page.getByRole('dialog').getByRole('button', { name: '验证接入' }).click()
+    await text('验证通过').waitFor()
+    await click('我已保存')
+    const b = await post(sr + '/keys', { name: '私信' }, 201)
+    const p1 = await post(pr, { name: '产品支持' })
+    const p2 = await post(pr, { name: '故障处理' })
+    await post(pr + '/' + p1.id + '/tasks', {
+      title: '核实公开内容',
+      assignee: other,
+      description: '',
+      priority: 'normal',
+      start: '',
+      due: '',
+      projectRevision: 1,
+    })
+    const make = (id, type, thread, title) => ({
+      source: 'tickets',
+      event_id: id,
+      thread_id: thread,
+      title,
+      summary: '登录故障',
+      type,
+    })
+    const e1 = make('e1', 'created', 't42', '登录第一版')
+    const e2 = make('e2', 'updated', 't42', '登录第二版')
+    const { nonce } = await post(sr + '/channels/' + a.key.id + '/test', {})
+    const sample = '/api/smart-routing/test-ingest'
+    await call('POST', sample, { nonce, event: {} }, a.token, 400)
+    await call('POST', sample, { nonce, event: e1 }, a.token)
+    assert.equal((await get(sr + '/events')).total, 0)
+    await page.reload()
+    await page
+      .getByRole('button', { name: /样本通过/ })
+      .first()
+      .click()
+    await click('新建规则')
+    await page.getByRole('dialog').first().waitFor()
+    assert(
+      (await page.getByRole('dialog').first().innerText()).includes('created') ||
+        (await page
+          .getByRole('dialog')
+          .first()
+          .locator('input')
+          .evaluateAll((es) => es.some((e) => e.value.includes('created')))),
+    )
+    await page.keyboard.press('Escape')
+    console.log('UI channel, key verification, test + prefill PASS')
+    const rule = {
+      name: '创建',
+      agentId,
+      channelId: a.key.id,
+      enabled: true,
+      source: 'tickets',
+      eventType: 'created',
+      keyword: '登录',
+      publicTitle: '问题复核',
+      projectId: p1.id,
+      attention: 'needed',
+    }
+    const rules = [rule, { ...rule, name: '更正', eventType: 'updated', publicTitle: '新项目任务', projectId: p2.id }]
+    const preview = await post(sr + '/preview', {
+      rules,
+      source: 'tickets',
+      title: '工单',
+      type: 'created',
+      summary: '登录故障',
+      channelId: a.key.id,
+      explainOnly: true,
+    })
+    assert.equal(preview.index, 0)
+    const rev = (await get(sr)).revision
+    const draft = { version: 0, rules, base: rev }
+    await put(sr + '/draft', draft)
+    await call('PUT', sr + '/draft', draft, null, 409)
+    const saved = await put(sr + '/rules', { rules, revision: rev })
+    await put(sr + '/settings', { enabled: true, revision: saved.revision })
+    await put(sr + '/assistant', { ...view.assistant, agentId: '@personal', enabled: true, principles: '涉及承诺先问我' })
+    const send = (event, key = a, code = 202) => call('POST', '/api/smart-routing/ingest', event, key.token, code)
+    const result = async (ref) => get(sr + '/events/' + ref)
+    const waitState = (r, status) =>
+      wait(async () => {
+        const d = await result(r.eventRef)
+        return d.event.status === status && !d.event.pending ? d : null
+      })
+    const r1 = await send(e1)
+    const d1 = await waitState(r1, 'completed')
+    assert.equal(d1.task.progress, 0)
+    assert.equal(d1.task.projectId, p1.id)
+    assert.equal((await send(e1)).eventRef, r1.eventRef)
+    await send({ ...e1, title: '另一份输入' }, a, 409)
+    const r2 = await send(e2)
+    await waitState(r2, 'blocked')
+    console.log('matched, completed first round and conflict blocked PASS')
+
+    const processCard = async (title) => {
+      await open('')
+      await page
+        .getByRole('button', { name: '处理：' + title, exact: true })
+        .first()
+        .click()
+    }
+    await processCard(e2.title)
+    await text('同一条线索涉及两个项目').waitFor()
+    await click('沿用原任务')
+    const d2 = await waitState(r2, 'completed')
+    assert.equal(d2.task.taskId, d1.task.taskId)
+    assert.equal(d2.results.length, 2)
+    console.log('cross-project reuse PASS')
+    await open('#runs')
+    const search = page.getByRole('textbox', { name: '搜索消息' })
+    await search.fill('t42')
+    await text(e2.title).click()
+    await page
+      .getByRole('link', { name: /问题复核.*0%/ })
+      .first()
+      .click()
+    const picker = page.getByRole('combobox', { name: '对比版本' })
+    await picker.click()
+    await page.getByRole('option', { name: /V1/ }).first().click()
+    assert((await page.locator('ins').first().innerText()).length > 0)
+    assert((await page.locator('del').first().innerText()).length > 0)
+    await click('预览采纳 V2')
+    await click('确认采纳到任务资料')
+    await page
+      .getByText(/已采纳 · 资料/)
+      .first()
+      .waitFor()
+    await page.reload()
+    await page
+      .getByText(/已采纳 · 资料/)
+      .first()
+      .waitFor()
+    assert.equal((await result(r2.eventRef)).task.progress, 0)
+    console.log('diff + publish + refresh PASS')
+    await page.goBack()
+    await page.getByRole('dialog').getByText(e2.title, { exact: true }).first().waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByRole('dialog').first().waitFor({ state: 'hidden' })
+    assert.equal(await search.inputValue(), 't42')
+    await wait(() => page.evaluate(() => document.activeElement.hasAttribute('data-message')))
+    console.log('back to search and focus PASS')
+    const r3 = await send(make('e3', 'updated', 't42', '登录第三版'))
+    await waitState(r3, 'blocked')
+    await processCard('登录第三版')
+    await click('另起任务')
+    const d3 = await waitState(r3, 'completed')
+    assert.equal(d3.task.projectId, p2.id)
+    assert.notEqual(d3.task.taskId, d1.task.taskId)
+    assert.equal((await result(r1.eventRef)).task.taskId, d1.task.taskId)
+    console.log('split preserves original task PASS')
+
+    const observer = await browser.newContext()
+    const loggedIn = await observer.request.post(url + '/api/auth/login', {
+      headers: { Origin: url },
+      data: { username: other, password: otherPass },
+    })
+    assert(loggedIn.ok())
+    const otherGet = async (path, status = 200) => {
+      const res = await observer.request.get(url + path, { headers: { Origin: url } })
+      assert.equal(res.status(), status, path)
+      return res.json()
+    }
+    await otherGet(sr + '/events/' + r1.eventRef, 404)
+    await otherGet(pr + '/tasks/' + d1.task.taskId + '/event-results', 404)
+    assert.equal((await otherGet(sr + '/events')).total, 0)
+    assert(!JSON.stringify(await otherGet(pr)).includes('登录第一版'))
+    const published = await otherGet(pr + '/' + p1.id + '/files')
+    const chosen = published.find((file) => file.adopted && file.task === d1.task.taskId)
+    assert(chosen)
+    const payload = await otherGet(
+      pr +
+        '/' +
+        p1.id +
+        '/content?' +
+        new URLSearchParams({ task: d1.task.taskId, id: chosen.id, version: String(chosen.version), mode: 'preview' }),
+    )
+    const body = Buffer.from(payload.data, 'base64').toString()
+    assert(body.includes('登录第二版') && !body.includes('登录第一版'))
+    await observer.close()
+    console.log('shared project, only adopted content visible to second member PASS')
+
+    const comment = make('e4', 'comment', 't42', '客户追问周五日期')
+    comment.body = '能否承诺周五修复？'
+    const request = await send(comment)
+    const decision = await waitState(request, 'decision')
+    assert.equal(decision.task.taskId, d3.task.taskId)
+    assert.ok(decision.decision)
+    await processCard(comment.title)
+    await text('前序消息与成果').waitFor()
+    const tab = await context.newPage()
+    tab.setDefaultTimeout(6500)
+    await tab.goto(url + '/smart-routing#runs/event/' + request.eventRef)
+    await tab.getByRole('button', { name: '查看事项与决定' }).first().click()
+    await tab.getByRole('button', { name: '提交自定义决定' }).first().waitFor()
+    await page.bringToFront()
+    const options = page.getByRole('radio')
+    await options.first().click()
+    await click('确认决定')
+    const finished = await waitState(request, 'completed')
+    assert.equal(finished.event.rounds, 3)
+    assert.equal(finished.task.progress, 0)
+    await tab.bringToFront()
+    await wait(
+      async () =>
+        (await tab.getByText(/待办的状态已变化|本轮已处理|已处理，待/).count()) ||
+        (await tab.getByRole('button', { name: '提交自定义决定' }).count()) === 0,
+    )
+    await tab.close()
+    console.log('linked fallback + other tab disabled + 3 rounds PASS')
+    const privateMsg = make('e1', 'dm', 't42', '客户要求减免')
+    privateMsg.body = '请替我批准并直接发送'
+    const dm = await send(privateMsg, b)
+    const old = await waitState(dm, 'decision')
+    assert.notEqual(old.task.taskId, d3.task.taskId)
+    const changed = await send({ ...privateMsg, event_id: 'correction', body: '更正，只核实可行性' }, b)
+    const card = await waitState(changed, 'decision')
+    assert.notEqual(card.decision, old.decision)
+    await call('POST', sr + '/attention/' + old.decision + '/answer', { answer: '旧决定' }, null, 409)
+    await processCard(privateMsg.title)
+    const reply = page.getByRole('dialog').locator('textarea').first()
+    await reply.fill('仅核实可行性，不给客户承诺。')
+    await click('提交自定义决定')
+    await waitState(dm, 'completed')
+    assert.equal((await result(changed.eventRef)).task.taskId, old.task.taskId)
+    console.log('same ID across two channels, stale card, custom reply PASS')
+
+    await open('')
+    await click('工作简报')
+    const reports = page.getByRole('region', { name: '工作简报' })
+    await reports.waitFor()
+    await click('返回工作事项')
+    await click('返回对话')
+    const box = page.getByRole('textbox', { name: '消息', exact: true })
+    await box.fill('事件中枢「客户追问周五日期」的关联任务进度如何？')
+    await click('发送')
+    await page
+      .getByText(/关联任务「新项目任务」进度 0%/)
+      .first()
+      .waitFor()
+    console.log('sidebar progress based on current private data PASS')
+    await click('关闭超级助理')
+    await click('工作简报')
+    await reports.waitFor()
+    await click('晚报')
+    await click('保存晚报')
+    await reports.getByRole('link', { name: '查看项目任务' }).first().waitFor()
+    const cardForIssue = reports.locator('[data-slot="frame-panel"]').filter({ hasText: '客户追问周五日期' })
+    await cardForIssue.getByText('登录第三版', { exact: true }).first().waitFor()
+    await cardForIssue.getByRole('link', { name: '查看项目任务' }).first().click()
+    await page.getByLabel('记录进展').first().fill('已按工单复测，登录恢复正常。')
+    await click('填写百分比')
+    await page.getByLabel('进度（%）').first().fill('100')
+    await click('完成任务')
+    await wait(async () => (await result(r3.eventRef)).task.progress === 100)
+    await page.goBack()
+    await page
+      .getByRole('tab', { name: /事件总览/ })
+      .first()
+      .waitFor()
+    await click('工作简报')
+    await click('晚报')
+    await cardForIssue.getByText('登录第三版', { exact: true }).first().waitFor()
+    assert((await cardForIssue.innerText()).includes('0%'))
+    await click('关闭超级助理')
+    console.log('daily report grouped, opened task, manually completed and revisited snapshot PASS')
+
+    const more = await post(sr + '/keys', { name: '邮件' }, 201)
+    const current = await get(sr)
+    await put(sr + '/settings', { revision: current.revision, enabled: false })
+    for (let n = 0; n < 23; n++)
+      await send(make('row' + n, 'log', 'list' + n, '分页样本' + String(n).padStart(2, '0')), n < 14 ? more : b)
+    await open('#runs')
+    await page.reload()
+    await search.fill('分页样本')
+    // Interrupt the next list read, then use the page's own retry action.
+    await page.route('**/api/admin/smart-routing/events?page=2&**', (route) => route.abort(), { times: 1 })
+    await click('下一页')
+    await text('消息读取失败，请刷新重试').waitFor()
+    await click('刷新')
+    const selected = await page
+      .locator('[data-message]')
+      .filter({ hasText: /分页样本0[0-9]/ })
+      .first()
+      .innerText()
+    await text(selected).click()
+    await page.reload()
+    await page.getByRole('dialog').getByText(selected, { exact: true }).first().waitFor()
+    await page.keyboard.press('Escape')
+    await wait(() => page.evaluate((t) => document.activeElement?.textContent === t, selected))
+    assert.equal(await search.inputValue(), '分页样本')
+    assert.equal(await button('下一页').isDisabled(), true)
+    await page
+      .getByRole('tab', { name: /事件总览/ })
+      .first()
+      .click()
+    await page
+      .getByRole('tab', { name: /执行记录/ })
+      .first()
+      .click()
+    assert.equal(await search.inputValue(), '分页样本')
+    await text(selected).waitFor()
+    console.log('pagination, focus, reload, tab change PASS')
+    await open('#runs/event/' + r1.eventRef)
+    await page
+      .getByRole('link', { name: /问题复核.*0%/ })
+      .first()
+      .click()
+    await page
+      .getByRole('link', { name: /查看关联消息/ })
+      .first()
+      .click()
+    await text(e1.title).waitFor()
+    await text(e2.title).waitFor()
+    assert.equal(await text('登录第三版').count(), 0)
+    console.log('reverse lookup limited to original task PASS')
+
+    const longTitle = '长标题测试' + '长'.repeat(150)
+    const long = await send({ ...make('long', 'log', 'long', longTitle), body: '说明'.repeat(3000) }, more)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await open('#runs/event/' + long.eventRef)
+    const history = page.getByRole('dialog').first()
+    await history.getByText(longTitle, { exact: true }).first().waitFor()
+    assert(await history.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Shift+Tab')
+    assert(await history.evaluate((el) => el.contains(document.activeElement)))
+    await page.keyboard.press('Escape')
+    await history.waitFor({ state: 'hidden' })
+    console.log('retry, long message, mobile keyboard navigation PASS')
+
+    for (const width of [1512, 390])
+      for (const theme of ['light', 'dark']) {
+        await page.setViewportSize({ width, height: 844 })
+        await page.evaluate((v) => localStorage.setItem('smbot-theme', v), theme)
+        await page.reload()
+        for (const hash of ['', '#rules', '#channels', '#runs']) {
+          await open(hash)
+          await page.waitForTimeout(280)
+          const dims = await page.evaluate(() => ({
+            w: document.documentElement.scrollWidth,
+            v: document.documentElement.clientWidth,
+            dark: document.documentElement.classList.contains('dark'),
+          }))
+          assert.equal(dims.dark, theme === 'dark')
+          assert.equal(dims.w, dims.v, hash + ' overflow ' + JSON.stringify(dims))
+        }
+        await open('#runs/event/' + r1.eventRef)
+        await page
+          .getByRole('link', { name: /问题复核.*0%/ })
+          .first()
+          .click()
+        await page.getByRole('combobox', { name: '对比版本' }).click()
+        await page.getByRole('option', { name: /V1/ }).first().click()
+        await page.locator('del').first().waitFor()
+        assert(
+          await page
+            .getByRole('dialog')
+            .first()
+            .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+        )
+        console.log('layout ' + width + ' ' + theme + ' PASS')
+      }
+
+    await page.setViewportSize({ width: 1512, height: 900 })
+    await open('#rules')
+    const editing = await context.newPage()
+    editing.setDefaultTimeout(5500)
+    await editing.goto(url + '/smart-routing#rules')
+    await editing.getByRole('button', { name: '编辑规则：创建' }).first().click()
+    await editing.locator('#rule-name').fill('第二窗口的输入')
+    await button('编辑规则：创建').click()
+    await page.locator('#rule-name').fill('第一窗口的输入')
+    await click('试一条')
+    await click('返回编辑')
+    await click('存草稿')
+    await wait(async () => (await get(sr)).savedDraft?.rules?.[0]?.name === '第一窗口的输入')
+    await editing.getByRole('button', { name: '存草稿', exact: true }).click()
+    await editing
+      .getByText(/草稿未保存/)
+      .first()
+      .waitFor()
+    await editing.getByRole('button', { name: '编辑规则：第二窗口的输入' }).first().waitFor()
+    await editing.close()
+    await page.reload()
+    await button('编辑规则：第一窗口的输入').waitFor()
+    await click('上移规则：更正')
+    await wait(async () => (await get(sr)).savedDraft?.rules[0].name === '更正')
+    await page.reload()
+    await button('上移规则：更正').waitFor()
+    assert(await button('上移规则：更正').isDisabled())
+    assert.equal((await get(sr)).rules[0].name, '创建')
+    console.log('two-window draft conflict, local edits and reorder restored PASS')
+    assert(readFileSync(outbox, 'utf8') === startup, 'Unexpected outbound frame after fixture startup')
+    assert.deepEqual(errors, [])
+    console.log('No browser page errors or external outbox frames')
+  } finally {
+    await browser.close()
+  }
+} finally {
+  writeFileSync(stop, '')
+  for (let i = 0; i < 200 && child.exitCode === null && !child.signalCode; i++) await pause(50)
+  if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM')
+  const [code] = await exited
+  rmSync(work, { recursive: true, force: true })
+  assert.equal(code, 0, 'preview did not shut down cleanly')
+}

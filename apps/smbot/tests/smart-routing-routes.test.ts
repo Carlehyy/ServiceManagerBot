@@ -14,7 +14,8 @@ import { AuthService, hashPassword, SESSION_COOKIE, USERS_FILE, type AuthUser } 
 import { registerAdminRoutes } from "../src/admin/routes.js"
 import type { ManagedAgent } from "../src/agent/acp/registry.js"
 import { ConfigLoader } from "../src/config/loader.js"
-import { CONFIG_DIR_NAME } from "../src/paths.js"
+import { projectService } from "../src/admin/projects.js"
+import { runtimeDataPath, CONFIG_DIR_NAME } from "../src/paths.js"
 import type { RoutingExecutorInput } from "../src/smart-routing/executor.js"
 import { ADMIN_PATH, INGEST_PATH, type RoutingRule } from "../src/smart-routing/models.js"
 import { registerSmartRoutingIngest } from "../src/smart-routing/routes.js"
@@ -47,7 +48,7 @@ const rule = (patch: Partial<RoutingRule> = {}): RoutingRule => ({
 
 const event = (patch: Record<string, unknown> = {}) => ({ event_id: "ticket-17", source: "tickets", type: "created", title: "待跟进", ...patch })
 
-async function start(outcome?: (input: RoutingExecutorInput) => object) {
+async function start(outcome?: (input: RoutingExecutorInput) => object,tracked=false) {
   const base = mkdtempSync(path.join(tmpdir(), "smbot-smart-routing-routes-"))
   dirs.push(base)
   const configDir = path.join(base, CONFIG_DIR_NAME)
@@ -68,6 +69,7 @@ async function start(outcome?: (input: RoutingExecutorInput) => object) {
   const agents = new Map([makeAgent(OWNER.id), makeAgent(OTHER.id), makeAgent(OWNER.id, { id: "agent-off", offline: true })].map(agent => [agent.id, agent]))
   const calls: RoutingExecutorInput[] = []
   const runtime: SmartRoutingRuntime = createSmartRoutingRuntime(store, {
+    projects:tracked?projectService(auth,runtimeDataPath(base,"projects","isolated")):undefined,
     registry: { catalog: () => ({ status: "ready" as const, agents }), open: () => { throw new Error("测试里不应打开真实连接") } },
     executor: {
       async run(input) {
@@ -398,7 +400,7 @@ describe("事项续办", () => {
     })
     expect(w.calls).toHaveLength(1)
     const responses = await Promise.all(["今天","今天"].map(value => w.call("POST", answer, owner, {answer:value})))
-    expect(responses.map(r => r.statusCode).sort()).toEqual([200,404])
+    expect(responses.map(r => r.statusCode).sort()).toEqual([200,200])
     expect(w.calls).toHaveLength(2)
     expect(w.calls[1]!.prompt).toContain('"kind":"answer","text":"今天"')
     expect(w.calls[1]!.prompt).toContain("网络已恢复")
@@ -430,7 +432,7 @@ describe("事项续办", () => {
     const list = (await w.call("GET", path, owner)).json()
     expect(list.items).toEqual(expect.arrayContaining([
       expect.objectContaining({ title: "actionable", status: "decision", hasAttention: true }),
-      expect.objectContaining({ title: "record-only", status: "decision", hasAttention: false }),
+      expect.objectContaining({ title: "record-only", status: "decision", hasAttention: true }),
     ]))
     const row = list.items.find((item: { title: string }) => item.title === "actionable")
     const detail = (await w.call("GET", path + "/" + row.id, owner)).json()
@@ -468,7 +470,7 @@ describe("事项续办", () => {
     expect(expired.brief).toMatchObject({ ...brief, evidence: [{ quote, kind: "event", at: expect.any(Number) }], unverified: false })
     const expiredPath = `${ADMIN_PATH}/attention/${expired.id}/answer`
     await w.send(token, event({ event_id: "update", thread_id: "memory-1", body: "研发已修复原始问题" }))
-    expect((await w.call("POST", expiredPath, owner, { option: 0 })).statusCode).toBe(404)
+    expect((await w.call("POST", expiredPath, owner, { option: 0 })).statusCode).toBe(409)
     expect((await w.call("GET", `${ADMIN_PATH}/items/${expired.itemId}`, owner)).json().decision.brief).toBeUndefined()
 
     // An identical quote in another work item cannot become this item's evidence.
@@ -485,7 +487,7 @@ describe("事项续办", () => {
     expect((await w.call("POST", answer, owner, { option: 2 })).statusCode).toBe(409)
     expect((await w.call("POST", answer, owner, { option: 0, scope: "迁移现有库" })).statusCode).toBe(400)
     const submits = await Promise.all([0, 0].map(option => w.call("POST", answer, owner, { option })))
-    expect(submits.map(r => r.statusCode).sort()).toEqual([200, 404])
+    expect(submits.map(r => r.statusCode).sort()).toEqual([200, 200])
     const detail = (await w.call("GET", path, owner)).json()
     expect(detail.history).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: "result", text: expect.stringContaining("收益：可验证收益") }),
@@ -594,12 +596,12 @@ it("按真实收件关联通道和来源，暂停自动处理仍计入，验证�
   const listed = async () => (await w.call("GET", ADMIN_PATH, owner)).json().keys
   expect(await listed()).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: a.key.id, received24h: 2, sources: expect.arrayContaining(["tickets", "noc"]) }),
-    expect.objectContaining({ id: b.key.id, received24h: 1, sources: ["noc"] }),
+    expect.objectContaining({ id: b.key.id, received24h: 2, sources: expect.arrayContaining(["noc","tickets"]) }),
   ]))
   expect((await w.call("GET", ADMIN_PATH, other)).json().keys).toEqual([])
   await w.call("DELETE", ADMIN_PATH + "/keys/" + a.key.id, owner)
-  expect(await listed()).toMatchObject([{ id: b.key.id, sources: ["noc"] }])
-  expect(w.store.listRuns(OWNER.id, 1).total).toBe(3)
+  expect(await listed()).toMatchObject([{ id: b.key.id, sources: expect.arrayContaining(["noc","tickets"]) }])
+  expect(w.store.listRuns(OWNER.id, 1).total).toBe(4)
 })
 
 it("未保存策略先模拟，规则优先且不写入事项、授权或记录", async () => {
@@ -631,4 +633,153 @@ it("未保存策略先模拟，规则优先且不写入事项、授权或记录"
   expect((await w.call("POST", path, owner, sample)).statusCode).toBe(409)
   expect((await w.call("POST", optimize, owner, assistant)).statusCode).toBe(409)
   expect(w.calls).toHaveLength(2)
+})
+
+it("通道限定、摘要与类型预演一致，轮换密钥后按通道防重", async () => {
+  const w = await start(),
+    owner = await w.login(OWNER)
+  const create = async (name: string) => (await w.call("POST", ADMIN_PATH + "/keys", owner, { name })).json()
+  const a = await create("甲"),
+    b = await create("乙")
+  const rules = [rule({ keyword: "登录失败", eventType: "", channelId: a.key.id, eventTypes: ["created", "updated"] })]
+  const post = async (channelId: string) =>
+    (
+      await w.call("POST", ADMIN_PATH + "/preview", owner, {
+        rules,
+        channelId,
+        source: "tickets",
+        type: "created",
+        title: "工单",
+        summary: "登录失败",
+        explainOnly: true,
+      })
+    ).json()
+  expect(await post(a.key.id)).toMatchObject({ index: 0 })
+  expect(await post(b.key.id)).toMatchObject({ index: null })
+  const input = event({ summary: "登录失败" })
+  expect((await w.send(a.token, input)).json().run.replayed).toBe(false)
+  const rotated = (await w.call("POST", ADMIN_PATH + "/channels/" + a.key.id + "/rotate", owner, { revision: 0 })).json()
+  expect((await w.send(a.token, input)).statusCode).toBe(401)
+  expect((await w.send(rotated.token, input)).json().run.replayed).toBe(true)
+  expect((await w.send(b.token, input)).json().run.replayed).toBe(false)
+})
+
+it("使用真实项目库验收分流、样本、草稿竞争、受限公开字段和两位成员的消息权限", async () => {
+  const w = await start(() => ({ status: "completed", summary: "私密草稿", evidence: "内部记录" }), true)
+  const owner = await w.login(OWNER),
+    other = await w.login(OTHER)
+  const api = (path: string) => ADMIN_PATH + path
+  const channel = async (name: string) => (await w.call("POST", api("/keys"), owner, { name })).json()
+  const a = await channel("接入甲"),
+    b = await channel("接入乙")
+  const testPath = api("/channels/" + a.key.id + "/test")
+  const { nonce } = (await w.call("POST", testPath, owner, {})).json()
+  const post = (token: string, payload: object) =>
+    w.ingest.inject({ method: "POST", url: "/api/smart-routing/test-ingest", headers: { authorization: "Bearer " + token }, payload })
+  const e = event({ title: "敏感标题", summary: "私密内容", thread_id: "T42" })
+  expect((await post(a.token, { nonce, event: {} })).statusCode).toBe(400)
+  expect((await post(b.token, { nonce, event: e })).statusCode).toBe(409)
+  expect((await post(a.token, { nonce, event: e })).statusCode).toBe(200)
+  expect((await post(a.token, { nonce, event: e })).statusCode).toBe(409)
+  const list = async () => (await w.call("GET", api("/events"), owner)).json()
+  expect((await list()).total).toBe(0)
+  const projects = projectService(w.auth, runtimeDataPath(dirs.at(-1)!, "projects", "isolated"))
+  const access = projects.access(OWNER.id)
+  const projectId = access.create({ name: "共享跟进" }).id
+  access.saveTask("POST", projectId, {
+    title: "协作",
+    assignee: OTHER.username,
+    description: "",
+    due: "",
+    start: "",
+    priority: "normal",
+    projectRevision: 1,
+  })
+  const rules = [rule({ channelId: a.key.id, projectId, publicTitle: "处理反馈" }), rule({ channelId: b.key.id, goal: "draft" })]
+  const base = w.store.settings(OWNER.id).revision
+  const draft = { base, rules, version: 0 }
+  expect((await w.call("PUT", api("/draft"), owner, draft)).statusCode).toBe(200)
+  expect((await w.call("PUT", api("/draft"), owner, draft)).statusCode).toBe(409)
+  expect(w.store.settings(OWNER.id).rules).toHaveLength(0)
+  const saved = await w.call("PUT", api("/rules"), owner, { revision: base, rules })
+  expect(saved.statusCode).toBe(200)
+  const revision = saved.json().revision
+  expect((await w.call("PUT", api("/rules"), owner, { revision: base, rules: [] })).statusCode).toBe(409)
+  await w.call("PUT", api("/settings"), owner, { enabled: true, revision })
+  const first = (await w.send(a.token, e)).json()
+  await w.settled(owner, first.run.id)
+  const second = (await w.send(b.token, e)).json()
+  await w.settled(owner, second.run.id)
+  expect((await w.send(a.token, e)).json().eventRef).toBe(first.eventRef)
+  expect((await w.send(a.token, { ...e, title: "changed" })).statusCode).toBe(409)
+  const path = api("/events/" + first.eventRef)
+  expect((await w.call("GET", path, other)).statusCode).toBe(404)
+  const trace = (await w.call("GET", path, owner)).json()
+  expect(trace).toMatchObject({ event: { rounds: 1, repeats: 1 }, task: { projectId, progress: 0, title: "处理反馈" } })
+  expect(trace.steps.map((s: { kind: string }) => s.kind)).toEqual(["创建任务", "开始办理", "本轮结束", "项目已同步"])
+  expect((await w.call("GET", api("/events/" + second.eventRef), owner)).json().task.progress).toBe(100)
+  expect((await w.call("GET", api("/events?search=" + encodeURIComponent("敏感")), owner)).json().total).toBe(2)
+  const shared = JSON.stringify(projects.access(OTHER.id).workspace())
+  expect(shared).toContain("处理反馈")
+  expect(shared).not.toMatch(/敏感|私密|事件收件箱/)
+  expect(w.calls).toHaveLength(2)
+  expect((await list()).total).toBe(2)
+  const current=w.store.settings(OWNER.id)
+  w.store.saveEnabled(OWNER.id,false,current.revision)
+  for(let n=0;n<21;n++)w.runtime.ingest(OWNER.id,{source:"manual",event_id:"arch-"+n,title:"仅收件标题"+n,type:"note"})
+  const url=api("/events?page=2&search="+encodeURIComponent("仅收件标题"))
+  const pages=await Promise.all([1,2].map(async n=>(await w.call("GET",url.replace("page=2","page="+n),owner)).json()))
+  expect(pages[1]).toMatchObject({total:21,items:[{title:expect.stringContaining("仅收件标题")}]})
+  expect(new Set(pages.flatMap(p=>p.items.map((i:{ref:string})=>i.ref))).size).toBe(21)
+  expect((await w.call("GET",url,other)).json().total).toBe(0)
+  projects.close()
+})
+
+it.each(["reuse","split"])("跨项目先停下等本人选择 %s，单次续办和私有成果采纳",async choice=>{
+  let count=0
+  const w=await start(()=>({status:"completed",summary:"内部草稿 "+(++count)}),true)
+  const me=await w.login(OWNER), other=await w.login(OTHER)
+  const root="/api/admin/projects"
+  const create=async(name:string)=>(await w.call("POST",root,me,{name})).json().id
+  const first=await create("原项目"), second=await create("新项目")
+  const token=await w.ready(me,[rule({eventType:"created",projectId:first,publicTitle:"原任务"}),rule({eventType:"updated",projectId:second,publicTitle:"新任务"})])
+  const send=async(type:string,id:string)=>{
+    const r=(await w.send(token,event({event_id:id,thread_id:"thread-1",type}))).json()
+    await w.settled(me,r.run.id)
+    return async()=>(await w.call("GET",ADMIN_PATH+"/events/"+r.eventRef,me)).json()
+  }
+  const original=await send("created","open")
+  const next=await send("updated","update")
+  expect(count).toBe(1)
+  const card=(await w.call("GET",ADMIN_PATH+"/attention",me)).json().items[0]
+  expect(card.conflict).toMatchObject({title:"原任务",from:"原项目",to:"新项目",publicTitle:"新任务"})
+  const answer=ADMIN_PATH+"/attention/"+card.id+"/answer"
+  expect((await w.call("POST",answer,other,{choice})).statusCode).toBe(404)
+  expect((await w.call("POST",answer,me,{answer:"改项目"})).statusCode).toBe(409)
+  expect((await w.call("POST",answer,me,{choice})).statusCode).toBe(200)
+  expect((await w.call("POST",answer,me,{choice})).statusCode).toBe(200)
+  expect((await w.call("POST",answer,me,{choice:choice==="reuse"?"split":"reuse"})).statusCode).toBe(409)
+  await new Promise(resolve=>setImmediate(resolve))
+  expect(count).toBe(2)
+  const a=(await original()).task,b=(await next()).task
+  expect(a.projectId).toBe(first)
+  expect(b.projectId).toBe(choice==="reuse"?first:second)
+  expect(b.taskId===a.taskId).toBe(choice==="reuse")
+  const path=root+"/tasks/"+a.taskId+"/event-results"
+  expect((await w.call("GET",path,other)).statusCode).toBe(404)
+  const versions=(await w.call("GET",path,me)).json()
+  expect(versions.items).toHaveLength(choice==="reuse"?2:1)
+  expect(versions.items[0].body).toContain("内部草稿")
+  const input={op:versions.items[0].op,revision:versions.revision}
+  expect((await w.call("POST",path,other,input)).statusCode).toBe(404)
+  expect((await w.call("POST",path,me,input)).statusCode).toBe(200)
+  expect((await w.call("POST",path,me,input)).statusCode).toBe(200)
+  const current=(await w.call("GET",path,me)).json()
+  expect(current.items[0].adopted).toBe(true)
+  if(choice==="reuse"){
+    expect((await w.call("POST",path,me,{...input,op:versions.items[1].op})).statusCode).toBe(409)
+    expect((await w.call("POST",path,me,{op:versions.items[1].op,revision:current.revision})).statusCode).toBe(200)
+    expect((await w.call("GET",path,me)).json().items.map((i:{adopted:boolean})=>i.adopted)).toEqual([false,true])
+  }
+  expect((await original()).task.progress).toBe(0)
 })

@@ -36,6 +36,7 @@ export interface ProjectTask extends Omit<ProjectTaskInput, "assignee"> {
 }
 
 export interface Project {
+  eventInbox?: boolean
   id: string
   name: string
   owner: ProjectMember

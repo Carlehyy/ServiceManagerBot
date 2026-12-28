@@ -81,7 +81,7 @@ function ActivityDial({ overview, period }: { overview: ItemOverview; period: Pe
       <div className="relative flex flex-col items-center gap-1 tabular-nums" onPointerEnter={e => { if (e.pointerType === 'mouse') setIndex(null) }} onClick={() => setIndex(null)}>
         <span className="text-xs text-muted-foreground">{current ? date(current.start) : '更新事项'}</span>
         <span className="text-2xl font-semibold tracking-tight">{shown.total}</span>
-        <span className="text-xs text-muted-foreground">{current ? clock(current.start) + ' – ' + clock(current.end) : shown.total ? `完成率 ${percentage(shown.completed, shown.total)}` : periods[period].label}</span>
+        <span className="text-xs text-muted-foreground">{current ? clock(current.start) + ' – ' + clock(current.end) : shown.total ? `处理率 ${percentage(shown.completed, shown.total)}` : periods[period].label}</span>
         {shown.decision > 0 ? <Badge variant="warning-light">{shown.decision} 待决策</Badge>
           : shown.blocked > 0 ? <Badge variant="destructive-light">{shown.blocked} 受阻</Badge>
           : shown.following > 0 ? <Badge variant="info-light">{shown.following} 跟进中</Badge>
@@ -95,7 +95,7 @@ function ActivityDial({ overview, period }: { overview: ItemOverview; period: Pe
     </div>
     <div className="grid grid-cols-3 divide-x">
       {[
-        ['已完成', totals.completed, '完成占比 ' + percentage(totals.completed, totals.total)],
+        ['本轮已处理', totals.completed, '处理占比 ' + percentage(totals.completed, totals.total)],
         ['跟进中', totals.following, '含等待复查'],
         ['需介入', totals.decision + totals.blocked, '待决策或受阻'],
       ].map(([name, number, desc]) => <div key={name} className="flex min-w-0 flex-col gap-1 not-first:pl-3">

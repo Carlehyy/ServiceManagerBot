@@ -1,3 +1,4 @@
+import { useHubState, hubLink, closeHubDetail, focusRow, useHubHash } from './navigation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChartNoAxesCombined, Inbox, RefreshCw, Search, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -10,6 +11,7 @@ import { Badge } from '@/components/reui/badge'
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {api} from '@/lib/api'
 import { closeRoutingItem, getRoutingItem, getSmartRoutingAttentionCount, listRoutingItems, smartRoutingErrorMessage, type ItemFilter,
   type RoutingItem, type SmartRoutingAttention, type SmartRoutingView } from './smartRoutingApi'
 import { formatRoutingTime } from './smartRoutingFlow'
@@ -24,6 +26,7 @@ import { ProjectLink } from './ProjectLink'
 import { CurrentDecision, DecisionDialog } from './DecisionReview'
 
 const kinds = { event: '收到消息', answer: '你的决定', result: '助手反馈', system: '平台记录' }
+const loadSyncCount=(_:number,signal:AbortSignal)=>api<{total:number}>('GET','/api/admin/smart-routing/events?pending=1',undefined,{signal})
 const loadAttentionCount = (_: number, signal: AbortSignal) => getSmartRoutingAttentionCount(signal)
 
 export function Timeline({ id, close, refresh, navigate }: { navigate?: () => void; id: string; close: () => void; refresh: () => void }) {
@@ -101,7 +104,7 @@ function GettingStarted({ view, go }: { view: SmartRoutingView; go: (tab: Routin
     : !view.enabled ? { desc: '开启自动处理后，助手会跟进新消息。', action: <Button type="button" variant="outline" onClick={() => document.getElementById('smart-routing-enabled')?.focus()}>前往开关</Button> }
     : { desc: '收到消息后，可在执行记录查看分派结果和未处理原因。', action: <Button type="button" variant="outline" onClick={() => go('runs')}>执行记录</Button> }
 
-  return <EmptyState icon={<Inbox />} title="还没有处理事项" {...start} />
+  return <EmptyState icon={<Inbox />} title={needsKey?'接入第一条消息':'还没有处理事项'} {...start} />
 }
 
 export function Workbench({ view, onCount, go }: {
@@ -110,17 +113,27 @@ export function Workbench({ view, onCount, go }: {
   go: (tab: RoutingDestination) => void
 }) {
   const [stats, setStats] = useState(false)
-  const [page, setPage] = useState(1)
-  const [filter, setFilter] = useState<ItemFilter>('all')
+  const [page,setPage]=useHubState<number>('overviewPage',1)
+  const [filter, setFilter] = useHubState<ItemFilter>('overviewFilter','all')
   const [epoch, setEpoch] = useState(0)
-  const [detail, setDetail] = useState('')
+  const hash=useHubHash()
+  const detail=hash.startsWith('#overview/')?hash.split('/')[1]:''
+  const setDetail=(id:string)=>id?hubLink('#overview/'+id):closeHubDetail('#overview')
+  const lastOpen=useRef('')
+  useEffect(()=>{
+    if(detail) lastOpen.current=detail
+    else if(lastOpen.current){
+      focusRow('data-item-action',lastOpen.current,'[aria-label="跟进与结果"]')
+      lastOpen.current=''
+    }
+  },[detail])
   const [decision, setDecision] = useState<SmartRoutingAttention>()
   const [opening, setOpening] = useState('')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const decisionRequest = useRef<AbortController | undefined>(undefined)
   const list = useRef<HTMLElement>(null)
-  const [text, setText] = useState('')
-  const [search, setSearch] = useState('')
+  const [text,setText]=useHubState<string>('overviewText','')
+  const [search,setSearch]=useHubState<string>('overviewSearch','')
   useEffect(() => {
     if (text.trim() === search) return
     const timeout = window.setTimeout(() => { setSearch(text.trim()); setPage(1) }, 250)
@@ -128,6 +141,7 @@ export function Workbench({ view, onCount, go }: {
   }, [text, search])
   const query = useMemo(() => ({ page, filter, search, tasks: true }), [page, filter, search])
   const { data, latest, error, retry } = useLiveQuery(listRoutingItems, query, epoch)
+  const {data:sync}=useLiveQuery(loadSyncCount,0,epoch)
   const { data: attention } = useLiveQuery(loadAttentionCount, 0, epoch)
   const overview = latest?.overview
   const counts = overview && itemCounts(overview)
@@ -170,7 +184,6 @@ export function Workbench({ view, onCount, go }: {
       const current = await getRoutingItem(id, controller.signal)
       if (controller.signal.aborted) return
       if (current.decision) {
-        setDetail('')
         setDecision(current.decision)
       } else {
         openProgress(id)
@@ -194,6 +207,7 @@ export function Workbench({ view, onCount, go }: {
   }
   const closeDecision = (id: string) => setDecision(current => current?.id === id ? undefined : current)
   return <div className="flex min-w-0 flex-col gap-4">
+    {!!sync?.total && <Button asChild variant="outline"><a href="/smart-routing#runs/pending" >{sync.total} 条消息待同步 · 查看项目写入状态</a></Button>}
     {(!error || overview) && <RoutingOverview overview={overview} select={jump} />}
     {overview && <Dialog open={stats} onOpenChange={setStats}>
       <DialogContent className="flex flex-col overflow-hidden sm:max-w-6xl">

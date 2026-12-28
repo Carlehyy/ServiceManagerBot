@@ -1,3 +1,4 @@
+import { useHubState } from './navigation'
 import { useEffect, useMemo, useState } from 'react'
 import { History, RefreshCw, Search } from 'lucide-react'
 import { DialogContent } from '@/components/dialog-content'
@@ -93,11 +94,11 @@ const loadRuns = ({ page, search, status }: { page: number; search: string; stat
   listSmartRoutingRuns(page, signal, search, status === 'all' ? '' : status)
 
 export function RunsPanel({ onCount }: { onCount?: (total: number) => void }) {
-  const [page, setPage] = useState(1)
-  const [text, setText] = useState('')
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('all')
-  const [itemId, setItemId] = useState('')
+  const [page,setPage]=useHubState<number>('runPage',1)
+  const [text,setText]=useHubState<string>('runText','')
+  const [search,setSearch]=useHubState<string>('runSearch','')
+  const [status,setStatus]=useHubState<string>('runStatus','all')
+  const [itemId,setItemId]=useHubState<string>('runItem','')
   const query = useMemo(() => ({ page, status, search }), [page, status, search])
   const { data, error, retry } = useLiveQuery(loadRuns, query, 0)
   useEffect(() => {

@@ -268,7 +268,23 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
       ],
     } })
   }
-  const step = routing() ?? (text === "展示 Markdown 示例" ? [
+  // Read only the synthetic snapshot supplied by the platform, never infer completion from a draft.
+  function eventAnswer(){
+    if(!text.includes("事件中枢")) return
+    for(const message of messages){
+      if(typeof message.content!=="string")continue
+      const match=/^工作事项快照（只读数据）(.+)$/m.exec(message.content)
+      if(!match)continue
+      try{
+        const item=JSON.parse(match[1]!).事项?.[0]
+        const task=item?.项目任务
+        if(typeof task?.progress!=="number")return "未找到可见的关联任务。"
+        return "关联任务「"+task.title+"」进度 "+task.progress+"%。"+(task.progress===100?
+          "项目中已登记完成。":"实际交付仍待核实，未对外发送。")
+      }catch{return "无法核实项目进度。"}
+    }
+  }
+  const step = routing() ?? eventAnswer() ?? (text === "展示 Markdown 示例" ? [
     "## 本周进展", "", "**已完成** 2 个事项。", "",
     "- 复核交付", "- 归档记录", "",
     "| 项目 | 进度 |", "| --- | --- |", "| 验收 | 100% |", "",

@@ -11,7 +11,7 @@ import { formatRoutingTime } from './smartRoutingFlow'
 import { activity, percentage } from './activitySeries'
 
 export const filters = {
-  all: '全部', decision: '待决策', following: '跟进中', blocked: '受阻', completed: '已完成', closed: '已关闭',
+  all: '全部', decision: '待决策', following: '跟进中', blocked: '受阻', completed: '本轮已处理', closed: '已关闭',
 }
 export type RoutingDestination = 'rules' | 'channels' | 'runs'
 
@@ -57,7 +57,7 @@ function Sparkline({ overview }: { overview: ItemOverview }) {
   const y = daily.map(n => 34 - 30 * n / max)
   const average = y.reduce((total, value) => total + value, 0) / y.length
   const d = y.reduce((path, v, i) => i ? path + ` C${40*i-20} ${y[i-1]} ${40*i-20} ${v} ${40*i} ${v}` : 'M0 ' + v, '')
-  return <div className="flex flex-1 items-end" role="img" aria-label={'近 7 天每日完成量（从早到晚）' + daily.join('、')}>
+  return <div className="flex flex-1 items-end" role="img" aria-label={'近 7 天每日处理量（从早到晚）' + daily.join('、')}>
     <svg viewBox="0 0 240 40" className="h-10 w-full" data-swatch="teal" preserveAspectRatio="none" aria-hidden>
       <defs><linearGradient id={id} x2="0" y2="1">
         <stop stopColor="currentColor" stopOpacity=".22" /><stop offset="1" stopColor="currentColor" stopOpacity="0" />
@@ -103,10 +103,10 @@ export function RoutingOverview({ overview, select }: { overview?: ItemOverview;
         </svg>
       </div>
     </Metric>
-    <Metric icon={Activity} label="完成率" hint="按当前保留的事项统计" action="查看已完成事项" open={() => select('completed')}
-      footer={<><Key tone="teal">近 7 天完成量</Key><span>{c.closed ? `另有 ${c.closed} 件已关闭` : `共 ${all} 件事项`}</span></>}>
+    <Metric icon={Activity} label="处理率" hint="按当前保留的事项统计" action="查看本轮已处理事项" open={() => select('completed')}
+      footer={<><Key tone="teal">近 7 天处理量</Key><span>{c.closed ? `另有 ${c.closed} 件已关闭` : `共 ${all} 件事项`}</span></>}>
       <div className="flex items-center gap-2"><Value>{rate}</Value>
-        {c.completed > 0 && <Badge variant="success-light">{c.completed} 已完成</Badge>}
+        {c.completed > 0 && <Badge variant="success-light">{c.completed} 本轮已处理</Badge>}
       </div>
       <Sparkline overview={overview} />
     </Metric>

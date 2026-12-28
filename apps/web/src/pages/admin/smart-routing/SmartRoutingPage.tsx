@@ -1,5 +1,8 @@
+import { HubAccount } from './navigation'
+import { PAGE_ANCHOR_EVENT } from '@/lib/router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Bot, FlaskConical, Settings2, LayoutDashboard, History, ListChecks, NotebookText, Webhook } from 'lucide-react'
+import { api } from '@/lib/api'
 import { toast } from 'sonner'
 import { WorkspaceTabs } from '@/components/workspace-tabs'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
@@ -23,7 +26,7 @@ import { routingToggleIsCurrent, sameRules } from './smartRoutingFlow'
 import { AssistantPanel } from './AssistantPanel'
 import { Workbench } from './Workbench'
 import { RulesPanel } from './RulesPanel'
-import { RunsPanel } from './RunsPanel'
+import { EventsPanel } from './EventsPanel'
 import { WebhookPanel } from './WebhookPanel'
 
 const TABS = [
@@ -54,8 +57,20 @@ export function SmartRoutingPage() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [focusTest, setFocusTest] = useState(false)
   const openStrategy = (test = false) => { setFocusTest(test); setSettingsOpen(true) }
-  const [tab, changeTab] = useState<TabId>(() =>
-    TABS.find(item => typeof location !== 'undefined' && location.hash === '#' + item.id)?.id ?? 'overview')
+  const [tab, changeTab] = useState<TabId>(
+    () => TABS.find(item => typeof location !== 'undefined' && location.hash.split('/')[0] === '#' + item.id)?.id ?? 'overview',
+  )
+  const version = useRef(0)
+  const saved = useRef(Promise.resolve())
+  useEffect(() => {
+    function navigate() {
+      const next = TABS.find(t => location.hash.split('/')[0] === '#' + t.id)
+      changeTab(next?.id ?? 'overview')
+    }
+    const names=['hashchange','popstate',PAGE_ANCHOR_EVENT]
+    names.forEach(name=>window.addEventListener(name,navigate))
+    return ()=>names.forEach(name=>window.removeEventListener(name,navigate))
+  }, [])
   const [ruleSource, setRuleSource] = useState('')
   const setTab = (id: TabId, source = '') => {
     if ((id === 'channels' || id === 'rules') && !error && !pending) reload('keys')
@@ -63,7 +78,7 @@ export function SmartRoutingPage() {
     changeTab(id)
     const url = new URL(location.href)
     url.hash = id === 'overview' ? '' : id
-    history.replaceState(history.state, '', url)
+    history.pushState({...history.state,hubParent:undefined}, '', url)
   }
   const [reloadToken, setReloadToken] = useState(0)
   const reloadScope = useRef<'all' | 'keys' | 'rules' | 'assistant'>('all')
@@ -90,10 +105,12 @@ export function SmartRoutingPage() {
           setView(current => current && { ...current, enabled: next.enabled, rules: next.rules, revision: next.revision, agents: next.agents })
           setDraft(next.rules)
         } else if (scope === 'keys') {
-          setView(current => current ? { ...current, keys: next.keys } : next)
+          setView(current => current ? { ...current, projects:next.projects,keys: next.keys } : next)
         } else {
           setView(next)
-          setDraft(next.rules)
+          version.current=next.savedDraft?.version??0
+          const recover=next.savedDraft?.rules.length && next.savedDraft.base===next.revision
+          setDraft(recover?next.savedDraft!.rules:next.rules)
           setAssistant(next.assistant)
         }
         setConflict(false)
@@ -128,16 +145,36 @@ export function SmartRoutingPage() {
     notifyChanged()
   }, [view?.pendingCount])
 
-  const save = async () => {
+  function persist(rules: SmartRoutingRule[], base = view!.revision) {
+    saved.current = saved.current
+      .then(async () => {
+        const result = await api<{ version: number }>('PUT', '/api/admin/smart-routing/draft', {
+          base,
+          rules,
+          version: version.current,
+        })
+        version.current = result.version
+      })
+      .catch(() => {
+        toast.error('草稿未保存，请保留当前页面并核对其他窗口的改动')
+      })
+  }
+  function stage(rules: SmartRoutingRule[]) {
+    setDraft(rules)
+    persist(rules)
+  }
+  const save = async (rules = draft) => {
     if (!view) return
     setPending('save')
+    setDraft(rules)
     try {
-      const next = await saveSmartRoutingRules(draft, view.revision)
+      const next = await saveSmartRoutingRules(rules, view.revision)
       setView(current => current && { ...current, revision: next.revision, rules: next.rules, legacyRules: next.legacyRules })
       setDraft(next.rules)
       setError('')
       setConflict(false)
-      toast.success('规则已保存')
+      if (version.current || dirty) persist([], next.revision)
+      toast.success(next.enabled ? '规则已保存' : '规则已保存，自动处理仍关闭')
       notifyChanged()
     } catch (caught) {
       const message = smartRoutingErrorMessage(caught, '规则保存失败，请稍后重试')
@@ -221,7 +258,7 @@ export function SmartRoutingPage() {
         </FramePanel>
       </Frame>
     </>}
-    {view && <WorkspaceTabs value={tab} onValueChange={value => setTab(value as TabId)} className="min-w-0 gap-4">
+    {view && <HubAccount.Provider value={view.memberId}><WorkspaceTabs value={tab} onValueChange={value => setTab(value as TabId)} className="min-w-0 gap-4">
       <div className="@container flex min-w-0 flex-wrap items-center justify-between gap-2 border-b">
         <div className="flex min-w-0 items-center gap-1 overflow-x-auto pb-1">
           <TabsList variant="line" aria-label="事件中枢视图">
@@ -280,13 +317,16 @@ export function SmartRoutingPage() {
       </TabsContent>
       <TabsContent value="rules" className="min-w-0">
         <div className="flex min-w-0 flex-col gap-4">
+          <RulesPanel projects={view.projects} channels={view.keys} initialSource={ruleSource} rules={draft} assistant={assistant ?? undefined}
+            onPrinciple={appendPrinciple} agents={view.agents} dirty={dirty} pending={pending !== null}
+            onChange={stage} onSave={rules=>void save(rules)} onReset={() => {setDraft(view.rules);persist([])}} />
           <Frame spacing="sm">
             <FramePanel className="flex min-w-0 flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 flex-1 basis-72 items-start gap-2">
                 <IconTile variant="frame" size="sm" aria-hidden><Bot /></IconTile>
                 <div className="flex min-w-0 flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <FrameTitle role="heading" aria-level={2}>超级助理处理策略</FrameTitle>
+                    <FrameTitle role="heading" aria-level={2}>以上都不匹配时</FrameTitle>
                     {JSON.stringify(assistant) !== JSON.stringify(view.assistant) ? <Badge variant="warning-light">草稿未保存</Badge>
                       : fallback?.enabled && !lead?.online ? <Badge variant="warning-light">请检查助手连接</Badge>
                       : <Badge variant={fallback?.enabled && view.enabled ? 'success-light' : 'outline'}>
@@ -311,9 +351,6 @@ export function SmartRoutingPage() {
               </div>
             </FramePanel>
           </Frame>
-          <RulesPanel channels={view.keys} initialSource={ruleSource} rules={draft} assistant={assistant ?? undefined}
-            onPrinciple={appendPrinciple} agents={view.agents} dirty={dirty} pending={pending !== null}
-            onChange={setDraft} onSave={() => void save()} onReset={() => setDraft(view.rules)} />
           <Dialog open={settingsOpen} onOpenChange={open => { if (!pending) setSettingsOpen(open) }}>
             <DialogContent className="flex flex-col overflow-hidden sm:max-w-5xl">
               <DialogHeader>
@@ -335,7 +372,7 @@ export function SmartRoutingPage() {
       <TabsContent value="channels" className="min-w-0">
         <WebhookPanel onRules={source => setTab('rules', source)} endpoint={view.endpoint} keys={view.keys} onChanged={() => { reload('keys'); notifyChanged() }} />
       </TabsContent>
-      <TabsContent value="runs" className="min-w-0"><RunsPanel onCount={onCount} /></TabsContent>
-    </WorkspaceTabs>}
+      <TabsContent value="runs" className="min-w-0"><EventsPanel onCount={onCount} /></TabsContent>
+    </WorkspaceTabs></HubAccount.Provider>}
   </div>
 }

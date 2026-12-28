@@ -18,7 +18,8 @@ import { RulePreview } from './RulePreview'
 import { RuleDialog } from './RuleDialog'
 
 /** 规则列表：顺序即优先级；改动先留在草稿里，点保存才写回服务端。 */
-export function RulesPanel({ rules, channels = [], initialSource = '', agents, assistant, onPrinciple, dirty, pending, onChange, onSave, onReset }: {
+export function RulesPanel({ projects,rules, channels = [], initialSource = '', agents, assistant, onPrinciple, dirty, pending, onChange, onSave, onReset }: {
+  projects?:{id:string;name:string}[]
   channels?: readonly SmartRoutingKey[]
   initialSource?: string
   rules: readonly SmartRoutingRule[]
@@ -28,7 +29,7 @@ export function RulesPanel({ rules, channels = [], initialSource = '', agents, a
   dirty: boolean
   pending: boolean
   onChange: (next: SmartRoutingRule[]) => void
-  onSave: () => void
+  onSave: (rules?:SmartRoutingRule[]) => void
   onReset: () => void
 }) {
   const [describing, setDescribing] = useState(false)
@@ -36,23 +37,25 @@ export function RulesPanel({ rules, channels = [], initialSource = '', agents, a
   const [deleting, setDeleting] = useState<number | null>(null)
   const trigger = useRef<HTMLElement | null>(null)
   const [source, setSource] = useState(initialSource)
-  const sources = [...new Set([...channels.flatMap(key => key.sources ?? []), ...rules.map(rule => rule.source), source].filter(Boolean))]
-  const channelsFor = (value: string) => channels.filter(key => key.sources?.includes(value))
-    .map(key => key.name + (key.expired ? '（已失效）' : !key.active ? '（已暂停）' : '')).join('、')
+  const sources = channels.map(c=>c.id)
+  const channelsFor=(id:string)=>channels.find(c=>c.id===id)?.name
+  const selected=channels.find(c=>c.id===source)
   // Keep original indexes for edit, delete and first-match precedence, including cross-source rules.
   const visible = rules.map((rule, index) => ({ rule, index }))
-    .filter(({ rule }) => !source || !rule.source || rule.source === source)
-  const canCreate = agents.length > 0 && rules.length < MAX_RULES
+    .filter(({ rule }) => !source || !rule.channelId || rule.channelId === source)
+  const canCreate = channels.some(c=>!c.expired) && rules.length < MAX_RULES
 
   const openEditor = (index: number | null, element: HTMLElement) => {
     trigger.current = element
-    setEditing(index === null ? { index: -1, draft: { ...emptyRuleDraft(agents[0]?.id ?? ''), source } } : { index, draft: { ...rules[index]! } })
+    setEditing(index === null ? { index: -1, draft: { ...emptyRuleDraft(agents[0]?.id ?? ''),channelId:source||undefined,eventType:selected?.sample?.type??'',...(!agents.length?{action:'assistant' as const}:{}) } } : { index, draft: { ...rules[index]! } })
   }
 
-  const submit = (next: RuleDraft) => {
+  const submit = (next: RuleDraft,publish:boolean) => {
     if (!editing) return
-    if (source && next.source && next.source !== source) setSource('')
-    onChange(editing.index < 0 ? [...rules, next] : rules.map((item, index) => index === editing.index ? next : item))
+    if (source && next.channelId !== source) setSource('')
+    const updated = editing.index < 0 ? [...rules, next] : rules.map((item, index) => (index === editing.index ? next : item))
+    if (publish) onSave(updated)
+    else onChange(updated)
     setEditing(null)
   }
 
@@ -63,23 +66,23 @@ export function RulesPanel({ rules, channels = [], initialSource = '', agents, a
           <IconTile variant="frame" size="sm" aria-hidden><ListChecks /></IconTile>
           <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex min-h-8 items-center"><FrameTitle role="heading" aria-level={2}>分派顺序</FrameTitle></div>
-            <FrameDescription>按来源和条件从上往下匹配，只执行第一条命中的启用规则。</FrameDescription>
+            <FrameDescription>按通道和条件从上往下匹配，只执行第一条命中的启用规则。</FrameDescription>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {sources.length > 0 && <Select value={source || '*'} onValueChange={value => setSource(value === '*' ? '' : value)}>
-            <SelectTrigger aria-label="按来源查看规则" className="max-w-full sm:max-w-56">
-              <SelectValue>{source || '全部来源'}</SelectValue>
+            <SelectTrigger aria-label="按通道查看规则" className="max-w-full sm:max-w-56">
+              <SelectValue>{selected?.name || '全部通道'}</SelectValue>
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="*">全部来源</SelectItem>
+              <SelectItem value="*">全部通道</SelectItem>
               {sources.map(value => <SelectItem value={value} key={value}>
-                <span className="break-all">{[channelsFor(value), value].filter(Boolean).join(' · ')}</span>
+                <span className="break-all">{channelsFor(value)}</span>
               </SelectItem>)}
             </SelectContent>
           </Select>}
-          {(rules.length > 0 || assistant?.enabled) && <RulePreview key={source} initialSource={source} rules={rules} agents={agents} assistant={assistant} />}
-          <Button type="button" variant="outline" disabled={!canCreate || pending}
+          {(rules.length > 0 || assistant?.enabled) && <RulePreview channels={channels} channel={source} key={source} initialSource={selected?.sample?.source??""} rules={rules} agents={agents} assistant={assistant} />}
+          <Button type="button" variant="outline" disabled={!canCreate || pending || !agents.length}
             onClick={event => { trigger.current = event.currentTarget; setDescribing(true) }}>
             <WandSparkles data-icon="inline-start" aria-hidden />描述需求
           </Button>
@@ -89,7 +92,7 @@ export function RulesPanel({ rules, channels = [], initialSource = '', agents, a
           </Button>
           {dirty && <>
             <Button type="button" variant="ghost" disabled={pending} onClick={onReset}>撤销改动</Button>
-            <Button type="button" disabled={pending} onClick={onSave}>
+            <Button type="button" disabled={pending} onClick={()=>onSave()}>
               {pending && <Spinner data-icon="inline-start" />}保存规则
             </Button>
           </>}
@@ -97,11 +100,11 @@ export function RulesPanel({ rules, channels = [], initialSource = '', agents, a
       </FrameHeader>
       <FramePanel className="p-0">
         {source && <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
-          <span className="text-xs text-muted-foreground">显示 {visible.length} 条相关规则，包含不限来源的规则。查看全部后可调整顺序。</span>
+          <span className="text-xs text-muted-foreground">显示 {visible.length} 条相关规则，包含不限通道的规则。查看全部后可调整顺序。</span>
           <Button type="button" size="sm" variant="ghost" onClick={() => setSource('')}>查看全部</Button>
         </div>}
         {visible.length === 0
-          ? <EmptyState icon={<Waypoints />} title={source ? '该来源还没有规则' : '还没有规则'}
+          ? <EmptyState icon={<Waypoints />} title={source ? '该通道还没有规则' : '还没有规则'}
             desc={rules.length >= MAX_RULES ? '规则已达上限，请查看全部并整理现有规则。'
               : assistant?.enabled ? '启用自动处理后，未匹配的消息交给超级助理判断。'
               : agents.length ? '建一条规则，外部事件就会按它交给你的助手处理。' : '先到助手管理启用一个助手，再回来建规则。'}
@@ -134,9 +137,9 @@ export function RulesPanel({ rules, channels = [], initialSource = '', agents, a
                   </TableCell>
                   <TableCell className="whitespace-normal @max-[52rem]:col-span-2 @min-[52rem]:w-44">
                     <div className="flex min-w-0 flex-col gap-1">
-                      <span className="break-all font-medium">{rule.source ? channelsFor(rule.source) || rule.source : '所有来源'}</span>
+                      <span className="break-all font-medium">{rule.channelId?channelsFor(rule.channelId)||'通道已撤销':'全部通道'}</span>
                       {rule.source && <span className="break-all text-xs text-muted-foreground">
-                        {channelsFor(rule.source) ? rule.source : '未在近期来源中找到'}
+                        {rule.source}
                       </span>}
                     </div>
                   </TableCell>
@@ -145,15 +148,15 @@ export function RulesPanel({ rules, channels = [], initialSource = '', agents, a
                       <span className="font-medium break-all">{rule.name}</span>
                       {rule.instruction && <span className="line-clamp-2 max-w-md text-xs break-all text-muted-foreground">{rule.instruction}</span>}
                       <div className="flex flex-wrap items-center gap-1.5" aria-label={describeConditions(rule)}>
-                        {!rule.eventType && !rule.keyword && <Badge variant="outline">此来源全部消息</Badge>}
-                        {conditionParts({ ...rule, source: '' }).map(part => <Badge key={part} variant="outline" className="max-w-full"><span className="truncate" title={part}>{part}</span></Badge>)}
+                        {!rule.eventType && !rule.eventTypes?.length && !rule.keyword && <Badge variant="outline">全部消息</Badge>}
+                        {rule.eventTypes?.join('、')}{conditionParts({ ...rule, source: '' }).map(part => <Badge key={part} variant="outline" className="max-w-full"><span className="truncate" title={part}>{part}</span></Badge>)}
                       </div>
                     </div>
                   </TableCell>
                   <TableCell className="whitespace-normal @max-[52rem]:col-span-2">
                     <div className="flex min-w-0 items-center gap-2">
                       <IconTile variant="outline" size="xs" aria-hidden><Bot /></IconTile>
-                      <span className="text-sm break-words">{agentNameOf(agents, rule.agentId)}</span>
+                      <span className="text-sm break-words">{rule.action==='archive'?'仅归档':(rule.action==='assistant'?'超级助理':agentNameOf(agents,rule.agentId))+' · '+(rule.goal==='draft'?'草稿':'跟进')+' · '+(rule.projectId?(projects?.find(p=>p.id===rule.projectId)?.name??'项目不可写'):'事件收件箱')}</span>
                     </div>
                   </TableCell>
                   <TableCell className="@max-[52rem]:col-span-2">
@@ -188,7 +191,7 @@ export function RulesPanel({ rules, channels = [], initialSource = '', agents, a
     </p>
     {describing && <DescribeRule agents={agents} onPrinciple={onPrinciple} onClose={() => setDescribing(false)}
       onReview={({ rule, note }) => { setDescribing(false); setEditing({ index: -1, draft: rule, note }) }} />}
-    <RuleDialog channels={channels} open={editing !== null} draft={editing?.draft ?? null} agents={agents}
+    <RuleDialog position={editing?.index} rules={rules} assistant={assistant} dirty={dirty} projects={projects} channels={channels} open={editing !== null} draft={editing?.draft ?? null} agents={agents}
       note={editing?.note}
       returnFocusTo={() => trigger.current} onOpenChange={open => { if (!open) setEditing(null) }} onSubmit={submit} />
     <AlertDialog open={deleting !== null} onOpenChange={open => { if (!open) setDeleting(null) }}>

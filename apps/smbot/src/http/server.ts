@@ -39,6 +39,7 @@ import { OperationsHistory, hostSamples } from "../operations-history.js"
 import { Channels } from "../channels/runtime.js"
 import { registerWebhook } from "../channels/routes.js"
 import { SmartRoutingStore } from "../smart-routing/store.js"
+import { projectService } from "../admin/projects.js"
 import { createSmartRoutingRuntime, type SmartRoutingRuntime } from "../smart-routing/runtime.js"
 import { registerSmartRoutingIngest } from "../smart-routing/routes.js"
 
@@ -166,12 +167,20 @@ export async function startServers(opts: HttpOptions) {
   // 智能路由运行库起不来（目录不可写、库损坏、版本高于当前服务）只降级这一个模块：记录原因、接口一律 503，平台其余部分照常启动。
   let smartRouting: SmartRoutingRuntime | null = null
   try {
-    smartRouting = opts.admin.smartRouting !== undefined ? opts.admin.smartRouting : createSmartRoutingRuntime(
-      new SmartRoutingStore(runtimeDataPath(opts.admin.baseDir, "smart_routing", opts.admin.dataMode ?? "isolated")),
-      { registry, personal: access ? personalLead(opts.admin.baseDir, auth, opts.assistantPreviewFetch, access) : undefined,
-        allowsPersonal: access?.allows,
-        presence: hosts => acpDaemon?.nodeViews(hosts) ?? {}, credentialVersion: id => auth.activeCredentialStamp(id)?.credentialsVersion },
-    )
+    smartRouting =
+      opts.admin.smartRouting !== undefined
+        ? opts.admin.smartRouting
+        : createSmartRoutingRuntime(
+            new SmartRoutingStore(runtimeDataPath(opts.admin.baseDir, "smart_routing", opts.admin.dataMode ?? "isolated")),
+            {
+              registry,
+              projects: projectService(auth, runtimeDataPath(opts.admin.baseDir, "projects", opts.admin.dataMode ?? "isolated")),
+              personal: access ? personalLead(opts.admin.baseDir, auth, opts.assistantPreviewFetch, access) : undefined,
+              allowsPersonal: access?.allows,
+              presence: hosts => acpDaemon?.nodeViews(hosts) ?? {},
+              credentialVersion: id => auth.activeCredentialStamp(id)?.credentialsVersion,
+            },
+          )
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     log("智能路由", `运行库初始化失败，智能路由暂不可用: ${reason.slice(0, 200)}`)
