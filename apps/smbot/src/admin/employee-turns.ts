@@ -42,6 +42,7 @@ export class EmployeeTurns {
     private readonly deps: AdminDeps,
     private readonly hub: DaemonHub,
     private readonly publicError: (e: unknown) => string,
+    private readonly syncFiles?: (c: EmployeeConversation, mid: string) => void,
   ) {
     hub.onCodexChange = (node, scope) => {
       const c = this.store.boundConversation(scope)
@@ -216,7 +217,10 @@ export class EmployeeTurns {
       }
     if (start) {
       const current = this.current(ticket)
-      if (current && current.c.ownerId === current.agent.ownerId) start.reportSteps = true
+      if (current && current.c.ownerId === current.agent.ownerId) {
+        start.reportSteps = true
+        if (["codex","zcode","deepseek"].includes(start.preset) && start.text !== "/compact") start.reportFiles = true
+      }
       if (current && current.c.ownerId === current.agent.ownerId &&
           (start.preset === "zcode" || start.preset === "deepseek") && this.hub.nodeStatus(row.nodeId).hello?.desktopSettings) {
         start.conversationId = current.c.id
@@ -312,9 +316,11 @@ export class EmployeeTurns {
           ? "DeepSeek Harness 的这条会话正在使用中，本次提问未发送。请稍后重试。"
           : this.reason(state.error),
         complete ? "complete" : status === "interrupted" ? "interrupted" : "failed",
+        current.agent.ownerId === current.c.ownerId ? state.outputs : undefined,
       )
       this.finish(ticket)
       this.hub.sendTurn(nodeId, { t: "turn.ack", id, scope, seq })
+      if (complete && state.outputs?.length && current.agent.ownerId === current.c.ownerId) this.syncFiles?.(current.c,id)
       return
     }
     if (text) this.store.appendPartial(conversationId, id, text)

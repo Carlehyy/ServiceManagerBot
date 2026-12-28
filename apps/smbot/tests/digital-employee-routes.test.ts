@@ -2699,3 +2699,77 @@ it.each(["zcode", "deepseek"] as const)("%s 在写入消息前拦截不支持独
     expect(f.store.messages(cid)).toEqual([])
   } finally { await f.close() }
 })
+
+it("交付文件按会话隔离，旧绝对路径可保存，离线预览和下载使用原始快照，删除会话清除副本", async () => {
+  const id = "reports", ownerId = OWNER.id, hostId = "reports-host"
+  const agent = makeAgent(ownerId, { id, host: { id:hostId,name:"test",ownerId,kind:"daemon",os:"linux" },
+    profile: { id, name:id, ownerId, hostId, cwd:"/work", preset:"codex" } })
+  let online = true
+  const workspace = vi.fn(async (_host, p) => {
+    if (!online || p.root !== "/work" || p.path !== "周报.txt") throw Error()
+    return { size:3, data:"YWJj" }
+  })
+  const server = await start({ agent, acpDaemon:{workspace} as never })
+  const other = await start({ user:OTHER,store:server.store,agent })
+  try {
+    const cid = await server.createConversation()
+    const turn = server.store.startTurn(cid,"周报","doc-1")
+    if (turn.kind !== "started") throw Error()
+    server.store.finishRun(cid,turn.replyMessage.id,"已完成 /work/周报.txt。\n[外部](/etc/密钥.txt)","complete")
+    const route = CONVERSATIONS + "/" + cid + "/deliveries"
+    const result = (await server.get(route)).json()
+    expect(result.files).toEqual([expect.objectContaining({path:"周报.txt",messageId:turn.replyMessage.id,cloud:false})])
+    expect(workspace).not.toHaveBeenCalled()
+    const save = route + "/" + result.files[0].id
+    expect((await other.post(save,{})).statusCode).toBe(404)
+    expect((await server.post(save,{})).statusCode).toBe(200)
+    online = false
+    const file = AGENTS + "/" + id + "/files?conversationId=" + cid + "&delivery=" + result.files[0].id
+    expect((await server.get(file+"&preview=1")).body).toBe("abc")
+    expect((await server.get(file+"&download=1")).body).toBe("abc")
+    expect((await other.get(file+"&download=1")).statusCode).toBe(404)
+    const another = await server.createConversation()
+    expect((await server.get(file.replace(cid,another)+"&download=1")).statusCode).toBe(404)
+    expect(workspace).toHaveBeenCalledTimes(1)
+    expect((await server.del(CONVERSATIONS+"/"+cid)).statusCode).toBe(200)
+    expect((await server.get(file+"&download=1")).statusCode).toBe(404)
+    expect(server.store.db.prepare("SELECT count(*) AS n FROM employee_deliveries").get()?.n).toBe(0)
+  } finally { await other.app.close(); await other.runtime.close(); await server.close() }
+})
+
+it.each(["codex","zcode","deepseek"] as const)("%s 的终态自动同步本轮文件，拒绝错配摘要与重放", async preset => {
+  const ownerId = OWNER.id, id = "output-agent", hostId = "test-host"
+  const agent = makeAgent(ownerId,{id,host:{id:hostId,name:hostId,ownerId,kind:"daemon",os:"linux"},
+    profile:{id,name:id,ownerId,hostId,cwd:"/work",preset}})
+  type Command = import("../src/agent/acp/turn-protocol.js").TurnCommand
+  type State = import("../src/agent/acp/turn-protocol.js").TurnState
+  const sent:Command[] = []
+  const hub = {
+    onTurn: undefined as ((node: string,state: State) => void) | undefined,
+    nodeStatus: () => ({online:true,hello:{turns:true,sessionGuards:true}}),
+    sendTurn: (_:string,cmd:Command) => {sent.push(cmd);return true},
+  }
+  const workspace = vi.fn(async () => ({size:3,data:"YWJj"}))
+  const daemon = {hub,generation:()=>1,nodes:{byHost:()=>({nodeId:hostId,generation:1,ownerId})},workspace}
+  const server = await start({agent,acpDaemon:daemon as never})
+  try {
+    const cid = await server.createConversation()
+    const route = CONVERSATIONS+"/"+cid
+    await server.post(route+"/messages",{clientMessageId:"output-1",text:"制作一个周计划"})
+    const start = sent[0]!
+    expect(start).toMatchObject({t:"turn.start",reportFiles:true,preset})
+    const reply:State = {t:"turn.state",id:start.id,scope:start.scope,seq:2,status:"complete",text:"完成",outputs:[
+      {path:"资料/周报.docx",size:3,sha256:"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+      {path:"编辑中.xlsx",size:3,sha256:"a".repeat(64)}, {path:"未确认.md",size:3},
+    ]}
+    hub.onTurn!(hostId,reply)
+    hub.onTurn!(hostId,reply)
+    await server.waitForRun(cid)
+    const listing = await server.get(route+"/deliveries")
+    expect(listing.json().files).toMatchObject([
+      {path:"资料/周报.docx",cloud:true},{path:"编辑中.xlsx",cloud:false,failed:true},{path:"未确认.md",cloud:false},
+    ])
+    expect(listing.body).not.toContain("sha256")
+    expect(workspace).toHaveBeenCalledTimes(2)
+  } finally { await server.close() }
+})

@@ -1,3 +1,4 @@
+import { registerDeliveries, savedDelivery } from "./employee-deliveries.js"
 import { posix, win32 } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { registerRoster } from "./employee-roster.js"
@@ -204,7 +205,7 @@ export function continuationPrefix(messages: readonly EmployeeMessage[], budget 
 function withFiles(agent: EmployeeAgent, conversation: EmployeeConversation, text: string, promptText: string) {
   if (
     agent.ownerId === conversation.ownerId &&
-    /文件|附件|下载|导出|生成.{0,8}(表格|文档|图片)|\.(pdf|txt|xlsx?|docx?|csv|md|png|zip)\b/i.test(text)
+    /文件|附件|下载|导出|周计划|周报|文档|表格|演示稿|幻灯片|图片|word|excel|ppt|pdf|生成.{0,8}(表格|文档|图片)|\.(pdf|txt|xlsx?|docx?|pptx?|csv|md|png|zip)\b/i.test(text)
   ) {
     return (
       "如有生成可供用户下载的文件，请保存在当前工作目录内，在回复末尾每个已生成的文件单独一行写 [下载文件](相对路径)，不要编造文件。\n" +
@@ -306,6 +307,13 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     }
     return agent
   }
+  const syncFiles = registerDeliveries(app,store,deps.acpDaemon,(cid,uid) => {
+    const c = store.get(cid,uid)
+    const agent = c && registry.catalog().agents.get(c.agentId)
+    if (!c || !agent || agent.offline || agent.ownerId !== uid || agent.host.ownerId !== uid ||
+        !store.sameHost(cid,agent.host.id) || (deps.auth && !deps.auth.isAccountEnabled(uid))) return
+    return {c,agent}
+  },operator)
   const preview = registerEmployeeFiles(app, deps.acpDaemon, (req,reply,id) => {
     const agent = owned(req,reply,id)
     const cid = (req.query as { conversationId?: unknown }).conversationId
@@ -323,7 +331,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       current.ownerId === user.id && current.host.ownerId === user.id && current.host.id === agent.host.id &&
       (cid ? store.get(cid,user.id)?.cwd === agent.profile.cwd && store.sameHost(cid,current.host.id)
         : current.profile.cwd === agent.profile.cwd)
-  })
+  }, (cid,id) => savedDelivery(store.db,cid,id))
   const modelLists = new Map<string, ModelCatalog & { ownerId: number; fingerprint: string; fetchedAt: number }>()
   let lastSettingsRequest = 0
   type CatalogAgent = NonNullable<ReturnType<typeof owned>>
@@ -1361,7 +1369,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     }))
   }
   if (!runtime.turns && deps.acpDaemon?.hub) {
-    const turns = (runtime.turns = new EmployeeTurns(store, deps, deps.acpDaemon.hub, publicRunError))
+    const turns = (runtime.turns = new EmployeeTurns(store, deps, deps.acpDaemon.hub, publicRunError, syncFiles))
     for (const row of store.pendingTurns()) {
       const current = turns.current(row)
       if (!current) {

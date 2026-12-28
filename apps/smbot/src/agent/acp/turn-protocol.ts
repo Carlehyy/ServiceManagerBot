@@ -1,3 +1,4 @@
+import { outputs } from "./deliveries.js"
 import { employeeSteps } from "./employee-steps.js"
 import { createHash } from "node:crypto"
 import { z } from "zod"
@@ -52,6 +53,7 @@ export const turnCommand = z.discriminatedUnion("t", [
     deadline: seq,
     cwd: z.string().max(4096),
     preset: z.string().max(64),
+    reportFiles: z.literal(true).optional(),
     reportSteps: z.literal(true).optional(),
     // Preserve platform control across turns even before the owner selects a non-default effort.
     syncedSettings: z.literal(true).optional(),
@@ -80,6 +82,7 @@ export const turnState = z.object({
   text: z.string().max(ACP_MAX_REPLY_CHARS + 128),
   error: z.string().max(100).optional(),
   steps: employeeSteps.optional(),
+  outputs: outputs.optional(),
   usage: z.object({ used: seq, size: z.int().positive() }).optional(),
   bound: z.boolean().optional(),
   desktop: z.literal(true).optional(),

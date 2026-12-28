@@ -16,3 +16,13 @@ it('文件交付只接受工作目录内的相对链接，拒绝越界和外链'
 it('代码示例和提示词占位符不产生附件按钮', () => {
   expect(deliveredFiles('~~~md\n[示例](test.pdf)\n~~~\n[下载文件](相对路径) [下载](结果.pdf)')).toEqual(['结果.pdf'])
 })
+
+it('有卡片才缩短确认的绝对路径，保留目录外路径和正文示例', async () => {
+  const { displayDeliveryText } = await import('./employeeAttachments')
+  const paths = ['每周工作计划.docx']
+  expect(displayDeliveryText('已制作。 C:\\项目\\每周工作计划.docx', 'C:\\项目', paths)).toBe('已制作。 每周工作计划.docx')
+  expect(displayDeliveryText('已生成 /work/每周工作计划.docx。\n/else/report.docx', '/work', paths)).toBe('已生成 每周工作计划.docx。\n/else/report.docx')
+  const example = '~~~\n/work/每周工作计划.docx\n~~~'
+  expect(displayDeliveryText(example,'/work', paths)).toBe(example)
+  expect(displayDeliveryText('/work/每周工作计划.docx','/work', [])).toBe('/work/每周工作计划.docx')
+})

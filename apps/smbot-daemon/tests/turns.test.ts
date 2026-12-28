@@ -174,27 +174,7 @@ it("pins ZCode backends across restarts, separates concurrent alias writers and 
   mkdirSync(join(home, "v2"))
   const path = join(home, "agents", "zcode", "a".repeat(64), ".zcode/v2/acp-lazy-sessions.json")
   const cache = "cli/plugins/cache/zcode-plugins-official/pdf/1.0.0"
-  const zcode = fixture.replace(
-    'if(method==="session/new")',
-    `
-    const path=process.env.ZCODE_HOME+"/v2/acp-lazy-sessions.json"
-    const plugin=process.env.ZCODE_HOME+"/${cache}"
-    fs.mkdirSync(plugin,{recursive:true})
-    fs.writeFileSync(plugin+"/.zcode-plugin-seed.json",JSON.stringify({
-      version:1, marketplace:"zcode-plugins-official", plugin:"pdf", pluginVersion:"1.0.0", source:"filesystem"
-    }))
-    const table=fs.existsSync(path)?JSON.parse(fs.readFileSync(path)):{}
-    if(method==="session/new"){
-      const sessionId=require("crypto").randomUUID()
-      table[sessionId]={cwd:params.cwd}
-      return setTimeout(()=>{fs.writeFileSync(path,JSON.stringify(table));result({sessionId})},50)
-    }
-    if(method==="session/load" && table[params.sessionId]){
-      table[params.sessionId].zcodeSid ??= require("crypto").randomUUID()
-      fs.writeFileSync(path,JSON.stringify(table))
-    }
-    if(false)`,
-  )
+  const zcode = zcodeFixture(cache)
   const states: TurnState[] = []
   const open = () =>
     new TurnRunner({
@@ -404,3 +384,45 @@ it.runIf(process.platform === "darwin").each(["deepseek", "zcode"] as const)(
     }
   },
 )
+
+function zcodeFixture(cache: string) {
+  return fixture.replace(
+    'if(method==="session/new")',
+    `
+    const path=process.env.ZCODE_HOME+"/v2/acp-lazy-sessions.json"
+    const plugin=process.env.ZCODE_HOME+"/${cache}"
+    fs.mkdirSync(plugin,{recursive:true})
+    fs.writeFileSync(plugin+"/.zcode-plugin-seed.json",JSON.stringify({
+      version:1, marketplace:"zcode-plugins-official", plugin:"pdf", pluginVersion:"1.0.0", source:"filesystem"
+    }))
+    const table=fs.existsSync(path)?JSON.parse(fs.readFileSync(path)):{}
+    if(method==="session/new"){
+      const sessionId=require("crypto").randomUUID()
+      table[sessionId]={cwd:params.cwd}
+      return setTimeout(()=>{fs.writeFileSync(path,JSON.stringify(table));result({sessionId})},50)
+    }
+    if(method==="session/load" && table[params.sessionId]){
+      table[params.sessionId].zcodeSid ??= require("crypto").randomUUID()
+      fs.writeFileSync(path,JSON.stringify(table))
+    }
+    if(false)`,
+  )
+}
+
+it.each(["codex","deepseek","zcode"] as const)("detects %s output without a Markdown link and replays it", async preset => {
+  const home = mkdtempSync(join(tmpdir(),"delivery-turn-"))
+  const output: TurnState[] = []
+  const runner = new TurnRunner({
+    home, nodeId:"test", log:silentLogger, capacity:()=>4, send:s=>output.push(s),
+    launch:async()=>({file:process.execPath,args:["-e",(preset === "zcode" ? zcodeFixture("test") : fixture).replace('if(method==="session/prompt") {',
+      'if(method==="session/prompt") { fs.writeFileSync("report.docx","abc")').replace('text:"answer"', 'text:"报告 report.docx"'),"--"],
+      env:{DSH_HOME:join(home,".dsh")}}),
+  })
+  try {
+    runner.handle({t:"turn.start",reportFiles:true,cwd:home,preset,id:randomUUID(),scope:"a".repeat(64),
+      text:"make a report",required:false,history:"",deadline:Date.now()+15000})
+    await vi.waitFor(()=>expect(runner.running).toBe(0),{timeout:5000})
+    runner.replay()
+    expect(output.at(-1)).toMatchObject({status:"complete",outputs:[{path:"report.docx",size:3,sha256:expect.any(String)}]})
+  } finally { runner.close();await rm(home,{recursive:true,force:true,maxRetries:3}) }
+})

@@ -1,3 +1,5 @@
+import { deliverySchema, indexOutputs } from "./employee-deliveries.js"
+import { deliveryRefs, type Output } from "../agent/acp/deliveries.js"
 import { DatabaseSync } from "node:sqlite"
 import { randomUUID } from "node:crypto"
 import { chmodSync, mkdirSync } from "node:fs"
@@ -216,6 +218,9 @@ export class DigitalEmployeeStore {
       this.db.exec("BEGIN IMMEDIATE")
       try {
         this.db.exec(SCHEMA)
+        this.db.exec(deliverySchema)
+        if (!this.db.prepare("PRAGMA table_info(digital_employee_messages)").all().some(c => c.name === "files_indexed"))
+          this.db.exec("ALTER TABLE digital_employee_messages ADD COLUMN files_indexed INTEGER NOT NULL DEFAULT 0")
         if (!this.db.prepare("PRAGMA table_info(employee_roster)").all().some(c => c.name === "group_name"))
           this.db.exec("ALTER TABLE employee_roster ADD COLUMN group_name TEXT")
         if (!this.db.prepare("PRAGMA table_info(digital_employee_messages)").all().some(c => c.name === "steps"))
@@ -299,6 +304,15 @@ export class DigitalEmployeeStore {
       this.change = undefined
       this.inTransaction = false
     }
+  }
+
+  indexPreviousFiles(cid: string, cwd: string) {
+    const old = this.db.prepare(`SELECT id,content FROM digital_employee_messages WHERE conversation_id=? AND role='assistant'
+      AND status='complete' AND files_indexed=0 ORDER BY created_at DESC LIMIT 32`).all(cid)
+    if (old.length) this.transaction(() => {
+      for (const row of old) indexOutputs(this.db,cid,String(row.id),deliveryRefs(String(row.content),cwd).map(path => ({path})))
+    })
+    return old.length === 32
   }
 
   freezeDirectory(owner: number, agent: string, cwd: string, host: string) {
@@ -556,7 +570,7 @@ export class DigitalEmployeeStore {
     const deleted = this.transaction(() => {
       if (Number(this.db.prepare("DELETE FROM digital_employee_conversations WHERE id=? AND owner_id=?").run(id, ownerId).changes) === 0) return false
       this.db.prepare("UPDATE digital_employee_conversations SET parent_id=NULL,fork_id=NULL WHERE parent_id=? AND owner_id=?").run(id, ownerId)
-      for (const table of ["digital_employee_queue", "digital_employee_events", "digital_employee_asks", "digital_employee_messages"]) {
+      for (const table of ["employee_deliveries", "digital_employee_queue", "digital_employee_events", "digital_employee_asks", "digital_employee_messages"]) {
         this.db.prepare(`DELETE FROM ${table} WHERE conversation_id=?`).run(id)
       }
       return true
@@ -695,7 +709,7 @@ export class DigitalEmployeeStore {
    * 本轮收尾：助手回复的终态、对应的消息事件、会话状态与状态事件在同一事务里落库；
    * 失败或中断时再记一条 error 事件，仍在等待的 ASK 一并取消。写入中途失败时整笔回滚。
    */
-  finishRun(conversationId: string, messageId: string, content: string, status: "complete" | "failed" | "interrupted"): void {
+  finishRun(conversationId: string, messageId: string, content: string, status: "complete" | "failed" | "interrupted", files?: Output[]): void {
     const conversationStatus = status === "interrupted" ? "interrupted" : "idle"
     const createdAt = this.now()
     this.transaction(() => {
@@ -703,6 +717,7 @@ export class DigitalEmployeeStore {
       const message = this.messageById(messageId)
       if (message) {
         // 中断时保留停止前已经生成的内容；还没有任何正文时才写入停止原因。
+        if (status === "complete" && files && message.conversationId === conversationId) indexOutputs(this.db, conversationId, messageId, files)
         const finalContent = status === "interrupted" && message.content.trim() ? message.content : content
         const elapsedMs = Math.max(0, Math.round((createdAt - message.createdAt) * 1000))
         this.db.prepare("UPDATE digital_employee_messages SET content=?, status=?, elapsed_ms=? WHERE id=?").run(finalContent, status, elapsedMs, messageId)

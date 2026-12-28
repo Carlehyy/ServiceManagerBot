@@ -45,3 +45,29 @@ export function splitQuote(text: string) {
     ? { prefix: match[0], author: match[1], id: match[2], excerpt: match[3]!.replace(/^> /gm, '').trim(), body: text.slice(match[0].length) }
     : { prefix: '', body: text }
 }
+
+// Presentation only. Copy, quotes, exports and stored messages keep the original text.
+export function displayDeliveryText(text: string, cwd: string | undefined, paths: string[]) {
+  if (!cwd || !paths.length || !text.includes(cwd)) return text
+  const separator = cwd.startsWith('/') ? '/' : '\\'
+  const base = cwd.replace(/[\\/]$/, '') + separator
+  let fence = ''
+  return text.split('\n').map(line => {
+    const marker = line.trimStart().match(/^(`{3,}|~{3,})/)?.[1]
+    if (marker) {
+      if (!fence) fence = marker
+      else if (marker.startsWith(fence) && line.trim() === marker) fence = ''
+      return line
+    }
+    if (fence || !line.includes(base)) return line
+    for (const path of paths) {
+      const full = base + path.split('/').join(separator)
+      line = line.replaceAll(full, (value, index: number, source: string) => {
+        if (index && !/[\s，。：“"'（(`【]/.test(source[index - 1]!)) return value
+        if (/[a-zA-Z0-9_\\/.-]/.test(source[index + value.length] ?? '')) return value
+        return path.split('/').at(-1)!
+      })
+    }
+    return line
+  }).join('\n')
+}

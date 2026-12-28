@@ -1,3 +1,4 @@
+import { DeliveryContext, useDeliveries, WorkspaceFiles } from './Deliveries'
 import { PresenceContext } from './EmployeeAvatar'
 import { EmployeeBranches } from './EmployeeBranches'
 import { EmployeeSearch, type SearchTarget } from './EmployeeSearch'
@@ -146,10 +147,21 @@ export function DigitalEmployeePage({ username }: { username: string }) {
   const catalog = useEmployeeCatalog(selectedAgent, selectedConversation?.model)
   const configAgent = selectedAgent?.shared === false && selectedAgent.description !== 'OpenBot' ? selectedAgent : undefined
   const workspaceAgent = employeeAgentBlock(configAgent) === 'disabled' ? undefined : configAgent
-  const [panel, setPanel] = useState({ id: '', tab: 'history' })
+  const [panel, setPanel] = useState<{ id: string; tab: string; focus?: { cid: string; path: string } }>({ id: '', tab: 'history' })
+  const focus = panel.focus?.cid === selectedConversationId ? panel.focus : undefined
   const tab = panel.id !== selectedAgent?.id || (panel.tab === 'files' && !workspaceAgent) ||
     (panel.tab === 'config' && !configAgent) ? 'history' : panel.tab
   const settings = useEmployeeSettings(configAgent, tab === 'config', reloadWorkspace)
+  const deliveries = useDeliveries(workspaceAgent?.id, selectedConversationId || undefined,
+    [selectedConversation?.lastReplyId, selectedConversationStatus, stream.messages.at(-1)?.status].join(':'),
+    workspaceAgent?.online !== false, selectedConversation?.cwd ?? workspaceAgent?.cwd, path => {
+      if (!workspaceAgent || !selectedConversationId) return
+      settings.leave(() => {
+        setPanel({ id: workspaceAgent.id, tab: 'files', focus: { cid: selectedConversationId, path } })
+        if (wide) setCollapsed(false)
+        else setHistoryOpen(true)
+      })
+    })
   const navigate = (id: string | undefined, action: () => void) => {
     if (id === selectedAgent?.id) action()
     else settings.leave(() => { setPanel({ id: '', tab: 'history' }); action() })
@@ -199,7 +211,9 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           onSelectConversation={id => { setHistoryOpen(false); openConversation(id) }} />
       </TabsContent>
       {workspaceAgent && <TabsContent value="files" className="employee-files flex min-h-0 flex-col">
-        <EmployeeFiles key={selectedConversationId ?? workspaceAgent.id} conversationId={selectedConversationId || undefined} choose={chooseDirectory} visible={!wide || !collapsed} revision={fileRevision} status={selectedConversationStatus} agent={workspaceAgent} />
+        <WorkspaceFiles key={selectedConversationId ?? workspaceAgent.id} focus={focus}>
+        <EmployeeFiles focus={focus} cwd={selectedConversation?.cwd ?? workspaceAgent.cwd} conversationId={selectedConversationId || undefined} choose={chooseDirectory} visible={!wide || !collapsed} revision={fileRevision} status={selectedConversationStatus} agent={workspaceAgent} />
+        </WorkspaceFiles>
       </TabsContent>}
       {configAgent && <TabsContent value="config" className="flex min-h-0 flex-col">
         <EmployeeSettings key={configAgent.id} agent={configAgent} settings={settings} />
@@ -263,6 +277,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
   }
 
   return <EmployeeCatalogContext.Provider value={catalog}>
+  <DeliveryContext.Provider value={deliveries}>
   <div className="employee-desk flex h-full min-h-0 min-w-0 flex-col bg-background">
     <h1 className="sr-only">数字员工</h1>
     {stream.operationError && <Alert variant="destructive" className="shrink-0"><AlertTitle>操作失败</AlertTitle><AlertDescription>{stream.operationError}</AlertDescription></Alert>}
@@ -413,5 +428,6 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     <RenameConversationDialog target={renameTarget} busy={renameBusy} error={renameError} onOpenChange={open => { if (!open) setRenameTarget(null) }} onSubmit={submitRename} />
     <DeleteConversationDialog target={deleteTarget} busy={deleteBusy} error={deleteError} onOpenChange={open => { if (!open) setDeleteTarget(null) }} onConfirm={confirmDelete} />
   </div>
+  </DeliveryContext.Provider>
   </EmployeeCatalogContext.Provider>
 }
