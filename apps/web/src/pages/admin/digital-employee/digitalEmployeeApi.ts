@@ -28,6 +28,7 @@ export interface DigitalEmployeeAgent {
   enabled?: boolean
   /** 所在电脑的 Daemon 在线。只在展示与发送前提示时使用，连不连得上以实际发送的结果为准。 */
   online?: boolean
+  daemonUpdate?: import('../daemonProgress').DaemonProgress
   /** 旧版接口的停用标记：只在服务端还没更新时出现，新代码一律经 employeeAgentBlock 判断。 */
   offline?: boolean
 }

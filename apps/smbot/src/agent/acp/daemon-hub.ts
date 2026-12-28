@@ -95,6 +95,7 @@ export interface DaemonHubOptions {
   helloTimeoutMs?: number
   /** 测试可调的升级协商超时：offer 发出后等待 accept/decline 的时间。 */
   updateAcceptTimeoutMs?: number
+  updateChunkTimeoutMs?: number
   /** 测试可调的升级完成超时：update.done 发出后等待 applied/failed 的时间。 */
   updateApplyTimeoutMs?: number
   /** 测试可调的升级确认超时：update.applied 之后等待新版本连接的时间。 */
@@ -112,6 +113,8 @@ interface Waiter<T> { resolve: (value: T) => void; reject: (error: Error) => voi
 interface UpdateState {
   version: string
   transferId: string
+  received: number
+  total: number
   state: DaemonUpdateState
   reason?: string
   waiter: Waiter<Frame> | null
@@ -128,7 +131,7 @@ interface Session {
   connectedAt: number
   lastSeenAt: number
   streams: Map<string, DaemonStreamTransport>
-  rpc: ({ id: string } & Waiter<unknown>) | null
+  rpc: ({ id: string; reading: boolean } & Waiter<unknown>) | null
   /** 已超时、已被放弃的 RPC id：迟到的应答直接忽略，不能按坏帧把整条连接断开。 */
   abandoned: Set<string>
   update: UpdateState | null
@@ -318,7 +321,7 @@ export interface DaemonNodeStatus {
   hello: DaemonHelloFrame | null
   connectedAt: number | null
   lastSeenAt: number | null
-  update: { state: DaemonUpdateState; version: string; reason?: string } | null
+  update: { state: DaemonUpdateState; version: string; reason?: string; received?: number; total?: number } | null
 }
 
 // Only stable numeric releases participate. Never replace a newer local build.
@@ -402,7 +405,11 @@ export class DaemonHub {
     if (!session) return { online: false, hello: null, connectedAt: null, lastSeenAt: null, update: null }
     return {
       online: true, hello: session.hello, connectedAt: session.connectedAt, lastSeenAt: session.lastSeenAt,
-      update: session.update === null ? null : { state: session.update.state, version: session.update.version, ...(session.update.reason ? { reason: session.update.reason } : {}) },
+      update: session.update === null ? null : {
+        state: session.update.state, version: session.update.version,
+        ...(session.update.state === "transferring" ? { received: session.update.received, total: session.update.total } : {}),
+        ...(session.update.reason ? { reason: session.update.reason } : {}),
+      },
     }
   }
 
@@ -466,7 +473,8 @@ export class DaemonHub {
         reject(new DaemonHubError(DAEMON_RPC_ERROR.TIMEOUT))
       }, timeoutMs)
       timer.unref()
-      session.rpc = { id, timer, resolve: value => resolve(value as DaemonRpcResults[K]), reject }
+      const reading = method === "workspace" && "action" in params && (params.action === "read" || params.action === "list")
+      session.rpc = { id, reading, timer, resolve: value => resolve(value as DaemonRpcResults[K]), reject }
       if (!sendFrame(session, { t: "rpc", id, method, params })) {
         clearTimeout(timer)
         session.rpc = null
@@ -524,7 +532,7 @@ export class DaemonHub {
   }
 
   private async pushUpdate(session: Session, release: { version: string; sha256: string; size: number }): Promise<void> {
-    const update: UpdateState = { version: release.version, transferId: randomUUID(), state: "offering", waiter: null }
+    const update: UpdateState = { version: release.version, transferId: randomUUID(), received: 0, total: release.size, state: "offering", waiter: null }
     session.update = update
     const transferId = update.transferId
     const nodeId = session.nodeId ?? "-"
@@ -544,10 +552,16 @@ export class DaemonHub {
         if (!sendFrame(session, { t: "update.chunk", transferId, seq, data: exe.subarray(offset, offset + UPDATE_CHUNK_BYTES).toString("base64") })) {
           throw new Error("offline")
         }
-        await this.drain(session)
+        await this.confirmChunk(session)
+        update.received = Math.min(offset + UPDATE_CHUNK_BYTES, exe.length)
+        // Let a file request already behind this chunk finish before sending more.
+        const reading = session.rpc
+        while (reading?.reading && session.rpc === reading && session.online) {
+          await new Promise<void>(resolve => setTimeout(resolve, 25))
+        }
+        if (!session.online) throw new Error("offline")
       }
       if (session.rpc || session.streams.size) {
-        sendFrame(session, { t: "update.abort", transferId })
         throw new UpdateFailure("failed", "busy")
       }
       if (!sendFrame(session, { t: "update.done", transferId })) throw new Error("offline")
@@ -566,6 +580,7 @@ export class DaemonHub {
       // Daemon 给了约定的机器码（如 busy）就用它；其余文本不进视图，用大类码。
       const reason = detail !== undefined && DAEMON_UPDATE_REASONS.has(detail) ? detail : code
       if (session.update === update) {
+        if (session.online && update.state === "transferring") sendFrame(session, { t: "update.abort", transferId })
         update.state = "failed"
         update.reason = error instanceof UpdateFailure ? error.detail ?? error.code : code
         log("daemon", `节点 ${nodeId} 升级未完成: ${update.reason}`)
@@ -641,14 +656,27 @@ export class DaemonHub {
     })
   }
 
-  /** 发送缓冲过大时等它落下去，避免把整份安装包堆进内存。 */
-  private async drain(session: Session): Promise<void> {
-    const deadline = this.now() + 30_000
-    while (session.ws.readyState === WebSocket.OPEN && session.ws.bufferedAmount > 2 * UPDATE_CHUNK_BYTES) {
-      if (this.now() > deadline) throw new Error("send stalled")
-      await new Promise<void>((resolve) => setTimeout(resolve, 20))
-    }
-    if (session.ws.readyState !== WebSocket.OPEN) throw new Error("offline")
+  // bufferedAmount only measures the local queue. A matching WebSocket pong
+  // follows the data on the wire, including on older Windows and POSIX clients.
+  // Keep at most one upgrade chunk ahead of an interactive workspace request.
+  private confirmChunk({ ws }: Session): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const marker = randomUUID()
+      const finish = (error?: Error) => {
+        clearTimeout(timer)
+        ws.off("pong", pong)
+        ws.off("close", close)
+        if (error) reject(error)
+        else resolve()
+      }
+      const pong = (data: Buffer) => { if (data.toString() === marker) finish() }
+      const close = () => finish(new Error("offline"))
+      const timer = setTimeout(() => finish(new Error("timeout")), this.options.updateChunkTimeoutMs ?? 60_000)
+      timer.unref()
+      ws.on("pong", pong)
+      ws.once("close", close)
+      try { ws.ping(marker) } catch { close() }
+    })
   }
 
   private onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer): void => {

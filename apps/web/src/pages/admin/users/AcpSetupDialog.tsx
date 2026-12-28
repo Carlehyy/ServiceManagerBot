@@ -679,6 +679,7 @@ export function AcpSetupDialog({ inline, active = true, initialMode, workspace, 
   }
 
   const embedded = inline && managing
+  const upgrading = Object.values(nodes).some(n => n.update && ['offering', 'transferring', 'applying'].includes(n.update.state) || n.upgrade?.state === 'applying')
   const closeDialog = () => {
     if (busy) return
     if (inline) {
@@ -691,9 +692,9 @@ export function AcpSetupDialog({ inline, active = true, initialMode, workspace, 
     if (!active || !embedded || inspecting || pending || pairing || editing || deleting || revoking || viewing || install || busy || upgradeWait?.phase === 'waiting') return
     const timer = window.setInterval(() => {
       if (!document.hidden) void reload()
-    }, 15000)
+    }, upgrading ? 2500 : 15000)
     return () => window.clearInterval(timer)
-  }, [active, embedded, inspecting, pending, pairing, editing, deleting, revoking, viewing, install, busy, upgradeWait, reload])
+  }, [upgrading, active, embedded, inspecting, pending, pairing, editing, deleting, revoking, viewing, install, busy, upgradeWait, reload])
 
   const exit = useDraftExit(() => {
     setAvatar(undefined)

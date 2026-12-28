@@ -33,6 +33,7 @@ export interface FakeDaemonOptions {
   /** 是否自动发 hello；缺省 true。 */
   hello?: boolean
   posixUpdate?: true
+  autoPong?: boolean
   modelChanges?: true
   /**
    * stream.open 的处理：
@@ -108,6 +109,7 @@ export class FakeDaemon {
       ...(options.tls?.servername === undefined ? {} : { servername: options.tls.servername }),
     }
     const ws = new WebSocket(options.url, {
+      autoPong: options.autoPong ?? true,
       headers: { ...options.proxyHeaders, Authorization: auth, ...(options.os ? { "X-Smbot-OS": options.os.name } : {}) }, handshakeTimeout: 5_000, perMessageDeflate: false, ...tlsOptions,
     })
     return new Promise((resolve, reject) => {

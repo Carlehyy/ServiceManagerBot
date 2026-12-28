@@ -152,9 +152,10 @@ export function DigitalEmployeePage({ username }: { username: string }) {
   const tab = panel.id !== selectedAgent?.id || (panel.tab === 'files' && !workspaceAgent) ||
     (panel.tab === 'config' && !configAgent) ? 'history' : panel.tab
   const settings = useEmployeeSettings(configAgent, tab === 'config', reloadWorkspace)
+  const switchingDaemon = workspaceAgent?.daemonUpdate?.state === 'applying' || workspaceAgent?.daemonUpdate?.state === 'reconnecting'
   const deliveries = useDeliveries(workspaceAgent?.id, selectedConversationId || undefined,
     [selectedConversation?.lastReplyId, selectedConversationStatus, stream.messages.at(-1)?.status].join(':'),
-    workspaceAgent?.online !== false, selectedConversation?.cwd ?? workspaceAgent?.cwd, path => {
+    workspaceAgent?.online !== false, switchingDaemon, selectedConversation?.cwd ?? workspaceAgent?.cwd, path => {
       if (!workspaceAgent || !selectedConversationId) return
       settings.leave(() => {
         setPanel({ id: workspaceAgent.id, tab: 'files', focus: { cid: selectedConversationId, path } })

@@ -279,6 +279,18 @@ describe('数字员工页面静态结构', () => {
     expect(html).not.toContain('条未读')
   })
 
+  it('升级时会话顶部显示传输百分比，切换时说明本机预览会恢复', () => {
+    const view = (state: 'transferring' | 'applying') => renderToStaticMarkup(createElement(ConversationView, {
+      conversation: conversations[0], agent: { ...agents[0]!, daemonUpdate: {state, version:'1.3.0', received: 10, total: 40} },
+      messages, asks: [], notice: null, askHistory: [], loading: false, error: null,
+      pollingError: null, sendError: null, draft: '', sending: false, cancelling: false,
+      answeringAskId: null, askError: null, onRetry: noop, onRetryPolling: noop, onDraftChange: noop,
+      onSend: noop, onCancel: noop, onAnswerAsk: noop, onSuggestion: noop,
+    }))
+    expect(view('transferring')).toContain('Daemon 1.3.0 · 正在传输升级包 25%')
+    expect(view('applying')).toContain('本机预览将自动恢复')
+  })
+
   it('右栏展示持久消息、发送框与键盘提示，空闲会话可以发送', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, {
       conversation: conversations[0], agent: agents[0], messages, asks: [], notice: null, askHistory: [], loading: false, error: null,

@@ -22,13 +22,13 @@ export type Delivery = {
 }
 type Listing = { files: Delivery[]; indexing: boolean }
 type Desk = {
-  cid: string; agent: string; cwd?: string; online: boolean; files?: Delivery[]; error?: string
+  cid: string; agent: string; cwd?: string; online: boolean; switching?: boolean; files?: Delivery[]; error?: string
   retry: () => void; locate: (path: string) => void; save: (id: string) => void
 }
 export const DeliveryContext = createContext<Desk | null>(null)
 
 export function useDeliveries(agent: string | undefined, cid: string | undefined, revision: string,
-  online: boolean, cwd: string | undefined, locate: Desk['locate']): Desk | null {
+  online: boolean, switching: boolean, cwd: string | undefined, locate: Desk['locate']): Desk | null {
   const base = agent && cid ? DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(cid) + '/deliveries' : ''
   const [tick, setTick] = useState(0)
   const [state,setState] = useState<Pick<Desk,'files' | 'error'> & { base: string }>({ base: '' })
@@ -58,7 +58,7 @@ export function useDeliveries(agent: string | undefined, cid: string | undefined
     catch (error) { toast.error(error instanceof Error ? error.message : '保存失败') }
     finally { retry() }
   }
-  return { agent,cid,cwd,online,locate,save,retry,...(state.base === base ? state : {}) }
+  return { agent,cid,cwd,online,switching,locate,save,retry,...(state.base === base ? state : {}) }
 }
 
 function sizeLabel(bytes: number) {
@@ -74,7 +74,7 @@ function DeliveryItem({ file, desk, compact }: { file: Delivery; desk: Desk; com
     ? fileUrl(desk.agent,desk.cid) + '&delivery=' + encodeURIComponent(file.id)
     : external ? fileUrl(desk.agent,desk.cid,name) + '&directory=' + encodeURIComponent(external.directory)
     : fileUrl(desk.agent,desk.cid,file.path)
-  const available = file.cloud || desk.online
+  const available = file.cloud || (desk.online && !desk.switching)
   const large = (file.size ?? 0) > 32 * 1024 * 1024
   const preview = /\.(?:pdf|docx?|xlsx?|pptx?|od[tsp]|png|jpe?g|gif|webp|txt|md|markdown|csv|tsv|json|xml|ya?ml|toml|ini|css|jsx?|tsx?|py|java|go|rs|sh|sql|html|c|cpp|h|cs)$/i.test(name)
   const icon = <FileType type={getFileType(name)} size="xs" aria-hidden="true" />
@@ -83,9 +83,9 @@ function DeliveryItem({ file, desk, compact }: { file: Delivery; desk: Desk; com
       {available && (!external || file.cloud) && isImage(name) && !large
         ? <Avatar><AvatarImage alt="" src={url + '&preview=1'} /><AvatarFallback>{icon}</AvatarFallback></Avatar> : icon}
       {preview ? <Button variant="ghost" size="sm" className="min-w-0 flex-1 justify-start" title={file.path} aria-label={'预览 ' + name}
-        disabled={!available} onClick={() => setOpen(true)}><span className="truncate">{name}</span></Button>
+        disabled={!available && !desk.switching} onClick={() => setOpen(true)}><span className="truncate">{name}</span></Button>
         : <span className="min-w-0 flex-1 truncate text-sm" title={file.path}>{name}</span>}
-      {desk.online && <Button variant="ghost" size="icon-sm" title="在工作空间中查看" aria-label={'在工作空间中查看 ' + name}
+      {desk.online && !desk.switching && <Button variant="ghost" size="icon-sm" title="在工作空间中查看" aria-label={'在工作空间中查看 ' + name}
         onClick={() => desk.locate(file.path)}><FolderSearch /></Button>}
       {available && <Button variant="outline" size="icon-sm" asChild>
         <a href={url + '&download=1'} download={name} title="下载" aria-label={'下载 ' + name}><Download /></a>
@@ -96,6 +96,7 @@ function DeliveryItem({ file, desk, compact }: { file: Delivery; desk: Desk; com
       {compact && <span>{formatEmployeeTime(file.createdAt)}</span>}
       {file.cloud ? <Badge variant="success-light">已存云端</Badge>
         : file.syncing ? <span role="status">正在保存…</span>
+        : desk.switching ? <span>升级后可下载</span>
         : !desk.online ? <span>电脑离线，尚无云端副本</span>
         : large ? <span>超过 32 MiB，仅限本机</span>
         : <Button variant="ghost" size="xs" onClick={() => desk.save(file.id)} title="保存工作空间中的文件，电脑离线时仍可下载">
@@ -117,16 +118,16 @@ export function WorkspaceFiles({ children, focus }: { children: ReactNode; focus
   const desk = useContext(DeliveryContext)
   const [tab,setTab] = useState(desk?.online === false ? 'outputs' : 'all')
   useEffect(() => {
-    if (desk?.online === false) setTab('outputs')
+    if (desk?.online === false && !desk.switching) setTab('outputs')
     else if (focus) setTab('all')
-  },[focus,desk?.online])
+  },[focus,desk?.online,desk?.switching])
   if (!desk) return children
   return <Tabs value={tab} onValueChange={setTab} className="min-h-0 flex-1 gap-0">
     <TabsList variant="line" className="mx-3 w-auto shrink-0">
       <TabsTrigger value="all">全部文件</TabsTrigger>
       <TabsTrigger value="outputs">交付文件{desk.files?.length ? ' (' + desk.files.length + ')' : ''}</TabsTrigger>
     </TabsList>
-    <TabsContent value="all" className="flex min-h-0 flex-col">{desk.online ? children :
+    <TabsContent value="all" className="flex min-h-0 flex-col">{desk.online || desk.switching ? children :
       <p className="p-3 text-sm text-muted-foreground">电脑离线，连接后可以浏览本机文件。</p>}</TabsContent>
     <TabsContent value="outputs" className="min-h-0 overflow-auto"><div className="flex flex-col gap-3 p-3">
       {desk.error ? <div role="alert" className="flex items-center gap-2 text-sm">{desk.error}<Button size="sm" variant="outline" onClick={desk.retry}>重试</Button></div>

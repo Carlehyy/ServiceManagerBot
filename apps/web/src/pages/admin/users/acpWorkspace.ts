@@ -1,3 +1,4 @@
+import { daemonProgressText } from '../daemonProgress'
 import type { AgentRuntime } from '../../../../../smbot/src/agent/acp/daemon-protocol'
 import { ACP_PRESETS, ACP_PRESET_IDS } from '../../../../../smbot/src/agent/acp/presets'
 import { ApiError } from '@/lib/api'
@@ -42,7 +43,7 @@ export type AcpHostInput = { id: string; name: string; kind: 'daemon'; os: 'wind
 export type AcpNodeStateValue = 'online' | 'offline' | 'revoked'
 export type AcpDaemonUpdateState = 'offering' | 'transferring' | 'applying' | 'succeeded' | 'failed'
 
-export type AcpNodeUpdate = { state: AcpDaemonUpdateState; version: string; reason?: string }
+export type AcpNodeUpdate = { state: AcpDaemonUpdateState; version: string; reason?: string; received?: number; total?: number }
 
 /** 后端在 Daemon 应答更新后写入的持久升级结果；state 为 null 表示没有结果。 */
 export type AcpNodeUpgradeState = 'applying' | 'succeeded' | 'failed'
@@ -640,11 +641,16 @@ export function acpUpgradeSettled(node?: AcpNodeState | null, wait?: AcpUpgradeW
 export function acpUpgradeNotice(node?: AcpNodeState | null, wait?: AcpUpgradeWait | null): AcpUpgradeNotice | null {
   const upgrade = node?.upgrade
   const current = upgrade && (!wait || upgrade.at >= wait.since) ? upgrade : null
+  const update = node?.update
+  if (update && (update.state === 'offering' || update.state === 'transferring' || update.state === 'applying')) {
+    const state = current?.state === 'applying' ? 'reconnecting' : update.state
+    return { tone: 'progress', text: daemonProgressText({ ...update, state }) }
+  }
   if (current?.state === 'succeeded') return { tone: 'success', text: `已升级到 ${current.version}` }
   if (current?.state === 'failed') return { tone: 'failed', text: upgradeReasonText(current.reason) }
   if (wait?.phase === 'timeout') return { tone: 'warning', text: UPGRADE_TIMEOUT_TEXT }
   if (wait?.phase === 'waiting') return { tone: 'progress', text: UPGRADE_WAITING_TEXT }
-  if (current?.state === 'applying') return { tone: 'progress', text: '升级中…' }
+  if (current?.state === 'applying') return { tone: 'progress', text: daemonProgressText({state:'reconnecting', version:current.version}) }
   return null
 }
 

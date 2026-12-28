@@ -59,6 +59,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | `EmployeeSteps.tsx` | 展开 ACP 上报的执行步骤、文件名、状态与行差异 |
 | `employeeExport.ts`、`employeePdfBlocks.ts`、`employeePdf.ts` | 获取会话快照，生成 Markdown、PDF 或 JSON 下载 |
 | `EmployeeMarkdown.tsx`、`employee-markdown.css`、`MessageFile.tsx` | 消息排版、代码复制、会话附件预览和下载 |
+| `../daemonProgress.ts` | 数字员工会话和「我的电脑」共用的 Daemon 升级阶段与传输百分比。预览遇到升级切换时由 `workspaceRead.ts` 等待并重试只读请求。 |
 | `Deliveries.tsx` | 本人会话交付文件卡片与工作空间列表，读取云端状态、触发保存、跳转到工作目录。与工作空间共用只读预览。 |
 | `QuestionRail.tsx` | 按提问轮次显示刻度、预览和滚动定位 |
 | `EmployeeSettings.tsx`、`useEmployeeSettings.ts` | 本人助手的配置侧栏与抽屉，复用管理页字段，处理配置草稿、放弃确认、带版本的工作区或身份提交与头像更新 |

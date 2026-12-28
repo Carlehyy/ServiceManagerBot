@@ -31,6 +31,7 @@ interface HubFixtureOptions {
   helloTimeoutMs?: number
   pingIntervalMs?: number
   updateAcceptTimeoutMs?: number
+  updateChunkTimeoutMs?: number
   updateApplyTimeoutMs?: number
   updateConfirmTimeoutMs?: number
   now?: () => number
@@ -92,6 +93,7 @@ async function startHub(options: HubFixtureOptions = {}): Promise<HubFixture> {
     ...(options.helloTimeoutMs === undefined ? {} : { helloTimeoutMs: options.helloTimeoutMs }),
     ...(options.pingIntervalMs === undefined ? {} : { pingIntervalMs: options.pingIntervalMs }),
     ...(options.updateAcceptTimeoutMs === undefined ? {} : { updateAcceptTimeoutMs: options.updateAcceptTimeoutMs }),
+    ...(options.updateChunkTimeoutMs === undefined ? {} : { updateChunkTimeoutMs: options.updateChunkTimeoutMs }),
     ...(options.updateApplyTimeoutMs === undefined ? {} : { updateApplyTimeoutMs: options.updateApplyTimeoutMs }),
     ...(options.updateConfirmTimeoutMs === undefined ? {} : { updateConfirmTimeoutMs: options.updateConfirmTimeoutMs }),
     onOffline: options.onOffline ?? ((nodeId) => { offline.push(nodeId) }),
@@ -1132,5 +1134,59 @@ it("模型变化仅使对应节点和预设的目录失效，重连时重新取�
     daemon.close()
     await waitUntil(() => !h.hub.isOnline(nodeId))
     expect(h.hub.modelRevision(nodeId, "codex")).toBeUndefined()
+  } finally { await h.close() }
+})
+
+it.each(["windows","macos","linux"] as const)("%s 传输等待对应分块确认，慢连接仍可读取文件", async name => {
+  const h = await startHub({ automatic: () => true })
+  try {
+    const {daemon,nodeId} = await pairDaemon(h, {
+      os: { name, release:"1", arch:"x64" }, posixUpdate:true, autoPong:false,
+      onRpc: () => ({ok:true, result:{size:3,data:"YWJj"}}),
+    })
+    const markers: Buffer[] = []
+    daemon.ws.on("ping", data => { if (data.length) markers.push(data) })
+    h.hub.checkUpdates()
+    const offer = await daemon.waitFor<Extract<PlatformFrame, {t:"update.offer"}>>(frame => frame.t === "update.offer")
+    daemon.send({t:"update.accept",version:offer.version})
+    await daemon.waitFor(frame => frame.t === "update.chunk")
+    const status = () => h.hub.nodeStatus(nodeId).update
+    expect(status()).toMatchObject({state:"transferring",received:0,total:offer.size})
+    await waitUntil(() => markers.length === 1, 1000, "首块已发送")
+    daemon.ws.pong("unrelated")
+    const read = () => h.hub.rpc(nodeId,"workspace",{action:"read",root:h.dir,path:"report.txt",offset:0},1500)
+    expect(await read()).toMatchObject({size:3})
+    expect(chunkFrames(daemon)).toHaveLength(1)
+    expect(status()?.received).toBe(0)
+    daemon.ws.pong(markers[0]!)
+    if (name === "windows") {
+      await waitUntil(() => markers.length === 2, 1000, "第二块")
+      expect(status()).toMatchObject({state:"transferring",received:262144})
+      daemon.ws.pong(markers[1]!)
+      await waitUntil(() => markers.length === 3, 1000, "尾块")
+      daemon.ws.pong(markers[2]!)
+    }
+    await daemon.waitFor(frame => frame.t === "update.done")
+    expect(status()?.state).toBe("applying")
+    await expect(read()).rejects.toThrow(DAEMON_RPC_ERROR.BUSY)
+    daemon.close()
+  } finally { await h.close() }
+})
+
+it("分块确认超时会中止传输，保留原版本连接和工作空间访问", async () => {
+  const h = await startHub({updateChunkTimeoutMs:100})
+  try {
+    const {daemon,nodeId} = await pairDaemon(h, {
+      autoPong:false, onRpc:()=>({ok:true,result:{entries:[]}}),
+    })
+    h.hub.startUpdate(nodeId)
+    await daemon.waitFor(frame => frame.t === "update.offer")
+    daemon.send({t:"update.accept",version:"0.2.0"})
+    await daemon.waitFor(frame => frame.t === "update.abort")
+    expect(h.hub.upgradeOutcome(nodeId)).toMatchObject({state:"failed",reason:"timeout"})
+    expect(daemon.frames.some(frame => frame.t === "update.done")).toBe(false)
+    await expect(h.hub.rpc(nodeId,"workspace",{action:"list",root:h.dir,path:"",offset:0},1000))
+      .resolves.toMatchObject({entries:[]})
+    daemon.close()
   } finally { await h.close() }
 })

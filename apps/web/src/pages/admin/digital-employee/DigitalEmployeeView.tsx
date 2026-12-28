@@ -11,6 +11,7 @@ import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, typ
 import { Quote, GitBranch, Search, ArrowUp, FolderOpen, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MessageSquareText, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, ShieldAlert, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { daemonProgressText } from '../daemonProgress'
 import { Badge } from '@/components/reui/badge'
 import { Spinner } from '@/components/spinner'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
@@ -729,6 +730,12 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
       </div>
     </header>
     </div>
+    {agent?.daemonUpdate && <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
+      <Spinner aria-hidden />
+      <span className="tabular-nums">{daemonProgressText(agent.daemonUpdate)}</span>
+      {(agent.daemonUpdate.state === 'applying' || agent.daemonUpdate.state === 'reconnecting') &&
+        <span className="text-muted-foreground">本机预览将自动恢复，云端文件可用</span>}
+    </div>}
 
     <div ref={messageAreaRef} inert={welcome} className="employee-stream relative flex min-h-0 min-w-0 flex-1 flex-col">
       {loading || (!error && !initialScrollAreaMeasurable) ? <MessageSkeleton /> : error ? <div className="p-3 sm:p-4"><RetryAlert title="消息加载失败" error={error} onRetry={onRetry} /></div>

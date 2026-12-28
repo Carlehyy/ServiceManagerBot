@@ -329,7 +329,7 @@ describe('升级结果提示', () => {
     expect(acpUpgradeNotice(nodeWithUpgrade({}))).toEqual({ tone: 'success', text: '已升级到 1.3.0' })
     expect(acpUpgradeNotice(nodeWithUpgrade({ state: 'failed', reason: 'busy' })))
       .toEqual({ tone: 'failed', text: '这台电脑正在执行其他任务，请稍后再试' })
-    expect(acpUpgradeNotice(nodeWithUpgrade({ state: 'applying' }))).toEqual({ tone: 'progress', text: '升级中…' })
+    expect(acpUpgradeNotice(nodeWithUpgrade({ state: 'applying' }))).toEqual({ tone: 'progress', text: 'Daemon 1.3.0 · 正在重新连接' })
     expect(acpUpgradeNotice({ ...NODES.dev!, upgrade: null })).toBeNull()
     expect(acpUpgradeNotice(undefined)).toBeNull()
   })
