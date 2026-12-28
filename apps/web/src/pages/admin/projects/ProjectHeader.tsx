@@ -93,6 +93,7 @@ export function ProjectHeader({ project: p, stats, rows, open, children }: Props
           <FrameTitle className="truncate" title={p.name}>
             {p.name}
           </FrameTitle>
+          {p.eventInbox && <Button variant="outline" size="sm" asChild><a href="/smart-routing#runs/archive">分诊归档</a></Button>}
           <Badge variant="outline">{phaseNames[p.phase ?? 'planning']}</Badge>
         </div>
         {(p.goal || p.criteria) && (

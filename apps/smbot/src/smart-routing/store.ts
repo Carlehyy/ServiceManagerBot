@@ -1,10 +1,12 @@
+import { DestinationConflict, type Destination } from "../admin/event-tasks.js"
+import { upgradeLedger } from "./ledger.js"
 /**
  * 智能路由的运行库：用户设置、规则、Webhook 密钥、事件、投递记录与注意力事项。
  *
  * 不变量：
  * - 一切读写都带 ownerId：他人与不存在同形，规则、密钥、执行记录、待办互不可见；
  * - 规则整组保存并带 revision（规范化规则 JSON 的 SHA-256），并发保存返回 409，不做静默覆盖；
- * - 事件按 (owner, source, event_id) 唯一：摘要相同只受理一次，摘要不同返回 409；
+ * - 事件按 (owner, channel, source, event_id) 唯一：摘要相同只受理一次，摘要不同返回 409；
  * - 已经送出的运行不自动重试：重启后 running 收敛为 interrupted，accepted 才重新排队；
  * - 库损坏或版本高于当前服务时初始化失败，由装配处降级为「智能路由不可用」，而不是放行。
  */
@@ -25,7 +27,8 @@ import { ITEM_SCHEMA, WorkItems, type Receipt } from "./items.js"
 
 const DECISION_PRIORITY_MS = 60_000
 const REPLAY_MS = 30 * 86400000
-const receiptKey = (owner: number, source: string, eventId: string) => hashText(JSON.stringify([owner, source, eventId]))
+const receiptKey = (owner: number, source: string, eventId: string, channel = "") =>
+  hashText(JSON.stringify(channel ? [owner, channel, source, eventId] : [owner, source, eventId]))
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS smart_routing_settings (
@@ -102,9 +105,12 @@ export interface RunView {
   startedAt: number | null
   finishedAt: number | null
 }
-export interface KeyView { sources: string[]; received24h: number; revision: number; verifiedAt: number | null; expired: boolean; id: string; name: string; createdAt: number; lastUsedAt: number | null; active: boolean }
-export interface AttentionView { itemId?: string; id: string; runId: string; title: string; summary: string; options: string[]; brief?: DecisionBrief; createdAt: number }
+export interface KeyView { sample?:RoutingEvent; separate?:boolean; sources: string[]; received24h: number; revision: number; verifiedAt: number | null; expired: boolean; id: string; name: string; createdAt: number; lastUsedAt: number | null; active: boolean }
+export type Answer = string | number | { choice:"reuse"|"split"|"retry" }
+export interface AttentionView { retry?:boolean; origin?:string; previous?:string; conflict?: Destination; itemId?: string; id: string; runId: string; title: string; summary: string; options: string[]; brief?: DecisionBrief; createdAt: number }
 export interface PendingRun {
+  itemId: string
+  ticket?: import("../admin/event-tasks.js").Ticket
   phase: "plan" | "execute" | "recover"
   assistantRevision: string | null
   instruction: string | null
@@ -157,19 +163,28 @@ export class SmartRoutingStore {
   /** 磁盘库的独占锁：相邻锁库上的写事务，从构造保持到 close()，用来判断能否做启动收敛。 */
   private lock: DatabaseSync | null = null
 
-  constructor(file: string | null = null, private readonly now: () => number = () => Date.now()) {
+  constructor(
+    file: string | null = null,
+    private readonly now: () => number = () => Date.now(),
+  ) {
     if (file && file !== ":memory:") {
       mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
       this.db = new DatabaseSync(file)
-      try { chmodSync(file, 0o600) } catch { /* Windows 由运行账号的 ACL 控制 */ }
+      try {
+        chmodSync(file, 0o600)
+      } catch {
+        /* Windows 由运行账号的 ACL 控制 */
+      }
     } else this.db = new DatabaseSync(":memory:")
     this.items = new WorkItems(this.db, now)
     try {
       this.db.exec("PRAGMA foreign_keys=ON")
       this.db.exec("PRAGMA busy_timeout=5000")
       this.db.exec("PRAGMA journal_mode=WAL")
-      const version = Number((this.db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version ?? 0)
-      if (version > 4) throw new Error("智能路由数据库版本高于当前服务支持版本")
+      const version = Number(
+        (this.db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version ?? 0,
+      )
+      if (version > 5) throw new Error("智能路由数据库版本高于当前服务支持版本")
       let recover = true
       if (file && file !== ":memory:") {
         try {
@@ -185,38 +200,63 @@ export class SmartRoutingStore {
           else throw new Error("智能路由锁库不可用", { cause: error })
         }
       }
-      if (file && file !== ":memory:" && version > 0 && version < 4) {
+      if (file && file !== ":memory:" && version > 0 && version < 5) {
         // 与轻量应用升级一致。独占启动锁期间连同 WAL 中已提交的数据一起备份，再升级。
         if (!recover) throw new Error("智能路由旧库仍有其他实例使用，暂时不能升级")
-        const directory = mkdtempSync(`${file}.pre-v4-`)
+        const directory = mkdtempSync(`${file}.pre-v${version < 4 ? 4 : 5}-`)
         const pending = path.join(directory, "backup.tmp")
         this.db.prepare("VACUUM INTO ?").run(pending)
         chmodSync(pending, 0o600)
         renameSync(pending, path.join(directory, "backup.db"))
       }
+      if (version < 5) this.db.exec("PRAGMA foreign_keys=OFF")
       this.db.exec("BEGIN IMMEDIATE")
       try {
         this.db.exec(SCHEMA)
         this.db.exec(ITEM_SCHEMA)
         this.db.exec(ASSISTANT_SCHEMA)
         // Additive: older services can still read the table and continue via free-text replies.
-        if (!this.db.prepare("PRAGMA table_info(smart_routing_attention)").all().some(column => column.name === "decision_json")) {
+        if (
+          !this.db
+            .prepare("PRAGMA table_info(smart_routing_attention)")
+            .all()
+            .some(column => column.name === "decision_json")
+        ) {
           this.db.exec("ALTER TABLE smart_routing_attention ADD COLUMN decision_json TEXT")
         }
         if (version < 2) {
           this.db.exec("ALTER TABLE smart_routing_runs ADD COLUMN item_id TEXT")
           this.db.exec("CREATE INDEX idx_sr_item ON smart_routing_runs(item_id)")
           this.db.exec("CREATE INDEX idx_sr_event ON smart_routing_runs(event_ref)")
+        }
+        if (version < 5) upgradeLedger(this.db)
+        this.db.exec(`CREATE TABLE IF NOT EXISTS sr_destinations(
+          run TEXT PRIMARY KEY REFERENCES smart_routing_runs(id) ON DELETE CASCADE, detail TEXT NOT NULL, choice TEXT)`)
+        // Intake prunes only old messages without a task. Never scan the full archive per delivery.
+        this.db.exec("CREATE INDEX IF NOT EXISTS sr_inbox_expiry ON sr_inbox(received,ref) WHERE task IS NULL")
+        if (version < 2) {
           // 已完成的旧记录与旧待办保留原语义。只迁移仍在排队的工作。
           for (const row of this.db.prepare("SELECT * FROM smart_routing_runs WHERE status='accepted'").all()) {
             const run = this.getRun(Number(row.owner_id), String(row.id))
             if (run?.rule && run.ruleRevision) {
               const payload = this.db.prepare("SELECT payload_json FROM smart_routing_events WHERE id=?").get(row.event_ref!)
               const event = parseEvent(String(payload?.payload_json))
-              if (event) this.items.attach({ ownerId: Number(row.owner_id), event, rule: run.rule, enabled: true,
-                revision: run.ruleRevision, agentName: run.agentName, digest: eventDigest(event) }, run.id)
+              if (event)
+                this.items.attach(
+                  {
+                    ownerId: Number(row.owner_id),
+                    event,
+                    rule: run.rule,
+                    enabled: true,
+                    revision: run.ruleRevision,
+                    agentName: run.agentName,
+                    digest: eventDigest(event),
+                  },
+                  run.id,
+                )
             }
           }
+          this.db.exec("UPDATE sr_inbox SET item=(SELECT item_id FROM smart_routing_runs WHERE id=sr_inbox.run)")
         }
         if (version < 4) {
           // 不把旧判断权限扩展到任意未命中消息。旧配置只作参考，已排队但尚未判断的消息停止派发。
@@ -225,25 +265,39 @@ export class SmartRoutingStore {
             const legacy = this.settings(id).rules.filter(rule => rule.semantic)
             if (legacy.length) this.db.prepare("INSERT OR IGNORE INTO sr_legacy_rules VALUES(?,?)").run(id, JSON.stringify(legacy))
           }
-          this.db.prepare(`UPDATE smart_routing_runs SET status='cancelled',reason='legacy_rule',finished_at=?
-            WHERE item_id IS NULL AND status='accepted' AND reason='judging'`).run(this.now())
+          this.db
+            .prepare(
+              `UPDATE smart_routing_runs SET status='cancelled',reason='legacy_rule',finished_at=?
+            WHERE item_id IS NULL AND status='accepted' AND reason='judging'`,
+            )
+            .run(this.now())
           this.db.exec("PRAGMA user_version=4")
         }
+
         // 只有确认没有别的进程在用这个库时才收敛：上次进程留下的 running 确实没人接着跑。
         if (recover) {
           this.items.reviewPendingDecisions()
           for (const row of this.db.prepare("SELECT id FROM smart_routing_runs WHERE status='running'").all()) {
             this.block(String(row.id), "service_restarted")
           }
-          this.db.prepare("UPDATE smart_routing_runs SET status='interrupted', reason='service_restarted', finished_at=? WHERE status='running'").run(this.now())
+          this.db
+            .prepare(
+              "UPDATE smart_routing_runs SET status='interrupted', reason='service_restarted', finished_at=? WHERE status='running'",
+            )
+            .run(this.now())
         }
-        this.db.exec("COMMIT")
+        this.db.exec("UPDATE sr_task_ops SET outcome='blocked' WHERE state='pending' AND outcome IS NULL")
+        this.db.exec("COMMIT; PRAGMA foreign_keys=ON")
       } catch (error) {
         this.db.exec("ROLLBACK")
         throw error
       }
     } catch (error) {
-      try { this.close() } catch { /* 收尾失败不覆盖最初的初始化错误 */ }
+      try {
+        this.close()
+      } catch {
+        /* 收尾失败不覆盖最初的初始化错误 */
+      }
       throw error
     }
   }
@@ -252,10 +306,16 @@ export class SmartRoutingStore {
     this.db.exec("BEGIN IMMEDIATE")
     try {
       const result = work()
+      this.db.exec(`UPDATE sr_task_ops SET outcome=(SELECT status FROM sr_items WHERE id=sr_task_ops.item)
+        WHERE state='pending' AND outcome IS NULL`)
       this.db.exec("COMMIT")
       return result
     } catch (error) {
-      try { this.db.exec("ROLLBACK") } catch { /* 连接已失效时回滚也会失败 */ }
+      try {
+        this.db.exec("ROLLBACK")
+      } catch {
+        /* 连接已失效时回滚也会失败 */
+      }
       throw error
     }
   }
@@ -263,13 +323,16 @@ export class SmartRoutingStore {
   // ── 设置与规则 ──────────────────────────────────────────────────────────
 
   settings(ownerId: number): RoutingSettings {
-    const row = statement(this.db, "SELECT enabled, rules_json, revision FROM smart_routing_settings WHERE owner_id=?").get(ownerId) as
-      { enabled: number; rules_json: string; revision: string } | undefined
+    const row = statement(this.db, "SELECT enabled, rules_json, revision FROM smart_routing_settings WHERE owner_id=?").get(
+      ownerId,
+    ) as { enabled: number; rules_json: string; revision: string } | undefined
     if (!row) return { enabled: false, revision: EMPTY_REVISION, rules: [] }
     try {
       const rules = storedRulesSchema.parse(JSON.parse(row.rules_json))
       if (row.revision === hashText(row.rules_json)) return { enabled: row.enabled === 1, revision: row.revision, rules }
-    } catch { /* 配置损坏时不接受派发或覆盖 */ }
+    } catch {
+      /* 配置损坏时不接受派发或覆盖 */
+    }
     throw new RoutingError(503, "routing_settings_invalid", "智能路由设置无法读取")
   }
 
@@ -305,8 +368,11 @@ export class SmartRoutingStore {
   }
 
   private writeSettings(ownerId: number, settings: RoutingSettings): void {
-    this.db.prepare(`INSERT INTO smart_routing_settings(owner_id,enabled,rules_json,revision,updated_at) VALUES(?,?,?,?,?)
-      ON CONFLICT(owner_id) DO UPDATE SET enabled=excluded.enabled, rules_json=excluded.rules_json, revision=excluded.revision, updated_at=excluded.updated_at`)
+    this.db
+      .prepare(
+        `INSERT INTO smart_routing_settings(owner_id,enabled,rules_json,revision,updated_at) VALUES(?,?,?,?,?)
+      ON CONFLICT(owner_id) DO UPDATE SET enabled=excluded.enabled, rules_json=excluded.rules_json, revision=excluded.revision, updated_at=excluded.updated_at`,
+      )
       .run(ownerId, settings.enabled ? 1 : 0, JSON.stringify(settings.rules), settings.revision, this.now())
   }
 
@@ -314,8 +380,11 @@ export class SmartRoutingStore {
     return this.transaction(() => {
       const current = this.requireRevision(ownerId, revision)
       // 仅切换开关。校验器可能调整字段顺序，重新序列化会破坏既有版本摘要。
-      this.db.prepare(`INSERT INTO smart_routing_settings(owner_id,enabled,revision,updated_at) VALUES(?,?,?,?)
-        ON CONFLICT(owner_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at`)
+      this.db
+        .prepare(
+          `INSERT INTO smart_routing_settings(owner_id,enabled,revision,updated_at) VALUES(?,?,?,?)
+        ON CONFLICT(owner_id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at`,
+        )
         .run(ownerId, Number(enabled), current.revision, this.now())
       return { ...current, enabled }
     })
@@ -333,10 +402,15 @@ export class SmartRoutingStore {
   // ── Webhook 密钥 ────────────────────────────────────────────────────────
 
   listKeys(ownerId: number, version?: number): KeyView[] {
-    const rows = this.db.prepare(`SELECT k.id, k.name, k.created_at, k.last_used_at, k.credentials_version,
+    this.db.prepare("DELETE FROM sr_samples WHERE expires<=?").run(this.now())
+    const rows = this.db
+      .prepare(
+        `SELECT k.id, k.name, k.created_at, k.last_used_at, k.credentials_version,
       coalesce(c.active,1) active, coalesce(c.revision,0) revision, c.verified_at
       FROM smart_routing_keys k LEFT JOIN sr_channels c ON c.key_id=k.id
-      WHERE k.owner_id=? ORDER BY k.created_at DESC, k.id DESC`).all(ownerId)
+      WHERE k.owner_id=? ORDER BY k.created_at DESC, k.id DESC`,
+      )
+      .all(ownerId)
     // One receipt per unique event, even when ignored or merged. Never infer the channel from its label.
     const now = this.now()
     const activity = this.db.prepare(`SELECT e.source, sum(sum(e.received_at>?)) OVER () recent, max(e.received_at) latest
@@ -347,13 +421,48 @@ export class SmartRoutingStore {
       const stats = activity.all(now - 86_400_000, row.id!, ownerId, now - RETENTION_MS, now)
       const expired = version !== undefined && row.credentials_version !== version
       return {
-        id: String(row.id), name: String(row.name), createdAt: Number(row.created_at),
+        id: String(row.id),
+        name: String(row.name),
+        createdAt: Number(row.created_at),
         lastUsedAt: row.last_used_at === null ? null : Number(row.last_used_at),
+        sample:
+          parseEvent(
+            String(this.db.prepare("SELECT sample FROM sr_samples WHERE channel=? AND expires>?").get(row.id!, now)?.sample ?? ""),
+          ) ?? undefined,
+        separate: !!this.db.prepare("SELECT separate FROM sr_preferences WHERE channel=?").get(row.id!)?.separate,
         sources: stats.map(entry => String(entry.source)),
         received24h: Number(stats[0]?.recent ?? 0),
         verifiedAt: row.verified_at === null ? null : Number(row.verified_at),
-        revision: Number(row.revision), expired, active: !expired && row.active === 1,
+        revision: Number(row.revision),
+        expired,
+        active: !expired && row.active === 1,
       }
+    })
+  }
+
+  rotate(owner: number, version: number, id: string, revision: number) {
+    return this.transaction(() => {
+      if (!this.keyActive(owner, id, version)) throw new RoutingError(404, "key_not_found", "通道不可用")
+      this.db.prepare("INSERT OR IGNORE INTO sr_channels(key_id) VALUES(?)").run(id)
+      if (
+        !this.db.prepare("UPDATE sr_channels SET revision=revision+1,verified_at=NULL WHERE key_id=? AND revision=?").run(id, revision)
+          .changes
+      )
+        throw new RoutingError(409, "channel_changed", "通道已变化，请刷新")
+      const token = createWebhookToken()
+      this.db.prepare("UPDATE smart_routing_keys SET token_hash=? WHERE id=? AND owner_id=?").run(hashToken(token), id, owner)
+      this.db.prepare("DELETE FROM sr_samples WHERE channel=?").run(id)
+      return { token, key: this.listKeys(owner, version).find(k => k.id === id)! }
+    })
+  }
+
+  renameChannel(owner: number, version: number, id: string, name: string, revision: number) {
+    this.transaction(() => {
+      if (!this.keyActive(owner, id, version)) throw new RoutingError(404, "key_not_found", "通道不存在")
+      this.db.prepare("INSERT OR IGNORE INTO sr_channels(key_id) VALUES(?)").run(id)
+      if (!this.db.prepare("UPDATE sr_channels SET revision=revision+1 WHERE key_id=? AND revision=?").run(id, revision).changes)
+        throw new RoutingError(409, "channel_changed", "通道已更新，请刷新")
+      this.db.prepare("UPDATE smart_routing_keys SET name=? WHERE id=? AND owner_id=?").run(name, id, owner)
     })
   }
 
@@ -361,7 +470,8 @@ export class SmartRoutingStore {
     this.transaction(() => {
       if (!this.keyActive(owner, id, version)) throw new RoutingError(404, "key_not_found", "通道不存在或密钥已失效")
       this.db.prepare("INSERT OR IGNORE INTO sr_channels(key_id) VALUES(?)").run(id)
-      const result = this.db.prepare("UPDATE sr_channels SET active=?,revision=revision+1 WHERE key_id=? AND revision=?")
+      const result = this.db
+        .prepare("UPDATE sr_channels SET active=?,revision=revision+1 WHERE key_id=? AND revision=?")
         .run(Number(active), id, revision)
       if (!result.changes) throw new RoutingError(409, "channel_changed", "通道已更新，请刷新后重试")
     })
@@ -369,32 +479,65 @@ export class SmartRoutingStore {
 
   // Pausing only affects intake. In-flight work still checks the underlying grant via keyActive.
   channelOpen(id: string): boolean {
-    return this.db.prepare(`SELECT coalesce(c.active,1) active FROM smart_routing_keys k
-      LEFT JOIN sr_channels c ON c.key_id=k.id WHERE k.id=?`).get(id)?.active === 1
+    return (
+      this.db
+        .prepare(
+          `SELECT coalesce(c.active,1) active FROM smart_routing_keys k
+      LEFT JOIN sr_channels c ON c.key_id=k.id WHERE k.id=?`,
+        )
+        .get(id)?.active === 1
+    )
   }
 
   verifyChannel(id: string): void {
-    this.db.prepare(`INSERT INTO sr_channels(key_id,verified_at) VALUES(?,?)
-      ON CONFLICT(key_id) DO UPDATE SET verified_at=excluded.verified_at`).run(id, this.now())
+    this.db
+      .prepare(
+        `INSERT INTO sr_channels(key_id,verified_at) VALUES(?,?)
+      ON CONFLICT(key_id) DO UPDATE SET verified_at=excluded.verified_at`,
+      )
+      .run(id, this.now())
   }
 
-  createKey(ownerId: number, name: string, credentialsVersion: number): { key: KeyView; token: string } {
+  createKey(ownerId: number, name: string, credentialsVersion: number, separate = false): { key: KeyView; token: string } {
     return this.transaction(() => {
-      const count = Number((this.db.prepare("SELECT COUNT(*) AS n FROM smart_routing_keys WHERE owner_id=?").get(ownerId) as { n: number }).n)
-      if (count >= MAX_KEYS) throw new RoutingError(400, "too_many_keys", `每个账号最多保留 ${MAX_KEYS} 把 Webhook 密钥，请先撤销不用的密钥`)
+      const count = Number(
+        (this.db.prepare("SELECT COUNT(*) AS n FROM smart_routing_keys WHERE owner_id=?").get(ownerId) as { n: number }).n,
+      )
+      if (count >= MAX_KEYS)
+        throw new RoutingError(400, "too_many_keys", `每个账号最多保留 ${MAX_KEYS} 把 Webhook 密钥，请先撤销不用的密钥`)
       const token = createWebhookToken()
       const id = randomUUID()
       const createdAt = this.now()
-      this.db.prepare("INSERT INTO smart_routing_keys(id,owner_id,name,token_hash,credentials_version,created_at,last_used_at) VALUES(?,?,?,?,?,?,NULL)")
+      this.db
+        .prepare(
+          "INSERT INTO smart_routing_keys(id,owner_id,name,token_hash,credentials_version,created_at,last_used_at) VALUES(?,?,?,?,?,?,NULL)",
+        )
         .run(id, ownerId, name, hashToken(token), credentialsVersion, createdAt)
-      return { key: { id, name, createdAt, lastUsedAt: null, active: true, sources: [], received24h: 0, revision: 0, verifiedAt: null, expired: false }, token }
+      if (separate) this.db.prepare("INSERT INTO sr_preferences VALUES(?,1)").run(id)
+      return {
+        key: {
+          id,
+          name,
+          ...(separate ? { separate } : {}),
+          createdAt,
+          lastUsedAt: null,
+          active: true,
+          sources: [],
+          received24h: 0,
+          revision: 0,
+          verifiedAt: null,
+          expired: false,
+        },
+        token,
+      }
     })
   }
 
   /** 按哈希查密钥：只给入站鉴权用，调用方必须再复核账号与凭据版本。 */
   findKey(hash: string): { id: string; ownerId: number; version: number; hash: string } | null {
-    const row = this.db.prepare("SELECT id, owner_id, credentials_version, token_hash FROM smart_routing_keys WHERE token_hash=?").get(hash) as
-      { id: string; owner_id: number; credentials_version: number; token_hash: string } | undefined
+    const row = this.db
+      .prepare("SELECT id, owner_id, credentials_version, token_hash FROM smart_routing_keys WHERE token_hash=?")
+      .get(hash) as { id: string; owner_id: number; credentials_version: number; token_hash: string } | undefined
     return row ? { id: row.id, ownerId: row.owner_id, version: row.credentials_version, hash: row.token_hash } : null
   }
 
@@ -405,84 +548,199 @@ export class SmartRoutingStore {
   // ── 事件与投递 ──────────────────────────────────────────────────────────
 
   keyActive(owner: number, id: string, version?: number): boolean {
-    const key = this.db.prepare("SELECT credentials_version FROM smart_routing_keys WHERE owner_id=? AND id=?").get(owner,id)
+    const key = this.db.prepare("SELECT credentials_version FROM smart_routing_keys WHERE owner_id=? AND id=?").get(owner, id)
     return !!key && (version === undefined || version === key.credentials_version)
   }
 
   // 只在原记录清理时留下去重凭据。每次限定清理量，避免长时间停机后的第一条投递阻塞整个服务。
   private prune(now: number) {
+    statement(this.db, "DELETE FROM sr_samples WHERE expires<=?").run(now)
+    statement(
+      this.db,
+      "DELETE FROM sr_inbox WHERE ref IN (SELECT ref FROM sr_inbox WHERE task IS NULL AND received<? AND NOT EXISTS(SELECT 1 FROM smart_routing_events WHERE id=ref) LIMIT 256)",
+    ).run(now - 90 * 86400000)
     statement(this.db, "DELETE FROM sr_event_receipts WHERE received_at < ?").run(now - REPLAY_MS)
-    statement(this.db, `DELETE FROM sr_items WHERE id IN (SELECT id FROM sr_items
-      WHERE updated_at < ? AND status IN ('completed','closed') LIMIT 256)`).run(now - RETENTION_MS)
-    const expired = statement(this.db, `SELECT e.id,e.owner_id,e.source,e.event_id,e.digest,e.received_at,
+    statement(
+      this.db,
+      `DELETE FROM sr_items WHERE id IN (SELECT id FROM sr_items
+      WHERE updated_at < ? AND status IN ('completed','closed') AND NOT EXISTS(SELECT 1 FROM sr_task_ops WHERE item=sr_items.id AND state='pending') LIMIT 256)`,
+    ).run(now - RETENTION_MS)
+    const expired = statement(
+      this.db,
+      `SELECT e.id,e.owner_id,e.source,e.channel,e.event_id,e.digest,e.received_at,
       (SELECT id FROM smart_routing_runs WHERE event_ref=e.id ORDER BY rowid LIMIT 1) run_id
       FROM smart_routing_events e WHERE e.received_at < ? AND NOT EXISTS (
         SELECT 1 FROM smart_routing_runs r JOIN sr_items i ON i.id=r.item_id WHERE r.event_ref=e.id
-      ) LIMIT 256`).all(now - RETENTION_MS)
+      ) LIMIT 256`,
+    ).all(now - RETENTION_MS)
     if (!expired.length) return
     const save = statement(this.db, "INSERT INTO sr_event_receipts(key_hash,digest,run_id,received_at) VALUES(?,?,?,?)")
     const remove = statement(this.db, "DELETE FROM smart_routing_events WHERE id=?")
     for (const row of expired) {
       if (row.run_id && Number(row.received_at) >= now - REPLAY_MS) {
-        save.run(receiptKey(Number(row.owner_id), String(row.source), String(row.event_id)), row.digest!, row.run_id, row.received_at!)
+        save.run(
+          receiptKey(Number(row.owner_id), String(row.source), String(row.event_id), String(row.channel)),
+          row.digest!,
+          row.run_id,
+          row.received_at!,
+        )
       }
       remove.run(row.id!)
     }
   }
 
-  accept(input: Receipt):
-    { id: string; status: RunStatus; replayed: boolean } {
+  accept(input: Receipt): { id: string; status: RunStatus; replayed: boolean } {
     return this.transaction(() => {
       const now = this.now()
       this.prune(now)
       const { source, event_id } = input.event
-      const existing = statement(this.db, "SELECT id, digest FROM smart_routing_events WHERE owner_id=? AND source=? AND event_id=?")
-        .get(input.ownerId, source, event_id)
-      const receipt = existing ?? statement(this.db, "SELECT run_id,digest FROM sr_event_receipts WHERE key_hash=?")
-        .get(receiptKey(input.ownerId, source, event_id))
+      const channel = input.keyId ?? ""
+      const existing = statement(
+        this.db,
+        `SELECT id,digest FROM smart_routing_events WHERE owner_id=? AND source=? AND event_id=?
+        AND channel IN (?,'') ORDER BY channel DESC LIMIT 1`,
+      ).get(input.ownerId, source, event_id, channel)
+      const archived = statement(this.db, "SELECT run_id,digest FROM sr_event_receipts WHERE key_hash=?")
+      const receipt =
+        existing ??
+        archived.get(receiptKey(input.ownerId, source, event_id, channel)) ??
+        (channel ? archived.get(receiptKey(input.ownerId, source, event_id)) : undefined)
       if (receipt) {
-        if (receipt.digest !== input.digest) throw new RoutingError(409, "event_conflict", "同一事件编号的内容已变化，请使用新的事件编号")
-        if (!existing) return { id: String(receipt.run_id), status: "ignored", replayed: true }
-        const run = statement(this.db, "SELECT id, status FROM smart_routing_runs WHERE event_ref=? ORDER BY rowid LIMIT 1").get(existing.id!) as { id: string; status: RunStatus }
+        if (receipt.digest !== input.digest)
+          throw new RoutingError(409, "event_conflict", "同一事件编号的内容已变化，请使用新的事件编号")
+        if (!existing) {
+          this.db
+            .prepare("UPDATE sr_inbox SET repeats=repeats+1,last_repeat=? WHERE owner=? AND run=?")
+            .run(now, input.ownerId, receipt.run_id!)
+          return { id: String(receipt.run_id), status: "ignored", replayed: true }
+        }
+        statement(this.db, "UPDATE sr_inbox SET repeats=repeats+1,last_repeat=? WHERE ref=?").run(now, existing.id!)
+        const run = statement(this.db, "SELECT id, status FROM smart_routing_runs WHERE event_ref=? ORDER BY rowid LIMIT 1").get(
+          existing.id!,
+        ) as { id: string; status: RunStatus }
         return { id: run.id, status: run.status, replayed: true }
       }
-      if (input.keyId) statement(this.db, "UPDATE smart_routing_keys SET last_used_at=? WHERE owner_id=? AND id=?")
-        .run(now, input.ownerId, input.keyId)
+      if (input.keyId)
+        statement(this.db, "UPDATE smart_routing_keys SET last_used_at=? WHERE owner_id=? AND id=?").run(
+          now,
+          input.ownerId,
+          input.keyId,
+        )
       // Reuse the original supervisor and fingerprint for an active thread across a switch.
       // Match the same source, grant and direct rule as normal receipt processing.
       if (input.enabled && input.supervisor && input.event.thread_id) {
         const previous = this.transition(input.ownerId)?.previous
         if (previous) {
-          const prior = statement(this.db, `SELECT i.fingerprint,c.supervisor_name,c.supervisor_fingerprint
+          const prior = statement(
+            this.db,
+            `SELECT i.fingerprint,c.supervisor_name,c.supervisor_fingerprint
             FROM sr_items i INDEXED BY sr_threads JOIN sr_coordination c ON i.id=c.item_id
             WHERE i.owner_id=? AND i.source=? AND i.thread_id=? AND i.key_id IS ? AND i.rule_id=? AND i.revision=?
               AND c.revision=? AND c.supervisor_id=? AND i.status NOT IN ('closed','completed')
-            ORDER BY i.updated_at DESC LIMIT 1`).get(input.ownerId, input.event.source, input.event.thread_id,
-              input.keyId ?? null, input.rule?.id ?? "assistant", input.revision, previous.revision, previous.agentId)
+            ORDER BY i.updated_at DESC LIMIT 1`,
+          ).get(
+            input.ownerId,
+            input.event.source,
+            input.event.thread_id,
+            input.keyId ?? null,
+            input.rule?.id ?? "assistant",
+            input.revision,
+            previous.revision,
+            previous.agentId,
+          )
           if (prior && (!input.rule || prior.fingerprint === input.fingerprint)) {
             const name = String(prior.supervisor_name)
-            input = { ...input, supervisor: { agentId: previous.agentId, revision: previous.revision,
-              name, fingerprint: text(prior.supervisor_fingerprint) }, agentName: input.rule ? input.agentName : name,
-              fingerprint: text(prior.fingerprint) }
+            input = {
+              ...input,
+              supervisor: {
+                agentId: previous.agentId,
+                revision: previous.revision,
+                name,
+                fingerprint: text(prior.supervisor_fingerprint),
+              },
+              agentName: input.rule ? input.agentName : name,
+              fingerprint: text(prior.fingerprint),
+            }
           }
         }
       }
       const eventId = randomUUID()
-      statement(this.db, "INSERT INTO smart_routing_events(id,owner_id,source,event_id,digest,payload_json,received_at) VALUES(?,?,?,?,?,?,?)")
-        .run(eventId, input.ownerId, input.event.source, input.event.event_id, input.digest, JSON.stringify(input.event), now)
-      if (input.keyId) statement(this.db, `INSERT INTO sr_event_channels(event_ref,key_id)
-        SELECT ?,id FROM smart_routing_keys WHERE owner_id=? AND id=?`).run(eventId, input.ownerId, input.keyId)
+      statement(
+        this.db,
+        "INSERT INTO smart_routing_events(id,owner_id,source,event_id,digest,payload_json,received_at,channel) VALUES(?,?,?,?,?,?,?,?)",
+      ).run(eventId, input.ownerId, input.event.source, input.event.event_id, input.digest, JSON.stringify(input.event), now, channel)
+      if (input.keyId)
+        statement(
+          this.db,
+          `INSERT INTO sr_event_channels(event_ref,key_id)
+        SELECT ?,id FROM smart_routing_keys WHERE owner_id=? AND id=?`,
+        ).run(eventId, input.ownerId, input.keyId)
       const rule = input.rule
       const runId = randomUUID()
-      const agentId = rule?.agentId ?? input.supervisor?.agentId
+      const agentId = rule?.action === "archive" ? undefined : rule?.agentId || input.supervisor?.agentId
       const status: RunStatus = agentId ? "accepted" : "ignored"
-      const reason = agentId ? null : input.enabled ? "no_rule_matched" : "routing_disabled"
-      statement(this.db, `INSERT INTO smart_routing_runs(id,owner_id,event_ref,rule_id,rule_name,rule_revision,rule_json,agent_id,agent_name,agent_fingerprint,attention,status,reason,result,received_at,started_at,finished_at)
-        VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?,NULL,?,NULL,?)`)
-        .run(runId, input.ownerId, eventId, rule?.id ?? null, rule?.name ?? (agentId ? "超级助理" : null),
-          agentId ? input.revision : null, rule ? JSON.stringify(rule) : null, agentId ?? null, input.agentName,
-          rule?.attention ?? "needed", status, reason, now, agentId ? null : now)
+      const reason = agentId
+        ? null
+        : !input.enabled
+          ? "routing_disabled"
+          : rule?.action === "archive"
+            ? "archived"
+            : rule?.action === "assistant"
+              ? "assistant_changed"
+              : "no_rule_matched"
+      statement(
+        this.db,
+        `INSERT INTO smart_routing_runs(id,owner_id,event_ref,rule_id,rule_name,rule_revision,rule_json,agent_id,agent_name,agent_fingerprint,attention,status,reason,result,received_at,started_at,finished_at)
+        VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?,NULL,?,NULL,?)`,
+      ).run(
+        runId,
+        input.ownerId,
+        eventId,
+        rule?.id ?? null,
+        rule?.name ?? (agentId ? "超级助理" : null),
+        agentId ? input.revision : null,
+        rule ? JSON.stringify(rule) : null,
+        agentId ?? null,
+        input.agentName,
+        rule?.attention ?? "needed",
+        status,
+        reason,
+        now,
+        agentId ? null : now,
+      )
       const merged = this.items.attach(input, runId)
+      this.items.reviewThread(input, runId)
+      if (input.event.thread_id && !this.db.prepare("SELECT separate FROM sr_preferences WHERE channel=?").get(channel)?.separate) {
+        this.db
+          .prepare(
+            `UPDATE sr_task_ops SET evidence=-1 WHERE run IN (
+          SELECT current_run FROM sr_items WHERE owner_id=? AND source=? AND key_id IS ? AND thread_id=? AND status='running'
+        ) AND state='registered'`,
+          )
+          .run(input.ownerId, source, input.keyId ?? null, input.event.thread_id)
+      }
+      statement(
+        this.db,
+        `INSERT INTO sr_inbox(ref,owner,channel,channel_name,event_id,source,type,thread,received,steps,run,item,final)
+        SELECT ?,?,?,(SELECT name FROM smart_routing_keys WHERE id=? AND owner_id=?),?,?,?,?,?,?,id,item_id,reason FROM smart_routing_runs WHERE id=?`,
+      ).run(
+        eventId,
+        input.ownerId,
+        channel,
+        channel,
+        input.ownerId,
+        event_id,
+        source,
+        input.event.type,
+        input.event.thread_id ?? null,
+        now,
+        JSON.stringify(input.steps ?? []),
+        runId,
+      )
+      statement(
+        this.db,
+        "UPDATE sr_inbox SET history_seq=(SELECT max(seq) FROM sr_history WHERE item_id=sr_inbox.item AND kind='event'),task=(SELECT task FROM sr_task_ops WHERE item=sr_inbox.item LIMIT 1) WHERE ref=?",
+      ).run(eventId)
       return { id: runId, status: merged ? "ignored" : status, replayed: false }
     })
   }
@@ -499,15 +757,24 @@ export class SmartRoutingStore {
   /** 排队太久的受理记录不再执行，在同一事务内更新事项并按策略提醒。 */
   expireStale(): ExpiredRun[] {
     const cutoff = this.now() - QUEUE_TTL_MS
-    const rows = statement(this.db, `SELECT r.id, r.owner_id, r.attention, r.rule_name, e.payload_json FROM smart_routing_runs r
-      JOIN smart_routing_events e ON e.id = r.event_ref WHERE r.status='accepted' AND r.received_at < ?`).all(cutoff) as Array<Record<string, unknown>>
+    const rows = statement(
+      this.db,
+      `SELECT r.id, r.owner_id, r.attention, r.rule_name, e.payload_json FROM smart_routing_runs r
+      JOIN smart_routing_events e ON e.id = r.event_ref WHERE r.status='accepted' AND r.received_at < ?`,
+    ).all(cutoff) as Array<Record<string, unknown>>
     if (!rows.length) return []
     return this.transaction(() => {
-      const update = statement(this.db, "UPDATE smart_routing_runs SET status='failed', reason='queue_expired', finished_at=? WHERE id=? AND status='accepted'")
+      const update = statement(
+        this.db,
+        "UPDATE smart_routing_runs SET status='failed', reason='queue_expired', finished_at=? WHERE id=? AND status='accepted'",
+      )
       for (const row of rows) if (update.run(this.now(), String(row.id)).changes) this.block(String(row.id), "queue_expired")
       return rows.map(row => ({
-        id: String(row.id), ownerId: Number(row.owner_id), attention: row.attention as AttentionPolicy,
-        ruleName: text(row.rule_name), title: parseEvent(String(row.payload_json))?.title ?? "外部事件",
+        id: String(row.id),
+        ownerId: Number(row.owner_id),
+        attention: row.attention as AttentionPolicy,
+        ruleName: text(row.rule_name),
+        title: parseEvent(String(row.payload_json))?.title ?? "外部事件",
       }))
     })
   }
@@ -516,7 +783,9 @@ export class SmartRoutingStore {
   // 系统委派说明不打断续办。新消息或结果到达后即恢复普通顺序。
   nextAccepted(excludedOwners: readonly number[]): PendingRun | null {
     const clause = excludedOwners.length ? ` AND r.owner_id NOT IN (${excludedOwners.map(() => "?").join(",")})` : ""
-    const row = statement(this.db, `SELECT r.item_id, r.rule_json, r.id, r.owner_id, r.agent_id, r.attention,
+    const row = statement(
+      this.db,
+      `SELECT r.item_id, r.rule_json, r.id, r.owner_id, r.agent_id, r.attention,
       r.rule_name, r.rule_revision, e.payload_json, i.key_id, c.phase, c.revision AS assistant_revision,
       c.instruction, c.supervisor_id,
       CASE WHEN c.phase='execute' THEN c.worker_fingerprint
@@ -526,32 +795,141 @@ export class SmartRoutingStore {
       LEFT JOIN sr_coordination c ON c.item_id=i.id
       JOIN smart_routing_events e ON e.owner_id=r.owner_id AND e.id=(
         SELECT event_ref FROM smart_routing_runs WHERE item_id=i.id ORDER BY rowid DESC LIMIT 1)
-      WHERE r.status='accepted' ${clause}
+      WHERE r.status='accepted' AND NOT EXISTS(SELECT 1 FROM sr_task_ops WHERE owner=r.owner_id AND state='pending' AND
+        (item=i.id OR task IN (SELECT task FROM sr_inbox WHERE owner=r.owner_id AND channel=coalesce(i.key_id,'') AND source=i.source AND thread=i.thread_id))) ${clause}
       ORDER BY r.received_at - CASE WHEN (
         SELECT kind FROM sr_history WHERE item_id=i.id AND kind<>'system' ORDER BY seq DESC LIMIT 1
-      )='answer' THEN ? ELSE 0 END, r.received_at, r.rowid LIMIT 1`)
-      .get(...excludedOwners, DECISION_PRIORITY_MS) as Record<string, unknown> | undefined
+      )='answer' THEN ? ELSE 0 END, r.received_at, r.rowid LIMIT 1`,
+    ).get(...excludedOwners, DECISION_PRIORITY_MS) as Record<string, unknown> | undefined
     if (!row) return null
     const event = parseEvent(String(row.payload_json))
+    const snapshot = parseRule(text(row.rule_json))
+    if (row.rule_json !== null && !snapshot) {
+      this.cancelRun(String(row.id), "rule_changed")
+      return null
+    }
     if (!event) {
       this.cancelRun(String(row.id), "event_unreadable")
       return null
     }
     return {
-      id: String(row.id), ownerId: Number(row.owner_id), agentId: String(row.agent_id), attention: row.attention as AttentionPolicy,
+      itemId: String(row.item_id),
+      id: String(row.id),
+      ownerId: Number(row.owner_id),
+      agentId: String(row.agent_id),
+      attention: row.attention as AttentionPolicy,
       phase: (row.phase ?? "execute") as PendingRun["phase"],
-      assistantRevision: text(row.assistant_revision), instruction: text(row.instruction), supervisorId: text(row.supervisor_id),
-      context: this.items.context(String(row.item_id)), rule: parseRule(text(row.rule_json)),
-      fingerprint: text(row.fingerprint), keyId: text(row.key_id),
-      ruleName: String(row.rule_name ?? ""), ruleRevision: text(row.rule_revision), event,
+      assistantRevision: text(row.assistant_revision),
+      instruction: text(row.instruction),
+      supervisorId: text(row.supervisor_id),
+      context: this.items.context(String(row.item_id)),
+      rule: snapshot,
+      fingerprint: text(row.fingerprint),
+      keyId: text(row.key_id),
+      ruleName: String(row.rule_name ?? ""),
+      ruleRevision: text(row.rule_revision),
+      event,
+    }
+  }
+
+  threadKey(channel: string | null, event: RoutingEvent) {
+    if (!event.thread_id || this.db.prepare("SELECT separate FROM sr_preferences WHERE channel=?").get(channel ?? "")?.separate) return
+    return hashText(JSON.stringify([channel, event.source, "thread", event.thread_id]))
+  }
+
+  register(run: PendingRun, projects: ReturnType<typeof import("../admin/projects.js").projectService>) {
+    const business =
+      this.threadKey(run.keyId, run.event) ?? hashText(JSON.stringify([run.keyId, run.event.source, "item", run.itemId]))
+    const access = projects.access(run.ownerId)
+    const originalTitle = this.db.prepare("SELECT title FROM sr_items WHERE id=?").get(run.itemId)?.title
+    const decision=this.db.prepare("SELECT choice,detail FROM sr_destinations WHERE run=? AND choice IS NOT NULL").get(run.id)
+    let ticket
+    try {
+      ticket = access.registerEvent({
+      ...(decision ? { decision:{choice:decision.choice as "reuse"|"split", expected:JSON.parse(String(decision.detail))} } : {}),
+      run: run.id,
+      item: run.itemId,
+      business,
+      project: run.rule?.projectId,
+      title: run.rule?.projectId ? run.rule.publicTitle || "事件跟进" : String(originalTitle ?? run.event.title),
+      goal: run.phase === "plan" ? "triage" : (run.rule?.goal ?? "follow"),
+      })
+    } catch (error) {
+      if (error instanceof DestinationConflict) {
+        this.transaction(()=>{
+          this.db.prepare("INSERT OR REPLACE INTO sr_destinations VALUES(?,?,NULL)").run(run.id,JSON.stringify(error.detail))
+        })
+      }
+      throw error
+    }
+    this.transaction(() => {
+      const inserted = this.db
+        .prepare(
+          `INSERT OR IGNORE INTO sr_task_ops(id,owner,item,run,state,payload,task,project)
+        VALUES(?,?,?,?,'registered',?,?,?)`,
+        )
+        .run(run.id, run.ownerId, run.itemId, run.id, JSON.stringify(ticket), ticket.task, ticket.project)
+      this.db.prepare("UPDATE sr_inbox SET task=? WHERE item=?").run(ticket.task, run.itemId)
+      if (inserted.changes)
+        this.db
+          .prepare("INSERT INTO sr_steps(owner,item,run,kind,at,detail) VALUES(?,?,?,?,?,?)")
+          .run(run.ownerId, run.itemId, run.id, ticket.created ? "创建任务" : "复用任务", this.now(), ticket.task)
+    })
+    run.ticket = ticket
+    if (!ticket.created) {
+      const task = access.itemTasks([run.itemId]).get(run.itemId)
+      if (task)
+        run.context = JSON.stringify([
+          ...JSON.parse(run.context || "[]"),
+          { kind: "system", text: "既有项目任务，进度 " + task.progress + "%。仅继续跟进，交付由本人确认。" },
+        ])
+    }
+  }
+
+  flush(projects: ReturnType<typeof import("../admin/projects.js").projectService>) {
+    const rows = this.db
+      .prepare(
+        `SELECT o.*,r.result,r.status execution,o.outcome status,i.dirty FROM sr_task_ops o
+      JOIN smart_routing_runs r ON r.id=o.run JOIN sr_items i ON i.id=o.item
+      WHERE o.state='pending' AND o.due<=? ORDER BY o.due LIMIT 32`,
+      )
+      .all(this.now())
+    for (const row of rows) {
+      try {
+        const receipt = projects.access(Number(row.owner)).recordEvent({
+          ticket: JSON.parse(String(row.payload)),
+          run: String(row.run),
+          status: row.execution === "ignored" && row.evidence !== -1 ? "ignored" : String(row.status),
+          body: row.execution === "completed" && row.status === "completed" ? String(row.result ?? "") : undefined,
+          draft: row.execution === "completed" && row.evidence === 1,
+        })
+        this.transaction(() => {
+          this.db
+            .prepare(
+              "UPDATE sr_task_ops SET state='synced',outcome=CASE WHEN ? THEN 'archived' ELSE outcome END,reason=NULL WHERE id=?",
+            )
+            .run(Number(!!receipt.archived), row.id!)
+          this.db.prepare("UPDATE sr_inbox SET final=? WHERE item=?").run(receipt.archived ? "ignored" : row.status!, row.item!)
+          this.db
+            .prepare("INSERT INTO sr_steps(owner,item,run,kind,at) VALUES(?,?,?,'项目已同步',?)")
+            .run(row.owner!, row.item!, row.run!, this.now())
+        })
+      } catch {
+        this.db
+          .prepare("UPDATE sr_task_ops SET attempt=attempt+1,due=?,reason='项目暂不可写，请检查权限和项目状态' WHERE id=?")
+          .run(this.now() + Math.min(300000, 1000 * 2 ** Number(row.attempt)), row.id!)
+      }
     }
   }
 
   startRun(id: string, fingerprint: string): boolean {
     return this.transaction(() => {
-      const changed = statement(this.db, "UPDATE smart_routing_runs SET status='running', agent_fingerprint=?, started_at=? WHERE id=? AND status='accepted'").run(fingerprint, this.now(), id)
+      const changed = statement(
+        this.db,
+        "UPDATE smart_routing_runs SET status='running', agent_fingerprint=?, started_at=? WHERE id=? AND status='accepted'",
+      ).run(fingerprint, this.now(), id)
       if (!changed.changes) return false
-      statement(this.db, "UPDATE sr_items SET status='running', updated_at=? WHERE current_run=?").run(this.now(),id)
+      statement(this.db, "UPDATE sr_items SET status='running', updated_at=? WHERE current_run=?").run(this.now(), id)
       return true
     })
   }
@@ -564,25 +942,38 @@ export class SmartRoutingStore {
 
   settle(id: string, outcome: RoutingOutcome) {
     this.transaction(() => {
-      const changed = statement(this.db, "UPDATE smart_routing_runs SET status='completed',result=?,finished_at=? WHERE id=? AND status='running'")
-        .run(outcome.summary, this.now(), id)
-      if (changed.changes) this.items.finish(id, outcome)
+      const changed = statement(
+        this.db,
+        "UPDATE smart_routing_runs SET status='completed',result=?,finished_at=? WHERE id=? AND status='running'",
+      ).run(outcome.summary, this.now(), id)
+      if (changed.changes) {
+        this.items.finish(id, outcome)
+        if (outcome.evidence) this.db.prepare("UPDATE sr_task_ops SET evidence=1 WHERE run=? AND evidence=0").run(id)
+      }
     })
   }
 
   finishRun(id: string, status: Exclude<RunStatus, "accepted" | "running">, reason: string | null, result: string | null): void {
     if (status === "completed") return this.settle(id, { status, summary: result ?? "", options: [] })
     this.transaction(() => {
-      const changed = statement(this.db, "UPDATE smart_routing_runs SET status=?,reason=?,result=?,finished_at=? WHERE id=? AND status='running'")
-        .run(status, reason, result, this.now(), id)
+      const changed = statement(
+        this.db,
+        "UPDATE smart_routing_runs SET status=?,reason=?,result=?,finished_at=? WHERE id=? AND status='running'",
+      ).run(status, reason, result, this.now(), id)
       if (changed.changes) this.block(id, reason)
     })
   }
 
-  cancelRun(id: string, reason: string): void {
+  cancelRun(id: string, reason: string, guidance?:string): void {
     this.transaction(() => {
-      const changed = statement(this.db, "UPDATE smart_routing_runs SET status='cancelled', reason=?, finished_at=? WHERE id=? AND status='accepted'").run(reason, this.now(), id)
-      if (changed.changes) this.block(id, reason)
+      const changed = statement(
+        this.db,
+        "UPDATE smart_routing_runs SET status='cancelled', reason=?, finished_at=? WHERE id=? AND status='accepted'",
+      ).run(reason, this.now(), id)
+      if (changed.changes) {
+        if(guidance) this.items.finish(id,{status:"blocked",summary:guidance,options:[]})
+        else this.block(id, reason)
+      }
     })
   }
 
@@ -592,17 +983,44 @@ export class SmartRoutingStore {
     }
   }
 
-  answer(owner: number, id: string, response: string | number) {
+  stillAuthorized(owner: number, rule: RoutingRule | null, revision: string | null) {
+    const settings = this.settings(owner)
+    if (!settings.enabled) return false
+    if (!rule) return true
+    if (settings.revision === revision) return true
+    const current = settings.rules.find(r => r.id === rule.id)
+    if (!current?.enabled) return false
+    const relevant = ({ name, attention, ...fields }: RoutingRule) => JSON.stringify(fields)
+    return relevant(current) === relevant(rule)
+  }
+
+  answer(owner: number, id: string, response: Answer) {
     this.transaction(() => {
-      const row = this.db.prepare(`SELECT i.id,i.revision,c.revision AS assistant_revision,a.decision_json FROM smart_routing_attention a JOIN sr_items i ON i.current_run=a.run_id
+      const digest = hashText(JSON.stringify(response))
+      const prior = this.db.prepare("SELECT digest FROM sr_answers WHERE owner=? AND request=?").get(owner, id)
+      if (prior) {
+        if (prior.digest === digest) return
+        throw new RoutingError(409, "stale_decision", "方案已失效或已处理，请查看最新进展")
+      }
+      const row = this.db
+        .prepare(
+          `SELECT i.id,i.current_run,i.revision,c.revision AS assistant_revision,a.decision_json,(SELECT rule_json FROM smart_routing_runs WHERE id=a.run_id) AS rule_json FROM smart_routing_attention a JOIN sr_items i ON i.current_run=a.run_id
         LEFT JOIN sr_coordination c ON c.item_id=i.id
-        WHERE a.owner_id=? AND i.owner_id=? AND a.id=? AND a.status='pending' AND i.status IN ('decision','blocked')`).get(owner,owner,id)
+        WHERE a.owner_id=? AND i.owner_id=? AND a.id=? AND a.status='pending' AND i.status IN ('decision','blocked')`,
+        )
+        .get(owner, owner, id)
       if (!row) throw new RoutingError(404, "attention_not_found", "待办已变化或已处理，请刷新工作台并查看最新进展。")
-      const settings = this.settings(owner)
-      if (!settings.enabled || settings.revision !== row.revision) throw new RoutingError(409, "rule_changed", "自动处理已暂停或规则已更新，无法续办")
+      const rule = parseRule(text(row.rule_json))
+      if ((row.rule_json !== null && !rule) || !this.stillAuthorized(owner, rule, text(row.revision)))
+        throw new RoutingError(409, "rule_changed", "自动处理已暂停或规则已更新，无法续办")
       if (row.assistant_revision) this.assignedAssistant(owner, String(row.assistant_revision))
+      const destination=this.db.prepare("SELECT detail FROM sr_destinations WHERE run=? AND choice IS NULL").get(row.current_run!)
+      const retry=typeof response==="object" && response.choice==="retry"
+      if (!!destination !== (typeof response==="object" && !retry) || (retry && !this.canRetry(String(row.current_run))))
+        throw new RoutingError(409,"invalid_destination","请核对最新任务归属再选择")
       let answer: string
-      if (typeof response === "number") {
+      if (typeof response==="object") answer=retry?"已核实，按原要求重试登记":response.choice==="reuse"?"沿用原任务":"在规则指定项目另起任务"
+      else if (typeof response === "number") {
         const brief = readDecisionBrief(row.decision_json)
         const option = brief?.options[response]
         if (!brief || !option || brief.unverified || !brief.evidence.length) {
@@ -612,19 +1030,37 @@ export class SmartRoutingStore {
       } else answer = response
       this.db.prepare("UPDATE sr_coordination SET recoveries=0 WHERE item_id=?").run(String(row.id))
       this.db.prepare("UPDATE smart_routing_attention SET status='answered',updated_at=? WHERE id=?").run(this.now(), id)
-      this.items.log(String(row.id), "answer", answer)
+      this.db.prepare("INSERT INTO sr_answers VALUES(?,?,?)").run(owner, id, digest)
+      this.items.log(String(row.id), typeof response==="object"?"system":"answer", answer)
+      this.db
+        .prepare(
+          "UPDATE sr_steps SET detail=? WHERE seq=(SELECT max(seq) FROM sr_steps WHERE owner=? AND item=? AND kind='本人已答复')",
+        )
+        .run(typeof response === "number" ? "已选择方案 " + (response + 1) : typeof response==="object"?answer:"自定义决定", owner, row.id!)
       this.items.resume(String(row.id))
+      if (typeof response==="object" && !retry) this.db.prepare("INSERT INTO sr_destinations SELECT current_run,?,? FROM sr_items WHERE id=?")
+        .run(destination!.detail!,response.choice,row.id!)
     })
   }
 
   closeItem(owner: number, id: string, updatedAt: number) {
     this.transaction(() => {
-      const changed = this.db.prepare(`UPDATE sr_items SET status='closed',wake_at=NULL,updated_at=?
-        WHERE id=? AND owner_id=? AND updated_at=? AND status IN ('decision','blocked','waiting')`).run(this.now(),id,owner,updatedAt)
-      if (!changed.changes) throw new RoutingError(409,"item_changed","事项已变化，请刷新后重试")
-      this.db.prepare(`UPDATE smart_routing_attention SET status='handled',updated_at=?
-        WHERE owner_id=? AND run_id=(SELECT current_run FROM sr_items WHERE id=?) AND status='pending'`).run(this.now(),owner,id)
-      this.items.log(id,"system","本人结束跟进")
+      const changed = this.db
+        .prepare(
+          `UPDATE sr_items SET status='closed',wake_at=NULL,updated_at=?
+        WHERE id=? AND owner_id=? AND updated_at=? AND status IN ('decision','blocked','waiting')`,
+        )
+        .run(this.now(), id, owner, updatedAt)
+      if (!changed.changes) throw new RoutingError(409, "item_changed", "事项已变化，请刷新后重试")
+      this.db
+        .prepare(
+          `UPDATE smart_routing_attention SET status='handled',updated_at=?
+        WHERE owner_id=? AND run_id=(SELECT current_run FROM sr_items WHERE id=?) AND status='pending'`,
+        )
+        .run(this.now(), owner, id)
+      this.items.log(id, "system", "本人结束跟进")
+      this.db.prepare("INSERT INTO sr_steps(owner,item,kind,at) VALUES(?,?,'本人结束跟进',?)").run(owner, id, this.now())
+      this.db.prepare("UPDATE sr_inbox SET final='closed' WHERE item=?").run(id)
     })
   }
 
@@ -632,7 +1068,7 @@ export class SmartRoutingStore {
     const event = parseEvent(String(row.payload_json))
     const view: RunView = {
       id: String(row.id),
-      itemId: row.item_status ? text(row.item_id) ?? undefined : undefined,
+      itemId: row.item_status ? (text(row.item_id) ?? undefined) : undefined,
       itemStatus: text(row.item_status) ?? undefined,
       merged: row.reason === "merged" || undefined,
       threadId: event?.thread_id,
@@ -647,7 +1083,8 @@ export class SmartRoutingStore {
       ruleRevision: text(row.rule_revision),
       agentName: text(row.agent_name),
       status: row.status as RunStatus,
-      reason: [reasonText(text(row.reason)), row.explanation ? "语义分流：" + row.explanation : null].filter(Boolean).join(" · ") || null,
+      reason:
+        [reasonText(text(row.reason)), row.explanation ? "语义分流：" + row.explanation : null].filter(Boolean).join(" · ") || null,
       result: text(row.result),
       receivedAt: Number(row.received_at),
       startedAt: row.started_at === null ? null : Number(row.started_at),
@@ -670,15 +1107,24 @@ export class SmartRoutingStore {
       args.push(status)
     }
     if (search) {
-      const fields = ["e.event_id", "e.source", "r.rule_name", "r.agent_name",
+      const fields = [
+        "e.event_id",
+        "e.source",
+        "r.rule_name",
+        "r.agent_name",
         "CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json,'$.title') END",
-        "CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json,'$.thread_id') END"]
+        "CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json,'$.thread_id') END",
+      ]
       from += " AND (" + fields.map(field => `instr(lower(${field}),lower(?))`).join(" OR ") + ")"
       args.push(...fields.map(() => search))
     }
     const total = Number(this.db.prepare("SELECT COUNT(*) n " + from).get(...args)?.n)
-    const rows = this.db.prepare(`SELECT ${RUN_COLUMNS} ${from}
-      ORDER BY r.received_at DESC, r.id DESC LIMIT ? OFFSET ?`).all(...args, PAGE_SIZE, (page - 1) * PAGE_SIZE)
+    const rows = this.db
+      .prepare(
+        `SELECT ${RUN_COLUMNS} ${from}
+      ORDER BY r.received_at DESC, r.id DESC LIMIT ? OFFSET ?`,
+      )
+      .all(...args, PAGE_SIZE, (page - 1) * PAGE_SIZE)
     return { items: rows.map(row => this.runView(row, false)), total, page, pageSize: PAGE_SIZE }
   }
 
@@ -686,15 +1132,32 @@ export class SmartRoutingStore {
 
   addAttention(input: { ownerId: number; runId: string; title: string; summary: string; options: string[] }): boolean {
     const now = this.now()
-    return Number(this.db.prepare(`INSERT OR IGNORE INTO smart_routing_attention(id,owner_id,run_id,title,summary,options_json,status,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,'pending',?,?)`).run(randomUUID(), input.ownerId, input.runId, input.title, input.summary, JSON.stringify(input.options), now, now).changes) > 0
+    return (
+      Number(
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO smart_routing_attention(id,owner_id,run_id,title,summary,options_json,status,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,'pending',?,?)`,
+          )
+          .run(randomUUID(), input.ownerId, input.runId, input.title, input.summary, JSON.stringify(input.options), now, now).changes,
+      ) > 0
+    )
   }
 
   pendingForItem(owner: number, id: string): AttentionView | undefined {
-    const row = this.db.prepare(`SELECT a.* FROM smart_routing_attention a JOIN sr_items i ON i.current_run=a.run_id
-      WHERE i.id=? AND i.owner_id=? AND a.owner_id=? AND a.status='pending'`).get(id, owner, owner)
+    const row = this.db
+      .prepare(
+        `SELECT a.* FROM smart_routing_attention a JOIN sr_items i ON i.current_run=a.run_id
+      WHERE i.id=? AND i.owner_id=? AND a.owner_id=? AND a.status='pending'`,
+      )
+      .get(id, owner, owner)
     if (!row) return
     return this.attentionView(row, id)
+  }
+
+  private canRetry(run:string){
+    return !!this.db.prepare(`SELECT 1 FROM smart_routing_runs WHERE id=? AND started_at IS NULL
+      AND reason IN ('task_conflict','task_unavailable','queue_expired')`).get(run)
   }
 
   private attentionView(row: Record<string, unknown>, itemId?: string): AttentionView {
@@ -702,15 +1165,40 @@ export class SmartRoutingStore {
     try {
       const parsed = JSON.parse(String(row.options_json))
       if (Array.isArray(parsed) && parsed.every(value => typeof value === "string")) options = parsed
-    } catch { /* Old rows can still be answered in free text. */ }
+    } catch {
+      /* Old rows can still be answered in free text. */
+    }
     const brief = readDecisionBrief(row.decision_json)
-    return { itemId, id: String(row.id), runId: String(row.run_id), title: String(row.title),
-      summary: String(row.summary), options, ...(brief ? { brief } : {}), createdAt: Number(row.created_at) }
+    const destination=this.db.prepare("SELECT detail FROM sr_destinations WHERE run=? AND choice IS NULL").get(String(row.run_id))
+    const source=itemId && this.db.prepare(`SELECT b.ref,
+      (SELECT p.ref FROM sr_inbox p WHERE p.owner=b.owner AND p.task=b.task AND p.rowid<b.rowid
+       ORDER BY p.rowid DESC LIMIT 1) previous FROM sr_inbox b WHERE item=? ORDER BY rowid DESC LIMIT 1`).get(itemId)
+    return {
+      ...(source ? {origin:String(source.ref),previous:source.previous?String(source.previous):undefined}:{}),
+      ...(destination ? { conflict:JSON.parse(String(destination.detail)) } : this.canRetry(String(row.run_id))?{retry:true}:{}),
+      itemId,
+      id: String(row.id),
+      runId: String(row.run_id),
+      title: String(row.title),
+      summary: String(row.summary),
+      options,
+      ...(brief ? { brief } : {}),
+      createdAt: Number(row.created_at),
+    }
   }
 
   listAttention(ownerId: number, page: number): Page<AttentionView> {
-    const total = Number((this.db.prepare("SELECT COUNT(*) AS n FROM smart_routing_attention WHERE owner_id=? AND status='pending'").get(ownerId) as { n: number }).n)
-    const rows = this.db.prepare("SELECT id, run_id, title, summary, options_json, decision_json, created_at, (SELECT item_id FROM smart_routing_runs WHERE id=run_id) AS item_id FROM smart_routing_attention WHERE owner_id=? AND status='pending' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
+    const total = Number(
+      (
+        this.db.prepare("SELECT COUNT(*) AS n FROM smart_routing_attention WHERE owner_id=? AND status='pending'").get(ownerId) as {
+          n: number
+        }
+      ).n,
+    )
+    const rows = this.db
+      .prepare(
+        "SELECT id, run_id, title, summary, options_json, decision_json, created_at, (SELECT item_id FROM smart_routing_runs WHERE id=run_id) AS item_id FROM smart_routing_attention WHERE owner_id=? AND status='pending' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+      )
       .all(ownerId, PAGE_SIZE, (page - 1) * PAGE_SIZE) as Array<Record<string, unknown>>
     const items = rows.map(row => this.attentionView(row, text(row.item_id) ?? undefined))
     return { items, total, page, pageSize: PAGE_SIZE }
@@ -718,23 +1206,39 @@ export class SmartRoutingStore {
 
   updateAttention(ownerId: number, id: string, status: AttentionStatus): boolean {
     return this.transaction(() => {
-      const updated = this.db.prepare("UPDATE smart_routing_attention SET status=?,updated_at=? WHERE id=? AND owner_id=? AND status='pending' RETURNING run_id")
-        .get(status,this.now(),id,ownerId)
+      const updated = this.db
+        .prepare(
+          "UPDATE smart_routing_attention SET status=?,updated_at=? WHERE id=? AND owner_id=? AND status='pending' RETURNING run_id",
+        )
+        .get(status, this.now(), id, ownerId)
       if (!updated) return false
-      const item = this.db.prepare("UPDATE sr_items SET status='closed',updated_at=? WHERE owner_id=? AND current_run=? AND status IN ('blocked','decision') RETURNING id")
-        .get(this.now(),ownerId,updated.run_id!)
-      if (item) this.items.log(String(item.id),"system",status === "handled" ? "本人已处理" : "本人已忽略")
+      const item = this.db
+        .prepare(
+          "UPDATE sr_items SET status='closed',updated_at=? WHERE owner_id=? AND current_run=? AND status IN ('blocked','decision') RETURNING id",
+        )
+        .get(this.now(), ownerId, updated.run_id!)
+      if (item) this.items.log(String(item.id), "system", status === "handled" ? "本人已处理" : "本人已忽略")
       return true
     })
   }
 
   pendingCount(ownerId: number): number {
-    return Number((this.db.prepare("SELECT COUNT(*) AS n FROM smart_routing_attention WHERE owner_id=? AND status='pending'").get(ownerId) as { n: number }).n)
+    return Number(
+      (
+        this.db.prepare("SELECT COUNT(*) AS n FROM smart_routing_attention WHERE owner_id=? AND status='pending'").get(ownerId) as {
+          n: number
+        }
+      ).n,
+    )
   }
 
   close(): void {
     if (this.closed) return
     this.closed = true
-    try { this.db.close() } finally { this.lock?.close() }
+    try {
+      this.db.close()
+    } finally {
+      this.lock?.close()
+    }
   }
 }

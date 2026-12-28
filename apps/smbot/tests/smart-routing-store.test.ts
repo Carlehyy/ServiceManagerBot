@@ -431,7 +431,7 @@ describe("事项升级与输入边界", () => {
     old.settle(prior.id, { status:"decision",summary:"请决定",options:[] })
     const other = {...event,event_id:"second"}
     const queued = old.accept({...input,event:other,digest:eventDigest(other)})
-    old.db.exec(`DROP TABLE sr_history; DROP TABLE sr_items; DROP INDEX idx_sr_item; DROP INDEX idx_sr_event;
+    old.db.exec(`DROP VIEW sr_active_items; DROP TRIGGER sr_dispatch; DROP TRIGGER sr_result; DROP TRIGGER sr_decide; DROP TABLE sr_history; DROP TABLE sr_items; DROP INDEX idx_sr_item; DROP INDEX idx_sr_event;
       ALTER TABLE smart_routing_runs DROP COLUMN item_id; PRAGMA user_version=1`)
     old.close()
     const store = open(file)
@@ -507,3 +507,215 @@ it("通道最近十个来源不截断日收件量，日统计和周来源分别�
   now += 6 * 86_400_000
   expect(store.listKeys(OWNER)[0]).toMatchObject({ sources: [], received24h: 0 })
 })
+
+it("两库分段提交后重开，登记与回写均可恢复，人工进度和权限不被覆盖", async () => {
+  const { projectService } = await import("../src/admin/projects.js")
+  const dir = mkdtempSync(path.join(tmpdir(), "hub-recovery-"))
+  dirs.push(dir)
+  const file = path.join(dir, "routing.db")
+  const projects = projectService(
+    { listPlatformAccounts: () => [OWNER, OTHER].map(id => ({ id, username: "member" + id, enabled: true, role: "user" })) as never },
+    path.join(dir, "projects.db"),
+  )
+  const access = projects.access(OWNER)
+  let db = open(file)
+  const r = { ...rule, goal: "draft" as const }
+  const input = { ownerId: OWNER, event, digest: eventDigest(event), enabled: true, revision: "r", rule: r, agentName: "测试" }
+  const first = db.accept(input)
+  const run = db.nextAccepted([])!
+  // Reject the acknowledgement after the independent project commit.
+  db.db.exec("CREATE TRIGGER lose_ack BEFORE INSERT ON sr_task_ops BEGIN SELECT RAISE(ABORT,'lost'); END")
+  expect(() => db.register(run, projects)).toThrow("lost")
+  const original = access.workspace().projects[0]!.tasks[0]!
+  db.db.exec("DROP TRIGGER lose_ack")
+  stores.pop()!.close()
+  projects.close()
+  db = open(file)
+  const resumed = db.nextAccepted([])!
+  db.register(resumed, projects)
+  expect(resumed.ticket?.task).toBe(original.id)
+  expect(access.workspace().projects[0]!.tasks).toHaveLength(1)
+  expect(() =>
+    access.saveTask("POST", resumed.ticket!.project, {
+      title: "转派",
+      assignee: "member22",
+      description: "",
+      due: "",
+      start: "",
+      priority: "normal",
+    }),
+  ).toThrow(/不能转派/)
+  expect(db.startRun(first.id, "test")).toBe(true)
+  db.settle(first.id, { status: "completed", summary: "草稿", evidence: true, options: [] })
+  access.progress(original.id, { revision: 1, progress: 40, note: "人工确认到这里" })
+  db.db.exec("CREATE TRIGGER lost_result BEFORE UPDATE ON sr_task_ops WHEN NEW.state='synced' BEGIN SELECT RAISE(ABORT,'lost'); END")
+  db.flush(projects)
+  expect(access.results(original.id)).toHaveLength(1)
+  db.db.exec("DROP TRIGGER lost_result; UPDATE sr_task_ops SET due=0")
+  stores.pop()!.close()
+  projects.close()
+  db = open(file)
+  db.flush(projects)
+  expect(db.db.prepare("SELECT state FROM sr_task_ops").get()?.state).toBe("synced")
+  expect(access.results(original.id)).toHaveLength(1)
+  expect(access.workspace().projects[0]!.tasks[0]!.progress).toBe(40)
+  expect(db.accept(input).replayed).toBe(true)
+  expect(db.nextAccepted([])).toBeNull()
+  projects.close()
+})
+
+it("超过百步的真实轮次按顺序翻页，快进七、三十与九十天保留边界清晰", async () => {
+  const { trace, events } = await import("../src/smart-routing/ledger.js")
+  const day = 86400000
+  let clock = day
+  const db = open(null, () => clock)
+  const submit = (n: number, archive = false) => {
+    const e = { ...event, thread_id: "thread42", event_id: "e" + n }
+    return db.accept({
+      ownerId: OWNER,
+      event: e,
+      digest: eventDigest(e),
+      enabled: true,
+      revision: "r",
+      rule: archive ? null : rule,
+      agentName: "测试",
+    })
+  }
+  for (let n = 0; n < 55; n++) {
+    const { id } = submit(n)
+    expect(db.startRun(id, "test")).toBe(true)
+    db.settle(id, { status: "completed", summary: "反馈", options: [] })
+  }
+  const ref = String(db.db.prepare("SELECT ref FROM sr_inbox WHERE event_id='e0'").get()?.ref)
+  let cursor = 0
+  const seq = []
+  do {
+    const result = trace(db.db, OWNER, ref, cursor)!
+    seq.push(...result.steps.map(row => row.seq))
+    cursor = Number(result.next)
+  } while (cursor)
+  expect(seq.length).toBe(110)
+  expect(new Set(seq).size).toBe(110)
+  expect(trace(db.db, OTHER, ref, 0)).toBeNull()
+  expect(events(db.db, OWNER, 3, "").items).toHaveLength(15)
+  clock += 7 * day
+  submit(80, true)
+  expect(trace(db.db, OWNER, ref, 0)?.payload).toBeTruthy()
+  clock++
+  submit(81, true)
+  expect(trace(db.db, OWNER, ref, 0)?.payload).toBeNull()
+  expect(submit(0).replayed).toBe(true)
+  clock = 31 * day
+  expect(submit(0).replayed).toBe(true)
+  clock++
+  expect(submit(0).replayed).toBe(false)
+  clock = 91 * day + 1
+  submit(82, true)
+  expect(trace(db.db, OWNER, ref, 0)).toBeNull()
+})
+
+it("从 v4 与项目 v1 的停写副本升级，拒绝损坏数据，恢复两份备份后仍能识别原记录", async () => {
+  const { projectService } = await import("../src/admin/projects.js")
+  const { copyFileSync } = await import("node:fs")
+  const dir = mkdtempSync(path.join(tmpdir(), "hub-upgrade-"))
+  dirs.push(dir)
+  const file = path.join(dir, "routing.db"),
+    project = path.join(dir, "project.db")
+  const old = open(file)
+  const key = old.createKey(OWNER, "旧接入", 1)
+  const input = {
+    ownerId: OWNER,
+    event,
+    digest: eventDigest(event),
+    enabled: false,
+    rule: null,
+    revision: "v",
+    agentName: null,
+    keyId: key.key.id,
+  }
+  const run = old.accept(input)
+  stores.pop()!.close()
+  const raw = new DatabaseSync(file)
+  raw.exec(`PRAGMA foreign_keys=OFF;
+    DROP TRIGGER sr_dispatch; DROP TRIGGER sr_result; DROP TRIGGER sr_decide; DROP VIEW sr_active_items;
+    DROP TABLE sr_inbox; DROP TABLE sr_steps; DROP TABLE sr_inputs; DROP TABLE sr_task_ops;
+    CREATE TABLE old_events(id TEXT PRIMARY KEY,owner_id INTEGER NOT NULL,source TEXT NOT NULL,event_id TEXT NOT NULL,
+      digest TEXT NOT NULL,payload_json TEXT NOT NULL,received_at REAL NOT NULL,UNIQUE(owner_id,source,event_id));
+    INSERT INTO old_events SELECT id,owner_id,source,event_id,digest,payload_json,received_at FROM smart_routing_events;
+    DROP TABLE smart_routing_events; ALTER TABLE old_events RENAME TO smart_routing_events; PRAGMA user_version=4;`)
+  raw.close()
+  const service = projectService(
+    { listPlatformAccounts: () => [{ id: OWNER, username: "owner", enabled: true, role: "user" }] as never },
+    project,
+  )
+  const p = service.access(OWNER)
+  const id = p.create({ name: "旧项目" }).id
+  service.close()
+  const db = new DatabaseSync(project)
+  db.exec(`DROP TRIGGER inbox_INSERT; DROP TRIGGER inbox_UPDATE; DROP TABLE event_inboxes;
+    DROP TABLE event_bindings; DROP TABLE event_work; DROP TABLE event_receipts; DROP TABLE event_results;
+    DROP INDEX tasks_current; DROP INDEX tasks_current_member; ALTER TABLE tasks DROP COLUMN eventArchived;
+    DROP INDEX event_task_links; PRAGMA user_version=1;`)
+  db.close()
+  const upgraded = open(file)
+  expect(upgraded.findKey(hashToken(key.token))?.id).toBe(key.key.id)
+  expect(upgraded.accept(input)).toMatchObject({ id: run.id, replayed: true })
+  expect(upgraded.nextAccepted([])).toBeNull()
+  expect(p.workspace().projects[0]?.id).toBe(id)
+  expect(upgraded.db.prepare("PRAGMA foreign_key_check").all()).toEqual([])
+  service.close()
+  stores.pop()!.close()
+  for (const [name, v] of [
+    ["routing.db", 4],
+    ["project.db", 1],
+  ] as const) {
+    const backup = readdirSync(dir).find(f => f.startsWith(name + ".pre-"))!
+    const rollback = path.join(dir, name + ".restored")
+    copyFileSync(path.join(dir, backup, "backup.db"), rollback)
+    const restored = new DatabaseSync(rollback)
+    expect(restored.prepare("PRAGMA user_version").get()?.user_version).toBe(v)
+    expect(restored.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok")
+    expect(restored.prepare(v === 4 ? "SELECT id FROM smart_routing_runs" : "SELECT id FROM projects").get()?.id).toBe(
+      v === 4 ? run.id : id,
+    )
+    restored.close()
+  }
+})
+
+it("子进程在项目提交后路由确认前退出，重新打开两库按回执取回同一任务",async()=>{
+  const {spawnSync}=await import("node:child_process")
+  const {projectService}=await import("../src/admin/projects.js")
+  const dir=mkdtempSync(path.join(tmpdir(),"hub-crash-"))
+  dirs.push(dir)
+  const file=path.join(dir,"routing.db"), project=path.join(dir,"projects.db")
+  const before=open(file)
+  const accepted=before.accept({ownerId:OWNER,event,digest:eventDigest(event),enabled:true,revision:"v",rule,agentName:"助手"})
+  stores.pop()!.close()
+  const child=spawnSync(process.execPath,["--import","tsx","--input-type=module","-e",`
+    import {SmartRoutingStore} from "./apps/smbot/src/smart-routing/store.ts"
+    import {projectService} from "./apps/smbot/src/admin/projects.ts"
+    const store=new SmartRoutingStore(process.argv[1])
+    const projects=projectService({listPlatformAccounts:()=>[{id:11,username:"m",enabled:true,role:"user"}]},process.argv[2])
+    const run=store.nextAccepted([])
+    store.db.exec("CREATE TEMP TRIGGER stop_ack BEFORE INSERT ON sr_task_ops BEGIN SELECT crash(); END")
+    store.db.function("crash",()=>process.exit(74))
+    store.register(run,projects)
+  `,file,project],{encoding:"utf8",timeout:12000})
+  expect(child.status,child.stderr).toBe(74)
+  const projects=projectService({listPlatformAccounts:()=>[{id:OWNER,username:"m",role:"user",enabled:true}] as never},project)
+  try{
+    const access=projects.access(OWNER)
+    const original=access.workspace().projects[0]!.tasks[0]!
+    const recovered=open(file)
+    const run=recovered.nextAccepted([])!
+    expect(run.id).toBe(accepted.id)
+    recovered.register(run,projects)
+    expect(run.ticket?.task).toBe(original.id)
+    expect(recovered.startRun(run.id,"fake")).toBe(true)
+    expect(recovered.startRun(run.id,"fake")).toBe(false)
+    recovered.settle(run.id,{status:"completed",summary:"仅此一次",options:[]})
+    recovered.flush(projects)
+    expect(access.results(original.id)).toHaveLength(1)
+    expect(access.workspace().projects[0]!.tasks).toHaveLength(1)
+  }finally{projects.close()}
+},15000)

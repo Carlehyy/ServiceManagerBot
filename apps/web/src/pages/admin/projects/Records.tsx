@@ -133,6 +133,7 @@ type FileAction =
   | { action: 'upload'; name: string; data?: string; url?: string; previous?: FileRef; event?: number }
   | ({ action: 'link' | 'adopt' | 'remove'; event?: number } & FileRef)
 type FileProps = Scope & {
+  change?: number
   changed: () => void
   event?: number
   saving?: boolean
@@ -140,7 +141,7 @@ type FileProps = Scope & {
   onBusy?: (value: boolean) => void
   onFile?: (file: FileRef, removed: boolean) => void
 }
-export function Files({ project, task, openTask, changed, event: recent, saving, composing, onBusy, onFile }: FileProps) {
+export function Files({ change, project, task, openTask, changed, event: recent, saving, composing, onBusy, onFile }: FileProps) {
   const [items, setItems] = useState<ProjectFile[]>()
   const [error, setError] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -168,7 +169,7 @@ export function Files({ project, task, openTask, changed, event: recent, saving,
       },
     )
     return () => c.abort()
-  }, [path, retry, project.activity, project.revision, task?.revision])
+  }, [path, retry, change, project.activity, project.revision, task?.revision])
   async function run(action: () => Promise<void>) {
     if (busy) return
     setBusy(true)

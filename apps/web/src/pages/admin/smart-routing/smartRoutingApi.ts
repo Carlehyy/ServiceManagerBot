@@ -12,6 +12,12 @@ export type SmartRoutingRunStatus = 'accepted' | 'running' | 'completed' | 'fail
 export type SmartRoutingAttentionStatus = 'handled' | 'ignored'
 
 export interface SmartRoutingRule {
+  channelId?: string
+  eventTypes?: string[]
+  projectId?: string
+  publicTitle?: string
+  action?: 'direct' | 'assistant' | 'archive'
+  goal?: 'draft' | 'follow'
   /** 新建规则不带 id，由服务端签发。 */
   id?: string
   name: string
@@ -28,17 +34,34 @@ export interface SmartRoutingRule {
 }
 
 export interface SmartRoutingAgent { id: string; name: string; online: boolean }
-export interface SmartRoutingKey { sources?: string[]; received24h?: number; revision?: number; verifiedAt?: number | null; expired?: boolean; id: string; name: string; createdAt: number; lastUsedAt: number | null; active: boolean }
+export interface SmartRoutingKey {
+  separate?: boolean
+  sample?: { thread_id?: string; source: string; type: string; title: string; summary?: string; body?: string }
+  sources?: string[]
+  received24h?: number
+  revision?: number
+  verifiedAt?: number | null
+  expired?: boolean
+  id: string
+  name: string
+  createdAt: number
+  lastUsedAt: number | null
+  active: boolean
+}
 
 export interface AssistantSettings {
   enabled: boolean
   agentId: string
   principles: string
+  askWhen?:string
   delegates: { agentId: string; capability: string }[]
   revision: string
 }
 
 export interface SmartRoutingView {
+  memberId?: number
+  projects?: { id: string; name: string }[]
+  savedDraft?: { base: string; version: number; rules: SmartRoutingRule[] }
   previousAgentId?: string
   personal?: { name: string; ready: boolean }
   assistant: AssistantSettings
@@ -79,6 +102,10 @@ export interface SmartRoutingRun {
 }
 
 export interface SmartRoutingAttention {
+  retry?: boolean
+  origin?: string
+  previous?: string
+  conflict?: { task:string; from:string; title:string; to:string; publicTitle:string }
   id: string
   runId: string
   itemId?: string
@@ -103,8 +130,8 @@ export function saveSmartRoutingRules(rules: SmartRoutingRule[], revision: strin
   return api<SmartRoutingView>('PUT', `${SMART_ROUTING_PATH}/rules`, { rules, revision })
 }
 
-export function createSmartRoutingKey(name: string): Promise<{ key: SmartRoutingKey; token: string }> {
-  return api<{ key: SmartRoutingKey; token: string }>('POST', `${SMART_ROUTING_PATH}/keys`, { name })
+export function createSmartRoutingKey(name: string, separate = false): Promise<{ key: SmartRoutingKey; token: string }> {
+  return api<{ key: SmartRoutingKey; token: string }>('POST', `${SMART_ROUTING_PATH}/keys`, separate ? { name, separate } : { name })
 }
 
 export function setChannelActive(key: SmartRoutingKey, active: boolean) {
@@ -227,9 +254,9 @@ export function getRoutingItem(id: string, signal?: AbortSignal) {
   return api<RoutingDetail>('GET', `${SMART_ROUTING_PATH}/items/${encodeURIComponent(id)}`, undefined, { signal })
 }
 
-export function answerRoutingAttention(id: string, answer: string | number) {
+export function answerRoutingAttention(id: string, answer: string | number | { choice:'reuse'|'split'|'retry' }) {
   return api<{ ok: true }>('POST', `${SMART_ROUTING_PATH}/attention/${encodeURIComponent(id)}/answer`,
-    typeof answer === 'number' ? { option: answer } : { answer })
+    typeof answer === 'object' ? answer : typeof answer === 'number' ? { option: answer } : { answer })
 }
 
 export function linkRoutingItem({ id, updatedAt, eventCount }: RoutingItem, target: object) {
@@ -255,7 +282,7 @@ export interface RoutingPreview {
 }
 
 export function testRoutingSample(rules: readonly SmartRoutingRule[], sample: {
-  source: string; type: string; title: string; body?: string
+  channelId?:string; summary?:string;source: string; type: string; title: string; body?: string
 }, signal?: AbortSignal, assistant?: AssistantSettings) {
   return api<RoutingPreview>('POST', `${SMART_ROUTING_PATH}/preview`, { rules, ...sample, ...(assistant && { assistant }) }, { signal })
 }

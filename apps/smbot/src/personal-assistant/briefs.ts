@@ -100,10 +100,14 @@ export class DailyBriefs {
   }
 
   private collect(id: number, mine: boolean) {
-    const raw = this.db.prepare(`SELECT i.id,i.title,i.status,i.updated_at,i.summary,
+    const raw = this.db
+      .prepare(
+        `SELECT i.id,i.title,i.status,i.updated_at,i.summary,
       (SELECT at FROM sr_history WHERE item_id=i.id ORDER BY seq LIMIT 1) created,
       (SELECT text FROM sr_history WHERE item_id=i.id AND kind='answer' ORDER BY seq DESC LIMIT 1) answer
-      FROM sr_items i WHERE owner_id=? ORDER BY updated_at DESC`).all(id)
+      FROM sr_active_items i WHERE owner_id=? ORDER BY updated_at DESC`,
+      )
+      .all(id)
     const items = new Map(raw.map(i => [String(i.id), {
       id: String(i.id), title: String(i.title), state: states[String(i.status)] ?? "待核实",
       answer: String(i.answer ?? "").slice(0, 180), result: String(i.summary ?? "").slice(0, 240),

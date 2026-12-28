@@ -2,7 +2,7 @@
  * 智能路由运行时：受理事件、排队执行、生成注意力事项。
  *
  * 注意力策略（tell: needed）：
- * - silent：只留执行记录，任何结果都不生成待办；
+ * - silent：不主动提醒，仍保留办理入口；
  * - needed：普通完成不打扰，只在助手明确需要你处理、运行失败或排队超时时生成一条待办。
  * 首版没有任何出站消息：结果与待办都只在站内，助手不能借自动事件对外发言。
  */
@@ -15,11 +15,12 @@ import { AcpRoutingExecutor, type RoutingExecutor } from "./executor.js"
 import { PERSONAL, type PersonalLead, type AssistantSettings } from "./assistant.js"
 import { DECISION_EXAMPLE, DECISION_GUIDANCE } from "./decision.js"
 import { dataLine, draftPrompt, optimizePrompt, parseOptimized, planPrompt, parseDraft, parsePlan, planNeedsRetry, type Plan } from "./intelligence.js"
-import { matchRoutingRule } from "./matcher.js"
+import { matchRoutingRule, routingTrace } from "./matcher.js"
 import {
   REASONS, RoutingError, eventDigest, parseRoutingOutcome,
   type ReasonCode, type RoutingEvent, type RoutingRule, type RunStatus,
 } from "./models.js"
+import { ProjectError } from "../admin/project-state.js"
 import type { PendingRun, SmartRoutingStore } from "./store.js"
 
 export type HostPresence = Readonly<Record<string, { state: "online" | "offline" | "revoked" }>>
@@ -33,6 +34,7 @@ export interface SmartRoutingRuntimeOptions {
   /** 测试注入替身；缺省走真实 ACP 连接。 */
   allowsPersonal?: (owner: number) => boolean
   personal?: (owner: number) => PersonalLead | undefined
+  projects?:ReturnType<typeof import("../admin/projects.js").projectService>
   executor?: RoutingExecutor
   now?: () => number
   maxActive?: number
@@ -43,12 +45,12 @@ export interface SmartRoutingRuntime {
   personal(owner: number): { name: string; ready: boolean } | undefined
   draft(ownerId: number, agentId: string, description: string): Promise<ReturnType<typeof parseDraft>>
   optimize(ownerId: number, profile: AssistantSettings): Promise<{ principles: string }>
-  preview(ownerId: number, rules: RoutingRule[], event: RoutingEvent, draft?: AssistantSettings): Promise<{
+  preview(ownerId: number, rules: RoutingRule[], event: RoutingEvent, draft?: AssistantSettings, channelId?:string): Promise<{
     index: number | null; reason: string; mode: "direct" | "assistant" | "none"
     instruction?: string; action?: Plan["action"]; agentName?: string; options?: string[]
   }>
   readonly store: SmartRoutingStore
-  answer(ownerId: number, id: string, answer: string | number): void
+  answer(ownerId: number, id: string, answer: import("./store.js").Answer): void
   ingest(ownerId: number, event: RoutingEvent, keyId?: string): { id: string; status: RunStatus; replayed: boolean }
   agents(ownerId: number): Array<{ id: string; name: string; online: boolean }>
   close(): Promise<void>
@@ -109,6 +111,10 @@ export function buildPrompt(event: RoutingEvent, ruleName: string, rule?: Routin
 }
 
 // AbortSignal.timeout cannot be cancelled after an early reply. Keep a timer only while work is in flight.
+function decisionBoundary(profile: AssistantSettings) {
+  return profile.askWhen?.trim() ? "\n本人要求以下情况先请示，适用于直接规则和助理判断：" + dataLine(profile.askWhen) : ""
+}
+
 function deadline(ms: number) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(new DOMException("Timeout", "TimeoutError")), ms).unref()
@@ -220,7 +226,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
   function validateRun(run: PendingRun) {
     const settings = store.settings(run.ownerId)
     if (!settings.enabled) return "routing_disabled"
-    if (settings.revision !== run.ruleRevision) return "rule_changed"
+    if (!store.stillAuthorized(run.ownerId, run.rule, run.ruleRevision)) return "rule_changed"
     if (run.rule?.semantic) return "legacy_rule"
     if (!run.assistantRevision) return run.rule?.agentId === run.agentId ? null : "rule_changed"
     const profile = store.assignedAssistant(run.ownerId, run.assistantRevision)
@@ -232,6 +238,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
 
   // 启动 ACP 会话需要跨进程等待。发送前以及采纳方案前各自核对一次最新授权。
   function assertAuthorized(run: PendingRun) {
+    if (run.ticket) options.projects?.access(run.ownerId).verifyEvent(run.ticket)
     const invalid = validateRun(run)
     if (invalid) throw new RoutingError(409, invalid, REASONS[invalid])
     const checked = usableAgent(run)
@@ -319,9 +326,13 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     const profile = store.assignedAssistant(run.ownerId, run.assistantRevision)
     const delegates = delegatesFor(run.ownerId, profile)
     const recovery = run.phase === "recover"
-    const goal = recovery ? dataLine({ original: run.rule?.instruction, completion: run.rule?.completion, lastTask: run.instruction }) : ""
-    const prompt = planPrompt(run.event, profile.principles, delegates, run.context, recovery)
-      + (goal ? "\n原工作目标及上轮安排（不得扩大授权）：" + goal : "")
+    const goal =
+      recovery || run.rule?.action === "assistant"
+        ? dataLine({ original: run.rule?.instruction, completion: run.rule?.completion, lastTask: run.instruction })
+        : ""
+    const prompt =
+      planPrompt(run.event, profile.principles + decisionBoundary(profile), delegates, run.context, recovery) +
+      (goal ? "\n原工作目标及上轮安排（不得扩大授权）：" + goal : "")
     const { text } = await runAssistant(run, agent, prompt, signal)
     signal.throwIfAborted()
     assertAuthorized(run)
@@ -340,11 +351,13 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     try {
       if (run.phase !== "execute") return await coordinate(run, agent, signal)
       const prompt = buildPrompt(run.event, run.ruleName, run.rule, run.context, run.instruction)
+        + decisionBoundary(store.assistant(run.ownerId))
+        + (run.ticket?"\n当前任务："+run.ticket.task+"。仅分析和起草，涉及外部承诺、缺少依据或需要本人选择时请示。":"")
       const { text } = await runAssistant(run, agent, prompt, signal)
       signal.throwIfAborted()
       // ACP may already have performed the work. Keep its receipt even if intake was paused.
       if ("infer" in agent) assertAuthorized(run)
-      store.settle(run.id, parseRoutingOutcome(text, run.rule?.completion))
+      store.settle(run.id, parseRoutingOutcome(text, run.rule?.completion || (run.rule?.goal === "draft" ? "生成草稿" : "")))
     } catch (error) {
       // No replay of a stopped or failed run. Only tool-free inference can retry within it.
       const timedOut = signal.aborted && signal.reason?.name === "TimeoutError"
@@ -360,6 +373,16 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     catch { invalid = "assistant_changed" }
     if (invalid) return store.cancelRun(run.id, invalid)
     const usable = usableAgent(run)
+    if ("reason" in usable && usable.reason === "key_revoked") return store.cancelRun(run.id, usable.reason)
+    if (options.projects) {
+      try {
+        store.register(run, options.projects)
+      } catch (error) {
+        return error instanceof ProjectError && error.status === 409
+          ? store.cancelRun(run.id,"task_conflict","任务未登记。"+error.message)
+          : store.cancelRun(run.id,"task_unavailable")
+      }
+    }
     if ("reason" in usable) return store.cancelRun(run.id, usable.reason)
     const agent = usable.agent
     if (!store.startRun(run.id, agent.fingerprint)) return
@@ -386,6 +409,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     if (closed || pumping) return
     pumping = true
     try {
+      if(options.projects)store.flush(options.projects)
       store.wakeDue()
       store.expireStale()
       // 排队与执行都是同步登记的：同一个账号同时只跑一条，全局不超过 maxActive。
@@ -427,27 +451,38 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       checkDraft(ownerId, profile)
       return parseOptimized(text)
     },
-    async preview(ownerId, rules, event, draft) {
+    async preview(ownerId, rules, event, draft, channelId) {
       if (draft) checkDraft(ownerId, draft)
       const own = new Set(this.agents(ownerId).map(agent => agent.id))
-      if (rules.some(rule => !own.has(rule.agentId))) {
+      if (rules.some(rule => rule.agentId && !own.has(rule.agentId))) {
         throw new RoutingError(400, "agent_unavailable", REASONS.agent_unavailable)
       }
-      const direct = matchRoutingRule(rules, event)
-      if (direct) return { index: rules.indexOf(direct), reason: "命中明确规则，直接交给指定助手", mode: "direct" }
+      const direct = matchRoutingRule(rules, event, channelId)
+      if (direct?.agentId) return { index: rules.indexOf(direct), reason: "命中明确规则，直接交给指定助手", mode: "direct" }
       const profile = draft ?? store.assistant(ownerId)
       if (!profile.enabled) return { index: null, reason: REASONS.no_rule_matched, mode: "none" }
+      if (options.projects && profile.agentId !== PERSONAL)
+        return { index: null, reason: "电脑助手仅预览去向，不执行模拟", mode: "none" }
       const delegates = delegatesFor(ownerId, profile)
-      const prompt = planPrompt(event, profile.principles, delegates, "", false)
+      const prompt = planPrompt(event, profile.principles + decisionBoundary(profile), delegates, "", false)
       const text = await interactive(ownerId, profile.agentId, prompt, { event, profile })
       checkDraft(ownerId, profile)
       const current = delegatesFor(ownerId, profile)
-      const plan = parsePlan(text, delegates.filter(d => current.some(a => a.agentId === d.agentId && a.fingerprint === d.fingerprint)), false)
+      const plan = parsePlan(
+        text,
+        delegates.filter(d => current.some(a => a.agentId === d.agentId && a.fingerprint === d.fingerprint)),
+        false,
+      )
       const target = plan.action === "delegate" ? plan.agentId : profile.agentId
-      return { index: null, reason: plan.reason, mode: "assistant", action: plan.action,
+      return {
+        index: null,
+        reason: plan.reason,
+        mode: "assistant",
+        action: plan.action,
         agentName: target === PERSONAL ? this.personal(ownerId)?.name : this.agents(ownerId).find(a => a.id === target)?.name,
         instruction: "instruction" in plan ? plan.instruction : undefined,
-        options: plan.action === "ask" ? plan.brief?.options.map(option => option.label) ?? plan.options : undefined }
+        options: plan.action === "ask" ? (plan.brief?.options.map(option => option.label) ?? plan.options) : undefined,
+      }
     },
     answer(ownerId, id, answer) {
       store.answer(ownerId, id, answer)
@@ -455,7 +490,8 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     },
     ingest(ownerId, event, keyId) {
       const settings = store.settings(ownerId)
-      const rule = settings.enabled ? matchRoutingRule(settings.rules, event) : null
+      const trace = routingTrace(settings.enabled ? settings.rules : [], event, keyId)
+      const rule = trace.index === null ? null : settings.rules[trace.index]!
       const profile = settings.enabled ? store.assistant(ownerId) : null
       const catalog = registry.catalog()
       const own = (id: string) => {
@@ -463,13 +499,27 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
         return candidate?.ownerId === ownerId ? candidate : undefined
       }
       const lead = profile?.enabled ? (profile.agentId === PERSONAL ? options.personal?.(ownerId) : own(profile.agentId)) : undefined
-      const supervisor = profile?.enabled ? {
-        revision: profile.revision, agentId: profile.agentId, name: lead?.name ?? "超级助理", fingerprint: lead?.fingerprint ?? null,
-      } : undefined
-      const agent = rule ? own(rule.agentId) : lead
+      const supervisor = profile?.enabled
+        ? {
+            revision: profile.revision,
+            agentId: profile.agentId,
+            name: lead?.name ?? "超级助理",
+            fingerprint: lead?.fingerprint ?? null,
+          }
+        : undefined
+      const agent = rule?.agentId ? own(rule.agentId) : lead
       const accepted = store.accept({
-        ownerId, event, digest: eventDigest(event), enabled: settings.enabled, rule, revision: settings.revision,
-        agentName: agent?.name ?? null, fingerprint: agent?.fingerprint ?? null, keyId, supervisor,
+        ownerId,
+        event,
+        steps: trace.steps,
+        digest: eventDigest(event),
+        enabled: settings.enabled,
+        rule,
+        revision: settings.revision,
+        agentName: agent?.name ?? null,
+        fingerprint: agent?.fingerprint ?? null,
+        keyId,
+        supervisor,
       })
       if (!accepted.replayed) tick()
       return accepted
@@ -485,6 +535,10 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       clearInterval(timer)
       for (const controller of controllers.values()) controller.abort()
       await Promise.allSettled([...pending])
+      if (options.projects) {
+        store.flush(options.projects)
+        options.projects.close()
+      }
     },
   }
 }

@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
-import { mkdirSync } from "node:fs"
+import * as results from "./event-results.js"
+import * as tracking from "./event-tasks.js"
+import { mkdtempSync, mkdirSync } from "node:fs"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import type { FastifyInstance, FastifyRequest } from "fastify"
@@ -105,6 +107,8 @@ function open(file: string) {
   mkdirSync(dirname(file), { recursive: true })
   const db = new DatabaseSync(file)
   try {
+    const version = Number(db.prepare("PRAGMA user_version").get()?.user_version)
+    if (version === 1 && file !== ":memory:") db.prepare("VACUUM INTO ?").run(mkdtempSync(file + ".pre-v2-") + "/backup.db")
     db.exec(`
       CREATE TABLE IF NOT EXISTS projects (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, owner INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 1
@@ -127,6 +131,8 @@ function open(file: string) {
       CREATE INDEX IF NOT EXISTS tasks_member ON tasks(assignee, project);
     `)
     migrate(db)
+    if (version < 2) db.exec("BEGIN IMMEDIATE;" + tracking.eventSchema + "COMMIT;")
+    db.exec(results.publicationSchema)
     return db
   } catch (error) {
     db.close()
@@ -145,15 +151,18 @@ function workspace(db: DatabaseSync, me: PlatformAccount, members: PlatformAccou
   // 只要仍有一项任务分给本人（包括已完成的），就能读该项目的全部任务。
   // A background assessment may only project the member's own receipt IDs.
   const visible = ids ? "owner=? AND id IN (SELECT value FROM json_each(?))" : visibleSQL
+  const inbox=db.prepare("SELECT project FROM event_inboxes WHERE owner=?").get(me.id)?.project
   const filter = ids ? JSON.stringify(ids) : me.id
   for (const raw of db
     .prepare(`SELECT *,(${lastActivitySQL}) activity FROM projects WHERE ${visible} ORDER BY rowid DESC`)
     .all(me.id, filter)) {
     const row = projectRow.parse(raw)
-    projects.set(row.id, { ...row, owned: row.owner === me.id, owner: lookup(row.owner), tasks: [] })
+    projects.set(row.id, { ...row, ...(row.id===inbox?{eventInbox:true}:{}), owned: row.owner === me.id, owner: lookup(row.owner), tasks: [] })
   }
   for (const raw of db
-    .prepare(`SELECT * FROM tasks WHERE project IN (SELECT id FROM projects WHERE ${visible}) ORDER BY rowid DESC`)
+    .prepare(
+      `SELECT * FROM tasks WHERE eventArchived=0 AND project IN (SELECT id FROM projects WHERE ${visible}) ORDER BY rowid DESC`,
+    )
     .all(me.id, filter)) {
     const { project, assignee, isGroup, undo, ...task } = taskRow.parse(raw)
     projects
@@ -172,18 +181,27 @@ function workspace(db: DatabaseSync, me: PlatformAccount, members: PlatformAccou
 
 // Both the UI and in-process MCP resolve the current membership for each operation.
 // Write callbacks must be synchronous: authorization, revision checks and SQL share one transaction.
-export function projectAccess(
-  app: FastifyInstance,
-  auth: Pick<AuthService, "listPlatformAccounts">,
-  file: string,
-  source = "页面",
-) {
+export function projectAccess(app: FastifyInstance, auth: Pick<AuthService, "listPlatformAccounts">, file: string, source = "页面") {
+  const service = projectService(auth, file, source)
+  app.addHook("onClose", async () => service.close())
+  return service.access
+}
+
+export function projectService(auth: Pick<AuthService, "listPlatformAccounts">, file: string, source = "事件中枢") {
   let database: DatabaseSync | undefined
-  app.addHook("onClose", async () => database?.close())
-  return (userId: number) => {
+  return {
+    close() {
+      database?.close()
+      database = undefined
+    },
+    access: accessFor,
+  }
+  function accessFor(userId: number) {
     const account = () => {
-      const members = auth.listPlatformAccounts(source === "页面" ? userId : undefined).filter((a) => a.enabled && a.role === "user" && a.username !== "admin")
-      const me = members.find((a) => a.id === userId)
+      const members = auth
+        .listPlatformAccounts(source === "页面" ? userId : undefined)
+        .filter(a => a.enabled && a.role === "user" && a.username !== "admin")
+      const me = members.find(a => a.id === userId)
       if (!me || me.mustChangePassword) throw new ProjectError(403, "账号不可用")
       return { me, members }
     }
@@ -238,6 +256,61 @@ export function projectAccess(
         }
       },
       receipt,
+      registerEvent: (r: tracking.Registration) => write((db, me) => tracking.register(db, me.id, r)),
+      verifyEvent: (t: tracking.Ticket) => tracking.verifyTicket(store(), account().me.id, t),
+      recordEvent: (r: tracking.Result) => write((db, me) => tracking.record(db, me.id, r)),
+      previewEvent: (business: string | undefined, target?: string) => {
+        const { me } = account()
+        const db = store()
+        const row = business
+          ? db
+              .prepare(
+                `SELECT t.id,t.project,t.title,t.progress FROM event_bindings b LEFT JOIN tasks t ON t.id=b.task
+          WHERE b.owner=? AND b.business=?`,
+              )
+              .get(me.id, business)
+          : undefined
+        if (row) {
+          if (!row.id) return "原任务不可用，请核实"
+          if (row.progress !== 100) {
+            try {
+              tracking.verifyTicket(db, me.id, {
+                task: String(row.id),
+                project: String(row.project),
+                created: false,
+                revision: 0,
+                kind: "existing",
+              })
+            } catch {
+              return "原任务不可写，请核对任务归属和项目状态"
+            }
+            if (target && target !== row.project) return "原任务属于另一项目，将停止派发"
+            return "复用任务「" + row.title + "」 · " + row.progress + "%"
+          }
+        }
+        if (!target) return "在个人事件收件箱新建任务"
+        const project = db
+          .prepare("SELECT name FROM projects WHERE id=? AND owner=? AND phase IN ('planning','active')")
+          .get(target, me.id)
+        return project ? "在「" + project.name + "」新建任务" : "项目不可写"
+      },
+      eventProjects: () =>
+        store()
+          .prepare(
+            "SELECT id,name FROM projects WHERE owner=? AND phase IN ('planning','active') AND id NOT IN (SELECT project FROM event_inboxes)",
+          )
+          .all(account().me.id),
+      versions: (task:string,query:unknown)=>results.versions(store(),account().me.id,task,query),
+      adopt: (task:string,input:unknown)=>write((db,me)=>results.adopt(db,me.id,member(me).name,task,input)),
+      results: (task: string) => {
+        const { me } = account()
+        return store()
+          .prepare(
+            `SELECT op,created,body FROM event_results WHERE owner=? AND task=? AND task IN
+          (SELECT id FROM tasks WHERE project IN (SELECT id FROM projects WHERE ${visibleSQL})) ORDER BY rowid DESC LIMIT 30`,
+          )
+          .all(me.id, task, me.id, me.id)
+      },
       // Replay only inside a synchronous transaction. Never hold a lock across
       // model requests or while waiting for the member to confirm.
       preview<T>(apply: () => T): T {
@@ -347,8 +420,9 @@ export function projectAccess(
           FROM tasks t JOIN projects p ON p.id=t.project LEFT JOIN links l ON l.task=t.id
           LEFT JOIN project_events e ON e.id=(SELECT max(id) FROM project_events WHERE task=t.id
             AND action NOT IN ('下载资料','预览资料'))
-          WHERE t.isGroup=0 AND (l.item IS NOT NULL OR (? AND t.assignee=?))
-            AND p.id IN (SELECT id FROM projects WHERE ${visibleSQL})`)
+          WHERE t.isGroup=0 AND t.eventArchived=0 AND (l.item IS NOT NULL OR (? AND t.assignee=?))
+            AND p.id IN (SELECT id FROM projects WHERE ${visibleSQL})`,
+          )
           .all(me.id, JSON.stringify(items), Number(includeMine), me.id, me.id, me.id)
         return rows.map(r => ({
           taskId: String(r.id), title: String(r.title), projectId: String(r.project), project: String(r.name),
@@ -438,6 +512,8 @@ export function projectAccess(
             if (task.start > task.due) throw new ProjectError(400, "请检查「" + task.title + "」的起止日期，本次未写入")
             const who = members.find((a) => a.id === recipientId)
             if (!who || who.username !== task.assignee || member(who).name !== recipientName) conflict()
+            if (recipientId !== me.id && db.prepare("SELECT 1 FROM event_inboxes WHERE project=?").get(projectId))
+              throw new ProjectError(409, "事件收件箱不能转派给其他成员")
             if (!confirmed && recipientId !== me.id && !assigned.get(projectId, recipientId)) conflict()
             if (exists.get(projectId, task.title)) throw new ProjectError(409, "任务「" + task.title + "」重名，本次未写入")
             const taskId = insertTask(db, projectId, task, recipientId, nextId())
@@ -586,6 +662,8 @@ export function projectAccess(
                   .get(projectId, who.id)))
           )
             conflict()
+          if (who.id !== me.id && db.prepare("SELECT 1 FROM event_inboxes WHERE project=?").get(projectId))
+            throw new ProjectError(409, "事件收件箱仅限本人，不能转派给其他成员")
           const taskId = creating ? insertTask(db, projectId, q, who.id, nextId()) : id
           if (!creating)
             db.prepare(
@@ -741,6 +819,8 @@ export function registerProjectRoutes(app: FastifyInstance, auth: Pick<AuthServi
       },
     })
   }
+  route("GET","/tasks/:id/event-results",(p,req,id)=>p.versions(id,req.query))
+  route("POST","/tasks/:id/event-results",(p,req,id)=>p.adopt(id,req.body))
   route("POST", "/:id/actions", (p, req, id) => p.move(id, req.body))
   route("POST", "/tasks/:id/actions", (p, req, id) => p.taskAction(id, req.body))
   route("GET", "/:id/history", (p, req, id) => p.history(id, req.query))

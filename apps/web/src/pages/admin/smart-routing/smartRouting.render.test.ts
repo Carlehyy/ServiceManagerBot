@@ -101,24 +101,24 @@ describe('规则列表', () => {
 
   it('从通道进入时保留全来源规则、真实顺序和多通道归属', () => {
     const channels = ['服务台', '交付系统'].map(name => ({ id: name, name, createdAt: 1, lastUsedAt: 2, active: true, sources: ['tickets'] }))
-    const rules = [{ ...rule, name: '仅告警', source: 'noc' }, { ...rule, name: '通用投诉', source: '', keyword: '投诉' }, rule]
-    const html = renderToStaticMarkup(createElement(RulesPanel, props({ rules, channels, initialSource: 'tickets' })))
+    const rules = [{ ...rule, name:'仅告警',channelId:'交付系统',source:'noc' }, { ...rule, name: '通用投诉', source: '', keyword: '投诉' }, {...rule,channelId:'服务台'}]
+    const html = renderToStaticMarkup(createElement(RulesPanel, props({ rules, channels, initialSource:'服务台' })))
     expect(html).not.toContain('仅告警')
     expect(html).toContain('通用投诉')
     expect(html).toContain('第 3 条')
     expect(html).toContain('服务台')
-    expect(html).toContain('交付系统')
+    expect(html).toContain('全部通道')
   })
 
   it('筛选为零条时仍遵守全局规则数量上限', () => {
-    const rules = Array.from({ length: 30 }, (_, index) => ({ ...rule, id: String(index) }))
+    const rules = Array.from({ length: 30 }, (_, index) => ({ ...rule,channelId:'tickets',id:String(index) }))
     const html = renderToStaticMarkup(createElement(RulesPanel, props({ rules, initialSource: 'noc' })))
     expect(html).toContain('规则已达上限')
     expect(html).not.toContain('新建第一条规则')
   })
 
   it('没有规则时说明价值，并给出新建入口', () => {
-    const html = renderToStaticMarkup(createElement(RulesPanel, props()))
+    const html = renderToStaticMarkup(createElement(RulesPanel, props({channels:[{id:'a',name:'服务台',active:true,createdAt:0,lastUsedAt:null}]})))
     expect(html).toContain('还没有规则')
     expect(html).toContain('新建第一条规则')
     expect(html).toContain('外部事件就会按它交给你的助手处理')

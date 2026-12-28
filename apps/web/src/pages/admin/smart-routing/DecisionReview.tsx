@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { ChevronDown, ClipboardCheck, FileText, Files, Scale } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
@@ -15,7 +15,7 @@ import { Field, FieldContent, FieldDescription, FieldLabel } from '@/components/
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
-import { answerRoutingAttention, smartRoutingErrorMessage, updateSmartRoutingAttention, type SmartRoutingAttention } from './smartRoutingApi'
+import { getRoutingItem, answerRoutingAttention, smartRoutingErrorMessage, updateSmartRoutingAttention, type SmartRoutingAttention } from './smartRoutingApi'
 import { formatRoutingTime } from './smartRoutingFlow'
 
 type Brief = NonNullable<SmartRoutingAttention['brief']>
@@ -90,6 +90,18 @@ function DecisionReview({ item, onChanged, onAnswered, onOpen, reply, setReply, 
   const [selected, setSelected] = useState('')
   const [pending, setPending] = useState(false)
   const [changed, setChanged] = useState(false)
+  // A second tab or the assistant sidebar can answer the same question.
+  useEffect(()=>{
+    if(!item.itemId)return
+    const controller=new AbortController()
+    const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('smbot-routing-answers'):undefined
+    if(channel)channel.onmessage=event=>{if(event.data===item.id)setChanged(true)}
+    const check=()=>{void getRoutingItem(item.itemId!,controller.signal).then(detail=>{
+      if(!controller.signal.aborted && detail.decision?.id!==item.id)setChanged(true)
+    }).catch(()=>{})}
+    window.addEventListener('focus',check)
+    return ()=>{controller.abort();channel?.close();window.removeEventListener('focus',check)}
+  },[item.id,item.itemId])
   const brief = item.brief
   const labels = brief?.options.map(option => option.label) ?? item.options
   const choice = selected === '' ? undefined : Number(selected)
@@ -100,12 +112,17 @@ function DecisionReview({ item, onChanged, onAnswered, onOpen, reply, setReply, 
   const showCustom = !!item.itemId && choice === undefined
   const answer = showCustom ? (reply ?? '').trim() : choice === undefined ? '' : brief ? choice : (labels[choice] ?? '')
 
-  async function submit(action: 'answer' | 'handled' | 'ignored', answer: string | number = '') {
+  async function submit(action: 'answer' | 'handled' | 'ignored', answer: string | number | {choice:'reuse'|'split'|'retry'} = '') {
     if (locked) return
     setPending(true)
     try {
       if (action === 'answer') await answerRoutingAttention(item.id, answer)
       else await updateSmartRoutingAttention(item.id, action)
+      if(typeof BroadcastChannel==='function'){
+        const channel=new BroadcastChannel('smbot-routing-answers')
+        channel.postMessage(item.id)
+        channel.close()
+      }
       toast.success(action === 'answer' ? '已交给助手继续处理' : '已关闭待办')
       setReply(null)
       onChanged()
@@ -121,8 +138,37 @@ function DecisionReview({ item, onChanged, onAnswered, onOpen, reply, setReply, 
     }
   }
 
+  if(item.conflict){
+    const {from,title,to,publicTitle}=item.conflict
+    return <Frame spacing="sm" className="min-w-0">
+      <FrameHeader><FrameTitle>同一条线索涉及两个项目</FrameTitle></FrameHeader>
+      <FramePanel className="flex min-w-0 flex-col gap-4 wrap-anywhere">
+        <p>助手尚未开始处理。请选择这条线索接下来跟进的任务。</p>
+        <div className="flex flex-col gap-2">
+          <p className="font-medium">原项目 · {from}</p>
+          <p>继续跟进「{title}」，保留已有进度。新项目不会收到这条消息。</p>
+          <Button disabled={locked} onClick={()=>void submit('answer',{choice:'reuse'})}>沿用原任务</Button>
+        </div>
+        <Separator />
+        <div className="flex flex-col gap-2">
+          <p className="font-medium">规则指定项目 · {to}</p>
+          <p>项目成员可见「{publicTitle}」和标准进展。原任务与私人资料保留在原处，后续新消息跟进新任务。</p>
+          <Button variant="outline" disabled={locked} onClick={()=>void submit('answer',{choice:'split'})}>另起任务</Button>
+        </div>
+        {changed && <p role="status">这条待办已变化，请关闭后重新查看。</p>}
+        {onOpen && item.itemId && <Button variant="ghost" disabled={pending} onClick={()=>onOpen(item.itemId!)}>查看事项进展</Button>}
+      </FramePanel>
+    </Frame>
+  }
+
   return <div className={'grid min-w-0 items-start gap-4 ' + (split ? 'lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]' : '')}>
-    <DecisionContext brief={brief} summary={item.summary} />
+    <div className="flex min-w-0 flex-col gap-2">
+      <DecisionContext brief={brief} summary={item.summary} />
+      {item.origin && <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" asChild><a href={'/smart-routing#runs/event/'+item.origin}>本次消息</a></Button>
+        {item.previous && <Button size="sm" variant="outline" asChild><a href={'/smart-routing#runs/event/'+item.previous}>前序消息与成果</a></Button>}
+      </div>}
+    </div>
     <Frame spacing="sm" className="min-w-0" role="region" aria-label="建议与决策">
       <FrameHeader className="flex-row items-center gap-2">
         <IconTile variant="frame" size="xs" aria-hidden><Scale /></IconTile>
@@ -172,6 +218,9 @@ function DecisionReview({ item, onChanged, onAnswered, onOpen, reply, setReply, 
         {changed && <Alert variant="warning">
           <AlertDescription>这张待办的状态已变化，请查看最新进展后再决定。</AlertDescription>
         </Alert>}
+        {item.retry && <Button type="button" variant="outline" disabled={locked} onClick={()=>void submit('answer',{choice:'retry'})}>
+          已核实，按原要求重试
+        </Button>}
         {showCustom && <Field>
           <FieldLabel htmlFor={fieldId + '-reply'}>自定义决定</FieldLabel>
           <Textarea id={fieldId + '-reply'} value={reply ?? ''} onChange={event => setReply(event.target.value || null)}

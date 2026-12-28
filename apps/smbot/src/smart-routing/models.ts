@@ -64,21 +64,40 @@ export const eventSchema = z.strictObject({
 })
 export type RoutingEvent = z.infer<typeof eventSchema>
 
-export const ruleSchema = z.strictObject({
-  /** 新建规则不带 id，由服务端签发；编辑已有规则时原样带回。 */
-  id: idSchema.optional(),
-  name: label,
-  enabled: z.boolean(),
-  source: z.string().trim().max(64).refine(value => !value || identifier.test(value)),
-  eventType: z.string().trim().max(100).refine(value => !value || identifier.test(value)),
-  keyword: singleLine.refine(value => value.length <= 100),
-  semantic: multiline.refine(value => value.length > 0 && value.length <= 500).optional(),
-  judgeId: z.string().regex(ACP_AGENT_ID).optional(),
-  instruction: multiline.refine(value => value.length <= 1000).optional(),
-  completion: multiline.refine(value => value.length <= 300).optional(),
-  agentId: z.string().regex(ACP_AGENT_ID),
-  attention: z.enum(["silent", "needed"]),
-}).refine(rule => Boolean(rule.source || rule.eventType || rule.keyword || rule.semantic))
+export const ruleSchema = z
+  .strictObject({
+    /** 新建规则不带 id，由服务端签发；编辑已有规则时原样带回。 */
+    id: idSchema.optional(),
+    name: label,
+    enabled: z.boolean(),
+    channelId: z.uuid().optional(),
+    eventTypes: z.array(z.string().max(100).regex(identifier)).max(30).optional(),
+    action: z.enum(["direct", "assistant", "archive"]).optional(),
+    projectId: z.uuid().optional(),
+    publicTitle: label.optional(),
+    goal: z.enum(["draft", "follow"]).optional(),
+    source: z
+      .string()
+      .trim()
+      .max(64)
+      .refine(value => !value || identifier.test(value)),
+    eventType: z
+      .string()
+      .trim()
+      .max(100)
+      .refine(value => !value || identifier.test(value)),
+    keyword: singleLine.refine(value => value.length <= 100),
+    semantic: multiline.refine(value => value.length > 0 && value.length <= 500).optional(),
+    judgeId: z.string().regex(ACP_AGENT_ID).optional(),
+    instruction: multiline.refine(value => value.length <= 1000).optional(),
+    completion: multiline.refine(value => value.length <= 300).optional(),
+    agentId: z.union([z.string().regex(ACP_AGENT_ID), z.literal("")]),
+    attention: z.enum(["silent", "needed"]),
+  })
+  .refine(rule => (rule.action === "archive" || rule.action === "assistant" ? !rule.agentId : !!rule.agentId))
+  .refine(rule => !rule.eventTypes?.length || !rule.eventType)
+  .refine(rule => !rule.projectId || !!rule.publicTitle)
+  .refine(rule => Boolean(rule.channelId || rule.eventTypes?.length || rule.source || rule.eventType || rule.keyword || rule.semantic))
   .refine(rule => Boolean(rule.semantic) === Boolean(rule.judgeId))
 // 旧快照仍可读取，但新规则和预览不再接受独立语义条件。
 export const storedRulesSchema = z.array(ruleSchema).max(MAX_RULES)
@@ -100,9 +119,12 @@ export class RoutingError extends Error {
 
 /** 执行记录里的原因：落库只存稳定代码，对外一律换成这里的中文，不把底层错误或路径露给用户。 */
 export const REASONS = {
+  task_unavailable: "项目任务登记或复核失败，请检查项目状态、任务归属和应用权限，恢复后答复重试",
+  task_conflict: "任务已撤销、转派、结束或归属冲突，请核对项目后再安排",
   ...inferenceReasons,
   fallback_rate: "主模型请求受限，本轮由备用模型处理",
   fallback_busy: "主模型暂时不可用，本轮由备用模型处理",
+  archived: "规则指定仅归档",
   merged: "已并入同一事项",
   key_revoked: "接入密钥已失效",
   routing_disabled: "智能路由已暂停，未执行",
@@ -190,6 +212,7 @@ export interface RoutingOutcome {
   brief?: DecisionDraft
   checkAfterMinutes?: number
   recoverable?: boolean
+  evidence?:boolean
 }
 
 /** 助手提供的依据供用户核对。缺少回执或依据时停住，不重新执行可能已产生副作用的任务。 */
@@ -202,6 +225,7 @@ export function parseRoutingOutcome(text: string, completion?: string): RoutingO
   }
   return {
     status: receipt.status === "needs_attention" ? "decision" : receipt.status,
+    ...(evidence ? { evidence: true } : {}),
     summary: evidence ? receipt.summary + "\n依据：" + evidence : receipt.summary,
     options: [...new Set(receipt.options ?? [])],
     ...(receipt.brief ? { brief: receipt.brief } : {}),
