@@ -16,7 +16,7 @@ export type Channel = {
   id: string; kind: Kind; revision: string; agentId: string; model?: string; enabled: boolean
   config: Record<string, string>; hasSecret: boolean
   state: 'connecting' | 'connected' | 'disabled' | 'error' | 'expired'
-  last?: number; outcome?: 'processing' | 'sent' | 'failed' | 'busy'; duplicates: number
+  last?: number; outcome?: 'processing' | 'sent' | 'failed' | 'busy' | 'unconfirmed'; duplicates: number
 }
 export type View = { agents: Agent[]; channels: Channel[] }
 

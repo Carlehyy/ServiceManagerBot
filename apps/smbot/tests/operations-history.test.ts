@@ -46,6 +46,49 @@ it("北京时间跨日归入受理日，重启不重复取样、不补停机时�
   } finally { store.close(); rmSync(root, { recursive: true, force: true }) }
 })
 
+it("每日汇总升级后继续可用，旧汇总没有可还原的单条明细", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ops-history-upgrade-"))
+  const file = path.join(root, "stats.db")
+  const at = Date.parse("2026-01-02T04:00:00Z")
+  let store = new OperationsHistory(file, () => at)
+  try {
+    store.count(1, channel.id, "accepted")!("sent", 500)
+    store.close()
+    const older = new DatabaseSync(file)
+    try { older.exec("DROP TABLE channel_latest") } finally { older.close() }
+
+    store = new OperationsHistory(file, () => at)
+    expect(store.read("channels", [channel]).days).toMatchObject([{ accepted: 1, sent: 1 }])
+    expect(store.latestChannel(1, channel.id)).toBeUndefined()
+    store.count(1, channel.id, "accepted")!("sent", 600)
+    expect(store.latestChannel(1, channel.id)).toEqual({ last: at, outcome: "sent" })
+    expect(store.read("channels", [channel]).days).toMatchObject([{ accepted: 2, sent: 2 }])
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }) }
+})
+
+it("同一毫秒的晚到回复不覆盖新记录，未结束的结果重启后保持未确认", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ops-history-restart-"))
+  const file = path.join(root, "stats.db")
+  const at = Date.parse("2026-01-02T04:00:00Z")
+  let store = new OperationsHistory(file, () => at)
+  try {
+    const older = store.count(1, channel.id, "accepted")!
+    store.count(1, channel.id, "busy")
+    older("sent", 100)
+    store.count(1, channel.id, "duplicates", at + 1)
+    expect(store.latestChannel(1, channel.id)).toEqual({ last: at, outcome: "busy" })
+    expect(store.read("channels", [channel]).days).toMatchObject([{ accepted: 1, sent: 1, busy: 1, duplicates: 1 }])
+    const pending = store.count(1, channel.id, "accepted", at + 500)!
+    store.close()
+    store = new OperationsHistory(file, () => at)
+    pending("sent", 50)
+    expect(store.latestChannel(1, channel.id)).toEqual({ last: at + 500, outcome: "unconfirmed" })
+    expect(store.latestChannel(2, channel.id)).toBeUndefined()
+    store.removeLatestChannel(1, channel.id)
+    expect(store.latestChannel(1, channel.id)).toBeUndefined()
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }) }
+})
+
 it("每分钟采样一次，写入失败降级，下一次成功采样恢复，关闭后不再采集", () => {
   vi.useFakeTimers({ now: Date.parse("2026-01-01T03:00:00Z") })
   const warn = vi.fn()

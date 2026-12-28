@@ -7,7 +7,7 @@ import { sessionPolicy } from "../agent/acp/presets.js"
 import { AccountStorage } from "../config/account-storage.js"
 import { McpRateLimiter } from "../push-mcp/rate-limit.js"
 import { ChannelError, configure, digest, documentSchema, invalid, messageSchema, publicConfig, transport, type Channel, type Draft, type Kind } from "./catalog.js"
-import type { OperationsHistory } from "../operations-history.js"
+import type { ChannelReceipt, OperationsHistory } from "../operations-history.js"
 import { Dispatch } from "./dispatch.js"
 import { WechatTokenExpired } from "./wechat.js"
 import type { AdapterContext, IncomingMessage } from "./types.js"
@@ -17,9 +17,7 @@ type Active = {
   channel: Channel
   controller: AbortController
   state: Parameters<AdapterContext["status"]>[0]
-  latest?: symbol
-  last?: number
-  outcome?: "processing" | "sent" | "failed" | "busy"
+  receipt?: ChannelReceipt
   duplicates: number
 }
 
@@ -139,7 +137,7 @@ export class Channels {
         return {
           ...row, ...publicConfig(c),
           state: !c.enabled ? "disabled" : stamp !== currentStamp ? "expired" : active?.state ?? "error",
-          last: active?.last, outcome: active?.outcome, duplicates: active?.duplicates ?? 0,
+          ...(active?.receipt ?? this.options.history?.latestChannel(owner, c.id)), duplicates: active?.duplicates ?? 0,
         }
       }),
     }
@@ -185,6 +183,7 @@ export class Channels {
       if (before.stamp !== this.options.stamp(owner)) throw new ChannelError(409, "expired", "账号凭据已更改，请重新配置通道")
     }
     this.persist(owner, all, before, enabled === undefined ? undefined : { ...before, enabled, revision: randomUUID() })
+    if (enabled === undefined) this.options.history?.removeLatestChannel(owner, before.id)
     return this.view(owner)
   }
 
@@ -235,11 +234,10 @@ export class Channels {
 
   private async receive(active: Active, message: IncomingMessage) {
     const { owner, channel: c, controller } = active
-    const currentJob = Symbol()
     const history = this.options.history
     let finish: ReturnType<OperationsHistory["count"]>
     let started = 0
-    let accepted = false
+    let receipt: ChannelReceipt | undefined
     try {
       if (this.limiter.hit(c.id)) throw new ChannelError(429, "busy", "消息过于频繁")
       this.check(active)
@@ -254,32 +252,26 @@ export class Channels {
         owner, channel: c.id, revision: c.revision, signal: controller.signal,
         agent: this.withModel(agent, c.model), authorize,
         accepted: () => {
-          accepted = true
           started = performance.now()
-          finish = history?.count(owner, c.id, "accepted")
-          active.latest = currentJob
-          active.last = Date.now()
-          active.outcome = "processing"
+          receipt = { last: Date.now(), outcome: "processing" }
+          active.receipt = receipt
+          finish = history?.count(owner, c.id, "accepted", receipt.last)
         },
       }, message)
       finish?.("sent", performance.now() - started)
-      if (active.latest === currentJob) active.outcome = "sent"
+      if (receipt) receipt.outcome = "sent"
     } catch (err) {
-      if (err instanceof ChannelError && err.code === "duplicate" && !accepted) {
+      if (receipt) {
+        finish?.("failed", performance.now() - started)
+        receipt.outcome = "failed"
+      } else if (err instanceof ChannelError && err.code === "duplicate") {
         active.duplicates++
         history?.count(owner, c.id, "duplicates")
-        throw err
-      }
-      if (accepted) finish?.("failed", performance.now() - started)
-      else if (!controller.signal.aborted && err instanceof ChannelError && err.status !== 400) {
-        history?.count(owner, c.id, err.status === 429 ? "busy" : "rejected")
-      }
-      if (!accepted || active.latest === currentJob) {
-        if (!accepted) {
-          active.latest = currentJob
-          active.last = Date.now()
-        }
-        active.outcome = err instanceof ChannelError && err.status === 429 ? "busy" : "failed"
+      } else if (!controller.signal.aborted && !(err instanceof ChannelError && err.status === 400)) {
+        const busy = err instanceof ChannelError && err.status === 429
+        const last = Date.now()
+        active.receipt = { last, outcome: busy ? "busy" : "failed" }
+        history?.count(owner, c.id, busy ? "busy" : "rejected", last)
       }
       throw err
     }

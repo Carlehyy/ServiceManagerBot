@@ -5,6 +5,8 @@ import type { AcpDaemonService } from "./agent/acp/daemon-service.js"
 type Resource = { ownerId: number; id: string }
 type HostSample = Resource & { online: boolean }
 type Counter = "accepted" | "busy" | "duplicates" | "rejected"
+type StoredOutcome = "processing" | "sent" | "failed" | "busy"
+export type ChannelReceipt = { last: number; outcome: StoredOutcome | "unconfirmed" }
 const DAY = 86_400_000
 const date = (at: number) => new Date(at + 8 * 3600_000).toISOString().slice(0, 10)
 
@@ -19,7 +21,7 @@ export function hostSamples(hosts: readonly AcpHost[], daemon: AcpDaemonService)
   })
 }
 
-/** One shared writer for both admin listeners. Only daily aggregates, never message or sender data. */
+/** One shared writer for both admin listeners. Stores aggregates and the latest outcome, without message or sender data. */
 export class OperationsHistory {
   private readonly db: DatabaseSync
   private pruned = ""
@@ -47,32 +49,49 @@ export class OperationsHistory {
           rejected INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY(owner,id,date)
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS channel_latest (
+          owner INTEGER NOT NULL, id TEXT NOT NULL, last INTEGER NOT NULL,
+          outcome TEXT NOT NULL CHECK(outcome IN ('processing','sent','failed','busy')),
+          attempt INTEGER NOT NULL,
+          PRIMARY KEY(owner,id)
+        ) STRICT;
         PRAGMA user_version=1;
       `)
     } catch (err) { this.db.close(); throw err }
   }
 
   start(hosts: () => HostSample[], channels: () => Resource[]) {
-    const tick = () => this.write(() => this.sample(hosts(), channels()))
+    const tick = () => this.tryAccess(() => this.sample(hosts(), channels()))
     tick()
     this.timer = setInterval(tick, 60_000).unref()
   }
 
-  // No statistics failure may reject a delivery, including a busy database or a full disk.
-  private write(action: () => void) {
+  // History storage can degrade without blocking deliveries or channel settings.
+  private tryAccess<T>(action: () => T): T | undefined {
     if (this.closed) return
-    try { action() }
+    try { return action() }
     catch {
       if (!this.failed) this.warn()
       this.failed = true
     }
   }
 
+  private transaction<T>(action: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE")
+    try {
+      const value = action()
+      this.db.exec("COMMIT")
+      return value
+    } catch (err) {
+      try { this.db.exec("ROLLBACK") } catch { /* SQLite may already have rolled back */ }
+      throw err
+    }
+  }
+
   sample(hosts: HostSample[], channels: Resource[]) {
     const now = this.now()
     const day = date(now)
-    this.db.exec("BEGIN IMMEDIATE")
-    try {
+    this.transaction(() => {
       if (this.pruned !== day) {
         const first = date(now - 89 * DAY)
         this.db.prepare("DELETE FROM host_days WHERE date < ?").run(first)
@@ -85,29 +104,49 @@ export class OperationsHistory {
       // Distinguish observed idle days from days with no collection.
       const idle = this.db.prepare("INSERT OR IGNORE INTO channel_days(owner,id,date) VALUES (?,?,?)")
       for (const c of channels) idle.run(c.ownerId, c.id, day)
-      this.db.exec("COMMIT")
-      this.pruned = day
-      this.failed = false
-    } catch (err) {
-      try { this.db.exec("ROLLBACK") } catch { /* SQLite may already have rolled back */ }
-      throw err
-    }
+    })
+    this.pruned = day
+    this.failed = false
   }
 
-  count(owner: number, id: string, counter: Counter) {
-    const day = date(this.now())
-    let recorded = false
-    this.write(() => {
+  count(owner: number, id: string, counter: Counter, at = this.now()) {
+    const day = date(at)
+    const increment = () => {
       this.db.prepare(`INSERT INTO channel_days(owner,id,date,${counter}) VALUES (?,?,?,1)
         ON CONFLICT(owner,id,date) DO UPDATE SET ${counter}=${counter}+1`).run(owner, id, day)
-      recorded = true
-    })
+    }
+    if (counter === "duplicates") {
+      this.tryAccess(increment)
+      return
+    }
+    const outcome = counter === "accepted" ? "processing" : counter === "busy" ? "busy" : "failed"
+    const attempt = this.tryAccess(() => this.transaction(() => {
+      increment()
+      const row = this.db.prepare(`INSERT INTO channel_latest(owner,id,last,outcome,attempt) VALUES (?,?,?,?,1)
+        ON CONFLICT(owner,id) DO UPDATE SET last=excluded.last, outcome=excluded.outcome, attempt=channel_latest.attempt+1
+        RETURNING attempt`).get(owner, id, at, outcome)
+      return Number(row!.attempt)
+    }))
     // A reply after midnight still belongs to the day the message was accepted.
-    if (!recorded || counter !== "accepted") return
-    return (outcome: "sent" | "failed", elapsedMs: number) => this.write(() => {
+    if (attempt === undefined || counter !== "accepted") return
+    return (outcome: "sent" | "failed", elapsedMs: number) => this.tryAccess(() => this.transaction(() => {
       this.db.prepare(`UPDATE channel_days SET ${outcome}=${outcome}+1, elapsedMs=elapsedMs+?
         WHERE owner=? AND id=? AND date=?`).run(Math.max(0, Math.round(elapsedMs)), owner, id, day)
-    })
+      // Older concurrent messages still count in the totals, but cannot replace a newer attempt.
+      this.db.prepare(`UPDATE channel_latest SET outcome=?
+        WHERE owner=? AND id=? AND attempt=? AND outcome='processing'`).run(outcome, owner, id, attempt)
+    }))
+  }
+
+  latestChannel(owner: number, id: string): ChannelReceipt | undefined {
+    const row = this.tryAccess(() => this.db.prepare("SELECT last,outcome FROM channel_latest WHERE owner=? AND id=?")
+      .get(owner, id) as { last: number; outcome: StoredOutcome } | undefined)
+    // The caller prefers live state. A stored processing result alone cannot confirm delivery.
+    if (row) return { last: row.last, outcome: row.outcome === "processing" ? "unconfirmed" : row.outcome }
+  }
+
+  removeLatestChannel(owner: number, id: string) {
+    this.tryAccess(() => this.db.prepare("DELETE FROM channel_latest WHERE owner=? AND id=?").run(owner, id))
   }
 
   read(kind: "hosts" | "channels", resources: Resource[]) {

@@ -25,7 +25,13 @@ import { ChannelSheet } from './ChannelSheet'
 import { ChannelSourcePicker, ChannelTestDialog, type ChannelTest } from './ChannelActions'
 import { assistantTabHash } from '../users/assistantDeepLink'
 
-const outcomes = { processing: '处理中', sent: '已回复', busy: '队列已满', failed: '处理失败' }
+const outcomes = {
+  processing: { label: '处理中', variant: 'info-light' },
+  sent: { label: '已回复', variant: 'success-light' },
+  busy: { label: '队列已满', variant: 'warning-light' },
+  failed: { label: '处理失败', variant: 'destructive-light' },
+  unconfirmed: { label: '结果未确认', variant: 'outline' },
+} as const
 
 type Overview = ReturnType<typeof channelOverview>
 type Receipt = NonNullable<Overview['items'][number]['receipt']>
@@ -37,8 +43,8 @@ function sourceGrid(count: number) {
 }
 
 function Result({ outcome }: Pick<Receipt, 'outcome'>) {
-  return <Badge variant={outcome === 'sent' ? 'success-light' : outcome === 'processing' ? 'info-light'
-    : outcome === 'busy' ? 'warning-light' : 'destructive-light'}>{outcomes[outcome]}</Badge>
+  const { label, variant } = outcomes[outcome]
+  return <Badge variant={variant}>{label}</Badge>
 }
 
 function Received({ time }: Pick<Receipt, 'time'>) {
@@ -79,7 +85,7 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle, 
         <dt className="text-xs font-medium text-muted-foreground">最近处理</dt>
         <dd className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
           {receipt ? <><Result outcome={receipt.outcome} /><Received time={receipt.time} /></>
-            : <span className="text-sm text-muted-foreground">暂无处理记录</span>}
+            : <span className="text-sm text-muted-foreground">{volume != null && volume > 0 ? '暂无处理明细' : '暂无处理记录'}</span>}
         </dd>
       </dl>
       <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1">

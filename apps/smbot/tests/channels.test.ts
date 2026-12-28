@@ -33,9 +33,10 @@ async function fixture() {
   const contexts: AdapterContext[] = []
   const probe = vi.fn(async () => {})
   const state = { version: 1, online: true }
-  const history = new OperationsHistory(path.join(baseDir, "history.db"))
-  const create = () => new Channels(directory, {
-    history,
+  const historyFile = path.join(baseDir, "history.db")
+  const history = new OperationsHistory(historyFile)
+  const create = (storage = history) => new Channels(directory, {
+    history: storage,
     stamp: () => state.version,
     presence: hosts => Object.fromEntries(hosts.map(h => [h.id, { state: state.online ? "online" : "offline" }])),
     registry: { open, catalog: () => ({ status: "ready", agents }) },
@@ -52,7 +53,7 @@ async function fixture() {
   registerChannels(app, baseDir, service)
   registerWebhook(app, service)
   await app.ready()
-  return { history, service, create, contexts, app, state, agents, prompt, open, close, baseDir, directory, probe }
+  return { history, historyFile, service, create, contexts, app, state, agents, prompt, open, close, baseDir, directory, probe }
 }
 let f: Awaited<ReturnType<typeof fixture>>
 beforeEach(async () => { f = await fixture() })
@@ -313,6 +314,29 @@ describe("dispatch", () => {
 })
 
 describe("通道历史", () => {
+  it.each(["sent", "failed"])("重启后同一账号可查看最近一次 %s 的结果和原时间，停用仍保留", async outcome => {
+    const { token, channels: [channel] } = f.service.save(1, "webhook", draft)
+    if (outcome === "failed") f.prompt.mockRejectedValueOnce(new Error("test prompt failed"))
+    const message = f.service.webhook(channel!.id, token!, msg)
+    if (outcome === "failed") await expect(message).rejects.toThrow("test prompt failed")
+    else await expect(message).resolves.toMatchObject({ text: "answer" })
+    const { last } = f.service.view(1).channels[0]!
+    expect(last).toEqual(expect.any(Number))
+    f.service.close()
+    f.history.close()
+
+    f.history = new OperationsHistory(f.historyFile)
+    f.service = f.create(f.history)
+    f.service.start()
+    expect(f.service.view(1).channels[0]).toMatchObject({ last, outcome })
+    expect(f.service.view(2).channels).toEqual([])
+    expect(f.service.history(1).days).toMatchObject([{ accepted: 1 }])
+    const saved = f.service.change(1, "webhook", channel!.revision, false).channels[0]!
+    expect(saved).toMatchObject({ last, outcome, state: "disabled" })
+    f.service.change(1, "webhook", saved.revision)
+    expect(f.service.view(1).channels).toEqual([])
+  })
+
   it("按本人现存通道统计受理与结果，排除无效请求、探测、重复和已删除的通道", async () => {
     const { token, channels } = f.service.save(1, "webhook", draft)
     const { id, revision } = channels[0]!

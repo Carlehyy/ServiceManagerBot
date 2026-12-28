@@ -75,6 +75,11 @@ it('来源卡区分已连接但处理失败和授权失效，未观测时不显�
   const empty = card(channel('mqtt'), null)
   expect(empty).toContain('暂无处理记录')
   expect(empty).not.toContain('<time')
+  const aggregateOnly = card(channel('mqtt'), 9)
+  expect(aggregateOnly).toContain('暂无处理明细')
+  expect(aggregateOnly).toContain('近七天 9 条')
+  expect(aggregateOnly).not.toContain('<time')
+  expect(card(channel('mqtt', { outcome: 'unconfirmed', last: 12 }), 1)).toContain('结果未确认')
 })
 
 it('恢复入口优先说明凭据失效，Webhook 的助手测试与密钥状态无关', () => {

@@ -38,7 +38,7 @@ export function channelOverview(view: View) {
     const problem = !!issue
     const label = issue?.label ?? (!row ? '未配置' : !row.enabled ? '已停用' :
       connecting ? '连接中' : kind === 'webhook' ? '已启用' : '已连接')
-    // 最近一次处理的结果与当前连接相互独立，通道重连后可能还没有记录。
+    // 最近一次处理的结果与当前连接相互独立，早期汇总可能没有对应明细。
     const receipt = row && row.last && Number.isFinite(new Date(row.last).getTime()) && row.outcome
       ? { time: row.last, outcome: row.outcome } : undefined
     const attention = !!row?.enabled && (problem || receipt?.outcome === 'failed' || receipt?.outcome === 'busy')
