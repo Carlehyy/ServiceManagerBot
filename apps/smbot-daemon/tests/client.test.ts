@@ -559,6 +559,131 @@ it.each([[1, true], [3, true], [1, false], [3, false]] as const)("Mac 上限 %i�
   await running
 })
 
+it.each([1, 3])("原生任务按到达顺序共享动态名额，静态上限 %i；排队不拉起进程或重发", async maxStreams => {
+  const cwd = makeDir()
+  const starts: string[] = []
+  let limit = 0
+  const context = await setup({
+    turns: { home: makeDir(), nodeId: "node-1" }, maxStreams, loadLimit: async () => limit,
+    launch: async preset => {
+      starts.push(preset)
+      return { file: process.execPath, args: ["-e", `
+        require("readline").createInterface({input:process.stdin}).on("line", line => {
+          const {id,method,params} = JSON.parse(line)
+          if (id == null) return
+          const send = data => console.log(JSON.stringify({jsonrpc:"2.0",...data}))
+          if (method==="session/new" && process.argv[1]==="zcode") {
+            require("fs").writeFileSync(process.env.ZCODE_HOME+"/v2/acp-lazy-sessions.json",
+              JSON.stringify({zcode:{cwd:params.cwd,zcodeSid:"fake-backend"}}))
+          }
+          if (method==="session/prompt") {
+            require("fs").appendFileSync("prompts",params.sessionId+"\\n")
+            send({method:"session/update",params:{sessionId:params.sessionId,
+              update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"ok"}}}})
+            return setTimeout(()=>send({id,result:{stopReason:"end_turn"}}),320)
+          }
+          send({id,result:method==="initialize"?{protocolVersion:1,agentCapabilities:{loadSession:true}}:
+            method==="session/new"?{sessionId:process.argv[1]}:{}})
+        })`, preset], env: {} }
+    },
+  })
+  const running = context.run()
+  const peer = await handshake(context)
+  const tasks = ["codex", "deepseek", "zcode", "codex", "codex"].map((preset, i) => ({
+    t: "turn.start", id: randomUUID(), scope: String(i).repeat(64), deadline: Date.now() + (i === 4 ? 800 : 25000),
+    cwd, preset, text: "hello", history: "", required: false,
+  }))
+  for (const task of tasks) peer.send(task)
+  for (const task of tasks) {
+    const state = await peer.waitForWhere(f => f.id === task.id)
+    expect(state).toMatchObject({ status: "running", queued: true, text: "" })
+    peer.send({ t: "turn.sync", id: task.id, scope: task.scope, seq: state.seq })
+  }
+  peer.send(tasks[0]!)
+  peer.send({ t: "turn.cancel", id: tasks[3]!.id, scope: tasks[3]!.scope })
+  expect(await peer.waitForWhere(f => f.id === tasks[4]!.id && f.status !== "running")).toMatchObject({
+    status: "interrupted", error: "queue_timeout",
+  })
+  expect(starts).toEqual([])
+  limit = 1
+  for (const [i, task] of tasks.slice(0, 3).entries()) {
+    const result = await peer.waitForWhere(f => f.id === task.id && f.status !== "running", 9000)
+    expect(result).toMatchObject({ status: "complete", text: "ok" })
+    expect(starts).toEqual(tasks.slice(0, i+1).map(t => t.preset))
+  }
+  expect(readFileSync(path.join(cwd, "prompts"), "utf8").trim().split("\n")).toEqual(starts)
+  context.client.stop("stopped")
+  await running
+}, 18000)
+
+it("队列有界，恢复两个名额能并行启动两条，后来的探测不能插队", async () => {
+  let limit = 0, starts = 0
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  const context = await setup({
+    turns: { home: makeDir(), nodeId: "node-1" }, maxStreams: 3, loadLimit: async () => limit,
+    launch: async () => { starts++; await held; throw Error("test finished") },
+  })
+  const running = context.run()
+  const peer = await handshake(context)
+  const cwd = makeDir()
+  try {
+    const tasks = Array.from({ length: 33 }, (_, i) => ({
+      t: "turn.start", id: randomUUID(), scope: i.toString(16).padStart(64, "0"), deadline: Date.now()+30000,
+      cwd, preset: "codex", text: "test", history: "", required: false,
+    }))
+    for (const t of tasks) peer.send(t)
+    for (const t of tasks.slice(0, 32)) {
+      const state = await peer.waitForWhere(f => f.id === t.id)
+      expect(state.queued).toBe(true)
+      peer.send({ t: "turn.sync", id: t.id, scope: t.scope, seq: state.seq })
+    }
+    expect(await peer.waitForWhere(f => f.id === tasks[32]!.id)).toMatchObject({ error: "acp_host_busy" })
+    limit = 2
+    await waitForCondition(() => starts >= 2)
+    peer.send({ t: "stream.open", streamId: "late", probe: true, cwd, preset: "deepseek" })
+    expect(await peer.waitFor("stream.failed")).toMatchObject({ error: { code: "too_many_streams" } })
+    expect(starts).toBe(2)
+  } finally {
+    context.client.stop("stopped")
+    release()
+    await running
+  }
+})
+
+it("断线后排队任务必须等当前连接核对原快照，同会话冲突、旧确认与撤销都不启动", async () => {
+  let limit = 0, starts = 0
+  const context = await setup({
+    turns: { home: makeDir(), nodeId: "node-1" }, maxStreams: 1, loadLimit: async () => limit,
+    launch: async preset => { starts++; return launcher(preset) },
+  })
+  const running = context.run()
+  const first = await handshake(context)
+  const task = { t: "turn.start", id: randomUUID(), scope: "a".repeat(64), deadline: Date.now()+30000,
+    cwd: makeDir(), preset: "codex", text: "never run", history: "", required: false }
+  first.send(task)
+  const state = await first.waitFor("turn.state")
+  expect(state.queued).toBe(true)
+  const sync = { t: "turn.sync", id: task.id, scope: task.scope, seq: state.seq }
+  first.send(sync)
+  const conflict = { ...task, id: randomUUID() }
+  first.send(conflict)
+  expect(await first.waitForWhere(f => f.id === conflict.id)).toMatchObject({ error: "acp_host_busy" })
+  first.closeWith(1001, "reconnect")
+  const next = await handshake(context)
+  expect(await next.waitFor("turn.state")).toMatchObject({ queued: true, id: task.id })
+  limit = 1
+  next.send({ ...sync, scope: "b".repeat(64) })
+  next.send({ ...sync, seq: 0 })
+  await new Promise(resolve => setTimeout(resolve, 850))
+  next.send({ t: "turn.cancel", id: task.id, scope: task.scope })
+  next.send(sync)
+  expect(await next.waitForWhere(f => f.status === "missing")).toMatchObject({ id: task.id })
+  expect(starts).toBe(0)
+  context.client.stop("stopped")
+  await running
+})
+
 it("单名额旧式 ACP 流也让探测先退出，若等待时整机过载则不启动新进程", async () => {
   let limit = 1, calls = 0, launches = 0
   const context = await setup({

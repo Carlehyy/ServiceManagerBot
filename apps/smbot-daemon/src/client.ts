@@ -118,7 +118,24 @@ export class DaemonClient {
   failure: string | null = null
   private readonly pendingRpc = new Set<string>()
 
-  // Both managers reserve their stream synchronously before invoking launch.
+  // Called only by the head of the native FIFO, before opening a stream or
+  // starting the ACP handshake timeout. Recount after every asynchronous check.
+  private async turnAvailable(signal: AbortSignal) {
+    const { loadLimit, maxStreams = DAEMON_MAX_STREAMS } = this.options
+    const limit = async () => loadLimit ? Math.min(maxStreams, await loadLimit()) : maxStreams
+    const slots = await limit()
+    signal.throwIfAborted()
+    if (!this.online || !this.negotiated || !Number.isInteger(slots)) return false
+    const used = () => (this.turns?.size ?? 0) + this.streams.size
+    if (used() < slots) return true
+    if (!loadLimit) return false
+    const keep = slots - (this.turns?.size ?? 0) - this.streams.tasks + this.streams.unmarkedCodex - 1
+    if (keep < 0 || !await this.streams.yieldProbes(keep, signal, true)) return false
+    const current = await limit()
+    return this.online && this.negotiated && Number.isInteger(current) && used() < current
+  }
+
+  // Legacy streams reserve their position synchronously before invoking launch.
   // Capture the position before awaiting so simultaneous starts cannot all
   // claim the last slot (or all reject one another).
   private readonly launch: StreamLauncher = async (preset, request) => {
@@ -126,7 +143,7 @@ export class DaemonClient {
     if (loadLimit && request) {
       const { signal, probe, native } = request
       const waiting = () => this.streams.probes + (native ? this.streams.unmarkedCodex : 0)
-      const position = (this.turns?.size ?? 0) + this.streams.size - (probe ? 0 : waiting())
+      const position = (this.turns?.size ?? 0) + this.streams.size + (probe ? this.turns?.queued ?? 0 : -waiting())
       const limit = Math.min(maxStreams, await loadLimit())
       signal.throwIfAborted()
       const busy = () => new RpcError(DAEMON_RPC_ERROR.HOST_BUSY, "电脑正忙，请稍后重试")
@@ -177,7 +194,9 @@ export class DaemonClient {
     // Only inspect abandoned tasks once runDaemonCore has acquired the single-instance lock.
     const options = this.options
     if (options.turns) this.turns = new TurnRunner({
-      ...options.turns, log:options.log, launch:this.launch,
+      ...options.turns, log:options.log,
+      available: signal => this.turnAvailable(signal),
+      launch: (preset, request) => preset === "codeagent" ? this.launch(preset, request) : options.launch(preset),
       pairingGeneration: () => this.generation,
       serverNow: () => Date.now() - this.clockOffset,
       desktopOnline: () => this.online && this.desktopEnabled,
@@ -320,6 +339,7 @@ export class DaemonClient {
       })
       socket.on("close", (code: number, reason: Buffer) => {
         this.online = false
+        this.turns?.disconnected()
         this.clearTimers()
         this.streams.closeAll(`连接关闭 code=${code}`)
         if (this.socket === socket) this.socket = null
