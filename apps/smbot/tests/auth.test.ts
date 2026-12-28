@@ -185,6 +185,22 @@ describe("账号密码登录", () => {
     expect(j(me).user.username).toBe("admin")
   })
 
+  it("手机入口只向成员下发已校验的 HTTPS 来源，错误配置不回显也不回退", async () => {
+    await mk({ env: { SMBOT_MOBILE_ORIGIN: "https://mobile.example.com/" } })
+    const member = auth.createPlatformUser({ username: "wx100001", name: "成员", email: "member@example.com" })
+    if (!member.ok) throw new Error(member.code)
+    const result = await login(member.user.username, member.initialPassword)
+    expect(j(result).user.mobileOrigin).toBe("https://mobile.example.com")
+    expect(j(await login()).user).not.toHaveProperty("mobileOrigin")
+    const headers = { cookie: cookieOf(result), host: "other.example.com" }
+    const me = () => app.inject({ url: "/api/auth/me", headers })
+    expect(j(await me()).user.mobileOrigin).toBe("https://mobile.example.com")
+    await restart({ env: { SMBOT_MOBILE_ORIGIN: "https://mobile.example.com/?private=value" } })
+    expect(j(await me()).user.mobileOrigin).toBeNull()
+    await restart()
+    expect(j(await me()).user).not.toHaveProperty("mobileOrigin")
+  })
+
   it("HTTPS（x-forwarded-proto）后面 Cookie 带 Secure", async () => {
     await mk()
     const r = await login("admin", TEST_PASS, { "x-forwarded-proto": "https" })

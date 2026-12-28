@@ -16,6 +16,8 @@ import { ThemeToggle } from '@/components/theme-toggle'
 import { WorkspaceShell } from '@/components/workspace-shell'
 import { WorkspaceHeader } from '@/components/workspace-header'
 import { CurrentAvatar } from '@/components/account-avatar'
+import { MOBILE_LOGIN, mobileDestination } from '@/lib/mobile-access'
+import { MobileNavigation } from '@/components/mobile-navigation'
 import { AccountMenu } from '@/components/account-menu'
 import { ProfileDialog } from '@/components/profile-dialog'
 import { ChangePasswordDialog } from '@/components/ChangePasswordDialog'
@@ -30,6 +32,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 
 // 侧栏含全局搜索和助理入口。登录后再与当前路由并行加载，保留壳层宽度，避免正文跳动。
 const AppSidebar = lazy(() => import('@/components/app-sidebar').then(m => ({ default: m.AppSidebar })))
+const RemoteAccessDialog = lazy(() => import('@/components/remote-access-dialog').then(m => ({ default: m.RemoteAccessDialog })))
 const IslandDialog = lazy(() => import('@/components/IslandDialog').then(m => ({ default: m.IslandDialog })))
 
 // 页面级懒加载：按路由分包，首屏只加载当前页面代码，降低首屏 JS 体积。
@@ -131,6 +134,7 @@ export function App() {
   const [workspaceRedirect, setWorkspaceRedirect] = useState<WorkspaceRedirect>()
   const [pwdOpen, setPwdOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
+  const [remoteOpen, setRemoteOpen] = useState(false)
   const [islandOpen, setIslandOpen] = useState(false)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   // 反馈弹窗带分页控件，第一次打开后才挂载并按需加载（见 FeedbackDialog 的懒加载）。
@@ -161,6 +165,9 @@ export function App() {
     if (!island && nextUser.role === 'user' && !nextUser.mustChangePassword) {
       void import('@/pages/admin/map/MapPage').catch(() => {})
     }
+    if (!island && window.location.pathname === MOBILE_LOGIN) {
+      window.history.replaceState({}, '', mobileDestination(nextUser.role, window.location.hash))
+    }
     userRef.current = nextUser
     // 在开启首次改密门禁之前也先拒绝未授权管理深链，改密完成后不会闪出该页面。
     applyAuthorizedLocation(nextUser.role)
@@ -180,6 +187,7 @@ export function App() {
     setPwdOpen(false)
     setProfileOpen(false)
     closeIslandStream()
+    setRemoteOpen(false)
     setIslandOpen(false)
     setFeedbackOpen(false)
     setPendingFeedback(0)
@@ -283,7 +291,9 @@ export function App() {
 
   // 登录态检查与未授权事件必须保留：深链刷新和接口 401 都回到统一登录页。
   useEffect(() => {
-    api<{ user: AuthUserView }>('GET', '/api/auth/me')
+    // 每次扫码都显示账号密码表单，不拿浏览器中已有的会话跳过登录。
+    if (!island && window.location.pathname === MOBILE_LOGIN) clearSession()
+    else api<{ user: AuthUserView }>('GET', '/api/auth/me')
       .then(r => enter(r.user))
       .catch(clearSession)
     window.addEventListener('smbot:unauthorized', clearSession)
@@ -391,6 +401,9 @@ export function App() {
             : <p>请退出登录并使用平台成员账号。</p>}
         </IslandDesk>
       ) : <CurrentAvatar.Provider value={user.avatar?.value ?? null}>
+        {remoteOpen && user.role === 'user' && <Suspense fallback={<Spinner aria-label="正在加载远程控制" />}>
+          <RemoteAccessDialog origin={user.mobileOrigin} trigger={dialogTrigger} close={() => setRemoteOpen(false)} />
+        </Suspense>}
         {islandOpen && <Suspense fallback={<Spinner className="fixed left-1/2 top-1/2 z-50" aria-label="正在加载安装窗口" />}>
           <IslandDialog trigger={dialogTrigger} close={() => setIslandOpen(false)} />
         </Suspense>}
@@ -411,6 +424,7 @@ export function App() {
                 onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}
                 onPassword={trigger => { setDialogTrigger(trigger); setPwdOpen(true) }}
                 onPortrait={() => navigate('/user-portrait')}
+                onRemote={trigger => { setDialogTrigger(trigger); setRemoteOpen(true) }}
                 onIsland={trigger => { setDialogTrigger(trigger); setIslandOpen(true) }}
                 onFeedback={trigger => {
                   setDialogTrigger(trigger)
@@ -442,6 +456,7 @@ export function App() {
                 </Suspense></div>
               </div>
             </div>
+            {user.role === 'user' && <MobileNavigation route={route} navigate={navigate} />}
           </SidebarInset>
         </WorkspaceShell>
       </CurrentAvatar.Provider>}

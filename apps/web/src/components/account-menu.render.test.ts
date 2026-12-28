@@ -38,14 +38,14 @@ describe('账户菜单', () => {
       user: { username: 'wx100001', displayName: '张三', role, mustChangePassword: false },
       onProfile: () => {},
       onPassword: () => {},
-      onFeedback: () => {}, onIsland: () => {}, onPortrait: () => {},
+      onFeedback: () => {}, onIsland: () => {}, onPortrait: () => {}, onRemote: () => {},
       onLogout: () => {},
     }),
   ))
 
-  it('仅普通用户在灵动岛屿下方看到用户画像', () => {
-    expect(html('user')).toMatch(/灵动岛屿.*用户画像.*退出登录/)
-    expect(html('admin')).not.toContain('用户画像')
+  it('仅普通用户在灵动岛屿下方看到用户画像和远程控制', () => {
+    expect(html('user')).toMatch(/灵动岛屿.*用户画像.*远程控制.*退出登录/)
+    expect(html('admin')).not.toMatch(/用户画像|远程控制/)
   })
 
   it('菜单头部把角色放在姓名旁，登录账号单独一行', () => {

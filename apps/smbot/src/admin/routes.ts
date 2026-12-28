@@ -33,6 +33,7 @@ import { nowText, log } from "../logger.js"
 import { LOGS_DIR_NAME, CONFIG_DIR_NAME, assertInside, dataMode, runtimeDataPath } from "../paths.js"
 import type { PushRecheck, PushResult } from "../chat/sender.js"
 import { tokenOk } from "./token.js"
+import { mobileOrigin } from "../config/mobile-origin.js"
 import { registerSessionsRoutes } from "./sessions.js"
 import type { NewsService } from "../topics/service.js"
 import { registerNews } from "../topics/routes.js"
@@ -251,9 +252,11 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
   const pm2App = deps.pm2App || process.env.SMBOT_PM2_APP || PM2_APP_DEFAULT
   const auth = deps.auth ?? new AuthService({ dir: path.join(deps.baseDir, CONFIG_DIR_NAME), env: deps.env })
   const avatarDir = runtimeDataPath(deps.baseDir, "profileAvatars", deps.dataMode ?? dataMode(deps.env ?? process.env))
+  const mobileAddress = (deps.env ?? process.env).SMBOT_MOBILE_ORIGIN?.trim()
+  const mobile = mobileAddress ? { mobileOrigin: mobileOrigin(mobileAddress) } : {}
   // 仅在本人的登录、me 和资料保存响应中读取头像，账号名册和常规会话校验不加载图片。
   function publicUser(user: AuthUser) {
-    return { username: user.username, role: user.role, mustChangePassword: user.mustChangePassword,
+    return { ...(user.role === "user" ? mobile : {}), username: user.username, role: user.role, mustChangePassword: user.mustChangePassword,
       displayName: user.displayName, avatar: avatarView(avatarDir, user.id, user.avatar) }
   }
   const limiter = new LoginLimiter(5, 60_000)

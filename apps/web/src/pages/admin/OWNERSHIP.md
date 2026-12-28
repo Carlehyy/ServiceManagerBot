@@ -188,6 +188,10 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 账户菜单顶部显示头像、显示名与角色徽章，下一行显示登录账号。菜单包含用户信息、修改密码、意见反馈、灵动岛与退出登录。`components/profile-dialog.tsx` 通过 `PUT /api/auth/profile` 只更新登录者本人的头像或显示名。登录名保持不变，显示名默认取管理员录入的姓名，没有姓名时取登录账号。`components/account-avatar.tsx` 统一渲染侧栏、菜单、弹窗预览、社区作者与评论者、项目成员、应用共享人和管理端成员信息。业务接口按账号 ID 关联当前头像，返回的 avatarRef 为本人标记、预设名或上传图片版本。本人标记从 App 的 CurrentAvatar 读取，其他成员的图片经登录会话从 /api/member-avatars/:revision 读取。头像默认用显示名首字，可选择 6 款卡通头像或上传图片。浏览器将图片居中裁剪为 112 × 112 的 PNG，后台校验后保存在运行数据目录的 `profile-avatars/` 下。账号只记录头像类型和版本，修改和恢复默认都校验 `revision`，首次设置传 `null`。意见反馈对管理员与平台用户都可见，打开的是 `components/FeedbackDialog.tsx`（写反馈 / 我的反馈 / 截图预览三个视图，规则在 `lib/feedback.ts`，接口在 `lib/feedbackApi.ts`）；弹窗由 `App.tsx` 持有开关，关闭后焦点交还账户入口。
 
+### 手机访问
+
+普通成员从账户菜单「用户画像」下方的「远程控制」打开 `components/remote-access-dialog.tsx`。`lib/mobile-access.ts` 仅将当前数字员工会话编号放入扫码地址片段。`App.tsx` 在 `/mobile-login` 直接显示账号密码登录页，成功后按角色替换地址，仍由数字员工校验会话归属。`components/mobile-navigation.tsx` 在成员窄屏底部提供「数字员工」「项目」「笔记」「更多」，前三项复用工作区跳转和离开前检查，更多打开原导航抽屉。管理员导航保持不变。
+
 ### 超级助理
 
 `components/assistant-briefs.tsx` 归属「工作事项 → 工作简报」，也可从「事件总览」工具栏直达。同一个视图按日期显示晨报、晚报，保存当期记录，设置工作日自动生成和是否纳入本人项目任务。事项详情和待办弹窗共用 `smart-routing/DecisionReview.tsx` 的决策表单。历史简报打开当前待办，项目任务仍在项目管理修改。
