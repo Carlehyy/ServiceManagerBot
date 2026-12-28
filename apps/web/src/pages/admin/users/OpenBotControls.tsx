@@ -1,5 +1,5 @@
 import { useDraftExit } from './DraftExit'
-import { Ellipsis, Eye, EyeOff, Plug } from 'lucide-react'
+import { Eye, EyeOff, Plug } from 'lucide-react'
 import { IconTile } from '@/components/reui/icon-tile'
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
@@ -12,7 +12,6 @@ import { Badge } from '@/components/reui/badge'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/spinner'
@@ -239,7 +238,7 @@ export function OpenBotToggle({ bot }: { bot: OpenBotAssistant }) {
   </div>
 }
 
-export function OpenBotActions({ bot, online, menu }: { bot: OpenBotAssistant; online: boolean; menu?: boolean }) {
+export function OpenBotActions({ bot, online }: { bot: OpenBotAssistant; online: boolean }) {
   const state = useContext(OpenBotContext)
   const { hidden, missing, id, hostId } = bot
   const canTest = !hidden && !missing
@@ -247,18 +246,11 @@ export function OpenBotActions({ bot, online, menu }: { bot: OpenBotAssistant; o
   const test = () => void state?.run({ op: 'test', id, hostId })
   const hide = () => void state?.run({ op: 'hide', id, hostId, value: !hidden })
   const visibilityLabel = hidden ? '取消隐藏' : '隐藏'
-  if (menu) return <DropdownMenu>
-    <DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon-sm" title="管理助手" aria-label={`管理 ${bot.name}`}><Ellipsis /></Button></DropdownMenuTrigger>
-    <DropdownMenuContent align="end">
-      {canTest && <DropdownMenuItem disabled={!online || !!state?.pending} onSelect={test}><Plug />测试连接</DropdownMenuItem>}
-      <DropdownMenuItem disabled={!!state?.pending || mustDisable} onSelect={hide}>
-        {hidden ? <Eye /> : <EyeOff />}{mustDisable ? '停用后可隐藏' : visibilityLabel}
-      </DropdownMenuItem>
-    </DropdownMenuContent>
-  </DropdownMenu>
-  return <div className="inline-flex items-center gap-1">
-    {canTest && <Button type="button" size="sm" variant="ghost" disabled={!online || !!state?.pending} onClick={test}>测试连接</Button>}
+  return <>
+    {canTest && <Button type="button" size="sm" variant="ghost" disabled={!online || !!state?.pending} onClick={test}><Plug data-icon="inline-start" />测试连接</Button>}
     <Button type="button" size="sm" variant="ghost" disabled={!!state?.pending || mustDisable}
-      title={mustDisable ? '请先停用助手' : undefined} onClick={hide}>{visibilityLabel}</Button>
-  </div>
+      title={mustDisable ? '请先停用助手' : undefined} onClick={hide}>
+      {hidden ? <Eye data-icon="inline-start" /> : <EyeOff data-icon="inline-start" />}{visibilityLabel}
+    </Button>
+  </>
 }

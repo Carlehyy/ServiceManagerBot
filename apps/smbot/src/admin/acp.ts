@@ -192,6 +192,7 @@ function mergeWorkspace(current: WorkspaceSnapshot, operator: AcpOperator, deps:
     const kept = { ...profile }
     delete kept.shared
     delete kept.canShare
+    if (kept.description === undefined && existing.description !== undefined) kept.description = existing.description
     return existing.shared === true ? { ...kept, shared: true } : kept
   })
   const mine = new Set(profiles.map((profile) => profile.id as string))
@@ -220,6 +221,7 @@ function mergeOneProfile(current: WorkspaceSnapshot, profile: Record<string, unk
   const existing = current.profiles.find((item) => item.id === profile.id)
   const kept = { ...profile }
   delete kept.shared
+  if (kept.description === undefined && existing?.description !== undefined) kept.description = existing.description
   if (existing?.shared === true) kept.shared = true
   return {
     version: WORKSPACE_VERSION,
@@ -354,7 +356,7 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
     const hasOnly = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every(k => keys.includes(k))
     if (typeof id !== "string" || !ACP_AGENT_ID.test(id) || !body || typeof body.revision !== "string"
       || !hasOnly(body, ["revision", "profile", "ak", "sk"])
-      || !patch || typeof patch !== "object" || Array.isArray(patch) || !hasOnly(patch, ["name", "preset", "hostId", "cwd", "model", "shared"])) {
+      || !patch || typeof patch !== "object" || Array.isArray(patch) || !hasOnly(patch, ["name", "description", "preset", "hostId", "cwd", "model", "shared"])) {
       return reject(400, "请提交完整的助手配置及 WeLink AK 和 SK")
     }
     let identity: WelinkIdentity

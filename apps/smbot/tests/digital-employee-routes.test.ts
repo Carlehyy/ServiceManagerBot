@@ -185,6 +185,16 @@ describe("数字员工路由：身份与归属", () => {
       expect((await f.get(ACTIVITY)).json().days).toHaveLength(1)
       now += 86400
       expect((await f.get(ACTIVITY)).json().days).toEqual([])
+      const custom = await f.get(ACTIVITY + '?from=2026-12-25&to=2026-12-25')
+      expect(custom.statusCode).toBe(200)
+      expect(custom.json()).toMatchObject({
+        range: { from: '2026-12-25', to: '2026-12-25' },
+        days: [res.json().days[0]], waiting: res.json().waiting,
+      })
+      for (const query of [
+        '?from=2026-12-25', '?from=2026-02-30&to=2026-12-25', '?from=2026-12-26&to=2026-12-25',
+        '?from=2025-12-01&to=2026-12-25', '?from=2099-01-01&to=2099-01-01',
+      ]) expect((await f.get(ACTIVITY + query)).statusCode).toBe(400)
     } finally { await f.close() }
   })
 

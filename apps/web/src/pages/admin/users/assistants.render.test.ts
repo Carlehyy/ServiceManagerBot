@@ -46,10 +46,9 @@ describe('独立助手清单', () => {
       const rows = render(workspace).match(/<tr\b[^>]*>.*?<\/tr>/gs)!
       const bot = rows.find(row => row.includes('技术支持'))
       expect(bot).toContain('/digital-employee?agent=' + encodeURIComponent(id))
-      expect(bot).toContain('aria-label="管理 技术支持"')
+      expect(bot).toContain('测试连接')
       expect(bot).toContain('aria-label="查看 技术支持 详情"')
-      expect(bot).toContain('可对话')
-      expect(bot).not.toContain('role="switch"')
+      expect(bot).toContain('role="switch"')
       expect(bot).not.toMatch(/配置|共享|删除/)
     } finally { hook.mockRestore() }
   })
@@ -57,7 +56,7 @@ describe('独立助手清单', () => {
   it('同事共享的助手标注「同事共享」，并说明可以在数字员工里与它对话', () => {
     const html = render(workspace)
     expect(html).toMatch(/>同事共享<\//)
-    expect(html).toContain('aria-label="与 共享复核助手 对话"')
+    expect(html).toContain('aria-label="与 共享复核助手 进行对话"')
   })
 
   it('开启共享前把后果说清楚：别人能和这台电脑上的助手对话（确认区只在待确认开启时出现）', () => {
@@ -98,7 +97,7 @@ describe('独立助手清单', () => {
     const html = render(workspace, 'hosts')
     expect(html).toContain('开发机')
     expect(html).not.toContain('DEV-PC')
-    expect(html).toContain('最近通信')
+    expect(html).toContain('关联助手')
     expect(html).not.toContain('搜索助手')
   })
 
@@ -127,9 +126,9 @@ describe('独立助手清单', () => {
   it('清单先显示操作，统计和周期放在清单下方', () => {
     const html = render(workspace)
     const header = html.match(/<thead\b.*?<\/thead>/s)![0]
-    expect(header).toContain('可用状态')
+    expect(header).toContain('启用')
     expect(header).toContain('操作')
-    expect(header).not.toMatch(/助手名称 \/ ID|Agent|所属电脑|完成率|启用|共享/)
+    expect(header).not.toMatch(/助手名称 \/ ID|Agent|所属电脑|完成率|可用状态|共享/)
     expect(html.indexOf('对话统计')).toBeGreaterThan(html.indexOf('</table>'))
     expect(html.indexOf('统计周期')).toBeGreaterThan(html.indexOf('</table>'))
   })
@@ -146,13 +145,13 @@ describe('独立助手清单', () => {
     expect(renderCounts(1, 2)).toContain('样本 1 轮')
   })
 
-  it('一行一个助手，保留状态及对话权限，技术项和管理开关不占首屏', () => {
+  it('一行一个助手，可管理时有启用开关和直接操作，共享助手保持只读', () => {
     const rows = render(workspace).match(/<tr\b[^>]*>.*?<\/tr>/gs)!
     expect(rows).toHaveLength(4)
-    for (const text of ['待绑定助手', '未绑定', '管理 待绑定助手']) expect(rows[1]).toContain(text)
-    for (const text of ['写作助手', '已停用', '管理 写作助手', '查看 写作助手 详情']) expect(rows[2]).toContain(text)
-    expect(rows[2]).not.toMatch(/demo\/model|Windows · 开发机|role="switch"|与 写作助手 对话/)
-    expect(rows[3]).toContain('aria-label="与 共享复核助手 对话"')
+    for (const text of ['待绑定助手', '未绑定', '测试连接']) expect(rows[1]).toContain(text)
+    for (const text of ['写作助手', '已停用', 'role="switch"', '配置助手', '测试连接', '删除助手', '查看 写作助手 详情']) expect(rows[2]).toContain(text)
+    expect(rows[2]).not.toMatch(/demo\/model|Windows · 开发机|与 写作助手 进行对话|aria-haspopup="menu"/)
+    expect(rows[3]).toContain('aria-label="与 共享复核助手 进行对话"')
     expect(rows[3]).toContain('同事共享')
     expect(rows[3]).not.toMatch(/管理 共享复核助手|配置|测试连接|删除|role="switch"|>可对话</)
   })
@@ -166,11 +165,12 @@ describe('独立助手清单', () => {
     expect(html).toMatch(/data-slot="data-grid-scroll-area"[^>]*aria-label="助手资源列表"/)
   })
 
-  it('关注筛选与搜索同在清单工具栏，状态暂不可读时不冒充零', () => {
+  it('清单移除三项关注筛选，统计移除口径入口并提供自选日期', () => {
     const html = render(workspace)
     const toolbar = html.slice(html.indexOf('搜索助手'), html.indexOf('<table '))
-    expect(toolbar).toContain('aria-label="需要关注"')
-    expect(toolbar).toMatch(/连接异常.*>1<.*有失败记录.*>—<.*等我回答.*>—</)
+    expect(toolbar).not.toMatch(/连接异常|有失败记录|等我回答|需要关注/)
+    expect(html).not.toContain('统计口径')
+    expect(html).toContain('自定义日期范围')
   })
 
   it('只有同事共享的助手时，保留对话和首次配对入口，不提供他人的管理权限', () => {

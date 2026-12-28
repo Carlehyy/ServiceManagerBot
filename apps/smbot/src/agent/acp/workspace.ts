@@ -103,7 +103,7 @@ export function parseWorkspace(value: unknown): WorkspaceData {
   const hostById = new Map(hosts.map((host) => [host.id, host] as const))
   const ids = new Set<string>()
   const profiles = doc.profiles.map((item): AcpProfile => {
-    const entry = row(item, ["id", "ownerId", "name", "preset", "hostId", "cwd", "model", "shared"])
+    const entry = row(item, ["id", "ownerId", "name", "description", "preset", "hostId", "cwd", "model", "shared"])
     const id = uniqueId(entry.id, ids)
     const hostId = entry.hostId
     if (typeof hostId !== "string" || hostId === "") throw new Error(`助手 ${id} 必须选择运行主机`)
@@ -117,10 +117,12 @@ export function parseWorkspace(value: unknown): WorkspaceData {
     if (!presetSupportsOs(entry.preset, os)) throw new Error("所选 Agent 不能运行在这台电脑上")
     if (entry.model !== undefined && (typeof entry.model !== "string" || !ACP_MODEL_ID.test(entry.model))) throw new Error("请填写有效的模型 ID，或留空使用默认模型")
     if (entry.shared !== undefined && typeof entry.shared !== "boolean") throw new Error("共享状态格式错误")
+    const description = entry.description === undefined || entry.description === "" ? undefined : text(entry.description, "助手描述", 200)
     const cwd = text(entry.cwd, "工作目录", 4096)
     if (!isHostAbsolute(cwd, os)) throw new Error(os !== "windows" ? "请填写以 / 开头的绝对工作目录" : "请填写带盘符或 UNC 共享的绝对工作目录")
     return {
       id, ownerId: owner, name: text(entry.name, "助手名称"), preset: entry.preset, hostId, cwd,
+      ...(description === undefined ? {} : { description }),
       ...(entry.model === undefined ? {} : { model: text(entry.model, "模型 ID", 256) }),
       ...(entry.shared === true ? { shared: true as const } : {}),
     }

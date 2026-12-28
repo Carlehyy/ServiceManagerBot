@@ -3,7 +3,7 @@ import { Badge } from '@/components/reui/badge'
 import { Frame, FrameHeader, FrameTitle, FramePanel } from '@/components/reui/frame'
 import { MessageCircle, Monitor, Cpu, BotMessageSquare } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Copy, ChevronDown, ChevronRight, CircleAlert, MessageCircleQuestion, MonitorOff } from 'lucide-react'
+import { CalendarDays, Copy, ChevronDown, ChevronRight, CircleAlert, MessageCircleQuestion, MonitorOff } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import { toast } from 'sonner'
 import { botApi } from '@/lib/botApi'
@@ -16,29 +16,47 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetFooter, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { activitySummary, metrics, validActivity, type assistantAvailability, type Activity, type ActivitySummary, type AgentActivity, type AssistantRow, type Attention, type Period } from './assistantActivity'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Field, FieldError, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { ACTIVITY_RANGE_MAX_DAYS, parseActivityRange } from '../../../../../smbot/src/admin/employee-activity-range'
+import { activityBounds, activityPeriodLabel, activitySummary, metrics, validActivity, type assistantAvailability, type Activity, type ActivitySummary, type AgentActivity, type AssistantRow, type Period } from './assistantActivity'
 
 export function useAssistantActivity(active: boolean, workspaceKey: string, assistants: AssistantRow[]) {
   const [period, setPeriod] = useState<Period>(7)
-  const [snapshot, setSnapshot] = useState<{ key: string; data: Activity }>()
-  const data = snapshot?.key === workspaceKey ? snapshot.data : undefined
-  const [error, setError] = useState(false)
+  const { from, to } = typeof period === 'number' ? {} : period
+  const path = '/digital-employee/activity' + (from && to ? `?from=${from}&to=${to}` : '')
+  const [snapshot, setSnapshot] = useState<{ key: string; path: string; data: Activity }>()
+  const latest = snapshot?.key === workspaceKey ? snapshot : undefined
+  const data = latest?.path === path ? latest.data : undefined
+  const [errorPath, setErrorPath] = useState('')
   const [loading, setLoading] = useState(false)
   const [version, setVersion] = useState(0)
   useEffect(() => {
     if (!active) return
     let cancelled = false
     setLoading(true)
-    setError(false)
-    void botApi<Activity>('GET', '/digital-employee/activity').then(next => {
+    setErrorPath('')
+    void botApi<Activity>('GET', path).then(next => {
       if (!validActivity(next)) throw Error()
-      if (!cancelled) setSnapshot({ key: workspaceKey, data: next })
-    }).catch(() => { if (!cancelled) setError(true) })
+      if (from && (next.range?.from !== from || next.range.to !== to)) throw Error()
+      if (!cancelled) setSnapshot({ key: workspaceKey, path, data: next })
+    }).catch(() => { if (!cancelled) setErrorPath(path) })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [active, workspaceKey, version])
+    // 两个快捷周期共用默认 30 天响应，切换时只重算当前统计。
+  }, [active, workspaceKey, path, from, to, version])
   const summary = useMemo(() => data && activitySummary(data, period, assistants), [data, period, assistants])
-  return { summary, period, setPeriod, error, loading, retry: useCallback(() => setVersion(v => v + 1), []) }
+  const waiting = useMemo(() => {
+    const result = new Map<string, string[]>()
+    for (const { agentId, conversationId } of latest?.data.waiting ?? []) {
+      const list = result.get(agentId)
+      if (list) list.push(conversationId)
+      else result.set(agentId, [conversationId])
+    }
+    return result
+  }, [latest])
+  return { summary, period, setPeriod, waiting, today: latest?.data.today, error: errorPath === path, loading, retry: useCallback(() => setVersion(v => v + 1), []) }
 }
 
 const chart = {
@@ -67,16 +85,9 @@ export function AssistantMetrics({ counts }: { counts: Parameters<typeof metrics
   </dl>
 }
 
-function StatisticsBasis() {
-  return <Collapsible>
-    <CollapsibleTrigger asChild><Button type="button" size="sm" variant="ghost">统计口径<ChevronDown data-icon="inline-end" /></Button></CollapsibleTrigger>
-    <CollapsibleContent><p className="text-xs text-muted-foreground">按北京时间发起日统计。完成率以完成与失败轮次为样本，中断单计。平均耗时只统计有时长的完成轮次，包含等待输入的时间。</p></CollapsibleContent>
-  </Collapsible>
-}
-
 function Trend({ series }: { series: Pick<ActivitySummary['series'][number], 'label' | 'complete' | 'failed' | 'interrupted'>[] }) {
   const pattern = useId()
-  return <ChartContainer config={chart} className="aspect-auto h-44 w-full" aria-label={`近 ${series.length} 天每天完成、失败和中断的对话轮次`}>
+  return <ChartContainer config={chart} className="aspect-auto h-44 w-full" aria-label="所选日期内每天完成、失败和中断的对话轮次">
     <BarChart accessibilityLayer data={series}>
       <defs>
         <Stripe id={pattern} color="var(--color-complete)" />
@@ -92,36 +103,52 @@ function Trend({ series }: { series: Pick<ActivitySummary['series'][number], 'la
   </ChartContainer>
 }
 
-const attentionRows = [
-  { key: 'connection', label: '连接异常' },
-  { key: 'failed', label: '有失败记录' },
-  { key: 'waiting', label: '等我回答' },
-] as const
-
-export function AssistantAttentionFilters({ counts, selected, period, filter }: {
-  counts: Record<Attention, number | undefined>
-  selected: Attention | null
-  period: Period
-  filter: (value: Attention) => void
-}) {
-  return <div role="group" aria-label="需要关注" className="flex min-w-0 flex-wrap items-center gap-1">
-    {attentionRows.map(({ key, label }) => <Button key={key} type="button" size="sm"
-      variant={selected === key ? 'secondary' : 'ghost'} aria-pressed={selected === key}
-      disabled={counts[key] === undefined && selected !== key}
-      title={key === 'failed' ? `近 ${period} 天有失败记录` : undefined} onClick={() => filter(key)}>
-      {label} <span className="tabular-nums">{counts[key] ?? '—'}</span>
-    </Button>)}
-  </div>
-}
-
-export function ActivityPeriod({ activity }: { activity: ReturnType<typeof useAssistantActivity> }) {
-  const { period, setPeriod } = activity
-  return (
-    <ToggleGroup  type="single" value={String(period)} size="sm" spacing={0} variant="outline" aria-label="统计周期"
+function ActivityPeriod({ activity }: { activity: ReturnType<typeof useAssistantActivity> }) {
+  const { period, setPeriod, today } = activity
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState({ from: '', to: '' })
+  const [error, setError] = useState('')
+  const id = useId()
+  const custom = typeof period !== 'number'
+  const changeOpen = (next: boolean) => {
+    if (next && today) { setDraft(activityBounds(today, period)); setError('') }
+    setOpen(next)
+  }
+  return <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+    <ToggleGroup type="single" value={custom ? '' : String(period)} size="sm" spacing={0} variant="outline" aria-label="统计周期"
       onValueChange={v => { if (v === '7' || v === '30') setPeriod(v === '7' ? 7 : 30) }}>
       <ToggleGroupItem value="7">近 7 天</ToggleGroupItem><ToggleGroupItem value="30">近 30 天</ToggleGroupItem>
     </ToggleGroup>
-  )
+    <Popover open={open} onOpenChange={changeOpen}>
+      <PopoverTrigger asChild>
+        <Button type="button" size="sm" variant={custom ? 'secondary' : 'outline'} aria-label="自定义日期范围" disabled={!today}>
+          <CalendarDays data-icon="inline-start" />{custom ? activityPeriodLabel(period) : '自定义'}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" aria-label="自定义日期范围">
+        <form className="flex flex-col gap-3" onSubmit={event => {
+          event.preventDefault()
+          const range = parseActivityRange(draft.from, draft.to)
+          if (!range) return setError(`请选择有效的日期，范围最多 ${ACTIVITY_RANGE_MAX_DAYS} 天。`)
+          if (today && range.to > today) return setError('结束日期不能晚于今天。')
+          setPeriod(range)
+          setOpen(false)
+        }} noValidate>
+          <Field><FieldLabel htmlFor={id + '-from'}>开始日期</FieldLabel>
+            <Input id={id + '-from'} type="date" value={draft.from} max={today} onChange={e => { setDraft({ ...draft, from: e.target.value }); setError('') }} />
+          </Field>
+          <Field><FieldLabel htmlFor={id + '-to'}>结束日期</FieldLabel>
+            <Input id={id + '-to'} type="date" value={draft.to} max={today} onChange={e => { setDraft({ ...draft, to: e.target.value }); setError('') }} />
+          </Field>
+          {error && <FieldError>{error}</FieldError>}
+          <div className="flex justify-end gap-2">
+            <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(false)}>取消</Button>
+            <Button type="submit" size="sm">应用</Button>
+          </div>
+        </form>
+      </PopoverContent>
+    </Popover>
+  </div>
 }
 
 export function AssistantInsights({ activity, mobile }: {
@@ -130,11 +157,11 @@ export function AssistantInsights({ activity, mobile }: {
 }) {
   const { summary, period, error, retry, loading } = activity
   const [expand, setExpand] = useState(false)
-  const details = summary && <div key={period} className="flex min-w-0 flex-col gap-2 max-md:pt-2 motion-safe:animate-in motion-safe:fade-in duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]">
+  const details = summary && <div key={activityPeriodLabel(period)} className="flex min-w-0 flex-col gap-2 max-md:pt-2 motion-safe:animate-in motion-safe:fade-in duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]">
     {summary.totals.total ? <>
       <Trend series={summary.series} />
       <TrendLegend counts={summary.totals} />
-    </> : <p className="text-sm text-muted-foreground">近 {period} 天还没有结束的对话</p>}
+    </> : <p className="text-sm text-muted-foreground">所选日期内还没有结束的对话</p>}
   </div>
   return <OverviewPanel title="对话统计" controls={<div className="ml-auto"><ActivityPeriod activity={activity} /></div>}>
     {error && <Alert variant={summary ? 'warning' : 'destructive'} role="status"><AlertTitle>{summary ? '统计刷新失败，显示上次结果' : '对话统计加载失败'}</AlertTitle>
@@ -152,7 +179,6 @@ export function AssistantInsights({ activity, mobile }: {
         {details}
         <Button asChild size="sm" variant="outline"><a href="/digital-employee">前往数字员工<ChevronRight data-icon="inline-end" /></a></Button>
       </div>}
-      <StatisticsBasis />
     </>}
   </OverviewPanel>
 }
@@ -213,6 +239,7 @@ export function AssistantContent({ row, usage, period, series, issue, children, 
         </div>
       </SheetHeader>
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-4 py-1">
+        {row.profile?.description && <p className="text-sm wrap-anywhere">{row.profile.description}</p>}
         {issue && <Alert variant="warning"><MonitorOff /><AlertTitle>{issue}</AlertTitle>
           <AlertDescription>{issue === '配对已撤销' ? '请重新配对这台电脑。' : issue === '电脑离线' ? '检查这台电脑上的 Daemon 是否正在运行。' : row.location}</AlertDescription>
           {onHosts && <AlertAction><Button type="button" variant="outline" size="sm" onClick={onHosts}>查看电脑<ChevronRight data-icon="inline-end" /></Button></AlertAction>}
@@ -231,7 +258,7 @@ export function AssistantContent({ row, usage, period, series, issue, children, 
         </div>}
         {children}
         {usage ? <Frame spacing="sm" aria-label="助手对话统计">
-          <FrameHeader><FrameTitle>我的对话 · 近 {period} 天</FrameTitle></FrameHeader>
+          <FrameHeader><FrameTitle>我的对话 · {activityPeriodLabel(period)}</FrameTitle></FrameHeader>
           <FramePanel className="flex min-w-0 flex-col gap-3">
             <AssistantMetrics counts={usage} />
             {usage.total ? <>
@@ -241,7 +268,6 @@ export function AssistantContent({ row, usage, period, series, issue, children, 
               })} />}
               <TrendLegend counts={usage} />
             </> : <p className="text-muted-foreground">这段时间还没有结束的对话。</p>}
-            <StatisticsBasis />
           </FramePanel>
         </Frame> : error ? <Alert variant="destructive"><AlertTitle>对话统计加载失败</AlertTitle>
           <AlertAction><Button type="button" size="sm" variant="outline" onClick={retry}>重试</Button></AlertAction>

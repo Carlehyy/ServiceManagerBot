@@ -15,6 +15,7 @@ import { registerOpenBot, StopUnconfirmed, type EmployeeAgent } from "./openbot.
 import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
 import type { AdminDeps } from "./routes.js"
 import { DigitalEmployeeStore, type EmployeeAsk, type EmployeeConversation, type EmployeeEvent, type EmployeeMessage } from "./digital-employee-store.js"
+import { ACTIVITY_RANGE_MAX_DAYS, parseActivityRange } from "./employee-activity-range.js"
 import { recordAdminAudit } from "./audit.js"
 import { log } from "../logger.js"
 
@@ -498,12 +499,18 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     }
   })
 
-  app.get("/api/admin/digital-employee/activity", async (req, reply) => {
+  app.get<{ Querystring: { from?: unknown; to?: unknown } }>("/api/admin/digital-employee/activity", async (req, reply) => {
     const who = operator(req, reply)
     if (!who) return
-    const visible = [...openbot.catalog(who.userId).agents.values()].filter(agent => visibleTo(agent, who.userId))
     reply.header("Cache-Control", "no-store")
-    return store.activity(who.userId, visible.map(agent => agent.id))
+    const { from, to } = req.query
+    const range = parseActivityRange(from, to)
+    if ((from !== undefined || to !== undefined) && !range) return reply.code(400).send({
+      error: `请选择有效的开始和结束日期，最多 ${ACTIVITY_RANGE_MAX_DAYS} 天`,
+    })
+    const visible = [...openbot.catalog(who.userId).agents.values()].filter(agent => visibleTo(agent, who.userId))
+    const activity = store.activity(who.userId, visible.map(agent => agent.id), range)
+    return activity ?? reply.code(400).send({ error: "统计日期不能晚于今天" })
   })
 
   app.get("/api/admin/digital-employee/conversations", async (req, reply) => {

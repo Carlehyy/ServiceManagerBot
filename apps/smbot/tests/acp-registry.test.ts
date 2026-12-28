@@ -201,11 +201,14 @@ describe("代次与共享能力", () => {
     expect(fingerprint()).not.toBe(offline)
   })
 
-  it("只改默认电脑标记不换代：它只影响界面预选，不能让助手会话失效", () => {
+  it("修改电脑显示名称和默认标记不换代", () => {
     const { configDir, write } = fixture()
     const registry = new AcpRegistry(configDir)
     const first = registry.catalog().agents.get("helper")!.fingerprint
-    write({ version: 3, hosts: [{ ...HOST, default: true }], profiles: [PROFILE] })
+    write({ version: 3, hosts: [{ ...HOST, name: "调整电脑名称" }], profiles: [PROFILE] })
+    expect(registry.catalog().agents.get("helper")!.host.name).toBe("调整电脑名称")
+    expect(registry.catalog().agents.get("helper")!.fingerprint).toBe(first)
+    write({ version: 3, hosts: [{ ...HOST, name: "调整电脑名称", default: true }], profiles: [PROFILE] })
     expect(registry.catalog().agents.get("helper")!.host.default).toBe(true)
     expect(registry.catalog().agents.get("helper")!.fingerprint).toBe(first)
   })

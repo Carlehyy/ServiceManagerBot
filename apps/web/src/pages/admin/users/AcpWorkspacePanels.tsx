@@ -3,7 +3,7 @@ import { useDraftExit } from './DraftExit'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { ChevronDown, KeyRound, Monitor, Settings2, Users, CheckCircle2, Ellipsis, Pencil, Plug, Plus, Trash2, XCircle } from 'lucide-react'
+import { ChevronDown, KeyRound, Monitor, Settings2, Users, CheckCircle2, Pencil, Plug, Plus, Trash2, XCircle } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -15,7 +15,6 @@ import {
 } from '@/components/ui/alert-dialog'
 import { AlertDialogContent } from '@/components/dialog-content'
 import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
@@ -29,7 +28,7 @@ import { AcpPairingDialog } from './AcpPairingDialog'
 import { AcpSetupDialog, HostConnectionHint } from './AcpSetupDialog'
 import { AcpCwdInput } from './AcpCwdInput'
 import {
-  selectableModels, ACP_NAME_MAX, acpNodeOnline, acpNodeState, acpNodeStatus, hostCwdError, hostsForAssistant,
+  selectableModels, ACP_DESCRIPTION_MAX, ACP_NAME_MAX, acpNodeOnline, acpNodeState, acpNodeStatus, hostCwdError, hostsForAssistant,
   presetsForHost, profileFormError, profileFormFrom, putAssistantSharing, putWelinkIdentity, putWorkspace, sanitizeProfile,
   testAcpAgent, testModelsText, testOutcomeText, welinkCredentialsError, welinkCredentialsValue,
   type ProfileFormState, type AcpHostInput, type AcpProfile, type AcpProfileInput, type AcpTestOutcome, type AcpWorkspaceView,
@@ -322,10 +321,14 @@ export function ConfigureDialog({ agent, profile, ctx, close, returnFocusTo }: {
       </DialogHeader>
       <form className="flex min-h-0 min-w-0 flex-1 flex-col gap-5" onSubmit={event => { event.preventDefault(); void submit() }} onChange={() => setError('')}>
         {/* 表单正文单独滚动：手机上整张表单比屏幕高，标题与保存按钮要一直够得着。 */}
-        <FieldGroup className="-mx-1 -my-1 min-h-0 w-auto flex-1 gap-5 overflow-y-auto overscroll-contain px-1 py-1">
+        <FieldGroup className="no-scrollbar! -mx-1 -my-1 min-h-0 w-auto flex-1 gap-5 overflow-y-auto overscroll-contain px-1 py-1">
           <div className="flex flex-col gap-3">
             <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-name">助手名称</FieldLabel>
               <Input id="assistant-name" maxLength={ACP_NAME_MAX} disabled={saving} value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} />
+            </Field>
+            <Field><FieldLabel htmlFor="assistant-description">助手描述 <span className="text-muted-foreground">（选填）</span></FieldLabel>
+              <Input id="assistant-description" maxLength={ACP_DESCRIPTION_MAX} disabled={saving} value={form.description ?? ''}
+                onChange={event => setForm({ ...form, description: event.target.value })} />
             </Field>
           </div>
           <Frame spacing="sm">
@@ -478,7 +481,7 @@ export function TestConnectionActions({ testing, outcome, onClose, onRetry }: {
   </>
 }
 
-export function AcpRowActions({ agentId, onDismiss, labeled }: { agentId: string; onDismiss?: () => void; labeled?: boolean }) {
+export function AcpRowActions({ agentId, onDismiss }: { agentId: string; onDismiss?: () => void }) {
   const ctx = useContext(Context)
   const [dialog, setDialog] = useState<'config' | 'delete' | null>(onDismiss ? 'delete' : null)
   const [testOpen, setTestOpen] = useState(false)
@@ -486,8 +489,7 @@ export function AcpRowActions({ agentId, onDismiss, labeled }: { agentId: string
   const [outcome, setOutcome] = useState<AcpTestOutcome>()
   const [message, setMessage] = useState('')
   const testSequence = useRef(0)
-  const trigger = useRef<HTMLButtonElement>(null)
-  const returnFocusTo = () => trigger.current
+  const configTrigger = useRef<HTMLButtonElement>(null)
   useEffect(() => () => { testSequence.current++ }, [])
   if (!ctx) return null
   const { workspace, locked, save, saving } = ctx
@@ -520,27 +522,19 @@ export function AcpRowActions({ agentId, onDismiss, labeled }: { agentId: string
       onDismiss?.()
     } else if (result === 'conflict') setMessage('工作区已刷新，请核对后重新确认删除。')
   }
-  return <div className="flex min-w-0 flex-wrap items-center justify-center gap-1">
-    {labeled && profile && !readOnlyShared && <Button type="button" size="sm" variant="outline" disabled={locked} onClick={() => setDialog('config')}>
-      <Pencil data-icon="inline-start" />配置
-    </Button>}
-    {!onDismiss && !readOnlyShared && <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button ref={trigger} type="button" size={labeled ? 'sm' : 'icon-sm'} variant={labeled ? 'outline' : 'ghost'}
-          disabled={locked} title="管理助手" aria-label={`管理 ${name}`}>{labeled && '更多'}<Ellipsis /></Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {profile && !labeled && <DropdownMenuItem onSelect={() => setDialog('config')}><Pencil />配置</DropdownMenuItem>}
-        <DropdownMenuItem onSelect={() => void connect()}><Plug />测试连接</DropdownMenuItem>
-        {profile && <>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" onSelect={() => { setMessage(''); setDialog('delete') }}><Trash2 />删除</DropdownMenuItem>
-        </>}
-      </DropdownMenuContent>
-    </DropdownMenu>}
-    {profile && dialog === 'config' && <ConfigureDialog returnFocusTo={returnFocusTo} agent={agent} profile={profile} ctx={ctx} close={() => setDialog(null)} />}
+  return <>
+    {!onDismiss && !readOnlyShared && <>
+      {profile && <Button ref={configTrigger} type="button" size="sm" variant="ghost" disabled={locked} onClick={() => setDialog('config')}>
+        <Pencil data-icon="inline-start" />配置助手
+      </Button>}
+      <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => void connect()}><Plug data-icon="inline-start" />测试连接</Button>
+      {profile && <Button type="button" size="sm" variant="ghost" className="text-destructive hover:text-destructive" disabled={locked} onClick={() => { setMessage(''); setDialog('delete') }}>
+        <Trash2 data-icon="inline-start" />删除助手
+      </Button>}
+    </>}
+    {profile && dialog === 'config' && <ConfigureDialog returnFocusTo={() => configTrigger.current} agent={agent} profile={profile} ctx={ctx} close={() => setDialog(null)} />}
     <Dialog open={testOpen} onOpenChange={open => { if (!open) closeTest() }}>
-      <DialogContent returnFocusTo={returnFocusTo} className="sm:max-w-[min(34rem,calc(100%-2rem))]">
+      <DialogContent className="sm:max-w-[min(34rem,calc(100%-2rem))]">
         <DialogHeader><DialogTitle className="wrap-anywhere">测试「{name}」连接</DialogTitle>
           <DialogDescription>建立 ACP 会话并检查模型设置，不发送任务，也不改变启用状态。</DialogDescription>
         </DialogHeader>
@@ -556,7 +550,7 @@ export function AcpRowActions({ agentId, onDismiss, labeled }: { agentId: string
       </DialogContent>
     </Dialog>
     <AlertDialog open={dialog === 'delete'} onOpenChange={open => { if (!open && !saving) { setDialog(null); onDismiss?.() } }}>
-      <AlertDialogContent returnFocusTo={returnFocusTo} size="sm">
+      <AlertDialogContent size="sm">
         <AlertDialogHeader>
           <AlertDialogMedia className="bg-destructive/10 text-destructive"><Trash2 /></AlertDialogMedia>
           <AlertDialogTitle>删除助手</AlertDialogTitle>
@@ -574,7 +568,7 @@ export function AcpRowActions({ agentId, onDismiss, labeled }: { agentId: string
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
-  </div>
+  </>
 }
 
 /** 数字员工复用管理页的新增和启停、删除确认。 */

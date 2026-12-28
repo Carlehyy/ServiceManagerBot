@@ -43,7 +43,7 @@ Daemon 0.5.0 增加 `openbot` RPC，目标电脑通过回环 HTTP 调用 OpenBot
 
 | 数据 | 现行位置 | 职责与保护 |
 |---|---|---|
-| 助手工作区 | `eabot_config/acp-workspace.json` | version 3；电脑、助手、`ownerId`、预设、工作目录、可选模型、可选的共享标记 `shared`、`default` 与 `offlineAgentIds`；不含令牌、密码、私钥或 WeLink 明文 |
+| 助手工作区 | `eabot_config/acp-workspace.json` | version 3；电脑、助手、`ownerId`、预设、工作目录、可选描述、可选模型、可选的共享标记 `shared`、`default` 与 `offlineAgentIds`；不含令牌、密码、私钥或 WeLink 明文 |
 | Daemon 节点登记 | `eabot_config/acp-nodes.json` | 每台已配对电脑一条：`nodeId`、`hostId`、`ownerId`、配对代次、令牌 SHA-256、撤销标记、最近在线时间；同文件保存升级包签名私钥（Ed25519），私钥按主密钥同样的方式保护 |
 | 接入证书 | `eabot_config/acp-daemon-tls.json` | 平台长期密钥（RSA 2048）与其自签证书：私钥以 PKCS#8 形态经 DPAPI CurrentUser 保护后落盘（与主密钥同样的保护方式），证书 PEM、公钥指纹（SubjectPublicKeyInfo DER 的 SHA-256）、到期时间与证书覆盖的名字同文件保存 |
 | WeLink 密文 | `eabot_config/acp-secrets.json` | 每个助手一条独立 AK/SK 密文；AES-256-GCM，记录归属和代次；接口只暴露 `welinkConfigured` |
@@ -95,6 +95,7 @@ Daemon 0.5.0 增加 `openbot` RPC，目标电脑通过回环 HTTP 调用 OpenBot
 | `ownerId` | 正整数团队账号 ID；助手与所引用电脑必须一致。浏览器提交时不允许伪造该只读归属字段，由服务端按当前账号和资源原归属处理 |
 | `kind` / `os` | `kind` 只能为 `daemon`；第一版 `os` 只能为 `windows` |
 | `name` | 电脑名称用于列表区分，最长 40 个字符、不含控制字符；助手名称最长 80 个字符 |
+| `description` | 助手选填描述，最长 200 个字符、不含控制字符。可管理该助手的账号可见。省略时保留已存描述，显式空字符串清除。回退到不识别此字段的旧版前，先备份当前工作区，再移除描述字段或恢复配套备份 |
 | `default` | 可选。每位用户至多一台默认电脑；整份保存不写回该标记，只能经 `/default` 接口修改 |
 | `preset` / `hostId` | 只能是白名单预设之一，且该预设必须支持电脑的操作系统；`hostId` 必填并指向同账号电脑 |
 | `cwd` | macOS 和 Linux 使用以 / 开头的绝对路径，Windows 使用带盘符（`C:\...`）或明确的 `\\服务器\共享` UNC；不接受相对路径与引号等非法字符。输入框旁的「浏览」可经 Daemon 逐级列出这台电脑的文件夹后选择，手输照常可用；浏览支持 POSIX 根目录、用户目录和 Windows 盘符路径，UNC 共享仍需手输 |

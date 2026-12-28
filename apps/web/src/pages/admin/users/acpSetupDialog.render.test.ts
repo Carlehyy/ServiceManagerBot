@@ -1,7 +1,7 @@
 import { createElement, type ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { AcpSetupDialog } from './AcpSetupDialog'
+import { AcpSetupDialog, EnvironmentChoices } from './AcpSetupDialog'
 import type { AcpWorkspaceView } from './acpWorkspace'
 
 // Radix 的 Dialog / AlertDialog 依赖 Portal 与上下文，服务端渲染时根本不输出内容；
@@ -59,6 +59,18 @@ function button(html: string, label: string) {
 }
 
 describe('新增助手对话框', () => {
+  it('已检测到的 Agent 只展示连接状态和名称，未检测到的保留原因', () => {
+    const entry = { id: 'zcode', name: 'ZCode', installed: true, command: 'zcode', installPackages: [], instructions: '',
+      runtime: { source: 'adapter', desktop: 'off' } as const }
+    const html = renderToStaticMarkup(createElement(EnvironmentChoices, {
+      entries: [entry, { ...entry, id: 'codex', name: 'Codex', installed: false, missing: '请先安装 Codex' }],
+      selected: 'zcode', onSelect: vi.fn(),
+    }))
+    expect(html).toContain('连接正常')
+    expect(html).not.toMatch(/外部 ACP 适配器|独立后台|桌面联动关闭/)
+    expect(html).toContain('请先安装 Codex')
+  })
+
   it('新增模式在电脑选择之后渲染 Agent 选择区，检测完成前不能创建', () => {
     const html = render()
     const computer = html.indexOf('aria-label="选择电脑"')
@@ -67,6 +79,8 @@ describe('新增助手对话框', () => {
     expect(computer).toBeGreaterThanOrEqual(0)
     expect(agent).toBeGreaterThan(computer)
     expect(name).toBeGreaterThan(agent)
+    expect(html).toContain('助手描述')
+    expect(html).not.toContain('新增远程助手')
     expect(html).toContain('正在检测运行环境')
     // 检测完成前不能重新检测，也没有可选的 Agent，因此创建按钮保持禁用。
     expect(button(html, '重新检测')).toContain('disabled=""')
@@ -82,7 +96,7 @@ describe('新增助手对话框', () => {
     const html = render()
     expect(html).toContain('id="acp-create-cwd"')
     expect(html).toContain('acp-create-cwd-description')
-    expect(html).toContain('选择已有目录，或输入绝对路径')
+    expect(html).toContain('正在查找这台电脑的推荐目录')
     const browse = button(html, '浏览')
     expect(browse).toContain('aria-expanded="false"')
     // 选中电脑后会立刻开始环境检测（测试里不执行 effect，因此一直处于“检测中”）：浏览按钮禁用但可手输。

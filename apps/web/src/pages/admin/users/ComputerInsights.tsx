@@ -1,13 +1,14 @@
 import { AssistantLink, RefreshButton } from './WorkspaceOverview'
-import { useContext, useRef } from 'react'
+import { useContext, useRef, useState } from 'react'
 import { Alert, AlertAction, AlertTitle, AlertDescription } from '@/components/reui/alert'
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
-import { ChartNoAxesColumn, Monitor, RotateCcw, ScanLine, Bot, MonitorOff } from 'lucide-react'
+import { ChartNoAxesColumn, Monitor, RotateCcw, ScanLine, MonitorOff } from 'lucide-react'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Skeleton } from '@/components/ui/skeleton'
 import { metricValue } from './operationsHistory'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
+import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card'
 import { TrendChart, type Operations } from './OperationsTrend'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetFooter, SheetClose, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import {
@@ -53,11 +54,6 @@ export function computerAttention(inventory: Computer[]) {
   return { computers: affected.length, assistants: affected.reduce((count, item) => count + item.affected, 0) }
 }
 
-export function computerConnectionAction(node: Computer['node']) {
-  if (node?.state === 'revoked') return 'repair'
-  return node?.state === 'online' ? 'inspect' : 'diagnose'
-}
-
 export function computerPriority(row: Computer) {
   return row.affected ? 0 : row.node?.state === 'online' ? 2 : 1
 }
@@ -80,6 +76,22 @@ export function ComputerAttention({ inventory, selected, onFilter }: {
   </Alert>
 }
 
+function ComputerAssistants({ members, online, linked = false }: Pick<Computer, 'members'> & { online: boolean; linked?: boolean }) {
+  const link = useContext(AssistantLink)
+  if (!members.length) return <p className="text-sm text-muted-foreground">未关联助手</p>
+  return <ul className="flex min-w-0 flex-col divide-y">
+    {[...members].sort((a, b) => Number(b.enabled) - Number(a.enabled)).map(member => <li key={member.id}
+      className="flex min-w-0 items-center justify-between gap-3 py-2 first:pt-0 last:pb-0">
+      <div className="min-w-0 wrap-anywhere">
+        {linked && link ? link(member.id, member.name) : <span>{member.name}</span>}
+      </div>
+      <Badge className="shrink-0" variant={!member.enabled ? 'outline' : online ? 'success-light' : 'destructive-light'}>
+        {!member.enabled ? '已停用' : online ? '已启用' : '受影响'}
+      </Badge>
+    </li>)}
+  </ul>
+}
+
 export function ComputerDetails({ host, node, members, affected, disabled, inspect, repair, operations, diagnose, refresh }: Computer & {
   disabled: boolean
   inspect: () => void
@@ -88,22 +100,43 @@ export function ComputerDetails({ host, node, members, affected, disabled, inspe
   diagnose?: boolean
   refresh?: () => void | Promise<void>
 }) {
-  const link = useContext(AssistantLink)
+  const [open, setOpen] = useState(false)
+  const [preview, setPreview] = useState(false)
   const title = useRef<HTMLHeadingElement>(null)
+  const diagnosticTrigger = useRef<HTMLButtonElement>(null)
   const handoff = useRef<(() => void) | null>(null)
   const status = acpNodeStatus(node)
   const week = operations?.weeks?.get(host.id)
   const revoked = node?.state === 'revoked'
   const online = node?.state === 'online'
-  return <Sheet>
-    <SheetTrigger asChild>
-      <Button size="sm" type="button" variant={diagnose ? 'outline' : 'ghost'} disabled={disabled}
-        aria-label={diagnose ? `排查 ${host.name} 的连接` : `查看 ${host.name}，${hostUsageText(members.length)}`}>
-        {diagnose ? <><MonitorOff data-icon="inline-start" />排查连接</> : members.length ? `${members.length} 个助手` : '设备详情'}
+  const associationTrigger = <SheetTrigger asChild>
+    <Button size="sm" type="button" variant="ghost" data-host-association aria-label={`查看 ${host.name} 的关联助手，${hostUsageText(members.length)}`}>
+      {members.length} 个助手
+    </Button>
+  </SheetTrigger>
+  return <Sheet open={open} onOpenChange={next => { setOpen(next); setPreview(false) }}>
+    {diagnose ? <SheetTrigger asChild>
+      <Button ref={diagnosticTrigger} hidden={online} size="sm" type="button" variant="ghost" aria-label={`排查 ${host.name} 的连接`}>
+        <MonitorOff data-icon="inline-start" />排查连接
       </Button>
-    </SheetTrigger>
+    </SheetTrigger> : <HoverCard open={preview && !open} onOpenChange={setPreview} openDelay={250} closeDelay={100}>
+      <HoverCardTrigger asChild>{associationTrigger}</HoverCardTrigger>
+      <HoverCardContent className="flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-3">
+        <p className="font-medium">关联助手</p>
+        <div className="max-h-52 overflow-y-auto overscroll-contain">
+          <ComputerAssistants members={members} online={online} />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-1 border-t pt-2 text-xs text-muted-foreground">
+          <span>电脑最近通信</span><span className="tabular-nums">{formatLastSeenAt(node?.lastSeenAt)}</span>
+        </div>
+      </HoverCardContent>
+    </HoverCard>}
     <SheetContent onOpenAutoFocus={event => { event.preventDefault(); title.current?.focus() }}
-      onCloseAutoFocus={() => {
+      onCloseAutoFocus={event => {
+        if (diagnose && online) {
+          const association = diagnosticTrigger.current?.closest('tr')?.querySelector<HTMLButtonElement>('[data-host-association]')
+          if (association) { event.preventDefault(); association.focus({ preventScroll: true }) }
+        }
         // 等抽屉解除焦点锁并恢复触发按钮后再打开检测弹窗或定位趋势。
         const next = handoff.current
         handoff.current = null
@@ -128,7 +161,7 @@ export function ComputerDetails({ host, node, members, affected, disabled, inspe
           <AlertDescription>{revoked ? '重新配对后可继续使用原有绑定。' : node?.lastSeenAt
             ? '确认电脑已开机且网络正常。在目标电脑上检查 Daemon，恢复后刷新连接。'
             : '这台电脑还没有上报过连接。请在目标电脑上完成配对，并启动 Daemon。'}</AlertDescription>
-          {diagnose && refresh && <AlertAction><RefreshButton label="刷新连接" disabled={disabled} run={refresh} /></AlertAction>}
+          {!revoked && refresh && <AlertAction><RefreshButton label="刷新连接" disabled={disabled} run={refresh} /></AlertAction>}
         </Alert>}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
           <span>最近通信</span><span className="tabular-nums">{formatLastSeenAt(node?.lastSeenAt)}</span>
@@ -136,18 +169,7 @@ export function ComputerDetails({ host, node, members, affected, disabled, inspe
         <Frame spacing="sm">
           <FrameHeader><FrameTitle>关联助手 · {members.length}</FrameTitle></FrameHeader>
           <FramePanel>
-            {members.length ? <ul className="flex flex-col divide-y">
-              {[...members].sort((a, b) => Number(b.enabled) - Number(a.enabled)).map(m => <li key={m.id} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
-                <IconTile variant="elevated" size="sm"><Bot /></IconTile>
-                <div className="flex min-w-0 flex-1 flex-col gap-1 wrap-anywhere">
-                  <div className="flex min-w-0">{operations && link ? link(m.id, m.name) : <span className="font-medium">{m.name}</span>}</div>
-                  <span className="font-mono text-xs text-muted-foreground">{m.id}</span>
-                </div>
-                <Badge variant={!m.enabled ? 'outline' : affected ? 'destructive-light' : 'success-light'}>
-                  {!m.enabled ? '已停用' : affected ? '受影响' : '已启用'}
-                </Badge>
-              </li>)}
-            </ul> : <p className="text-sm text-muted-foreground">还没有绑定助手</p>}
+            <ComputerAssistants members={members} online={online} linked={!!operations} />
           </FramePanel>
         </Frame>
         {operations && <Frame spacing="sm">

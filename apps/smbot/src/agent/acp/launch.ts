@@ -24,6 +24,7 @@ export interface AcpProfile {
   /** Auth 用户 ID，必须与 host.ownerId 一致。 */
   ownerId: number
   name: string
+  description?: string
   preset: string
   /** 托管助手必须绑定 AcpHost.id。 */
   hostId: string

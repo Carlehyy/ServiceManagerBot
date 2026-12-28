@@ -1,18 +1,18 @@
 import type { AcpWorkspaceView, assistantRows } from './acpWorkspace'
+import { ACTIVITY_DAY_MS, activityDate, parseActivityRange, type EmployeeActivityRange } from '../../../../../smbot/src/admin/employee-activity-range'
 
 export type AssistantRow = ReturnType<typeof assistantRows>[number]
-export type Period = 7 | 30
-export type Attention = 'connection' | 'failed' | 'waiting'
+export type Period = 7 | 30 | EmployeeActivityRange
 export type Source = 'all' | 'own' | 'outgoing' | 'incoming'
 type Counts = { complete: number; failed: number; interrupted: number; elapsedMs: number; timed: number }
 type Day = Counts & { date: string; agentId: string; failedConversation: string | null }
-export type Activity = { today: string; days: Day[]; waiting: { agentId: string; conversationId: string }[] }
+export type Activity = { today: string; days: Day[]; waiting: { agentId: string; conversationId: string }[]; range?: EmployeeActivityRange }
 
 export function validActivity(data: Activity) {
   const count = (v: number) => Number.isSafeInteger(v) && v >= 0
-  const date = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(v))
-  return data && date(data.today) && Array.isArray(data.days) && Array.isArray(data.waiting)
-    && data.days.every(d => typeof d.agentId === 'string' && date(d.date)
+  return data && activityDate(data.today) && Array.isArray(data.days) && Array.isArray(data.waiting)
+    && (!data.range || (!!parseActivityRange(data.range.from, data.range.to) && data.range.to <= data.today))
+    && data.days.every(d => typeof d.agentId === 'string' && activityDate(d.date)
       && [d.complete, d.failed, d.interrupted, d.elapsedMs, d.timed].every(count) && d.timed <= d.complete
       && (d.failedConversation === null || typeof d.failedConversation === 'string'))
     && data.waiting.every(w => typeof w.agentId === 'string' && typeof w.conversationId === 'string')
@@ -49,15 +49,14 @@ export function assistantAvailability(row: AssistantRow, nodes: AcpWorkspaceView
   return { label: canChat ? '可对话' : '已启用', variant: canChat ? 'success-light' : 'outline', canChat } as const
 }
 
-export function assistantAttention(rows: AssistantRow[], nodes: AcpWorkspaceView['nodes'], usage?: ActivitySummary['agents']) {
-  const groups = { connection: new Set<string>(), waiting: new Set<string>(), failed: new Set<string>() }
-  for (const row of rows) {
-    const activity = usage?.get(row.id)
-    if (connectionIssue(row, nodes)) groups.connection.add(row.id)
-    if (activity?.failed) groups.failed.add(row.id)
-    if (activity?.waiting.length) groups.waiting.add(row.id)
-  }
-  return groups
+export function activityBounds(today: string, period: Period): EmployeeActivityRange {
+  if (typeof period !== 'number') return period
+  const start = Date.parse(today) - (period - 1) * ACTIVITY_DAY_MS
+  return { from: new Date(start).toISOString().slice(0, 10), to: today }
+}
+
+export function activityPeriodLabel(period: Period) {
+  return typeof period === 'number' ? `近 ${period} 天` : `${period.from} 至 ${period.to}`
 }
 
 function emptyCounts() {
@@ -74,10 +73,13 @@ function add(target: ReturnType<typeof emptyCounts>, d: Counts) {
 }
 
 export function activitySummary(data: Activity, period: Period, rows: AssistantRow[]) {
-  const today = Date.parse(data.today)
-  const series = Array.from({ length: period }, (_, i) => {
-    const date = new Date(today - (period - i - 1) * 86400000).toISOString().slice(0, 10)
-    return { date, label: date.slice(5).replace('-', '/'), ...emptyCounts() }
+  const { from, to } = activityBounds(data.today, period)
+  const start = Date.parse(from)
+  const length = (Date.parse(to) - start) / ACTIVITY_DAY_MS + 1
+  const crossesYear = from.slice(0, 4) !== to.slice(0, 4)
+  const series = Array.from({ length }, (_, i) => {
+    const date = new Date(start + i * ACTIVITY_DAY_MS).toISOString().slice(0, 10)
+    return { date, label: (crossesYear ? date : date.slice(5)).replaceAll('-', '/'), ...emptyCounts() }
   })
   const dates = new Map(series.map(d => [d.date, d]))
   const total = emptyCounts()

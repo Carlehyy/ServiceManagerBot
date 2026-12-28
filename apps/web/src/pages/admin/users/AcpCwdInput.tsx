@@ -214,7 +214,7 @@ function CwdBrowser({ id, value, canRetry, onChange, browser, panelRef }: {
           <Button type="button" variant="ghost" size="xs" onClick={() => browser.locate(null)}>此电脑</Button>
         </div> : <p className="text-xs text-muted-foreground">此电脑</p>}
         {/* data-browser-scroll 标记滚动区：续页入口以它为交叉观察的根与“到没到”的比对基准。 */}
-        <div key={path} data-browser-scroll="" className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain">
+        <div key={path} data-browser-scroll="" className="no-scrollbar! flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain">
           <DirectoryContent path={path} depth={0} emptyText={path ? '没有子文件夹' : '没有可浏览的目录'} browser={browser} value={value}
             canRetry={canRetry} onChange={onChange} />
         </div>

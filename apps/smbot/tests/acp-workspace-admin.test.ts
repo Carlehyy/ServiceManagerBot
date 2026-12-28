@@ -211,7 +211,7 @@ describe("身份与可见范围", () => {
 
   it("所有者开启共享后其他成员仅发现摘要，关闭后不再发现且无管理权限", async () => {
     const w = await setup()
-    w.seed({ profiles: [{ ...w.profiles[0]!, model: "demo/model" }, w.profiles[1]!] })
+    w.seed({ profiles: [{ ...w.profiles[0]!, model: "demo/model", description: "本人的助手备注" }, w.profiles[1]!] })
     const initial = (await w.get(w.member)).json()
     const opened = await w.put(w.member, URL_SHARE("helper"), { revision: initial.revision, shared: true })
     expect(opened.statusCode).toBe(200)
@@ -224,6 +224,7 @@ describe("身份与可见范围", () => {
     expect(consumer.nodes).not.toHaveProperty("pc-a")
     expect(consumer.sharedProfiles[0]).not.toHaveProperty("cwd")
     expect(consumer.sharedProfiles[0]).not.toHaveProperty("welinkConfigured")
+    expect(consumer.sharedProfiles[0]).not.toHaveProperty("description")
     const ownerView = (await w.get(w.member)).json()
     const ownerSave = await w.put(w.member, URL_WORKSPACE, {
       revision: ownerView.revision,
@@ -392,6 +393,45 @@ describe("保存工作区", () => {
     expect(disk.profiles.find((p: { id: string }) => p.id === "second").ownerId).toBe(w.memberId)
     expect(disk.offlineAgentIds).toEqual(["second"])
     expect(response.json().revision).toBe((await w.get(w.member)).json().revision)
+  })
+
+  it("修改本人电脑名称保留默认标记、绑定与运行会话代次", async () => {
+    const w = await setup()
+    w.seed({ hosts: [{ ...w.hosts[0]!, default: true }, w.hosts[1]!] })
+    const first = (await w.get(w.member)).json()
+    const fingerprint = w.registry.catalog().agents.get("helper")!.fingerprint
+    const payload = {
+      revision: first.revision,
+      hosts: [{ ...strip(w.hosts[0]!), name: "改名后的电脑" }],
+      profiles: [strip(w.profiles[0]!)],
+    }
+    expect((await w.put(w.member, URL_WORKSPACE, payload)).statusCode).toBe(200)
+    const current = (await w.get(w.member)).json()
+    expect(current.hosts).toEqual([{ ...w.hosts[0], default: true, name: "改名后的电脑" }])
+    expect(current.profiles[0]).toMatchObject(w.profiles[0]!)
+    expect(w.registry.catalog().agents.get("helper")?.fingerprint).toBe(fingerprint)
+    expect((await w.put(w.member, URL_WORKSPACE, payload)).statusCode).toBe(409)
+    expect((await w.get(w.other)).json().hosts).toEqual([w.hosts[1]])
+  })
+
+  it("助手描述随配置保存，旧请求省略描述时保留，清空时移除", async () => {
+    const w = await setup()
+    w.seed()
+    const fingerprint = w.registry.catalog().agents.get("helper")!.fingerprint
+    const save = async (description?: string) => w.put(w.member, URL_WORKSPACE, {
+      revision: (await w.get(w.member)).json().revision,
+      hosts: [strip(w.hosts[0]!)],
+      profiles: [{ ...strip(w.profiles[0]!), ...(description === undefined ? {} : { description }) }],
+    })
+    expect((await save("  复核测试改动  ")).statusCode).toBe(200)
+    expect((await w.get(w.member)).json().profiles[0].description).toBe("复核测试改动")
+    expect(w.registry.catalog().agents.get("helper")?.fingerprint).toBe(fingerprint)
+    expect((await save()).statusCode).toBe(200)
+    expect((await w.get(w.member)).json().profiles[0].description).toBe("复核测试改动")
+    expect((await save("字".repeat(201))).statusCode).toBe(400)
+    expect((await w.get(w.member)).json().profiles[0].description).toBe("复核测试改动")
+    expect((await save("")).statusCode).toBe(200)
+    expect((await w.get(w.member)).json().profiles[0]).not.toHaveProperty("description")
   })
 
   it("成员请求里出现他人的 ID、主机或下线项一律拒绝，磁盘字节不变", async () => {

@@ -69,7 +69,7 @@ function renderHostRow(host: AcpHost = HOSTS[0]!, node: AcpNodeState | undefined
   return renderToStaticMarkup(createElement(AcpHostPanel, {
     hosts: [host], nodes: node ? { [host.id]: node } : {}, daemon: DAEMON, disabled: false,
     pending: pending ? { kind: pending, hostId: host.id } : null, profiles: workspace.profiles, upgradeWait,
-    onAdd: vi.fn(), onInspect: vi.fn(), onSetDefault: vi.fn(), onUpgrade: vi.fn(), onRepair: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(),
+    onAdd: vi.fn(), onInspect: vi.fn(), onEdit: vi.fn(), onSetDefault: vi.fn(), onUpgrade: vi.fn(), onRepair: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(),
   }))
 }
 
@@ -87,7 +87,7 @@ describe('新增助手的固定 Agent 选择', () => {
     expect(buttons[0]).toContain('aria-describedby=')
     expect(buttons[1]).toMatch(/role="radio".*aria-checked="true"/)
     expect(buttons[1]).not.toContain('disabled=""')
-    expect(html).toMatch(/CodeAgent3.x.*未检测到.*未找到程序文件.*ZCode.*可用/)
+    expect(html).toMatch(/CodeAgent3.x.*未检测到.*未找到程序文件.*ZCode.*连接正常/)
   })
 
   it('环境列表在未检测到的条目下显示缺失原因，没有原因时不额外渲染', () => {
@@ -140,17 +140,17 @@ describe('助手与电脑操作', () => {
     expect(renderEnable('writer', {}, true)).toContain('disabled=""')
   })
 
-  it('受管理助手从菜单操作，测试结果不写进行内', () => {
+  it('受管理助手直接提供配置、测试和删除操作，测试结果不写进行内', () => {
     const html = render('writer')
-    expect(html).toContain('aria-label="管理 写作助手"')
-    expect(html).toContain('aria-haspopup="menu"')
+    for (const text of ['配置助手', '测试连接', '删除助手']) expect(html).toContain(text)
+    expect(html).not.toContain('aria-haspopup="menu"')
     expect(html).not.toMatch(/上线|下线|连接成功|连接失败/)
     expect(html).not.toContain('C:\\writer')
   })
 
   it('旧机主登记没有远程 profile 时不展示必然失败的改绑或删除动作', () => {
     const html = render('owner')
-    expect(html).toContain('aria-haspopup="menu"')
+    expect(html).toContain('测试连接')
     expect(html).not.toContain('配置')
     expect(html).not.toContain('删除')
   })
@@ -179,32 +179,33 @@ describe('助手与电脑操作', () => {
 })
 
 describe('我的电脑列表', () => {
-  it('在线电脑的主操作是环境检测，计算机名与版本留在详情', () => {
+  it('在线电脑直接提供环境检测与编辑信息，关联合计单独显示', () => {
     const html = renderHostRow()
-    for (const text of ['Windows 开发机', '默认', '在线', '1 个助手', '环境检测', '更多']) {
+    for (const text of ['Windows 开发机', '默认', '在线', '1 个助手', '环境检测', '编辑信息', '更多操作']) {
       expect(html).toContain(text)
     }
-    expect(html).not.toMatch(/排查连接|DEV-PC|Daemon 1\.2\.0|SSH/)
+    expect(html).toMatch(/<button[^>]*hidden=""[^>]*aria-label="排查 Windows 开发机 的连接"/)
+    expect(html).not.toMatch(/DEV-PC|Daemon 1\.2\.0|SSH/)
   })
 
-  it('离线和从未连接的电脑均可排查，首屏显示不同连接和通信状态', () => {
+  it('离线和从未连接的电脑均可排查，列表区分连接状态', () => {
     const offline = renderHostRow(HOSTS[1], NODES.lab)
     const never = renderHostRow(HOSTS[1], { ...NODES.lab!, lastSeenAt: null })
     expect(offline).toContain('离线')
     expect(offline).not.toContain('从未上线')
     expect(offline).toContain('排查连接')
     expect(never).toContain('未连接')
-    expect(never).toContain('从未上线')
     expect(never).toContain('排查连接')
-    expect(offline).not.toContain('环境检测</button>')
+    expect(offline).toContain('环境检测</button>')
   })
 
-  it('已撤销电脑提示重新配对，最近在线时间显示从未上线', () => {
+  it('撤销配对后仍保留排查与编辑信息，重新配对由更多操作或诊断进入', () => {
     const html = renderHostRow(HOSTS[1], { ...NODES.lab!, state: 'revoked', lastSeenAt: null })
     expect(html).toContain('已撤销')
-    expect(html).toMatch(/重新配对<\/button>/)
-    expect(html).not.toContain('环境检测</button>')
-    expect(html).toContain('从未上线')
+    expect(html).toContain('排查连接')
+    expect(html).toContain('编辑信息')
+    expect(html).toContain('更多操作')
+    expect(html).not.toMatch(/重新配对<\/button>/)
   })
 
   it('升级进行中在行内显示进度，升级按钮由版本差异决定', () => {
@@ -251,15 +252,15 @@ describe('我的电脑面板', () => {
   const panel = (data: AcpWorkspaceView = workspace, pending: { kind: 'default' | 'upgrade' | 'revoke'; hostId: string } | null = null) =>
     renderToStaticMarkup(createElement(AcpHostPanel, {
       hosts: data.hosts, nodes: data.nodes, daemon: data.daemon, profiles: data.profiles, disabled: false, pending,
-      onAdd: vi.fn(), onInspect: vi.fn(), onSetDefault: vi.fn(), onUpgrade: vi.fn(), onRepair: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(),
+      onAdd: vi.fn(), onInspect: vi.fn(), onEdit: vi.fn(), onSetDefault: vi.fn(), onUpgrade: vi.fn(), onRepair: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(),
     }))
 
   it('列出电脑并提供添加入口，默认标记与状态徽标同时可见', () => {
     const html = panel()
-    for (const text of ['电脑列表', '添加电脑', '最近通信', '关联与诊断', '搜索电脑', '连接状态', 'Windows 开发机', '默认', '在线', '实验室电脑', '离线']) {
+    for (const text of ['电脑列表', '添加电脑', '电脑名称', '关联助手', '搜索电脑', '连接状态', 'Windows 开发机', '默认', '在线', '实验室电脑', '离线']) {
       expect(html).toContain(text)
     }
-    expect(html).not.toMatch(/SSH|公钥|指纹|用户名@|Daemon 版本|近七天在线率/)
+    expect(html).not.toMatch(/刷新电脑状态|关联与诊断|电脑名称 \/ 系统|连接 \/ 最近通信|SSH|公钥|指纹|用户名@|Daemon 版本|近七天在线率/)
   })
 
   it('先列出有影响的设备，并区分受影响的助手数量和设备数量', () => {
@@ -269,9 +270,10 @@ describe('我的电脑面板', () => {
     expect(computerAttention(inventory)).toEqual({ assistants: 2, computers: 1 })
     const html = renderToStaticMarkup(createElement(AcpHostPanel, {
       ...data, profiles, refresh: vi.fn(), disabled: false, pending: null,
-      onAdd: vi.fn(), onInspect: vi.fn(), onSetDefault: vi.fn(), onUpgrade: vi.fn(), onRepair: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(),
+      onAdd: vi.fn(), onInspect: vi.fn(), onEdit: vi.fn(), onSetDefault: vi.fn(), onUpgrade: vi.fn(), onRepair: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(),
     }))
     expect(html).toContain('2 个助手受影响，涉及 1 台电脑')
+    expect(html).not.toContain('刷新电脑状态')
     expect(html.indexOf('Windows 开发机')).toBeLessThan(html.indexOf('实验室电脑'))
   })
 

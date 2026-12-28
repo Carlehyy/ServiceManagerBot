@@ -11,6 +11,7 @@ import { errorText } from './policyView'
  */
 export const ACP_ID_PATTERN = /^[a-z][a-z0-9_-]{0,47}$/
 export const ACP_NAME_MAX = 80
+export const ACP_DESCRIPTION_MAX = 200
 /** 添加电脑时填写的名称长度上限（1–40 字符）。 */
 export const ACP_HOST_NAME_MAX = 40
 export const ACP_MODEL_MAX = 200
@@ -86,6 +87,7 @@ export type AcpDaemonInfo = {
 export type AcpProfileInput = {
   id: string
   name: string
+  description?: string
   preset: string
   hostId: string
   cwd: string
@@ -142,7 +144,7 @@ export type AcpPairingStatus = { ok: true; state: AcpPairingState; hostId: strin
 export type AcpRevokeResult = { ok: true; revision: string; nodes: Record<string, AcpNodeState> }
 export type AcpDefaultResult = { ok: true; revision: string; hosts: AcpHost[] }
 
-export interface ProfileFormState { id: string; name: string; hostId: string; preset: string; cwd: string; model: string }
+export interface ProfileFormState { id: string; name: string; description?: string; hostId: string; preset: string; cwd: string; model: string }
 
 export function slugifyAcpId(raw: string): string {
   const slug = raw.trim().toLowerCase().normalize('NFKD')
@@ -179,6 +181,7 @@ export function profileFormFrom(profile: AcpProfile | null): ProfileFormState {
   return {
     id: profile.id,
     name: profile.name,
+    ...(profile.description === undefined ? {} : { description: profile.description }),
     hostId: profile.hostId,
     preset: profile.preset,
     cwd: profile.cwd,
@@ -200,6 +203,7 @@ export function profileInput(profile: AcpProfileInput): AcpProfileInput {
     cwd: profile.cwd,
   }
   if (profile.model !== undefined) input.model = profile.model
+  if (profile.description !== undefined) input.description = profile.description
   if (profile.shared !== undefined) input.shared = profile.shared
   return input
 }
@@ -213,6 +217,7 @@ export function sanitizeProfile(form: ProfileFormState): AcpProfileInput {
     cwd: form.cwd.trim(),
   }
   const model = form.model.trim()
+  if (form.description !== undefined) profile.description = form.description.trim()
   if (model) profile.model = model
   return profile
 }
@@ -243,8 +248,10 @@ export function selectedAssistantEnvironment(entries: readonly AcpEnvironment[],
   return preset ? available.find(entry => entry.id === preset) : online && available.length === 1 ? available[0] : undefined
 }
 
-export function suggestedAssistantDirectory(environment: AcpEnvironment | undefined, root: string | undefined, child: string) {
-  return environment?.runtime && root ? root + child : ''
+export function suggestedAssistantDirectory(root: string | undefined, child: string, os: AcpHost['os'] | undefined) {
+  if (!root || !os || !root.endsWith(os === 'windows' ? '\\' : '/')) return ''
+  const path = root + child
+  return hostCwdError(path, os) ? '' : path
 }
 
 export function profileFormError(form: ProfileFormState, workspace: AcpWorkspaceView, ignoreId?: string): string | null {
@@ -255,6 +262,7 @@ export function profileFormError(form: ProfileFormState, workspace: AcpWorkspace
   const name = form.name.trim()
   if (!name) return '请填写助手名称。'
   if (name.length > ACP_NAME_MAX) return `助手名称最多 ${ACP_NAME_MAX} 个字符。`
+  if ((form.description?.length ?? 0) > ACP_DESCRIPTION_MAX) return `助手描述最多 ${ACP_DESCRIPTION_MAX} 个字符。`
   const hostId = form.hostId.trim()
   if (!hostId) return '一个助手必须绑定一台电脑。'
   const host = workspace.hosts.find(item => item.id === hostId)
@@ -325,7 +333,7 @@ export function assistantRows(workspace: AcpWorkspaceView, query: string, status
     })
   }
   return rows.filter(row => (status === 'all' || row.offline === (status === 'offline')) &&
-    [row.id, row.name, row.preset, row.location, row.model].some(text => text?.toLowerCase().includes(needle)))
+    [row.id, row.name, row.profile?.description, row.preset, row.location, row.model].some(text => text?.toLowerCase().includes(needle)))
 }
 
 export async function hostEnvironments(revision: string, hostId: string, preset?: string): Promise<AcpInspection> {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activityRates, activitySummary, assistantAttention, assistantAvailability, connectionIssue, inSource, metrics, validActivity, type Activity, type AssistantRow } from './assistantActivity'
+import { activityRates, activitySummary, assistantAvailability, connectionIssue, inSource, metrics, validActivity, type Activity, type AssistantRow } from './assistantActivity'
 import type { AcpWorkspaceView } from './acpWorkspace'
 
 const mine = { id: 'mine', canManage: true, profile: { hostId: 'pc', shared: true } } as AssistantRow
@@ -26,14 +26,13 @@ describe('我的助手统计', () => {
     expect(assistantAvailability(mine, { pc: node }, false)).toMatchObject({ label: '已启用', canChat: false })
   })
 
-  it('关注项只统计其他条件筛选后仍在清单里的助手', () => {
-    const usage = activitySummary(data, 7, [mine, shared]).agents
-    const base = [mine, shared].filter(row => inSource(row, 'incoming'))
-    const groups = assistantAttention(base, {}, usage)
-    expect([...groups.waiting]).toEqual(['shared'])
-    expect(groups.failed.size).toBe(0)
-    expect(groups.connection.size).toBe(0)
-    expect([...assistantAttention([mine], {}, usage).failed]).toEqual(['mine'])
+  it('自选日期包含两端并补齐缺失日期，待答仍按当前状态计算', () => {
+    const result = activitySummary(data, { from: '2025-12-26', to: '2025-12-28' }, [mine, shared])
+    expect(result.series.map(({ date, total }) => [date, total])).toEqual([
+      ['2025-12-26', 8], ['2025-12-27', 8], ['2025-12-28', 0],
+    ])
+    expect(result.agents.get('mine')?.failedConversation).toBe('old')
+    expect(result.agents.get('shared')?.waiting).toEqual(['current'])
   })
 
   it('补齐跨年日期，周期限制历史，当前待答独立于时间段，汇总只含列表可见助手', () => {

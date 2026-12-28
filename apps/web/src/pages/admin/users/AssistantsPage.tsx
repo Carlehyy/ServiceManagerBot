@@ -1,7 +1,7 @@
 import { OpenBotActions, OpenBotContext, OpenBotFailure, OpenBotToggle, useOpenBot } from './OpenBotControls'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTable, type ColumnDef } from '@tanstack/react-table'
-import { Bot, Search, X, MessageCircle, MessageCircleQuestion } from 'lucide-react'
+import { Bot, Search, X, MessageCircle } from 'lucide-react'
 import { ApiError } from '@/lib/api'
 import { botApi } from '@/lib/botApi'
 import { EmptyState } from '@/components/layout'
@@ -27,8 +27,8 @@ import { ChannelsPanel } from '../channels/ChannelsPanel'
 import { assistantDeepLinkAction, assistantDeepLinkHost, assistantTab, assistantTabHash, type AssistantDeepLinkAction, type AssistantTab } from './assistantDeepLink'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { Sheet, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
-import { AssistantAttentionFilters, AssistantContent, AssistantSheet, AssistantDetail, AssistantInsights, useAssistantActivity } from './AssistantInsights'
-import { assistantAvailability, assistantAttention, connectionIssue, inSource, type ActivitySummary, type AgentActivity, type AssistantRow, type Attention, type Source } from './assistantActivity'
+import { AssistantContent, AssistantSheet, AssistantDetail, AssistantInsights, useAssistantActivity } from './AssistantInsights'
+import { assistantAvailability, connectionIssue, inSource, type ActivitySummary, type AgentActivity, type AssistantRow, type Source } from './assistantActivity'
 
 const ASSISTANT_GRID_I18N = { labels: { loading: '正在加载助手', empty: '暂无助手' } }
 
@@ -194,7 +194,7 @@ function RelatedDetails({ id, workspace, bots, selectTab }: {
     issue={connectionIssue(row, workspace.nodes)}
     onHosts={selectTab && hostId ? () => selectTab('hosts', hostId, id) : undefined}
     actions={row.bot ? <OpenBotActions bot={row.bot} online={workspace.nodes[row.bot.hostId]?.state === 'online'} />
-      : row.canManage && <AcpRowActions key={workspace.revision} agentId={id} labeled />}>
+      : row.canManage && <AcpRowActions agentId={id} />}>
     <AssistantManagement row={row} />
   </AssistantContent>
 }
@@ -216,6 +216,7 @@ function AssistantResources({ action, selectTab, visited, children }: ResourcePr
         || typeof next.daemon !== 'object' || next.daemon === null || typeof next.nodes !== 'object' || next.nodes === null
         || !next.hosts.every(host => host.kind === 'daemon' && ['windows', 'linux', 'macos'].includes(host.os) && typeof host.ownerId === 'number')
         || !next.profiles.every(profile => typeof profile.hostId === 'string' && profile.hostId
+          && (profile.description === undefined || typeof profile.description === 'string')
           && typeof profile.ownerId === 'number' && (typeof profile.welinkConfigured === 'boolean' || profile.welinkConfigured === null)
           && typeof profile.canShare === 'boolean')
         || typeof next.sharingEnabled !== 'boolean'
@@ -279,85 +280,94 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<AssistantStatus>('all')
   const [source, setSource] = useState<Source>('all')
-  const [attention, setAttention] = useState<Attention | null>(null)
   const openbot = useOpenBot(workspace, tab !== 'channels')
   const bots = openbot.catalog?.bots
   const [includeHidden, setIncludeHidden] = useState(false)
   const assistants = useMemo(() => assistantRows(workspace, '', 'all', bots), [workspace, bots])
   const activity = useAssistantActivity(tab === 'assistants' && assistants.length > 0, workspace.revision + ':' + (openbot.catalog?.revision ?? ''), assistants)
-  const { summary, period } = activity
-  const baseRows = useMemo(() => assistantRows(workspace, query, status, bots, includeHidden)
-    .filter(row => inSource(row, source)), [workspace, query, status, bots, includeHidden, source])
-  const groups = useMemo(() => assistantAttention(baseRows, workspace.nodes, summary?.agents), [baseRows, summary, workspace.nodes])
-  const rows = useMemo(() => baseRows
-    .filter(row => !attention || groups[attention].has(row.id))
-    .map(row => ({ ...row, usage: summary?.agents.get(row.id), series: summary?.series })),
-    [baseRows, attention, groups, summary])
-  const clear = useCallback(() => { setQuery(''); setStatus('all'); setSource('all'); setAttention(null) }, [])
-  useEffect(() => { if (activity.error && !summary && attention !== 'connection') setAttention(null) }, [activity.error, attention, summary])
+  const { summary, period, waiting } = activity
+  const rows = useMemo(() => assistantRows(workspace, query, status, bots, includeHidden)
+    .filter(row => inSource(row, source))
+    .map(row => ({ ...row, usage: summary?.agents.get(row.id), series: summary?.series, waiting: waiting.get(row.id) ?? [] })),
+    [workspace, query, status, bots, includeHidden, source, summary, waiting])
+  const clear = useCallback(() => { setQuery(''); setStatus('all'); setSource('all') }, [])
 
   const columns = useMemo(() => {
-    const columns: ColumnDef<DataGridFeatures, AssistantRow & { usage?: AgentActivity; series?: ActivitySummary['series'] }>[] = [
+    type ListRow = AssistantRow & { usage?: AgentActivity; series?: ActivitySummary['series']; waiting: string[] }
+    const identity = (item: ListRow) => {
+      const issue = connectionIssue(item, workspace.nodes)
+      const hostId = item.profile?.hostId ?? item.bot?.hostId
+      const availability = assistantAvailability(item, workspace.nodes, workspace.sharingEnabled)
+      return <div className="flex min-w-0 items-center gap-1">
+        <EmployeeAvatar size="sm" agent={{ id: item.id, name: item.name, enabled: !item.offline }}
+          mood={item.waiting.length ? 'waiting' : 'idle'} />
+        <div className="flex min-w-0 max-w-64 flex-col">
+          <AssistantDetail row={item} usage={item.usage} series={item.series} period={period} availability={availability}
+            error={activity.error} retry={activity.retry} issue={issue}
+            onHosts={hostId ? () => selectTab('hosts', hostId, item.id) : undefined}>
+            {item.canManage && !item.bot && <AcpShareControl agentId={item.id} />}
+          </AssistantDetail>
+          <div className="flex min-w-0 flex-col gap-1 pl-2.5">
+            {item.profile?.description && <p className="truncate text-xs text-muted-foreground" title={item.profile.description}>{item.profile.description}</p>}
+            {(item.sharedProfile || issue || item.waiting.length > 0) && <div className="flex min-w-0 flex-wrap items-center gap-1">
+              {item.sharedProfile && <Badge variant="outline">同事共享</Badge>}
+              {issue && <Badge variant="destructive-light">{issue}</Badge>}
+              {item.waiting.length > 0 && <Badge variant="warning-light">待答 {item.waiting.length}</Badge>}
+            </div>}
+          </div>
+        </div>
+      </div>
+    }
+    const enabled = (item: ListRow) => item.bot ? <OpenBotToggle bot={item.bot} />
+      : <AcpEnableControl agentId={item.id} readOnly={!item.canManage} />
+    const actions = (item: ListRow) => {
+      const { canChat } = assistantAvailability(item, workspace.nodes, workspace.sharingEnabled)
+      const href = item.waiting[0] ? '/digital-employee?c=' + encodeURIComponent(item.waiting[0])
+        : canChat ? '/digital-employee?agent=' + encodeURIComponent(item.id) : undefined
+      return <div className={mobile ? 'grid grid-cols-2 items-center gap-1 min-[24rem]:grid-cols-4 min-[24rem]:[&_svg[data-icon]]:hidden'
+        : 'flex flex-wrap items-center justify-center gap-1'}>
+        {href ? <Button asChild size="sm" variant="ghost">
+          <a href={href} aria-label={item.waiting.length ? `继续 ${item.name} 的待答会话` : `与 ${item.name} 进行对话`}>
+            <MessageCircle data-icon="inline-start" />进行对话
+          </a>
+        </Button> : <Button type="button" size="sm" variant="ghost" disabled><MessageCircle data-icon="inline-start" />进行对话</Button>}
+        {item.bot ? <OpenBotActions bot={item.bot} online={workspace.nodes[item.bot.hostId]?.state === 'online'} />
+          : item.canManage && <AcpRowActions agentId={item.id} />}
+      </div>
+    }
+    const desktop: ColumnDef<DataGridFeatures, ListRow>[] = [
       {
         id: 'assistant',
         accessorFn: item => item.name,
         sortFn: (a, b) => a.original.name.localeCompare(b.original.name, 'zh-CN'),
         header: ({ column }) => <DataGridColumnHeader column={column} title="助手" />,
         meta: { headerClassName: 'text-left', cellClassName: 'whitespace-normal wrap-anywhere' },
-        cell: ({ row: { original: item } }) => {
-          const issue = connectionIssue(item, workspace.nodes)
-          const hostId = item.profile?.hostId ?? item.bot?.hostId
-          const availability = assistantAvailability(item, workspace.nodes, workspace.sharingEnabled)
-          const actions = item.bot ? <OpenBotActions bot={item.bot} online={workspace.nodes[item.bot.hostId]?.state === 'online'} />
-            : item.canManage && <AcpRowActions key={workspace.revision} agentId={item.id} labeled />
-          return <div className="flex min-w-0 items-center gap-1">
-            <EmployeeAvatar size="sm" agent={{ id: item.id, name: item.name, enabled: !item.offline }}
-              mood={item.usage?.waiting.length ? 'waiting' : 'idle'} />
-            <div className="flex min-w-0 max-w-52 flex-col">
-              <AssistantDetail row={item} usage={item.usage} series={item.series} period={period} availability={availability}
-                error={activity.error} retry={activity.retry} actions={actions} issue={issue}
-                onHosts={hostId ? () => selectTab('hosts', hostId, item.id) : undefined}>
-                <AssistantManagement row={item} />
-              </AssistantDetail>
-              {mobile && <div className="flex flex-wrap items-center gap-1 pl-2.5">
-                <Badge variant={availability.variant}>{availability.label}</Badge>
-              </div>}
-            </div>
-          </div>
-        },
+        cell: ({ row }) => identity(row.original),
       },
       {
-        id: 'status',
-        header: '可用状态',
+        id: 'enabled',
+        header: '启用',
         meta: { headerClassName: 'text-center', cellClassName: 'text-center' },
-        cell: ({ row: { original: item } }) => {
-          const availability = assistantAvailability(item, workspace.nodes, workspace.sharingEnabled)
-          return <Badge variant={availability.variant}>{availability.label}</Badge>
-        },
+        cell: ({ row }) => enabled(row.original),
       },
       {
         id: 'actions',
         header: '操作',
-        meta: { headerClassName: 'text-right', cellClassName: 'text-right whitespace-normal' },
-        cell: ({ row: { original: item } }) => {
-          const controls = item.bot ? <OpenBotActions bot={item.bot} online={workspace.nodes[item.bot.hostId]?.state === 'online'} menu />
-            : item.canManage && <AcpRowActions key={workspace.revision} agentId={item.id} />
-          const waiting = item.usage?.waiting[0]
-          const { canChat } = assistantAvailability(item, workspace.nodes, workspace.sharingEnabled)
-          return <div className="flex items-center justify-end gap-1">
-            {waiting ? <Button asChild size="sm" variant="ghost">
-              <a href={'/digital-employee?c=' + encodeURIComponent(waiting)} aria-label={`继续 ${item.name} 的待答会话`}>
-                <MessageCircleQuestion data-icon="inline-start" />待答 {item.usage?.waiting.length}
-              </a>
-            </Button> : canChat && <Button asChild size="sm" variant="ghost">
-              <a aria-label={`与 ${item.name} 对话`} href={'/digital-employee?agent=' + encodeURIComponent(item.id)}><MessageCircle data-icon="inline-start" />对话</a>
-            </Button>}
-            {controls}
-          </div>
-        },
+        meta: { headerClassName: 'text-center', cellClassName: 'text-center whitespace-normal' },
+        cell: ({ row }) => actions(row.original),
       },
     ]
-    return mobile ? columns.filter(col => col.id !== 'status') : columns
+    if (!mobile) return desktop
+    return [{
+      ...desktop[0],
+      cell: ({ row }: { row: { original: ListRow } }) => <div className="flex min-w-0 flex-col gap-2">
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          {identity(row.original)}
+          <div className="shrink-0">{enabled(row.original)}</div>
+        </div>
+        {actions(row.original)}
+      </div>,
+    }]
   }, [workspace, period, mobile, selectTab, activity.error, activity.retry])
   const table = useTable({
     features: dataGridFeatures,
@@ -404,7 +414,7 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
               <div className="contents @min-[40rem]:flex @min-[40rem]:min-w-0 @min-[40rem]:flex-1 @min-[40rem]:flex-wrap @min-[40rem]:justify-end @min-[40rem]:items-center @min-[40rem]:gap-2">
                 <InputGroup className="min-w-0 flex-1 basis-full @min-[40rem]:max-w-64 @min-[40rem]:basis-60">
                   <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
-                  <InputGroupInput type="search" aria-label="搜索助手" placeholder="搜索名称、ID、Agent 或电脑" value={query} onChange={event => setQuery(event.target.value)} />
+                  <InputGroupInput type="search" aria-label="搜索助手" placeholder="搜索助手" value={query} onChange={event => setQuery(event.target.value)} />
                 </InputGroup>
                 <Select value={status} onValueChange={value => setStatus(value as AssistantStatus)}>
                   <SelectTrigger className="shrink-0" aria-label="启用状态"><SelectValue /></SelectTrigger>
@@ -422,16 +432,11 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
               </div>
               {bots?.some(bot => bot.hidden) && <Button type="button" variant="outline" aria-pressed={includeHidden}
                 onClick={() => setIncludeHidden(value => !value)}>{includeHidden ? '收起已隐藏' : '显示已隐藏'}</Button>}
+              {rows.length > 0 && (query || status !== 'all' || source !== 'all') &&
+                <Button type="button" size="sm" variant="ghost" onClick={clear}>清除筛选</Button>}
               <RefreshButton label="刷新助手和统计" busy={activity.loading} run={async () => { activity.retry(); await reload?.() }} />
               <AcpWorkspaceActions onCreated={clear} initialMode={action === 'create' ? 'create' : null} onInitialModeHandled={() => selectTab('assistants')} />
             </div>
-            {!!assistants.length && <div className="flex flex-wrap items-center justify-between gap-1 border-t pt-1">
-              <AssistantAttentionFilters period={period} counts={{ connection: groups.connection.size,
-                failed: summary && groups.failed.size, waiting: summary && groups.waiting.size }}
-                selected={attention} filter={key => setAttention(current => current === key ? null : key)} />
-              {rows.length > 0 && (query || status !== 'all' || source !== 'all' || attention) &&
-                <Button type="button" size="sm" variant="ghost" onClick={clear}>清除筛选</Button>}
-            </div>}
           </div>
           <FramePanel className="p-0">
             <span className="sr-only" role="status">当前显示 {rows.length} 个助手</span>

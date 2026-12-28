@@ -116,6 +116,7 @@ describe('助手表单', () => {
   it('回填助手表单，owner 与 WeLink 状态不进入表单', () => {
     expect(profileFormFrom(PROFILES[0])).toEqual({ id: 'writer', name: '写作助手', hostId: 'dev', preset: 'zcode', cwd: 'C:\\acp\\writer', model: '' })
     expect(profileFormFrom(null)).toEqual({ id: '', name: '', hostId: '', preset: '', cwd: '', model: '' })
+    expect(profileFormFrom({ ...PROFILES[0]!, description: '复核代码' }).description).toBe('复核代码')
   })
 
   it('sanitize 收敛可选模型，不写入服务端只读字段', () => {
@@ -168,10 +169,13 @@ describe('固定 Agent 与电脑环境', () => {
     expect(selectedAssistantEnvironment([available, missing], '', false)).toBeUndefined()
     expect(selectedAssistantEnvironment([available, missing], 'codeagent', true)).toBeUndefined()
     expect(selectedAssistantEnvironment([available, { ...available, id: 'codex' }], '', true)).toBeUndefined()
-    expect(suggestedAssistantDirectory(available, 'C:\\preview\\', 'assistant-01')).toBe('')
-    const capable = { ...available, runtime: { source: 'cli' as const, desktop: 'off' as const } }
-    expect(suggestedAssistantDirectory(capable, undefined, 'assistant-01')).toBe('')
-    expect(suggestedAssistantDirectory(capable, 'C:\\preview\\', 'assistant-01')).toBe('C:\\preview\\assistant-01')
+  })
+
+  it('推荐目录取自当前电脑，不依赖已选 Agent，也不沿用上一台电脑的路径', () => {
+    expect(suggestedAssistantDirectory(undefined, 'assistant-01', 'linux')).toBe('')
+    expect(suggestedAssistantDirectory('C:\\preview\\', 'assistant-01', 'windows')).toBe('C:\\preview\\assistant-01')
+    expect(suggestedAssistantDirectory('C:\\preview\\', 'assistant-01', 'linux')).toBe('')
+    expect(suggestedAssistantDirectory('/home/preview/', 'assistant-01', 'linux')).toBe('/home/preview/assistant-01')
   })
 
   it('提供四种 ACP 助手，其他预设和空电脑均不可选', () => {

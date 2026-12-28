@@ -53,10 +53,10 @@ export interface AcpDaemonChannel {
   version(): number
 }
 
-/** 指纹与换代判断只用这些主机字段：默认主机标记只影响界面预选，改动它不能让助手的会话失效。 */
-function hostIdentity(host: AcpHost): Omit<AcpHost, "default"> {
-  const { id, name, kind, os, ownerId } = host
-  return { id, name, kind, os, ownerId }
+/** 显示名称与默认标记只影响管理界面，修改它们不应使助手会话失效。 */
+function hostIdentity(host: AcpHost): Omit<AcpHost, "name" | "default"> {
+  const { id, kind, os, ownerId } = host
+  return { id, kind, os, ownerId }
 }
 
 export class AcpRegistry {
@@ -102,9 +102,9 @@ export class AcpRegistry {
         const isOffline = offline.has(profile.id)
         const generation = this.daemon?.generation(host.id) ?? 0
         const before = previous?.get(profile.id)
-        const runtimeProfile = { ...profile, shared: undefined }
-        const beforeRuntimeProfile = before ? { ...before.profile, shared: undefined } : undefined
-        // 共享开关只影响列表发现，不改变运行配置或在途会话代次。
+        const runtimeProfile = { ...profile, shared: undefined, description: undefined }
+        const beforeRuntimeProfile = before ? { ...before.profile, shared: undefined, description: undefined } : undefined
+        // 共享和描述只影响展示，不改变运行配置或在途会话代次。
         const unchanged = before !== undefined && before.offline === isOffline && before.nodeGeneration === generation
           && JSON.stringify([beforeRuntimeProfile, hostIdentity(before.host)]) === JSON.stringify([runtimeProfile, hostIdentity(host)])
         const fingerprint = unchanged ? before.fingerprint

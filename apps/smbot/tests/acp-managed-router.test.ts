@@ -487,8 +487,14 @@ describe("托管助手：主机与授权变化", () => {
     const route = router.captureRoute(P1)
     expect(route()).toBe(true)
 
-    // A→B：只有 pssh 换代，旧槽立即失效
-    putWorkspace(w, [{ ...HOST_A, name: "构建电脑 A2" }, HOST_B, HOST_C], baseProfiles())
+    // 编辑显示名保留 A 上已建立的会话；实际改绑到 B 才更换运行主机。
+    const renamed = [{ ...HOST_A, name: "构建电脑 A2" }, HOST_B, HOST_C]
+    putWorkspace(w, renamed, baseProfiles())
+    expect(fp("pssh")).toBe(fpA1)
+    expect(route()).toBe(true)
+    expect(echo(await ask(router, CHAT1, P1, "电脑改名后续用")).sessionId).toBe(sessionA.sessionId)
+
+    putWorkspace(w, renamed, withProfile("pssh", { hostId: HOST_B.id }))
     const fpB = fp("pssh")
     expect(fpB).not.toBe(fpA1)
     expect(fp("pwsl"), "未改动的助手指纹不变").toBe(fpSecond)
@@ -501,7 +507,7 @@ describe("托管助手：主机与授权变化", () => {
     const sessionB = echo(await ask(router, CHAT1, P1, "主机B"))
     expect(sessionB.pid).not.toBe(sessionA.pid)
     expect(sessionB.sessionId).not.toBe(sessionA.sessionId)
-    expect(launchOf(w, "pssh")).toMatchObject({ hostName: "构建电脑 A2", sessionCwd: CWD_A })
+    expect(launchOf(w, "pssh")).toMatchObject({ hostId: HOST_B.id, hostName: HOST_B.name, sessionCwd: CWD_A })
 
     // B→A：改回原配置也是新的一代，不能复用更早一代（A）的会话
     putWorkspace(w, original, baseProfiles())
