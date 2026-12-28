@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-50 -50 100 100" width="72" height="72">
+  <title>合光</title>
+  <defs>
+    <path id="petal" d="M3 -43 Q3 -46 6 -44.5 L32 -33.5 C43 -29 46 -24 46 -16 C46 -7 39 -2 30 -3 C14 -6 6 -14 3 -30 Z"/>
+  </defs>
+  <style>
+    svg { color: #172948 }
+    @media (prefers-color-scheme: dark) {
+      svg { color: #fff }
+      #cyan { fill: #6deaff } #lilac { fill: #b7a3ff }
+      #blue { fill: #8db7ff } #ice { fill: #e1f8ff }
+    }
+  </style>
+  <use id="cyan" href="#petal" fill="#008fa7"/>
+  <use id="lilac" href="#petal" transform="rotate(90)" fill="#7752e0"/>
+  <use id="blue" href="#petal" transform="rotate(180)" fill="#3765d9"/>
+  <use id="ice" href="#petal" transform="rotate(270)" fill="#153157"/>
+  <circle r="8" fill="currentColor"/>
+</svg>

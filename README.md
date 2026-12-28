@@ -1,160 +1,244 @@
-# ServiceManagerBot（服务经理智能团队）
+<h1 align="center">
+  <a href="https://ai.carleopoc.top/home"><img src="docs/assets/readme/mark.svg" width="54" height="54" valign="middle" alt="合光"></a>
+  企业智能协作平台
+</h1>
 
-基线版本 **1.0.0-rc.4**（2026-12-19） · 许可 `UNLICENSED`
+<h3 align="center">每个人都有自己的 AI 助理，每个团队都有自己的数字员工。</h3>
 
-面向服务经理团队的智能协作平台，提供 Web 工作区、项目管理和数字员工。成员可在工作区使用运行于自己电脑上的 AI 助手（ZCode、CodeAgent 3.x、DeepSeek、Codex）。平台管理账号、权限、电脑配对和会话记录。
+<p align="center">
+  超级助理（Personal Agent）记住你的工作习惯，事件中枢接收工单和告警，数字员工分头协作。<br>
+  关键决定由你做，助理接着办。把好方法分享到开放社区，让同事也能用上。
+</p>
 
-数字员工配合 Daemon 0.28.0，本人使用自己的 ZCode、Codex、DeepSeek Harness 和 CodeAgent 3.x 时，工具权限由目标机账号和 Agent 决定，原生授权请求可在会话中回答。Codex、ZCode 和 DeepSeek Harness 默认分开保存后台会话，在 Mac 上共用执行名额，满载时排队。平台短暂重启后可以接收已开始的回复。在 Mac 上，后台进程自动沿用代理，正式提问优先于模型探测。平台在电脑空闲时同步模型目录和思考深度。已同步的选项可直接浏览，多来源时先选服务商。首次读取或选项过期时可能需要等待。本人使用 Codex 时直接使用原生终端，详见[后台运行设置](docs/guides/configuration.md#mac-后台读取模型)。Daemon 根据电脑负载限制新任务，机主可按应用选择是否开启[桌面联动](docs/guides/configuration.md#mac-桌面会话同步)。
+<p align="center">
+  <strong><a href="https://ai.carleopoc.top/">进入平台</a> · <a href="https://ai.carleopoc.top/home">探索产品</a> · <a href="https://ai.carleopoc.top/home#products">观看实录</a> · <a href="#快速开始">快速开始</a></strong>
+</p>
 
-- **平台主页**：在 Web 登录页右上角点「平台主页」，或直接访问 `/home`，无需登录即可浏览超级助理的模拟对话、放大观看四项核心功能的操作录屏、体验事件中枢的模拟告警处理。「未来协作」使用模拟项目演示。试用成员可在「超级助理 → 工作事项」使用[工作简报](docs/guides/personal-assistant-preview.md#工作简报)。点「进入平台」回到原入口。
-- **个人头像**：从左下角账户菜单打开「用户信息」，可选 6 款卡通头像、上传图片或恢复显示名首字。保存后，社区帖子和评论、项目成员、应用共享人及管理端成员信息都会显示该账号的当前头像。
-- **用户管理**：管理员可以按工号、姓名或邮箱筛选平台账号，窄屏下每个账号的状态和操作集中显示。
-- 超级助理可从日常要求、本人定稿的顺序修改和项目回执学习。[项目结果学习](docs/guides/assistant-project-outcomes.md)覆盖排障、优先级取舍、交付排期和上线判断。前三类可按本人项目的逾期和重开记录，对照评估预览提示并自动试用、替换或撤回建议。[二十周模拟](docs/guides/assistant-weeks.md)覆盖偏好变化与自动复核。[真实模型验证记录](docs/guides/assistant-long-run.md)涵盖百轮会话和双账号首稿对照。见[自主反思体验指南](docs/guides/assistant-reflection.md)，含单会话演示、效果归因、自动停用和重新试用。
-- **用户画像**从普通成员左下角账户菜单的「灵动岛屿」下方进入。选取本人在数字员工、超级助理中的近期发言，手动生成带原文依据的四项画像和跨会话发现。详见[使用与验证](docs/guides/personal-assistant-preview.md#用户画像)。
-- **手机访问**：普通成员点左下角账户菜单 → 用户画像下方的「远程控制」，扫码后输入账号和密码。可继续数字员工的当前对话。手机底栏直达数字员工、项目、笔记，点「更多」打开完整导航。使用手机流量需[配置公网 HTTPS 入口](docs/guides/configuration.md#手机访问)。
-- **超级助理开发预览**见[本地预览指南](docs/guides/personal-assistant-preview.md)。隔离开发模式下，普通成员可从左下角头像上方的助理卡片查看猫咪心情和近 28 天的对话热力图，可在设置中指定主模型限流时自动接手的备用模型。双击小猫或点击名称打开可移动和调整比例的悬浮窗，在设置中为自己的助理取名，从主会话续聊或另开话题。历史对话随滚动加载，可按标题或消息原文搜索并跳到匹配处。长对话自动整理早期进展，原文可回查。成员可按场景管理记忆、续办跟进事项，并从明确采用的稿件中学习个人写作技能。在设置中查看[学习效果](docs/guides/assistant-evals.md)，被否决的自动技能会暂停，获得新依据后可自行改版。成员可单独开启 [Hindsight](docs/guides/configuration.md#hindsight) 对照或调整本人记忆的排序，范围外的提问跳过检索。成员还能管理文件，查看上下文用量，并委派本人可用的自有或共享助手。内置[项目管理 MCP](docs/guides/personal-assistant-preview.md#项目管理) 支持查排期和逾期任务、创建项目、分派任务与跨项目批量更新进度。新增工具可复用[超级助理扩展接口](docs/guides/assistant-extensions.md)。
-- 普通成员打开「外部集成」可从首张卡片上传仅本人可用的插件，管理版本并下载本人上传的 ZIP，或进入[插件市场](docs/guides/personal-plugins.md#浏览与管理)搜索、下载和安装[十一款 Octop 工具](docs/guides/personal-plugins.md#添加-octop-工具)，管理[个人插件](docs/guides/personal-plugins.md)、[HTTP 工具](docs/guides/personal-http-plugins.md)和 [GitHub 私库调试与调用记录](docs/guides/personal-plugin-activity.md)。管理员在「团队配置 → 插件市场」发布版本和管理上下架。
-- **后台外观**：首次访问默认浅色活力橙。右上角「切换主题」可分别选择明暗模式和配色皮肤，偏好保存在当前浏览器。
-- **运行形态**：TypeScript 单进程，一个 Node 进程负责消息处理、管理 API 和管理后台（`apps/smbot` + `apps/web`）。
-- **助手接入**：数字员工通过 ACP 使用目标电脑上的 AI 助手，也可通过 Daemon 连接 OpenBot v2。目标电脑上的用户级 Daemon（`apps/smbot-daemon`）主动连接平台。详见[使用指南](docs/guides/服务经理智能团队使用指南.md)。
-- **灵动岛**：点击左下角头像或三点 → 意见反馈下方的「灵动岛」。在能访问平台的电脑上安装数字员工桌面客户端，使用平台成员账号续聊，无需在聊天电脑上配对。同一账号可多端在线，消息、任务状态和已读位置同步，各端独立选择会话。安装包单独[构建与发布](docs/guides/runbook.md#灵动岛桌面客户端)。
-- **目标机**：支持 Windows 10 / 11、macOS 和 Linux。Mac 版 Daemon 0.17.0 起可自动识别标准目录中的 ZCode 和 DeepSeek Harness 桌面端，无需单独安装这两个 ACP 适配器。后两者使用 Node.js 22+ 运行 Daemon，见[使用指南](docs/guides/服务经理智能团队使用指南.md)。
-- **回退**：Python 版（`earobot.py` / `eabot/`）完整保留，只作回退，不要删除。
+<p align="center">
+  <a href="docs/assets/readme/platform.svg">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/platform.svg#still">
+      <img src="docs/assets/readme/platform.svg" width="100%" alt="平台功能关系图。Personal Agent 接收事件、跟进项目、委派数字员工并调用外部工具。你查阅知识库、做决定，在开放社区分享经验。">
+    </picture>
+  </a>
+</p>
 
-## 它能做什么
+**蓝线表示任务流转。** 事件中枢收到告警后，先关联项目任务，再按规则直接分派或交给超级助理判断。你也可以在对话里让助理查排期、调用工具，或委派数字员工整理复测记录。
 
-| 能力 | 说明 |
-|---|---|
-| 数字员工 | 与已连接的 AI 助手对话，管理会话、模型和交付文件 |
-| [事件中枢](docs/guides/smart-routing.md) | 按通道接收与预演，按规则指定助手、仅归档或交给超级助理。先登记项目任务，再调用助手。总览处理待决定事项和跨项目冲突，执行记录与项目任务互查，任务内可比对并采纳成果版本 |
-| 管理后台 | 团队账号、电脑与助手配对、个人消息通道、事件中枢、意见反馈、会话记录、个人模型配置和外部集成 |
-| 开放社区 | 在「优秀实践」按场景找案例、下载配套资料、分别收藏案例和附件、点赞或评论。成员可以撰写图文案例，保存草稿并发布给同事 |
-| 知识治理 | 成员可按五种类型建库，创建者可在「更多操作」编辑或删除知识库，30 天内可从回收站恢复，协作者可从「更多操作」退出共享，在统一列表按权限、类型、星标与关键词筛选，星标、目录搜索词和排序随账号保存，可共享与协作编辑，支持逐层浏览、跨子目录筛选、文件夹上传、网页导入、在线文章、批量打标、文件夹改名、全文检索、Wiki 编辑与版本恢复、关系图谱和画廊跨批预览。管理员检查上游与模型登记、查看统计和管理平台共享库。文档可检索后显示「已可用」，Wiki 进度单独显示。双工作区部署需[分别配置个人库和平台共享库的摘要模型](docs/guides/configuration.md)。[真实 WeKnora 四页签联调记录](docs/releases/knowledge-weknora-2026-12-26.md)，Windows 真机与现网待验证，见 [知识治理指南](docs/guides/knowledge.md) |
+**紫线表示你参与的环节。** 你可以查阅知识库里的验收标准，和客户确认签收范围，再把可复用的清单分享到开放社区。
 
-定时任务、消息监听、旧 FAQ 工作台、自动修复、Pi / http / codeagent 后端、SSH 远程主机均已下线：命令只回固定文案，存量数据保留供回退。
+## 你的超级助理 · Personal Agent
 
-## 架构
+> 滨江园区今天要验收，先说结论。我和陈夏还有什么要跟进？
 
-```text
-Node  dist/smbot/index.js   TypeScript 单进程
-   ├─ 事件与会话             消息接入、会话隔离、任务编排
-   ├─ Agent                  ACP 助手路由
-   ├─ Daemon 接入            独立监听（443 / TLS）、配对码与节点令牌、安装包下载与在线升级
-   ├─ 知识治理               候选：服务端经 HTTPS 调用 WeKnora，浏览器不直连
-   ├─ 管理 API               与后台页面同进程
-   └─ 后台 UI                apps/web 的构建产物
-        ↕                    Daemon 主动出站（wss）
-目标机  smbot-daemon.exe  →  ZCode / CodeAgent 3.x / DeepSeek / Codex
-```
+[![在滨江园区项目的甘特图上打开超级助理，核对今天的复测和验收安排](docs/assets/readme/workspace.webp)](docs/assets/readme/workspace.webp)
 
-## 运行环境
+<p align="center"><sub>工作区实拍 · 示例数据和对话均为模拟 · 点击查看原图</sub></p>
 
-| 用途 | 环境 |
-|---|---|
-| 开发与自测 | macOS 或 Windows。隔离预览使用回环端口、临时目录和合成数据 |
-| 云端后台 | Linux Docker。后台、管理 API 和 Daemon 接入以部署配置为准 |
-| 助手电脑 | Windows 10 / 11、macOS 或 Linux。Daemon 主动连接平台 |
+在图中的例子里，3 处门禁和 10 路视频通过了复测，东门还有 2 路视频延迟。助理建议分批验收，列出了上午要核对的记录和下午要与客户确认的问题。**是否分批，由你和客户决定。**
 
-## 云端 Docker 部署
+| 你可以这样说 | 超级助理可以做什么 |
+| --- | --- |
+| “记住，内部周报先写结论，客户报告先说影响。” | [按场景保存偏好](docs/guides/personal-assistant-preview.md#主会话记忆和个人技能)，换个话题也能沿用。 |
+| “接着上次的验收安排，看看还有哪些任务快到期了。” | [接续跟进事项](docs/guides/personal-assistant-preview.md#跨对话跟进)，查询项目任务、负责人和截止日期。 |
+| “把复测记录交给网络助手，按点位整理清单。” | [委派给已授权的助手](docs/guides/personal-assistant-preview.md#委派与上下文)，把执行结果带回对话。 |
+| “以后写周报，参考我刚定稿的这版。” | 从明确采用的稿件中[学习个人写作方法](docs/guides/assistant-evals.md)，你可以查看效果、纠正或停用。 |
 
-GitHub 仓库的 `main` 可通过 Actions 发布到独立的 Linux Docker 实例。云端运行后台和 DeepSeek Harness Daemon，后台支持 SSH 隧道访问和可选的独立公网端口。见[云端部署手册](docs/guides/cloud-docker.md)和[首屏加载排查](docs/guides/cloud-docker.md#首屏加载排查)。
+**换个会话，还记得你的写法吗？** 在一次[真实模型对照实验](docs/guides/assistant-long-run.md#同题对照)中，两款模型各写了 4 份新周报。接受过两次“先给结论”纠正的账号，**7/8** 份首稿用明确的结论开头，对照账号为 **0/8**。这组结果来自合成任务，衡量的是固定格式下的偏好延续。
 
-## 快速开始（开发与自测）
+超级助理目前[按成员开放试用](docs/guides/configuration.md#超级助理按成员试用)。已开通的成员可点击工作区左下角的助理名称，或双击小猫打开对话。
 
-需要 Node 22+。在仓库根目录执行：
+## 事件中枢 · 从接收告警到回写结果
+
+有些工作从你的一句话开始，有些从一条告警开始。把监控、工单或审批系统通过 Webhook 接入事件中枢，开启自动处理，**即使你没有打开对话，助手也能开始跟进。**
+
+<p align="center">
+  <a href="docs/assets/readme/event-hub.svg">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/event-hub.svg#still">
+      <img src="docs/assets/readme/event-hub.svg" width="100%" alt="事件中枢接收工单、告警或审批请求，匹配规则并关联项目任务，分派给数字员工或超级助理。助手可以直接反馈结果，也可以等你选定方案后继续办理。结果回写项目任务，预约复查的事项到期再次跟进。">
+    </picture>
+  </a>
+</p>
+
+**上方绿线**表示助手反馈结果，或预约复查、到期再跟进。**下方紫线**表示助手带着方案来请示，等你答复后，接着处理原来的事。
+
+以滨江园区下午 3 点的验收为例，你提前告诉助理，**涉及客户承诺，先让我决定。**
+
+1. **事件接入。** 监控系统发来告警，东门两路视频仍有延迟。
+2. **匹配规则，关联任务。** 事件中枢找到对应的复测任务。后续记录满足合并条件时，归到同一事项。重复投递不会多派一次。
+3. **分派执行。** 常规复测记录可以直接交给数字员工整理。这次告警涉及验收安排，按规则交给超级助理评估影响。
+4. **你来决定。** 助理列出已通过的点位和暂缓验收的影响。你可以选择“拟定分批方案”“等待完整复测”，也可以自己写下决定。
+5. **按决定续办。** 你选择“拟定分批方案”，确认只起草内部材料。助理接着准备草稿，不会替你向客户承诺交付日期。
+6. **结果反馈。** 处理结果回写项目任务。若你选择等待复测，助理可以预约复查。新记录提前到达时，助理会提前跟进。
+
+[![事件中枢完整工作区。左侧列出复测依据和暂缓影响，右侧比较两种方案，选中后显示本次批准范围。](docs/assets/readme/decision.webp)](docs/assets/readme/decision.webp)
+
+在「事件总览」或「超级助理 → 工作事项」都能答复同一件事、查看续办结果。**事件显示“本轮已处理”，项目是否交付仍以任务进度和验收凭证为准。**
+
+[体验模拟告警](https://ai.carleopoc.top/home#examples) · [接入事件中枢](docs/guides/smart-routing.md) · [查看受阻后如何协调](docs/guides/smart-routing.md#工作受阻后谁来跟进)
+
+## 智能工作空间
+
+<table>
+<tr>
+<td width="40%" valign="middle">
+
+### 数字员工
+
+把复测记录交给网络助手，按点位整理清单，再在同一段对话中起草客户通知。
+
+[使用数字员工](docs/guides/服务经理智能团队使用指南.md#5-在数字员工里和助手对话)
+
+</td>
+<td width="60%"><a href="docs/assets/readme/employee.webp"><img src="docs/assets/readme/employee.webp" width="100%" alt="数字员工完整工作区，网络助手从验收表格继续起草客户通知"></a></td>
+</tr>
+<tr>
+<td valign="middle">
+
+### 项目管理
+
+从甘特图看交付日期，切回任务清单核对负责人和进度，单独跟进东门视频复测。
+
+[管理项目与任务](docs/guides/服务经理智能团队使用指南.md#7-项目管理)
+
+</td>
+<td><a href="docs/assets/readme/projects.webp"><img src="docs/assets/readme/projects.webp" width="100%" alt="项目管理完整工作区，在同一项目的甘特图与九项任务清单之间切换"></a></td>
+</tr>
+<tr>
+<td valign="middle">
+
+### 个人笔记
+
+在会议纪要里记下待确认的事项，或用白板梳理思路。个人笔记仅自己可见。
+
+[使用文档和白板](docs/guides/服务经理智能团队使用指南.md#8-个人笔记)
+
+</td>
+<td><a href="docs/assets/readme/notes.webp"><img src="docs/assets/readme/notes.webp" width="100%" alt="个人笔记完整工作区，验收碰头会的讨论要点、决定与两项后续行动"></a></td>
+</tr>
+<tr>
+<td valign="middle">
+
+### 外部集成
+
+从市场安装插件，或接入自己的业务系统。在助理对话中调用工具，随时回查记录。
+
+[浏览插件](docs/guides/personal-plugins.md) · [接入 HTTP 工具](docs/guides/personal-http-plugins.md)
+
+</td>
+<td><a href="docs/assets/readme/market.webp"><img src="docs/assets/readme/market.webp" width="100%" alt="成员打开插件市场，按分类筛选和安装工具"></a></td>
+</tr>
+</table>
+
+- **[知识治理](docs/guides/knowledge.md)**　从个人或共享知识库检索回退条件，打开命中的原文核对细节。
+- **[轻量应用](docs/guides/服务经理智能团队使用指南.md#-轻量应用后台轻量应用)**　把工单时限计算器这样的常用工具发布成网页应用，分享给同事。
+
+## 开放社区
+
+**一个人的好方法，可以成为团队下一次工作的起点。**
+
+林舟把分批验收的做法写成案例，附上清单。陈夏下载后，在评论里补充了复测时间和对比截图的建议。下一位遇到类似问题的同事，搜索“分批验收”就能找到这份实践。
+
+[![开放社区的优秀实践，展示分批验收案例、工单时限计算器、团队作者和可下载的清单](docs/assets/readme/community.webp)](docs/assets/readme/community.webp)
+
+在 **热点话题** 里阅读团队精选、热榜和最新动态。在 **优秀实践** 里发图文、附资料、评论交流，也可以分别收藏案例和附件。由你选择发布什么，个人对话和笔记不会随帖子自动公开。
+
+[浏览优秀实践](https://ai.carleopoc.top/community#best-practices) · [分享第一篇案例](docs/guides/服务经理智能团队使用指南.md#6-在优秀实践分享你的做法) · [配置团队信源](docs/guides/configuration.md#团队热点话题)
+
+## 随时随地协作
+
+| 在哪里工作 | 怎么接着做 |
+| --- | --- |
+| [浏览器](https://ai.carleopoc.top/) | 进入完整工作区，在处理项目、笔记或资料时唤起超级助理。 |
+| [手机](docs/guides/服务经理智能团队使用指南.md#手机接续对话) | 在账户菜单打开「远程控制」，用手机扫码登录，接续数字员工对话、查看项目和笔记。 |
+| [桌面灵动岛](docs/guides/服务经理智能团队使用指南.md#桌面灵动岛) | 使用同一成员账号登录桌面客户端，同步数字员工消息、任务状态和已读位置。 |
+| [消息通道](docs/guides/message-channels.md) | 在微信、飞书、钉钉或 Discord 与助手对话，也可以用 MQTT 和 Webhook 接收设备与业务事件。 |
+
+## 助手与扩展生态
+
+**ZCode　·　Codex　·　DeepSeek Harness　·　CodeAgent 3.x　·　OpenBot v2**
+
+[连接自己的电脑](docs/architecture/local-acp.md#从创建团队账号到开始对话)，让数字员工使用运行在 Windows、macOS 或 Linux 上的助手。前四种助手通过 ACP 接入，OpenBot v2 使用[独立的接入方式](docs/architecture/local-acp.md#数字员工专用的-openbot-目录)。
+
+用 [Skill](docs/guides/assistant-extensions.md) 保存常用流程，用 [MCP](docs/guides/personal-plugins.md#接入外部-mcp-服务) 接入工具，或为自己的业务系统[开发插件](docs/guides/personal-plugins.md#开发一个-v1-插件包)。
+
+## 企业管理
+
+平台有两类用户。普通用户在个人工作区完成任务，管理员维护团队共同使用的资源。
+
+| 普通用户 | 管理员 |
+| --- | --- |
+| 配置个人模型、助手与消息通道 | 管理平台账号、团队名称和用户反馈 |
+| 建立个人知识库，邀请同事协作 | 维护平台共享知识库和成员授权 |
+| 发布实践、交流做法、收藏资料 | 配置热点信源和每周话题，精选实用资料 |
+| 从插件市场安装工具，管理个人插件 | 发布插件版本，管理市场上下架 |
+
+<details>
+<summary>查看管理员工作区 · 插件市场</summary>
+
+[![管理员工作区完整截图，展示已上架的 11 款工具和插件版本管理入口](docs/assets/readme/plugins.webp)](docs/assets/readme/plugins.webp)
+
+[管理员维护插件市场](docs/guides/personal-plugins.md#管理员维护插件市场) · [共享知识库授权](docs/guides/knowledge.md#42-成员授权)
+
+</details>
+
+## 快速开始
+
+**初次体验**　无需登录即可[看超级助理的模拟对话](https://ai.carleopoc.top/home#personal)，或[观看四段功能实录](https://ai.carleopoc.top/home#products)。
+
+**普通用户**　用团队账号[登录平台](https://ai.carleopoc.top/)，在「模型配置」添加[个人对话模型](docs/guides/configuration.md#个人模型配置)。已开通超级助理后，试着问“我负责的项目里，这周有哪些任务到期？”也可以进入「数字员工」选择已共享给你的助手。
+
+**管理员**　从「用户管理」创建成员账号，在「团队配置」设置名称、社区内容与插件市场。部署与试用范围见[配置指南](docs/guides/configuration.md)。
+
+**开发者**　在 macOS 或 Windows 上准备 Node.js 22+，从仓库根目录启动隔离预览。
 
 ```sh
 npm ci
-npm run typecheck
-npm test
 npm run build
-npx tsx apps/smbot/tests/fixtures/acp-preview.ts   # 合成数据的隔离预览实例
-npx tsx apps/smbot/tests/fixtures/knowledge-preview.ts   # 知识治理的隔离预览（先 build，合成上游）
+npm run preview:assistant
 ```
 
-预览夹具用临时目录和空闲回环端口启动后台，不连接真实电脑。按终端提示用合成账号登录，自测后按 Ctrl+C 关闭。完整步骤与各开关见 `docs/guides/runbook.md`。
+打开终端打印的本地地址，用提示中的普通成员账号登录。打开超级助理，输入“委派助手整理会议记录”。预览使用临时目录、空闲回环端口和模拟助手，按 Ctrl+C 关闭。
 
-| 用途 | 开发默认 | 环境变量 |
-|---|---|---|
-| 管理 API | `http://127.0.0.1:4182` | `SMBOT_ADMIN_PORT` |
-| 后台 UI | `http://127.0.0.1:3111` | `SMBOT_UI_PORT` |
-| Daemon 接入 | 默认关闭 | `SMBOT_DAEMON_LISTEN_HOST` 等 |
+要试用文件计算，请按[预览指南](docs/guides/personal-assistant-preview.md#准备与启动)单独安装 Node.js 24 运行环境与依赖。要单独预览知识治理，构建后运行 `npx tsx apps/smbot/tests/fixtures/knowledge-preview.ts`。
 
-浏览器用平台账号和密码登录，`admin` 是保留的管理员账号。
+## 未来协作
 
-Web 登录页展示企业智能协作平台的通用能力，表单上方显示当前团队名称。登录后，侧栏左上角的「合光」标志旁显示同一团队名称。管理员可在「团队配置 → 登录页面」预览并保存名称。打开需要另一种角色的链接时，工作台会提示所需账号，点击「切换账号」可在重新登录后访问原链接。
+**产品愿景，以下场景仍在规划中。**
 
-### 命令在哪些系统上能跑
+- **个人助理协调一天的工作**　早上汇总风险，白天协调专业助手，在需要改变交付承诺时请你决定，晚上依据执行结果整理下一步。[体验模拟项目](https://ai.carleopoc.top/home#future)
+- **企业内部的 AI 能力共享社区**　希望成员在读完一篇实践后，还能找到作者分享的助手、技能、插件或应用，带回自己的工作空间试用，再把改进反馈给作者。
 
-| 命令 | macOS | Windows |
-|---|---|---|
-| `npm ci`、`npm run typecheck`、`npm run build`、预览夹具 | 通过 | 通过 |
-| `npm test` | 13 个文件已知失败 | 基线口径 |
-| `npm run build:daemon`（Daemon 安装包） | 失败 | 通过 |
-| `scripts/*-smoke.*`、`*.ps1`、Python 版 `tests/` | 不支持 | 仅现网主机或已授权的隔离环境 |
+## 文档与开发
 
-- macOS 上的测试失败都是 Windows 专用语义（盘符路径、进程树终止、命名管道等），逐文件归因见 `docs/releases/1.0.0-rc.4.md`。
-- `build:daemon` 把宿主机的 Node 二进制拷成「EXE」，只能在 Windows 上构建。
-- 本次基线只在 macOS 上复跑过，Windows 一列是既有口径。
+[文档索引](docs/README.md) · [成员指南](docs/guides/服务经理智能团队使用指南.md) · [云端 Docker 部署](docs/guides/cloud-docker.md) · [运行与回滚](docs/guides/runbook.md) · [更新记录](CHANGELOG.md)
 
-## 目录
+<details>
+<summary>系统架构、源码入口与本地检查</summary>
 
-```text
-ServiceManagerBot/
-├── AGENTS.md                   # 编码代理的工作区指令（入口）
-├── README.md  DESIGN.md  CHANGELOG.md
-├── apps/
-│   ├── smbot/                  # TypeScript 服务端（正式运行形态）
-│   │   ├── src/                # gateway/ acl/ session/ chat/ agent/ features/ admin/ knowledge/ bot/
-│   │   └── tests/              # 离线用例；fixtures/ 下是合成预览（acp-preview、knowledge-preview）
-│   ├── smbot-daemon/           # 目标机 Daemon（Windows EXE、macOS / Linux Node.js 包）
-│   └── web/                    # 管理后台（React + Vite + ReUI）
-├── eabot_config/               # 配置与密钥（活配置、令牌不入库）
-├── prompts/  templates/        # 与 Python 版共用的提示词和回复模板
-├── earobot.py  eabot/  tests/  # Python 版（回退，勿删）及其单元测试
-├── scripts/                    # 工具与真机验收脚本
-├── docs/                       # 文档，索引见 docs/README.md
-├── data/                       # 现网数据与知识库；开发写入 data/smbot-dev/
-├── .agents/skills/reui/        # ReUI 设计规范与 Agent Skill
-└── ecosystem.*.config.*        # PM2 配置（TS 版开发口、Python 回退版）
+```mermaid
+flowchart TB
+  web["Web 工作区"] --> server["TypeScript 单进程 · API 与消息处理"]
+  channels["工单、监控、审批"] -->|Webhook| hub["事件中枢"]
+  hub -->|任务登记与关联| tasks["项目管理"]
+  hub -->|按策略判断| personal
+  hub -->|规则直派| agents
+  server -->|查看进展与提交决定| hub
+  server --> personal["超级助理 · 个人记忆与工具"]
+  personal -->|授权委派| agents["数字员工"]
+  server -->|直接对话| agents
+  server -->|知识治理| wiki["WeKnora"]
+  daemon["用户电脑上的 Daemon"] -->|主动连接平台| server
+  agents -.经已有连接派发任务.-> daemon
+  daemon --> local["ACP 助手或 OpenBot v2"]
 ```
 
-## 配置与后台
+- [服务端](apps/smbot/src/) · [Web 工作区](apps/web/src/) · [页面归属](apps/web/src/pages/admin/OWNERSHIP.md) · [设计规范](DESIGN.md)
+- [Daemon](apps/smbot-daemon/src/) · [配对与权限](docs/architecture/local-acp.md) · [超级助理扩展](docs/guides/assistant-extensions.md)
+- 本地检查依次运行 `npm run typecheck`、`npm test`、`npm run build`。参见 [macOS 已知差异](docs/releases/1.0.0-rc.4.md)。Windows 安装包仅在 Windows 上运行 `npm run build:daemon` 构建。
+- 开发使用隔离数据和发件箱，不连接真实网关。配置与凭据由部署环境提供。Python 版仅作回退，保留原目录。详见[工作区约定](AGENTS.md)。
 
-- 将 `eabot_config/smbot.config.example.json` 复制为 `eabot_config/config.json` 后配置实例。活配置与密钥通过部署环境提供。字段与环境变量见[配置指南](docs/guides/configuration.md)。
-- Windows、macOS、Linux 的 Daemon 升级进度可在「我的电脑」和本人数字员工会话中查看。传输期间可读取本机文件，安装重连时预览会自动等待，云端副本仍可访问。
-- 数字员工在回复下方和「工作空间 → 交付文件」提供成果预览与下载。四种 ACP 助手都支持跨目录交付，工作目录内本轮确认的文档自动保存云端副本。目录外原件和历史路径由本人手动保存。详见[使用指南](docs/guides/服务经理智能团队使用指南.md)。
-- 本人已启用的 ACP 助手在数字员工右栏显示「工作空间」，支持文件树、Git 标记、文件预览与文件夹 ZIP 下载。配置自托管 ONLYOFFICE Docs 并升级至 Daemon 0.4.4 后，可在会话工作目录内编辑 DOCX、XLSX、PPTX，版本冲突时另存副本。只读 Office 预览依赖平台本地 LibreOffice，安装位置见[配置指南](docs/guides/configuration.md#数字员工文件预览)。Git 标记和目录消失后自动回退需要 Daemon 0.4.3 或更新版本。
-- 数字员工名册只显示已启用的助手。数字员工支持个人助手分组、首问自动命名、跨助手及会话内搜索、引用消息和从指定消息创建分支。分支沿用原工作目录，文件仍共享。可导出 Markdown、PDF 和 JSON。可从引用跳回原消息，在会话分支树定位分叉点。桌面端可拖动聊天区两侧的分隔线，分别调整助手列表和会话栏宽度。使用 Daemon 0.14.0 且 Agent 上报工具事件时，所有者还能展开执行步骤和文件差异。
-- 数字员工按会话保存待发消息，支持排队、插到队首和立即插入，支持动态头像、未读优先摘要、Markdown 回复与附件预览。本人 ACP 会话默认使用助手工作目录，输入区的文件夹按钮可在指定目录新建会话。模型菜单显示可识别的服务商、当前模型和档位，支持手动刷新。悬停或点击发送按钮旁的圆环可查看上下文用量，未上报时显示原因。Daemon 0.13.0 配合支持的 Agent 可设置思考深度、压缩上下文、查看上报用量。ZCode、DeepSeek Harness 的会话模型和思考深度切换需要 Daemon 0.18.0 或更高版本，发送前核对选择，DeepSeek 独立保存每个进程的默认值。
-- Daemon 0.22.0 默认让 Codex、ZCode 和 DeepSeek Harness 在独立后台运行。Mac 上的 ZCode 可按需加载 Excel、PPT、Word 和 PDF 文件处理技能。ZCode 自动回收闲置会话的内置插件缓存，保留各自的历史和插件数据。「我的电脑 → 环境检测」显示运行入口与联动设置。新增本人助手建议使用专用工作目录。升级前的原生会话保留历史，默认暂停续聊。机主可单独启用 [Mac 桌面会话同步](docs/guides/configuration.md#mac-桌面会话同步)。
-- 「配置 → 助手管理 → 我的通道」为微信、飞书、钉钉、MQTT、Webhook 和 Discord 分别绑定本人助手，支持通道级模型选择。「已配置」优先展示异常通道，「待关注」可单独筛出连接或处理异常。卡片提供配置、重新授权、检查绑定或查看电脑的入口。详见[消息通道指南](docs/guides/message-channels.md)。
-- 「开放社区 → 热点话题」展示团队精选、热榜和最新动态。成员可按主题和来源阅读事件、翻看配图、预览 Mermaid 长图的开头并点开全图、播放音视频和查看团队价值，点标题阅读补采的图文、表格与代码。管理员在「团队配置 → 热点话题」从预置信源库批量添加订阅或自定义信源，在「采集设置」配置平台模型和关注范围，试跑后启用采集。热榜优先展示多源事件，再按评分与时效补入单篇推荐。公网订阅按可用性安排采集，持续故障自动降频，恢复后继续更新，图片服务器出现故障时优先读缓存或切换配图，后台会单独探测恢复，不影响订阅采集。平台会清理公开原文中的推广，识别转载和二维码封面，并自动处理模型输出截断、数字校验与英文摘要翻译。详见[热点配置](docs/guides/configuration.md#团队热点话题)。
-- 「配置 → 模型配置」管理本人的对话、向量、生成、语音、决策模型与搜索引擎。对话模型可逐个设置上下文窗口、最大输出和思考深度，超级助理按主用与备用模型各自的设置调用。详见[个人模型配置](docs/guides/configuration.md#个人模型配置)。
-- 「我的电脑」和「我的通道」可按资源查看近 7、30、90 天的在线率、消息量、回复成功率与平均处理耗时。历史从启用采集后开始积累。通道卡片置于趋势上方，点卡片上的近七天受理量即可查看该来源的趋势。
-- 助手管理默认打开「我的助手」。列表显示名称、描述、执行引擎、启用开关、模型列表、本人对话数量及行内操作。待答数量在助手名称旁。筛选在左侧，新增助手在右侧。点模型数量可在右侧抽屉查看按供应商分组的模型。新建和配置支持选填助手描述，换电脑后根据目标机重新推荐工作目录。列表下方可看本人在数字员工近 7、30 天或自选日期的对话统计。切换页签保留各自的清单状态，刷新保留当前页签。新增或配置时可在工作目录输入框按 Enter 定位目录，再点按钮提交。「我的通道」按异常原因提供恢复入口，通道卡片可配置、测试和确认停用。「我的电脑」优先列出连接异常且影响助手的设备，支持行内环境检测与改名。默认设置、重新配对等入口在「更多操作」中。悬浮关联助手数可查看名单、状态和电脑最近通信，点按可查看详情。页面可见且空闲时每 15 秒刷新。
-- 数字员工的会话记录隐藏滚动条，时间下方只显示出错、进行中或未读。未读会话带流光边框，打开并看到回复后恢复普通边框。右键点击助手或会话行（键盘使用 Shift+F10）可打开操作菜单。右键自己的 ACP 助手选「编辑助手」直接打开右栏「助手配置」，可修改头像、名称、默认模型、默认工作目录和运行环境，按助手能力查看 Skills 和 MCP 服务。助手管理的配置弹窗继续保留。
-- 后台分两个工作区。**管理员**在 `/admin/users` 管平台账号、在 `/admin/feedback` 处理用户反馈、在 `/admin/knowledge` 管理共享知识库，在 `/admin/team/practices` 配置优秀实践每周话题，在 `/admin/team/materials` 精选和置顶案例附件，在 `/admin/team/login` 设置团队名称，在 `/admin/team/map` 下载模板、导出当前地图或上传 CSV 预览并发布。**平台用户**有运营看板、数字员工、项目管理、[个人笔记](docs/guides/服务经理智能团队使用指南.md#8-个人笔记)、开放社区、知识治理、轻量应用、事件中枢、助手管理、模型配置、外部集成 11 个页面。个人笔记只对本人可见，内置 5 个文档模板和 9 个白板模板，支持搜索、自动保存、修改标题和简介、归档与恢复，删除需二次确认。运营看板在侧栏标注「待建设」，使用 Signal 首页的本地示例数据。连接、同步和广告活动编辑仅在当前页面生效，导出仅模拟加入队列。点顶栏「作战地图」可查团队发布的条目、介绍和链接，关闭后留在原页面。[项目管理](docs/guides/服务经理智能团队使用指南.md#7-项目管理)支持从任务清单分工、拆分子任务、标记里程碑、记录进展和受阻、共享版本化资料并结项。总览统一显示我创建和参与的项目，点击整块指标即可筛选，按截止日查看交付任务。「项目任务」可切换我的任务、全部任务和单个项目，展开子任务或查看甘特图。个人清单与时间轴共用筛选，项目日历可补齐待排期任务的日期。点击月历中的「另有 X 项」可查看当天全部日程。月历和当天清单都优先显示未完成任务，已完成任务排在最后并以灰色显示。数据保存在服务端。页面与字段的归属见 `apps/web/src/pages/admin/OWNERSHIP.md`。
-- 普通用户可在[项目管理 → 团队成员](docs/guides/服务经理智能团队使用指南.md#团队成员)按姓名或工号找到同事，私聊时可发文字、图片和文件，图片可直接查看。无需共同项目，私聊不改变项目权限。侧栏和页签同步显示未读数。
-- 「轻量应用」默认打开「我的应用」。先新建应用，填写基本信息即可保存。点「进入应用」直接使用，点右侧的「…」可编辑信息、开发应用、管理共享或删除应用。新建和编辑时可为默认图标或预设图标设置颜色，也可上传图片。确认删除后无法恢复。升级前已删除的应用按原期限保留 30 天。选择「… → 开发应用」即可上传自包含 HTML 或标准 ZIP 发布包。开发模板可选，无需配置字段或传入业务参数。历史表单可编辑字段，表单与 AI Hot 均可另建独立网页版，保留原应用和数据。应用市场展示团队共享的应用。网页在浏览器沙箱运行，已有表单、清单和 AI Hot 继续可用。详见[成员使用指南](docs/guides/服务经理智能团队使用指南.md)。
-- 后台业务 API 不按 `admin` / `user` 逐接口授权，平台用户共享大部分管理能力。只向获准承担这些能力的人发放平台账号。知识治理是例外：它的接口按角色和资源归属逐次授权，拒绝全局 Bearer，私人库对管理员不可见，见 `docs/guides/knowledge.md`。
-- 前端组件只来自 ReUI（`apps/web/src/components/ui/` 与 `components/reui/`），缺组件用 `npm run reui -- add <名称>` 安装。设计规范是根目录 `DESIGN.md`，`apps/web/src/ui-conventions.test.ts` 是约定守卫。
+</details>
 
-## 文档
-
-| 文档 | 内容 |
-|---|---|
-| `AGENTS.md` | 编码代理的工作区指令：硬性规则、工作流程、命令、读取地图 |
-| `DESIGN.md` | 管理后台设计规范 |
-| `docs/README.md` | 全部文档的索引，标注现行 / 历史 / 归档 |
-| `docs/guides/runbook.md` | 运行手册：自测、Daemon 接入、迁移、现网切换、回滚 |
-| `docs/architecture/local-acp.md` | ACP 助手与 Daemon：配对、鉴权、证书、角色绑定 |
-| `docs/guides/configuration.md` | 配置项与环境变量 |
-| `docs/guides/knowledge.md` | 知识治理：成员与管理员旅程、私人库与权限边界、WeKnora 工作区密钥、HTTP 与 HTTPS 入口、投产门槛（候选实现） |
-| `docs/guides/服务经理智能团队使用指南.md` | 成员工作区使用指南 |
-| `CHANGELOG.md`、`docs/releases/` | 按日期的变更与决策记录；各版本的自测与发布记录 |
-
-## 安全
-
-- `eabot_config/` 下的活配置、令牌、密钥、节点登记、接入证书、团队账号文件一律不入库、不截图、不外发。代码、脚本和归档材料里不写真实凭据，提交前核对暂存改动。
-- 现网切换、迁移与回滚只按 `docs/guides/runbook.md` 执行，先约定维护窗口。
+仓库标识 `ServiceManagerBot` · [许可声明](package.json) `UNLICENSED`

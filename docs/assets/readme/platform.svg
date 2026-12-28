@@ -1,0 +1,176 @@
+<svg id="still" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 708" width="1200" height="708" role="img" aria-labelledby="title desc">
+  <title id="title">以 Personal Agent 为核心的企业智能协作平台</title>
+  <desc id="desc">事件中枢关联项目任务，按规则直接分派或交给超级助理。助理可以跟进项目、委派数字员工、调用外部工具。你查阅知识库、做决定，并在开放社区分享和复用经验。</desc>
+  <defs>
+    <radialGradient id="sky" cx=".5" cy=".44" r=".63">
+      <stop stop-color="#192e5f"/><stop offset=".62" stop-color="#101d38"/><stop offset="1" stop-color="#0a1429"/>
+    </radialGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#409cff" stop-opacity=".47"/><stop offset=".66" stop-color="#308bff" stop-opacity=".16"/><stop offset="1" stop-color="#4184ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="core" x1=".16" y1="0" x2=".8" y2="1">
+      <stop stop-color="#234f82"/><stop offset=".48" stop-color="#102c56"/><stop offset="1" stop-color="#1d2456"/>
+    </linearGradient>
+    <linearGradient id="rim" x1=".13" x2=".85" y2="1">
+      <stop stop-color="#78ffef"/><stop offset=".45" stop-color="#659eff"/><stop offset="1" stop-color="#ceabff"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#a9cfff" opacity=".12"/></pattern>
+    <path id="petal" d="M3 -43 Q3 -46 6 -44.5 L32 -33.5 C43 -29 46 -24 46 -16 C46 -7 39 -2 30 -3 C14 -6 6 -14 3 -30 Z"/>
+    <linearGradient id="glass" x1="0" y1=".1" x2="1" y2=".85">
+      <stop stop-color="#86faff" stop-opacity=".13"/><stop offset=".55" stop-color="#69caff" stop-opacity="0"/><stop offset="1" stop-color="#976aff" stop-opacity=".13"/>
+    </linearGradient>
+    <radialGradient id="spark">
+      <stop stop-color="#fff"/><stop offset=".14" stop-color="#bdffff" stop-opacity=".9"/>
+      <stop offset=".44" stop-color="#56d2ff" stop-opacity=".24"/><stop offset="1" stop-color="#2d91ff" stop-opacity="0"/>
+    </radialGradient>
+    <g id="beacon">
+      <circle r="25" fill="url(#spark)"/><circle r="4.2" fill="#fff"/>
+      <path d="M-22 0H22M0-12V12" stroke="#b2ecff" stroke-opacity=".68" stroke-width="1.1"/>
+    </g>
+    <g id="tile">
+      <rect x="-32" y="-32" width="64" height="64" rx="19" fill="currentColor" opacity=".12"/>
+      <rect x="-32" y="-32" width="64" height="64" rx="19" fill="none" stroke="currentColor" stroke-opacity=".22"/>
+    </g>
+    <marker id="blue" viewBox="0 0 16 16" refX="13" refY="8" markerWidth="17" markerHeight="17" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="m3 2 10 6-10 6" fill="none" stroke="#9ee8ff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="violet" viewBox="0 0 16 16" refX="13" refY="8" markerWidth="17" markerHeight="17" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="m3 2 10 6-10 6" fill="none" stroke="#cbb8ff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text {font:600 32px "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#f7fbff}
+      .glyph {fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+      .routes {fill:none;stroke-width:2.5;stroke-linecap:round;color:#6edfff}
+      .routes > path {stroke:currentColor;stroke-opacity:.62;marker-end:url(#blue)}
+      .member {color:#c0a4ff}
+      .member > path {marker-end:url(#violet)}
+      .panel {fill:currentColor;fill-opacity:.055;stroke:currentColor;stroke-width:1.7;stroke-opacity:.37}
+      /* Each pulse inherits the direction and normalized length of its route. */
+      .routes > use {
+        stroke:#fff;stroke-width:8;stroke-dasharray:.01 100;stroke-dashoffset:-46;
+        filter:drop-shadow(0 0 3px currentColor) drop-shadow(0 0 6px currentColor);
+        animation:flow var(--time) linear var(--phase) infinite
+      }
+      @keyframes flow {
+        0% {stroke-dashoffset:0;opacity:0}
+        10%,62% {opacity:1}
+        74%,100% {stroke-dashoffset:-100;opacity:0}
+      }
+      .orbit {animation:turn 42s linear infinite}
+      .inner {animation:turn 62s linear infinite reverse}
+      @keyframes turn {to {transform:rotate(360deg)}}
+      #still:target .orbit,#still:target .inner {animation:none}
+      #still:target .routes > use {display:none}
+      @media (prefers-reduced-motion:reduce) {
+        .routes > use,.orbit,.inner {animation:none}
+        .routes > use {display:none}
+      }
+    </style>
+  </defs>
+  <rect width="1200" height="708" rx="28" fill="url(#sky)"/>
+  <rect width="1200" height="708" rx="28" fill="url(#grid)"/>
+  <circle cx="600" cy="356" r="344" fill="url(#halo)"/>
+
+  <g class="routes">
+    <path id="associate" pathLength="100" d="M454 76H222Q182 76 182 116V175"/>
+    <use href="#associate" style="--time:5.4s;--phase:-1.6s"/>
+    <path id="direct" pathLength="100" d="M746 76H978Q1018 76 1018 116V175"/>
+    <use href="#direct" style="--time:5.4s;--phase:-3.6s"/>
+    <path id="evaluate" pathLength="100" d="M600 130V176"/>
+    <use href="#evaluate" style="--time:3s;--phase:-1.1s"/>
+    <path id="status" pathLength="100" d="M327 214H352C405 214 394 277 442 277"/>
+    <use href="#status" style="--time:3.8s;--phase:-1.8s"/>
+    <path id="track" pathLength="100" d="M424 322C387 322 398 256 352 256H327"/>
+    <use href="#track" style="--time:4.4s;--phase:-3.8s"/>
+    <path id="assign" pathLength="100" d="M758 277C806 277 795 214 848 214H873"/>
+    <use href="#assign" style="--time:3.8s;--phase:-2.9s"/>
+    <path id="reply" pathLength="100" d="M873 256H848C802 256 813 322 776 322"/>
+    <use href="#reply" style="--time:4.4s;--phase:-1.4s"/>
+    <path id="tool" pathLength="100" d="M776 390C813 390 802 452 848 452H873"/>
+    <use href="#tool" style="--time:4.5s;--phase:-1s"/>
+    <path id="data" pathLength="100" d="M873 494H848C795 494 806 435 758 435"/>
+    <use href="#data" style="--time:4s;--phase:-2.35s"/>
+  </g>
+
+  <g class="routes member">
+    <path id="request" pathLength="100" d="M626 533V572"/>
+    <use href="#request" style="--time:2.5s;--phase:-1.2s"/>
+    <path id="resume" pathLength="100" d="M574 572V533"/>
+    <use href="#resume" style="--time:2.5s;--phase:-2.3s"/>
+    <path id="read" pathLength="100" d="M182 534V591Q182 632 223 632H454"/>
+    <use href="#read" style="--time:5.6s;--phase:-2.1s"/>
+    <path id="publish" pathLength="100" d="M746 613H873"/>
+    <use href="#publish" style="--time:4.2s;--phase:-0.8s"/>
+    <path id="reuse" pathLength="100" d="M873 651H746"/>
+    <use href="#reuse" style="--time:4.2s;--phase:-3.1s"/>
+  </g>
+  <!-- The logo and type stay fixed as the two rims turn independently. -->
+  <g transform="translate(600 356) scale(1)">
+    <g fill="none">
+      <circle r="208" stroke="#80cfff" stroke-opacity=".38" stroke-dasharray="1 7" stroke-width="3"/>
+      <circle r="195" stroke="#99caff" stroke-opacity=".24"/>
+      <g class="orbit">
+        <circle r="195" stroke="url(#rim)" stroke-width="3" stroke-dasharray="125 181.3" transform="rotate(-60)" stroke-linecap="round"/>
+        <use href="#beacon" x="97.5" y="-168.9"/><use href="#beacon" x="-97.5" y="168.9"/>
+      </g>
+      <circle r="178" stroke="url(#rim)" stroke-opacity=".22" stroke-width="8"/>
+      <g class="inner">
+        <circle r="178" stroke="url(#rim)" stroke-width="5" stroke-dasharray="54 225.6" transform="rotate(38)" stroke-linecap="round"/>
+      </g>
+    </g>
+    <circle r="168" fill="url(#core)" stroke="url(#rim)" stroke-width="3"/>
+    <circle r="165" fill="url(#glass)" stroke="#95cfff" stroke-opacity=".3"/>
+    <g transform="translate(0 -79) scale(0.94)">
+      <use href="#petal" fill="#6deaff"/><use href="#petal" transform="rotate(90)" fill="#b7a3ff"/>
+      <use href="#petal" transform="rotate(180)" fill="#8db7ff"/><use href="#petal" transform="rotate(270)" fill="#e1f8ff"/>
+      <circle r="8" fill="#fff"/>
+    </g>
+    <g text-anchor="middle">
+      <text y="21" style="font-family:Arial,Helvetica,sans-serif;font-size:44px;font-weight:700;letter-spacing:-1px">Personal Agent</text>
+      <text y="80" style="font-size:34px;fill:#bceeff;letter-spacing:4px">超级助理</text>
+    </g>
+  </g>
+
+  <rect class="panel" x="468" y="27" width="264" height="98" rx="23" color="#6edfff"/>
+  <g transform="translate(523 76)" color="#ffba78">
+    <use href="#tile"/>
+    <path class="glyph" d="M-20 0h9l5-13 9 27 6-14h11"/>
+    <text x="52" y="11">事件中枢</text>
+  </g>
+  <rect class="panel" x="50" y="186" width="264" height="98" rx="23" color="#6edfff"/>
+  <g transform="translate(105 235)" color="#6deaff">
+    <use href="#tile"/>
+    <path class="glyph" d="M-17-15V15H17M-8-11H8M-8-2H1M4 7H15"/>
+    <text x="52" y="11">项目管理</text>
+  </g>
+  <rect class="panel" x="886" y="186" width="264" height="98" rx="23" color="#6edfff"/>
+  <g transform="translate(941 235)" color="#72e9da">
+    <use href="#tile"/>
+    <path class="glyph" d="M-14-10h28q4 0 4 4v17q0 4-4 4h-28q-4 0-4-4V-6q0-4 4-4ZM0-10v-7M-7 0v5M7 0v5M-23 0v5M23 0v5"/>
+    <text x="52" y="11">数字员工</text>
+  </g>
+  <rect class="panel" x="50" y="424" width="264" height="98" rx="23" color="#c0a4ff"/>
+  <g transform="translate(105 473)" color="#c7aeff">
+    <use href="#tile"/>
+    <path class="glyph" d="M0-8Q-6-14-16-12V10Q-6 8 0 14Q6 8 16 10V-12Q6-14 0-8V14"/>
+    <text x="52" y="11">知识治理</text>
+  </g>
+  <rect class="panel" x="886" y="424" width="264" height="98" rx="23" color="#6edfff"/>
+  <g transform="translate(941 473)" color="#91b9ff">
+    <use href="#tile"/>
+    <path class="glyph" d="M-11-5v6a11 11 0 0 0 22 0v-6ZM-6-5v-10M6-5v-10M0 12v6M-16-5h32"/>
+    <text x="52" y="11">外部集成</text>
+  </g>
+  <rect class="panel" x="468" y="583" width="264" height="98" rx="23" color="#c0a4ff"/>
+  <g transform="translate(523 632)" color="#c7aeff">
+    <use href="#tile"/>
+    <path class="glyph" d="M-9-8a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M-17 17v-4q0-9 11-9H6q11 0 11 9v4"/>
+    <text x="52" y="11">你来决定</text>
+  </g>
+  <rect class="panel" x="886" y="583" width="264" height="98" rx="23" color="#c0a4ff"/>
+  <g transform="translate(941 632)" color="#c7aeff">
+    <use href="#tile"/>
+    <path class="glyph" d="M-16-13H9V4H-5L-13 10V4H-16ZM15-5H18V11H14V17L6 11H0M-9-5H2"/>
+    <text x="52" y="11">开放社区</text>
+  </g>
+</svg>

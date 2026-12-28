@@ -1,0 +1,226 @@
+<svg id="still" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 684" width="1200" height="684" role="img" aria-labelledby="title desc">
+  <title id="title">事件中枢如何跟进一件事</title>
+  <desc id="desc">1 接收工单、告警或审批请求。2 匹配规则，关联项目任务。3 分派给数字员工或超级助理。需要决策时，4 由你选择方案，5 按决定续办。6 结果回写项目任务，预约复查的事项到期再跟进。</desc>
+  <defs>
+    <radialGradient id="sky" cx=".5" cy=".44" r=".63">
+      <stop stop-color="#192e5f"/><stop offset=".62" stop-color="#101d38"/><stop offset="1" stop-color="#0a1429"/>
+    </radialGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#409cff" stop-opacity=".47"/><stop offset=".66" stop-color="#308bff" stop-opacity=".16"/><stop offset="1" stop-color="#4184ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="core" x1=".16" y1="0" x2=".8" y2="1">
+      <stop stop-color="#234f82"/><stop offset=".48" stop-color="#102c56"/><stop offset="1" stop-color="#1d2456"/>
+    </linearGradient>
+    <linearGradient id="rim" x1=".13" x2=".85" y2="1">
+      <stop stop-color="#78ffef"/><stop offset=".45" stop-color="#659eff"/><stop offset="1" stop-color="#ceabff"/>
+    </linearGradient>
+    <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#a9cfff" opacity=".12"/></pattern>
+    <path id="petal" d="M3 -43 Q3 -46 6 -44.5 L32 -33.5 C43 -29 46 -24 46 -16 C46 -7 39 -2 30 -3 C14 -6 6 -14 3 -30 Z"/>
+    <linearGradient id="glass" x1="0" y1=".1" x2="1" y2=".85">
+      <stop stop-color="#86faff" stop-opacity=".13"/><stop offset=".55" stop-color="#69caff" stop-opacity="0"/><stop offset="1" stop-color="#976aff" stop-opacity=".13"/>
+    </linearGradient>
+    <radialGradient id="spark">
+      <stop stop-color="#fff"/><stop offset=".14" stop-color="#bdffff" stop-opacity=".9"/>
+      <stop offset=".44" stop-color="#56d2ff" stop-opacity=".24"/><stop offset="1" stop-color="#2d91ff" stop-opacity="0"/>
+    </radialGradient>
+    <g id="beacon">
+      <circle r="25" fill="url(#spark)"/><circle r="4.2" fill="#fff"/>
+      <path d="M-22 0H22M0-12V12" stroke="#b2ecff" stroke-opacity=".68" stroke-width="1.1"/>
+    </g>
+    <g id="tile">
+      <rect x="-32" y="-32" width="64" height="64" rx="19" fill="currentColor" opacity=".12"/>
+      <rect x="-32" y="-32" width="64" height="64" rx="19" fill="none" stroke="currentColor" stroke-opacity=".22"/>
+    </g>
+    <marker id="blue" viewBox="0 0 16 16" refX="13" refY="8" markerWidth="17" markerHeight="17" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="m3 2 10 6-10 6" fill="none" stroke="#9ee8ff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="violet" viewBox="0 0 16 16" refX="13" refY="8" markerWidth="17" markerHeight="17" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="m3 2 10 6-10 6" fill="none" stroke="#cbb8ff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="mint" viewBox="0 0 16 16" refX="13" refY="8" markerWidth="17" markerHeight="17" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="m3 2 10 6-10 6" fill="none" stroke="#8ef6db" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text {font:600 32px "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#f7fbff}
+      .glyph {fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+      .routes {fill:none;stroke-width:2.5;stroke-linecap:round;color:#6edfff}
+      .routes > path {stroke:currentColor;stroke-opacity:.62;marker-end:url(#blue)}
+      .member {color:#c0a4ff}
+      .member > path {marker-end:url(#violet)}
+      .return {color:#6fe5c9}
+      .return > path {marker-end:url(#mint)}
+      .panel {fill:currentColor;fill-opacity:.055;stroke:currentColor;stroke-width:1.7;stroke-opacity:.37}
+      .num {fill:currentColor;font:bold 25px Arial,sans-serif;text-anchor:middle}
+      /* Each pulse inherits the direction and normalized length of its route. */
+      .routes > use {
+        stroke:#fff;stroke-width:8;stroke-dasharray:.01 100;stroke-dashoffset:-46;
+        filter:drop-shadow(0 0 3px currentColor) drop-shadow(0 0 6px currentColor);
+        animation:var(--leg) 20s linear var(--phase) infinite
+      }
+      /* 0–10.5s: ask, resume and report. 10.5–20s: schedule a review and report. */
+      .active {opacity:0;fill:currentColor;animation:light 20s linear var(--phase) infinite}
+      @keyframes light {
+        0%,6%,100% {opacity:0}
+        1%,3.5% {opacity:.5}
+      }
+      @keyframes short {
+        0% {stroke-dashoffset:0;opacity:0}
+        0.6%,4.3% {opacity:1}
+        5%,100% {stroke-dashoffset:-100;opacity:0}
+      }
+      @keyframes long {
+        0% {stroke-dashoffset:0;opacity:0}
+        1%,8% {opacity:1}
+        9%,100% {stroke-dashoffset:-100;opacity:0}
+      }
+      .orbit {animation:turn 42s linear infinite}
+      .inner {animation:turn 62s linear infinite reverse}
+      @keyframes turn {to {transform:rotate(360deg)}}
+      #still:target .orbit,#still:target .inner {animation:none}
+      #still:target .routes > use,#still:target .active {display:none}
+      @media (prefers-reduced-motion:reduce) {
+        .routes > use,.orbit,.inner {animation:none}
+        .routes > use,.active {display:none}
+      }
+    </style>
+  </defs>
+  <rect width="1200" height="684" rx="28" fill="url(#sky)"/>
+  <rect width="1200" height="684" rx="28" fill="url(#grid)"/>
+  <circle cx="600" cy="332" r="344" fill="url(#halo)"/>
+
+  <g class="routes">
+    <path id="receive" pathLength="100" d="M318 332H445"/>
+    <use href="#receive" style="--leg:short;--phase:-20.4s"/>
+    <use href="#receive" style="--leg:short;--phase:-9.9s"/>
+    <path id="dispatch" pathLength="100" d="M755 332H882"/>
+    <use href="#dispatch" style="--leg:short;--phase:-19.3s"/>
+    <use href="#dispatch" style="--leg:short;--phase:-14.1s"/>
+    <use href="#dispatch" style="--leg:short;--phase:-8.8s"/>
+    <use href="#dispatch" style="--leg:short;--phase:-4.7s"/>
+  </g>
+
+  <g class="routes member">
+    <path id="ask" pathLength="100" d="M1028 495V571Q1028 613 986 613H949"/>
+    <use href="#ask" style="--leg:short;--phase:-18.2s"/>
+    <path id="answer" pathLength="100" d="M669 613H543"/>
+    <use href="#answer" style="--leg:short;--phase:-17.1s"/>
+    <path id="resume" pathLength="100" d="M390 561V527C390 466 422 432 480 432"/>
+    <use href="#resume" style="--leg:long;--phase:-16s"/>
+  </g>
+
+  <g class="routes return">
+    <path id="report" pathLength="100" d="M1028 169V110Q1028 68 986 68H741"/>
+    <use href="#report" style="--leg:long;--phase:-13s"/>
+    <use href="#report" style="--leg:long;--phase:-7.7s"/>
+    <use href="#report" style="--leg:long;--phase:-3.6s"/>
+    <path id="writeback" pathLength="100" d="M459 68H318"/>
+    <use href="#writeback" style="--leg:short;--phase:-11.1s"/>
+    <use href="#writeback" style="--leg:short;--phase:-1.7s"/>
+    <path id="review" pathLength="100" d="M600 120V177"/>
+    <use href="#review" style="--leg:short;--phase:-5.8s"/>
+  </g>
+  <!-- The logo and type stay fixed as the two rims turn independently. -->
+  <g transform="translate(600 332) scale(0.86)">
+    <g fill="none">
+      <circle r="208" stroke="#80cfff" stroke-opacity=".38" stroke-dasharray="1 7" stroke-width="3"/>
+      <circle r="195" stroke="#99caff" stroke-opacity=".24"/>
+      <g class="orbit">
+        <circle r="195" stroke="url(#rim)" stroke-width="3" stroke-dasharray="125 181.3" transform="rotate(-60)" stroke-linecap="round"/>
+        <use href="#beacon" x="97.5" y="-168.9"/><use href="#beacon" x="-97.5" y="168.9"/>
+      </g>
+      <circle r="178" stroke="url(#rim)" stroke-opacity=".22" stroke-width="8"/>
+      <g class="inner">
+        <circle r="178" stroke="url(#rim)" stroke-width="5" stroke-dasharray="54 225.6" transform="rotate(38)" stroke-linecap="round"/>
+      </g>
+    </g>
+    <circle r="168" fill="url(#core)" stroke="url(#rim)" stroke-width="3"/>
+    <circle r="165" fill="url(#glass)" stroke="#95cfff" stroke-opacity=".3"/>
+    <g text-anchor="middle">
+      <circle cy="-100" r="25" fill="#173c63" stroke="#7bddff" stroke-width="2"/>
+      <circle class="active" cy="-100" r="25" color="#6edfff" style="--phase:-19.5s"/>
+      <circle class="active" cy="-100" r="25" color="#6edfff" style="--phase:-14.3s"/>
+      <circle class="active" cy="-100" r="25" color="#6edfff" style="--phase:-9s"/>
+      <circle class="active" cy="-100" r="25" color="#6edfff" style="--phase:-4.9s"/>
+      <text y="-90" style="font:bold 30px Arial,sans-serif;fill:#9eeaff">2</text>
+      <text y="-6" style="font-size:49px;letter-spacing:2px">事件中枢</text>
+      <text y="52" style="font-size:32px;fill:#aff0ff">匹配规则</text>
+      <text y="99" style="font-size:32px;fill:#aff0ff">关联任务</text>
+    </g>
+  </g>
+
+  <rect class="panel" x="40" y="26" width="264" height="84" rx="23" color="#6fe5c9"/>
+  <g transform="translate(95 68)" color="#69e6cf">
+    <use href="#tile"/>
+    <path class="glyph" d="M-13-16H13V16H-13Z M-7-7l3 3 5-6 M5-7h3 M-7 6l3 3 5-6 M5 6h3"/>
+    <text x="52" y="11">项目任务</text>
+  </g>
+  <rect class="panel" x="470" y="26" width="260" height="84" rx="42" color="#6fe5c9"/>
+  <g color="#6fe5c9" transform="translate(600 68)">
+    <circle cx="-82" r="20" fill="currentColor" fill-opacity=".11" stroke="currentColor" stroke-width="1.6"/>
+    <circle class="active" cx="-82" r="20" style="--phase:-11.3s"/>
+    <circle class="active" cx="-82" r="20" style="--phase:-6s"/>
+    <circle class="active" cx="-82" r="20" style="--phase:-1.9s"/>
+    <text x="-82" y="9" class="num">6</text>
+    <text x="-45" y="11">结果反馈</text>
+  </g>
+  <text x="624" y="157" style="font-size:26px;fill:#99ebd8">到期复查</text>
+  <rect class="panel" x="36" y="180" width="272" height="304" rx="29" color="#6edfff"/>
+  <g color="#6edfff" transform="translate(172 225)">
+    <circle cx="-82" r="20" fill="currentColor" fill-opacity=".11" stroke="currentColor" stroke-width="1.6"/>
+    <circle class="active" cx="-82" r="20" style="--phase:-20.6s"/>
+    <circle class="active" cx="-82" r="20" style="--phase:-10.1s"/>
+    <text x="-82" y="9" class="num">1</text>
+    <text x="-45" y="11">事件接入</text>
+  </g>
+  <path d="M63 265h218" stroke="#94cfff" stroke-opacity=".3"/>
+  <rect class="panel" x="892" y="180" width="272" height="304" rx="29" color="#6edfff"/>
+  <g color="#6edfff" transform="translate(1028 225)">
+    <circle cx="-82" r="20" fill="currentColor" fill-opacity=".11" stroke="currentColor" stroke-width="1.6"/>
+    <circle class="active" cx="-82" r="20" style="--phase:-18.4s"/>
+    <circle class="active" cx="-82" r="20" style="--phase:-13.2s"/>
+    <circle class="active" cx="-82" r="20" style="--phase:-7.9s"/>
+    <circle class="active" cx="-82" r="20" style="--phase:-3.8s"/>
+    <text x="-82" y="9" class="num">3</text>
+    <text x="-45" y="11">分派执行</text>
+  </g>
+  <path d="M919 265h218" stroke="#94cfff" stroke-opacity=".3"/>
+  <g transform="translate(95 304)" color="#6bebdc">
+    <use href="#tile"/>
+    <path class="glyph" d="M-17-12H17V-5a5 5 0 0 0 0 10v7h-34V5a5 5 0 0 0 0-10Z M5-11v3m0 6v4m0 6v3"/>
+    <text x="52" y="11">新工单</text>
+  </g>
+  <g transform="translate(95 374)" color="#ffba78">
+    <use href="#tile"/>
+    <path class="glyph" d="M-20 0h9l5-13 9 27 6-14h11"/>
+    <text x="52" y="11">监控告警</text>
+  </g>
+  <g transform="translate(95 444)" color="#bdabff">
+    <use href="#tile"/>
+    <path class="glyph" d="M5-14h8v30h-26v-30h8M-5-17H5v6H-5ZM-6 2l4 4 8-9"/>
+    <text x="52" y="11">审批请求</text>
+  </g>
+  <g transform="translate(951 323)" color="#72e9da">
+    <use href="#tile"/>
+    <path class="glyph" d="M-14-10h28q4 0 4 4v17q0 4-4 4h-28q-4 0-4-4V-6q0-4 4-4ZM0-10v-7M-7 0v5M7 0v5M-23 0v5M23 0v5"/>
+    <text x="52" y="11">数字员工</text>
+  </g>
+  <g transform="translate(951 421)" color="#b2a4ff">
+    <use href="#tile"/>
+    <path class="glyph" d="M-3-16Q-1 1 14 3Q-1 5-3 21Q-5 5-20 3Q-1 1-3-16ZM14-20V-8M8-14h12"/>
+    <text x="52" y="11">超级助理</text>
+  </g>
+  <rect class="panel" x="678" y="571" width="260" height="84" rx="42" color="#c0a4ff"/>
+  <g color="#c0a4ff" transform="translate(808 613)">
+    <circle cx="-82" r="20" fill="currentColor" fill-opacity=".11" stroke="currentColor" stroke-width="1.6"/>
+    <circle class="active" cx="-82" r="20" style="--phase:-17.3s"/>
+    <text x="-82" y="9" class="num">4</text>
+    <text x="-45" y="11">你来决定</text>
+  </g>
+  <rect class="panel" x="247" y="571" width="286" height="84" rx="42" color="#c0a4ff"/>
+  <g color="#c0a4ff" transform="translate(374 613)">
+    <circle cx="-82" r="20" fill="currentColor" fill-opacity=".11" stroke="currentColor" stroke-width="1.6"/>
+    <circle class="active" cx="-82" r="20" style="--phase:-16.2s"/>
+    <text x="-82" y="9" class="num">5</text>
+    <text x="-45" y="11">按决定续办</text>
+  </g>
+</svg>
