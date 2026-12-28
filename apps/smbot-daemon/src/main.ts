@@ -5,6 +5,7 @@
  * 用退出码表达结果。`process.exitCode` 而不是 `process.exit()`：常驻命令要等所有句柄关闭，
  * 直接退出会丢掉尚未落盘的日志。
  */
+import { managedScript, supervise, supervised } from "./posix-supervisor.js"
 import { daemonHome } from "./paths.js"
 import { harnessOptions, reconcileHarness } from "./live/install.js"
 import { prepareLive } from "./live/prepare.js"
@@ -25,6 +26,8 @@ async function main(): Promise<void> {
     return
   }
   if (process.platform === "darwin" && process.argv[2] === "codex-bridge") return bridgeDesktop(process.argv.slice(3))
+  if (process.argv[2] === "run" && process.argv.length === 3 && managedScript(daemonHome()) && !supervised())
+    return supervise(process.argv[1]!)
   process.exitCode = await runCli(process.argv.slice(2))
 }
 

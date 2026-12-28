@@ -39,9 +39,9 @@ function bytesMatch(exe: string, sha256: string): boolean {
 const verified = new Map<string, { key: string; ok: boolean }>()
 
 /** 目录里没有安装包，或安装包与说明文件对不上时返回 null。 */
-export function readDaemonRelease(dir: string): DaemonRelease | null {
-  const file = path.join(dir, DAEMON_RELEASE_FILE)
-  const exe = path.join(dir, DAEMON_EXE_NAME)
+export function readDaemonRelease(dir: string, posix = false): DaemonRelease | null {
+  const file = path.join(dir, posix ? "release-posix.json" : DAEMON_RELEASE_FILE)
+  const exe = path.join(dir, posix ? "smbot-daemon.cjs" : DAEMON_EXE_NAME)
   if (!existsSync(file) || !existsSync(exe)) return null
   try {
     const doc: unknown = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""))
@@ -52,14 +52,14 @@ export function readDaemonRelease(dir: string): DaemonRelease | null {
     if (!Number.isSafeInteger(doc.size) || doc.size !== size || size < 1024 || size > 512 * 1024 * 1024) return null
     // 同长度替换时大小看不出差别，必须核对 SHA-256：配对与概览不能给出一个装不上的安装命令。
     const key = `${doc.sha256}:${size}:${stat.mtimeMs}:${stat.ino}`
-    const cached = verified.get(dir)
+    const cached = verified.get(exe)
     let ok: boolean
     if (cached?.key === key) {
       ok = cached.ok
     } else {
       ok = bytesMatch(exe, doc.sha256)
       if (verified.size >= 16) verified.clear()
-      verified.set(dir, { key, ok })
+      verified.set(exe, { key, ok })
     }
     if (!ok) return null
     return { version: doc.version, sha256: doc.sha256, size, dir, builtAt: typeof doc.builtAt === "string" ? doc.builtAt : null }
@@ -69,9 +69,9 @@ export function readDaemonRelease(dir: string): DaemonRelease | null {
 }
 
 /** 读出安装包并复核哈希；不一致返回 null。 */
-export function readDaemonExe(release: DaemonRelease): Buffer | null {
+export function readDaemonExe(release: DaemonRelease, posix = false): Buffer | null {
   try {
-    const exe = readFileSync(path.join(release.dir, DAEMON_EXE_NAME))
+    const exe = readFileSync(path.join(release.dir, posix ? "smbot-daemon.cjs" : DAEMON_EXE_NAME))
     if (exe.length !== release.size) return null
     return createHash("sha256").update(exe).digest("hex") === release.sha256 ? exe : null
   } catch {

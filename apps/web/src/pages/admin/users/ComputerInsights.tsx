@@ -34,7 +34,7 @@ export function computerInventory({ hosts, nodes, profiles, daemon, offlineAgent
     return {
       host, node, members, upgradeWait, upgrade, busy,
       affected: node?.state === 'online' ? 0 : members.filter(m => m.enabled).length,
-      available: host.os === 'windows' && upgrade.visible && !busy,
+      available: upgrade.visible && !busy,
     }
   })
 }

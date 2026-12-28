@@ -25,7 +25,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { AskForm } from './AskForm'
-import { EmployeeSteps } from './EmployeeSteps'
+import { EmployeeSteps, stepVerbs } from './EmployeeSteps'
 import { EmployeeMarkdown } from './EmployeeMarkdown'
 import { EmployeeAvatar, EmployeeContactAvatar, employeeTone } from './EmployeeAvatar'
 import { isImage, MessageFile } from './MessageFile'
@@ -109,7 +109,7 @@ function AnsweredAsks({ asks }: { asks: DigitalEmployeeAsk[] }) {
 }
 
 /** 等待助手输出时的状态行：显示已等待时长；等得较久时说明可能需要几分钟，并提醒可以停止。 */
-function ThinkingStatus({ waiting, startedAt }: { waiting: boolean; startedAt: number }) {
+function ThinkingStatus({ waiting, startedAt, phase }: { waiting: boolean; startedAt: number; phase?: string | undefined }) {
   const [seconds, setSeconds] = useState(0)
   useEffect(() => {
     // 等待时长必须按真实时钟计算；后台标签页的定时器被节流后也不会虚报等待时间。
@@ -120,20 +120,20 @@ function ThinkingStatus({ waiting, startedAt }: { waiting: boolean; startedAt: n
   }, [startedAt])
   const waited = [Math.floor(seconds / 60),seconds % 60].map(n => String(n).padStart(2,'0')).join(':')
   return <span role="status" className="flex flex-wrap items-center gap-2 leading-6 text-muted-foreground">
-    <Spinner />{waiting ? '需要你补充信息' : '正在思考…'}
+    <Spinner />{waiting ? '需要你补充信息' : phase ?? '正在思考…'}
     {waited && !waiting && <span className="text-xs">{waited}</span>}
   </span>
 }
 
 /** 助手的一条回复：正文到达前显示等待状态，失败显示原因，被停止时保留停止前已生成的内容。 */
-function AssistantBody({ message, waiting }: { message: DigitalEmployeeMessage; waiting: boolean }) {
+function AssistantBody({ message, waiting, phase }: { message: DigitalEmployeeMessage; waiting: boolean; phase?: string | undefined }) {
   const shown = message.text
   if (message.status === 'failed') {
     return <Bubble variant="destructive" className={MESSAGE_WIDTH}><BubbleContent className="whitespace-pre-wrap">{message.text || '助手运行失败，请稍后重试'}</BubbleContent></Bubble>
   }
   // 中断且没有任何正文时，原因显示在下面的一行提示里，这里不再排一段正文。
   if (message.status === 'interrupted' && EMPLOYEE_INTERRUPT_NOTICES.includes(message.text)) return null
-  if (!shown) return <Bubble variant="muted" className={MESSAGE_WIDTH}><BubbleContent><ThinkingStatus startedAt={message.createdAt} waiting={waiting} /></BubbleContent></Bubble>
+  if (!shown) return <Bubble variant="muted" className={MESSAGE_WIDTH}><BubbleContent><ThinkingStatus phase={phase} startedAt={message.createdAt} waiting={waiting} /></BubbleContent></Bubble>
   return <Bubble variant="muted" className={MESSAGE_WIDTH}>
     <BubbleContent>
       <EmployeeMarkdown text={shown} streaming={message.status === 'running'} />
@@ -195,7 +195,12 @@ function ChatMessageRow({ agent, locate, quote, branch, regenerate, ownerAgent, 
   const mine = message.role === 'user'
   const parts = splitAttachments(message.text)
   const quoted = splitQuote(parts.text)
+  const unsent = !mine && message.status === 'interrupted' && /^(请将目标电脑上的 Daemon 升级到 [\d.]+ 或更高版本|电脑不可用或助手权限已变化)，本轮未发送$/.test(message.text)
+  if (unsent) message = { ...message, status: 'failed' }
   const stopped = message.status === 'interrupted'
+  const step = message.steps?.slice().reverse().find(item => item.status === 'in_progress')
+  const progress = latest && !waiting && !message.text && (notice === '正在连接助手…' || notice?.startsWith('正在目标电脑上排队'))
+  const phase = progress ? notice ?? undefined : step ? `正在${stepVerbs[step.kind] ?? '执行工具'}…` : undefined
   const stoppedText = runtimeError || (EMPLOYEE_INTERRUPT_NOTICES.includes(message.text) ? message.text : '已停止生成，以上是停止前已经生成的内容')
   const shown = useReplyText(message, latest && !waiting, fresh)
   const elapsed = replyDuration(message.elapsedMs)
@@ -219,7 +224,8 @@ function ChatMessageRow({ agent, locate, quote, branch, regenerate, ownerAgent, 
             <Clock className="size-3" />用时 {elapsed}
           </span>}
           <EmployeeSteps message={message} />
-          <AssistantBody message={{ ...message, text: shown }} waiting={waiting} />
+          <AssistantBody message={{ ...message, text: shown }} waiting={waiting} phase={phase} />
+          {step && shown && message.status === 'running' && !waiting && <ThinkingStatus waiting={false} startedAt={message.createdAt} phase={phase} />}
           {showFooter && ownerAgent && message.status === 'complete' && deliveredFiles(message.text).map(path =>
             <MessageFile key={path} agent={ownerAgent} conversation={message.conversationId} path={path} />)}
         </>}
@@ -235,7 +241,7 @@ function ChatMessageRow({ agent, locate, quote, branch, regenerate, ownerAgent, 
         </MessageFooter>
       </MessageContent>
     </Message>
-    {!mine && message.status === 'running' && notice && latest && <Marker variant="default" className="text-xs">
+    {!mine && message.status === 'running' && notice && latest && !progress && <Marker variant="default" className="text-xs">
       <MarkerIcon><ShieldAlert aria-hidden /></MarkerIcon>
       <MarkerContent>{notice}</MarkerContent>
     </Marker>}
@@ -511,9 +517,11 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
   const receive = useRef<((files: FileList) => void) | null>(null)
   const [uploading, setUploading] = useState(false)
   const readOnly = agentBlock === 'disabled' || conversation?.archived
+  const required = agent?.requiredDaemon || ((conversation?.model || conversation?.thought) && agent?.selectionDaemon)
+    || ((conversation?.thought || draft.trim() === '/compact') && agent?.controlsDaemon)
   const composerLocked = creating || uploading || Boolean(readOnly) || !agent || agentBlock !== null || loading || Boolean(error)
-  const canSend = !composerLocked && !sending && !active && hasInput
-  const canQueue = !composerLocked && !sending && active && hasInput
+  const canSend = !required && !composerLocked && !sending && !active && hasInput
+  const canQueue = !required && !composerLocked && !sending && active && hasInput
   const readPositionId = conversation ? positions?.[conversation.id] ?? '' : ''
   const anchorMessageId = windowed.browsing || windowed.hit ? undefined : selectVisibleReadCandidate(messages, unreadMessageId ? [unreadMessageId] : [], readPositionId, consumedAnchorId)
   const positioningVisibility = anchorMessageId ? '[content-visibility:visible]' : undefined
@@ -584,9 +592,9 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
   // 重试只给会话末尾那一轮的失败或停止；发送中禁用，免得连点开出两轮。
   const retryPrompt = onRetryReply && !windowed.hasNewer ? retryablePrompt(messages) : ''
   const retry = retryPrompt && onRetryReply ? () => onRetryReply(retryPrompt) : undefined
-  const showStarters = !uploading && !parts.paths.length && !readOnly && Boolean(agent && agentBlock === null) && messages.length === 0 && asks.length === 0 && !active && !loading && !error
+  const showStarters = !required && !uploading && !parts.paths.length && !readOnly && Boolean(agent && agentBlock === null) && messages.length === 0 && asks.length === 0 && !active && !loading && !error
   const offlineHint = agentBlock === 'host_offline' ? '助手所在电脑未连接，恢复后可继续对话' : null
-  const composerHint = offlineHint ?? (canQueue ? 'Enter 排到本轮结束后发送，Shift + Enter 换行' : active ? '回复完成后才能发送下一条' : 'Enter 发送，Shift + Enter 换行')
+  const composerHint = required ? '请先升级 Daemon 后再发送' : offlineHint ?? (canQueue ? 'Enter 排到本轮结束后发送，Shift + Enter 换行' : active ? '回复完成后才能发送下一条' : 'Enter 发送，Shift + Enter 换行')
   const placeholder = !agent
     ? '先选择一位助手'
     : offlineHint ?? (waiting
@@ -732,7 +740,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
               <MessageScrollerContent className="w-full gap-4 px-3 py-4 sm:px-5 sm:py-5">
                 {pollingError && <MessageScrollerItem messageId={`polling-error-${conversation?.id ?? agent?.id ?? ''}`} className={positioningVisibility}><RetryAlert title="实时更新中断" error={pollingError} onRetry={onRetryPolling} /></MessageScrollerItem>}
                 {!welcome && messages.length === 0 && asks.length === 0 && <MessageScrollerItem messageId="conversation-empty" className={cn('flex flex-1 items-stretch', positioningVisibility)}>
-                  <ConversationIntro agent={agent} block={agentBlock} showStarters={showStarters} disabled={composerLocked || sending || active} onSuggestion={onSuggestion} />
+                  <ConversationIntro agent={agent} block={agentBlock} showStarters={showStarters} disabled={!!required || composerLocked || sending || active} onSuggestion={onSuggestion} />
                 </MessageScrollerItem>}
                 {messages.map((message, index) => {
                   const last = !windowed.hasNewer && index === messages.length - 1
@@ -745,7 +753,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
                         quote={!readOnly && !composerLocked && message.text && message.status === 'complete' ? () => quote(message) : undefined}
                         branch={onBranch && agentBlock === null && message.status === 'complete' && !sending && !creating && !uploading ? () => onBranch(message.id) : undefined}
                         regenerate={last && message.status === 'complete' && previousPrompt && previousPrompt !== '/compact' && onRetryReply && !readOnly ? () => onRetryReply(previousPrompt) : undefined}
-                        ownerAgent={agent && !agent.shared && agent.description !== 'OpenBot' && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} fresh={freshReply} latest={last} notice={notice} runtimeError={last ? runtimeError : null} onRetry={last ? retry : undefined} retryDisabled={composerLocked || active || sending} />
+                        ownerAgent={agent && !agent.shared && agent.description !== 'OpenBot' && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} fresh={freshReply} latest={last} notice={notice} runtimeError={last ? runtimeError : null} onRetry={last ? retry : undefined} retryDisabled={!!required || composerLocked || active || sending} />
                     </MessageScrollerItem>
                   </Fragment>
                 })}
@@ -793,7 +801,19 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
           <a href={agent.hostId ? '/assistants#computers/' + encodeURIComponent(agent.hostId) : '/assistants#computers'}>查看电脑连接</a>
         </Button></AlertAction>}
       </Alert>}
-      {sendError && <Alert variant="destructive">
+      {sending && <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Spinner />{active ? '正在提交消息…' : '正在发送…'}
+      </span>}
+      {!sending && active && !liveMessages.some(message => message.status === 'running') && !waiting &&
+        <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner />正在连接助手…</span>}
+      {required && agent && !agentBlock && <Alert variant="warning" role="status">
+        <AlertTitle>需要 Daemon {required} 或更高版本</AlertTitle>
+        <AlertDescription>{agent.shared ? '请联系助手所有者更新电脑上的 Daemon。' : '请先升级助手所在电脑，草稿会保留。'}</AlertDescription>
+        {!agent.shared && <AlertAction><Button asChild variant="outline" size="sm">
+          <a href={agent.hostId ? '/assistants#computers/' + encodeURIComponent(agent.hostId) : '/assistants#computers'}>查看电脑升级</a>
+        </Button></AlertAction>}
+      </Alert>}
+      {sendError && !required && <Alert variant="destructive">
         <AlertTitle>消息发送失败</AlertTitle><AlertDescription>{sendError}</AlertDescription>
         <AlertAction><Button type="button" variant="outline" size="sm" disabled={!canSend} onClick={() => { composerRef.current?.focus(); onSend() }}>重试</Button></AlertAction>
       </Alert>}
@@ -802,7 +822,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
           <div className="flex items-center gap-2">
             <Clock aria-hidden className="size-4 text-muted-foreground" />
             <span>{active ? '本轮结束后自动发送' : '等待发送'} · {queue.length}</span>
-            {!active && queue[0]?.clientMessageId && <Button type="button" size="sm" disabled={sending || composerLocked} onClick={onResumeQueue}>继续发送</Button>}
+            {!active && queue[0]?.clientMessageId && <Button type="button" size="sm" disabled={!!required || sending || composerLocked} onClick={onResumeQueue}>继续发送</Button>}
           </div>
           {queue.map((item, index) => <div key={item.clientMessageId} className="flex items-center gap-2">
             <span className="text-xs text-muted-foreground">{index + 1}</span>
@@ -865,13 +885,13 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
           {active ? <Button className="rounded-full" type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling} onClick={onCancel}>
             {cancelling ? <Spinner /> : <Square aria-hidden />}
           </Button> : <Button className="rounded-full" type="submit" size="icon" aria-label="发送" title="发送"
-            variant={canSend ? 'default' : 'secondary'} aria-disabled={!canSend} disabled={composerLocked || sending}>
+            variant={canSend ? 'default' : 'secondary'} aria-disabled={!canSend} disabled={!!required || composerLocked || sending}>
             {sending ? <Spinner /> : <ArrowUp aria-hidden />}
           </Button>}
         </InputGroupAddon>
       </InputGroup>
       {welcome && <div className="flex flex-wrap justify-center gap-2" aria-label="可以这样开始">
-        <StarterButtons disabled={composerLocked || sending} onSuggestion={onSuggestion} />
+        <StarterButtons disabled={!!required || composerLocked || sending} onSuggestion={onSuggestion} />
       </div>}
     </form>}
   </section>

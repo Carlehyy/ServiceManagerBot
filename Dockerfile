@@ -44,6 +44,7 @@ RUN --mount=type=bind,from=island,source=/build/runtimes,target=/runtimes \
 COPY --link --from=island /build/dist/island/ /app/dist/island/
 COPY --from=build /build/apps/smbot-daemon/release/ ./apps/smbot-daemon/release/
 COPY package.json package-lock.json ./
+COPY deploy/cloud/daemon-entrypoint.sh ./bin/
 # Enable manifest installation. No HTTP connection without an operator-supplied policy.
 ENV SMBOT_PLUGIN_HTTP_ENABLED=1 SMBOT_PLUGIN_HTTP_TARGETS_FILE=/app/eabot_config/personal-http-targets.json
 USER node

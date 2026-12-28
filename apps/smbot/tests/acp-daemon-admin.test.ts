@@ -339,6 +339,19 @@ describe("撤销连接", () => {
   })
 })
 
+it("自动升级仅允许管理自己的电脑，保留并发保存校验", async () => {
+  const w = await setup()
+  const revision = w.revision()
+  const url = "/api/admin/acp/hosts/pc-a/autoUpgrade"
+  expect((await w.post(w.member, url.replace("pc-a", "pc-b"), { revision, value: false })).statusCode).toBe(404)
+  expect((await w.post(w.member, url, { revision, value: "false" })).statusCode).toBe(400)
+  const result = await w.post(w.member, url, { revision, value: false })
+  expect(result.json().hosts).toContainEqual(expect.objectContaining({ id: "pc-a", autoUpgrade: false }))
+  expect((await w.post(w.member, url, { revision, value: true })).statusCode).toBe(409)
+  const enabled = await w.post(w.member, url, { revision: w.revision(), value: true })
+  expect(enabled.json().hosts.find((h: { id: string }) => h.id === "pc-a")).not.toHaveProperty("autoUpgrade")
+})
+
 describe("默认电脑", () => {
   it("设置与取消：每人至多一台，他人名下的默认电脑不受影响", async () => {
     const w = await setup()
@@ -503,6 +516,7 @@ describe("授权分类与成员可用路由", () => {
       "/api/admin/acp/pairing/:code",
       "/api/admin/acp/hosts/:hostId/revoke",
       "/api/admin/acp/hosts/:hostId/default",
+      "/api/admin/acp/hosts/:hostId/autoUpgrade",
       "/api/admin/acp/hosts/:hostId/upgrade",
       "/api/admin/acp/directories",
     ]

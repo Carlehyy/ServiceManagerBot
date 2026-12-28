@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { accessSync, mkdirSync, renameSync, rmSync, writeFileSync, constants, existsSync, realpathSync, statSync } from "node:fs"
+import { readFileSync, accessSync, mkdirSync, renameSync, rmSync, writeFileSync, constants, existsSync, realpathSync, statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { gunzipSync } from "node:zlib"
@@ -39,6 +39,18 @@ function usable(file: string, mode: number) {
   } catch { return false }
 }
 
+// This legacy PATH shim hides the actual runtime and package tree from the
+// Mac sandbox. Use the bundled bridge instead of granting wider filesystem access.
+function legacyZcodeShim(file: string): boolean {
+  try {
+    if (statSync(file).size > 2048) return false
+    const lines = readFileSync(file, "utf8").trim().split("\n")
+    if (lines.length !== 2 || lines[0] !== "#!/bin/sh") return false
+    const bin = /^exec "(\/[^"]+\/node_modules\/\.bin)\/node" /.exec(lines[1]!)?.[1]
+    return !!bin && lines[1] === `exec "${bin}/node" "${bin}/zcode-acp-server" "$@"`
+  } catch { return false }
+}
+
 // Inspection and launch select the same entry. Creating files and starting
 // Electron are deferred until a stream actually opens.
 function resolveAgent(id: AcpPresetId, env: NodeJS.ProcessEnv, desktop?: MacDesktop):
@@ -50,7 +62,7 @@ function resolveAgent(id: AcpPresetId, env: NodeJS.ProcessEnv, desktop?: MacDesk
   if (!file && override) return
   if (!file && id === "codex" && bundledAdapter(env)) return { source: "desktop", launch: () => adapterLaunch(env) }
   const adapters = desktop?.adapters
-  if (desktop && adapters && !file && id === "zcode" && !env.ZCODE_BIN) {
+  if (desktop && adapters && id === "zcode" && !env.ZCODE_BIN && (!file || (!override && legacyZcodeShim(file)))) {
     for (const root of desktop.applications) {
       const contents = path.join(root, "ZCode.app/Contents")
       const electron = path.join(contents, "MacOS/ZCode")

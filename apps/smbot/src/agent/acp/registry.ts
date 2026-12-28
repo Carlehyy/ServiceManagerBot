@@ -53,8 +53,8 @@ export interface AcpDaemonChannel {
   version(): number
 }
 
-/** 显示名称与默认标记只影响管理界面，修改它们不应使助手会话失效。 */
-function hostIdentity(host: AcpHost): Omit<AcpHost, "name" | "default"> {
+/** 显示名称、默认标记和升级偏好只影响管理界面，修改它们不应使助手会话失效。 */
+function hostIdentity(host: AcpHost): Omit<AcpHost, "name" | "default" | "autoUpgrade"> {
   const { id, kind, os, ownerId } = host
   return { id, kind, os, ownerId }
 }

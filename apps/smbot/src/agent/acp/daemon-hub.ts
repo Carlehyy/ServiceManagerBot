@@ -84,6 +84,9 @@ export interface DaemonHubOptions {
     byToken(token: string): AcpNodeRecord | null
     signing(): DaemonSigning
   }
+  automatic?: (hostId: string) => boolean
+  posixRelease?: () => { version: string; sha256: string; size: number } | null
+  posixReleaseBytes?: () => Buffer | null
   release: () => { version: string; sha256: string; size: number } | null
   releaseBytes: () => Buffer | null
   now?: () => number
@@ -129,6 +132,7 @@ interface Session {
   /** 已超时、已被放弃的 RPC id：迟到的应答直接忽略，不能按坏帧把整条连接断开。 */
   abandoned: Set<string>
   update: UpdateState | null
+  nextCheck?: number
   helloTimer: NodeJS.Timeout | null
   online: boolean
 }
@@ -170,6 +174,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
       ...(frame.turns === true && frame.codexSettings === true && frame.personalSettings === true ? { personalSettings: true } : {}),
       ...(frame.turns === true && frame.codexSettings === true ? { codexSettings: true } : {}),
       ...(frame.sessionGuards === true && frame.isolatedZcodeProbe === true ? { isolatedZcodeProbe: true } : {}),
+      ...(frame.posixUpdate === true ? { posixUpdate: true } : {}),
       ...(frame.isolatedSelection === true ? { isolatedSelection: true } : {}),
       ...(frame.turns === true && frame.isolatedSelection === true && frame.desktopSettings === true ? { desktopSettings: true } : {}),
       ...(frame.sessionControls === true ? { sessionControls: true } : {}),
@@ -315,6 +320,16 @@ export interface DaemonNodeStatus {
   update: { state: DaemonUpdateState; version: string; reason?: string } | null
 }
 
+// Only stable numeric releases participate. Never replace a newer local build.
+export function newerRelease(target: string, current: string): boolean {
+  const stable = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
+  if (!stable.test(target) || !stable.test(current)) return false
+  const before = current.split(".").map(Number)
+  for (const [i, n] of target.split(".").map(Number).entries())
+    if (n !== before[i]) return n > before[i]!
+  return false
+}
+
 export class DaemonHub {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: DAEMON_MAX_FRAME_BYTES, perMessageDeflate: false })
   private readonly sessions = new Map<string, Session>()
@@ -342,6 +357,7 @@ export class DaemonHub {
 
   async close(): Promise<void> {
     this.closed = true
+    clearInterval(this.upgradeTimer)
     if (this.pingTimer) clearInterval(this.pingTimer)
     this.pingTimer = null
     for (const record of this.upgrades.values()) {
@@ -371,6 +387,7 @@ export class DaemonHub {
 
   sendTurn(nodeId: string, frame: TurnCommand): boolean {
     const s = this.sessions.get(nodeId)
+    if (frame.t === "turn.start" && s?.update?.state === "applying") return false
     return !!s?.hello?.turns && s.ws.bufferedAmount < DAEMON_MAX_FRAME_BYTES && sendFrame(s, frame)
   }
 
@@ -407,7 +424,7 @@ export class DaemonHub {
   openStream(nodeId: string, params: { preset: string; cwd: string; probe?: true }, sink: AcpTransportSink): AcpTransport | null {
     const session = this.sessions.get(nodeId)
     if (!session) return null
-    if (this.isFull(nodeId, params.probe !== true)) throw new DaemonHubError(DAEMON_RPC_ERROR.HOST_BUSY)
+    if (session.update?.state === "applying" || this.isFull(nodeId, params.probe !== true)) throw new DaemonHubError(DAEMON_RPC_ERROR.HOST_BUSY)
     const streamId = randomUUID()
     const transport = new DaemonStreamTransport(session, streamId, sink, params.probe === true)
     session.streams.set(streamId, transport)
@@ -436,7 +453,7 @@ export class DaemonHub {
   async rpc<K extends DaemonRpcMethod>(nodeId: string, method: K, params: DaemonRpcParams[K], timeoutMs: number): Promise<DaemonRpcResults[K]> {
     const session = this.sessions.get(nodeId)
     if (!session) throw new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE)
-    if (session.rpc !== null) throw new DaemonHubError(DAEMON_RPC_ERROR.BUSY)
+    if (session.update?.state === "applying" || session.rpc !== null) throw new DaemonHubError(DAEMON_RPC_ERROR.BUSY)
     const id = randomUUID()
     return new Promise<DaemonRpcResults[K]>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -457,19 +474,49 @@ export class DaemonHub {
     })
   }
 
+  private packageFor(hello: DaemonHelloFrame | null) {
+    if (hello?.os.name === "windows") return this.options.release()
+    return hello?.posixUpdate ? this.options.posixRelease?.() ?? null : null
+  }
+
+  // One timer also covers connections accepted via the HTTPS proxy without attach().
+  private upgradeTimer?: NodeJS.Timeout
+  checkUpdates(): void {
+    if (!this.options.automatic || this.closed) return
+    const now = this.now()
+    let slots = 2
+    for (const s of this.sessions.values()) if (s.update && s.update.state !== "failed") slots--
+    for (const [id, s] of this.sessions) {
+      if (slots <= 0) break
+      if (!s.hello || (s.nextCheck ?? 0) > now || s.rpc || s.streams.size || (s.update && s.update.state !== "failed")) continue
+      s.nextCheck = now + 60_000
+      try {
+        const node = this.options.nodes.byId(id)
+        if (!node || node.revoked || !this.options.automatic(node.hostId)) continue
+        const release = this.packageFor(s.hello)
+        if (!release || !newerRelease(release.version, s.hello.daemonVersion)) continue
+        const previous = this.upgrades.get(id)
+        if (previous?.version === release.version && (previous.state === "applying" ||
+          (previous.state === "failed" && previous.reason !== "busy" && now - previous.at < 30 * 60_000))) continue
+        this.startUpdate(id)
+        slots--
+      } catch { /* Recheck the workspace and package on the next tick. */ }
+    }
+  }
+
   /** 开始给在线节点推送安装包；推送在后台进行，结果经 nodeStatus().update 与 upgradeOutcome() 反映。 */
   startUpdate(nodeId: string): void {
     const session = this.sessions.get(nodeId)
     if (!session) throw new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE)
     // 升级会重启 Daemon，正在运行的助手进程无法续接：有活动流时先拒绝（Daemon 收齐后还会再检查一次）。
-    if (session.streams.size > 0) throw new DaemonHubError(DAEMON_RPC_ERROR.BUSY)
+    if (session.rpc || session.streams.size > 0) throw new DaemonHubError(DAEMON_RPC_ERROR.BUSY)
     const current = session.update
     if (current && (current.state === "offering" || current.state === "transferring" || current.state === "applying")) {
       throw new DaemonHubError(DAEMON_RPC_ERROR.BUSY)
     }
-    const release = session.hello?.os.name === "windows" ? this.options.release() : null
+    const release = this.packageFor(session.hello)
     if (!release) throw new DaemonHubError("daemon_release_unavailable")
-    if (session.hello?.daemonVersion === release.version) throw new DaemonHubError("daemon_up_to_date")
+    if (!session.hello || !newerRelease(release.version, session.hello.daemonVersion)) throw new DaemonHubError("daemon_up_to_date")
     // 新的升级开始：上一次升级的结果不再展示。
     this.clearUpgrade(nodeId)
     void this.pushUpdate(session, release)
@@ -482,14 +529,14 @@ export class DaemonHub {
     const nodeId = session.nodeId ?? "-"
     try {
       const signature = this.options.nodes.signing().sign(daemonUpdatePayload(release.version, release.sha256, release.size)).toString("hex")
-      if (!sendFrame(session, { t: "update.offer", ...release, signature, chunkSize: UPDATE_CHUNK_BYTES })) throw new Error("offline")
+      if (!sendFrame(session, { t: "update.offer", version: release.version, size: release.size, sha256: release.sha256, signature, chunkSize: UPDATE_CHUNK_BYTES })) throw new Error("offline")
       const answer = await this.waitFor(session, update, this.options.updateAcceptTimeoutMs ?? UPDATE_ACCEPT_TIMEOUT_MS)
       if (answer.t !== "update.accept") {
         const reason = clean(answer.reason, 64) ? answer.reason : "declined"
         throw new UpdateFailure("declined", reason)
       }
       update.state = "transferring"
-      const exe = this.options.releaseBytes()
+      const exe = session.hello?.os.name === "windows" ? this.options.releaseBytes() : this.options.posixReleaseBytes?.()
       if (!exe) throw new UpdateFailure("release_unavailable")
       for (let seq = 0, offset = 0; offset < exe.length; seq++, offset += UPDATE_CHUNK_BYTES) {
         if (session.update !== update) throw new Error("offline")
@@ -497,6 +544,10 @@ export class DaemonHub {
           throw new Error("offline")
         }
         await this.drain(session)
+      }
+      if (session.rpc || session.streams.size) {
+        sendFrame(session, { t: "update.abort", transferId })
+        throw new UpdateFailure("failed", "busy")
       }
       if (!sendFrame(session, { t: "update.done", transferId })) throw new Error("offline")
       update.state = "applying"
@@ -530,6 +581,11 @@ export class DaemonHub {
       if (record === undefined || record.state !== "applying") return
       record.state = "failed"
       record.reason = "confirm_timeout"
+      const session = this.sessions.get(nodeId)
+      if (session?.update?.state === "applying" && session.update.version === version) {
+        session.update.state = "failed"
+        session.update.reason = record.reason
+      }
       record.at = this.now()
       record.timer = null
       log("daemon", `节点 ${nodeId} 升级后未等到版本 ${version} 的连接，记为未完成`)
@@ -687,7 +743,7 @@ export class DaemonHub {
     session.hello = parsed.hello
     session.online = true
     this.pending.delete(session)
-    const release = session.hello?.os.name === "windows" ? this.options.release() : null
+    const release = this.packageFor(session.hello)
     const previous = this.sessions.get(nodeId)
     this.sessions.set(nodeId, session)
     if (!sendFrame(session, {
@@ -702,6 +758,10 @@ export class DaemonHub {
     // 升级后的确认来自一条新连接：版本相符才算升级成功。
     this.confirmUpgrade(nodeId, parsed.hello.daemonVersion)
     this.recordRollback(nodeId, parsed.hello.rolledBack)
+    if (this.options.automatic && !this.upgradeTimer) {
+      this.upgradeTimer = setInterval(() => this.checkUpdates(), 15_000)
+      this.upgradeTimer.unref()
+    }
     log("daemon", `节点上线: ${parsed.hello.computerName} (${parsed.hello.os.name} ${parsed.hello.os.release}) daemon=${parsed.hello.daemonVersion}`)
     try {
       this.options.onHello?.(nodeId, parsed.hello)

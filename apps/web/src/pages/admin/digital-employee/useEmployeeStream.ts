@@ -113,7 +113,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
 
   const [creating, setCreating] = useState(false)
   const creatingRef = useRef(false)
-  const [sending, setSending] = useState(false)
+  const [sendingKey, setSendingKey] = useState<string | null>(null)
   const sendingRef = useRef(false)
   const [cancelling, setCancelling] = useState(false)
   const cancellingRef = useRef(false)
@@ -554,7 +554,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     }
 
     sendingRef.current = true
-    setSending(true)
+    setSendingKey(sourceKey)
     setSendError(null)
     setRuntimeError(null)
     setOperationError(null)
@@ -565,6 +565,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
         try {
           const result = await createDigitalEmployeeConversation({ agentId: origin.agentId })
           conversation = result.conversation
+          setSendingKey(employeeDraftKey(conversation.agentId, conversation.id))
           acceptCreatedConversation(conversation, { migrateFrom: origin, select: sameSelection(selectionRef.current, origin), focusComposer: restoreComposerFocus })
         } catch (reason: unknown) {
           if (sameSelection(selectionRef.current, origin)) setOperationError(digitalEmployeeErrorMessage(reason, '新建会话失败，请稍后重试'))
@@ -618,7 +619,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       }
     } finally {
       sendingRef.current = false
-      setSending(false)
+      setSendingKey(null)
     }
   }, [acceptCreatedConversation, applyMessages, saveConversation, updateDrafts])
 
@@ -650,7 +651,6 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       return
     }
     sendingRef.current = true
-    setSending(true)
     try {
       if (item.clientMessageId) {
         const result = await takeQueuedMessage(id, item.clientMessageId)
@@ -665,7 +665,6 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       }
     } finally {
       sendingRef.current = false
-      setSending(false)
     }
   }
 
@@ -779,7 +778,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     queue,
     conversationPositions,
     creating,
-    sending,
+    sending: sendingKey !== null && sendingKey === currentDraftKey,
     cancelling,
     operationError,
     sendError,

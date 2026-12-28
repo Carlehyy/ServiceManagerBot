@@ -516,6 +516,18 @@ describe('对话区', () => {
     expect(html).toContain('回到最新消息')
   })
 
+  it('发送即时反馈、拒发与执行中断分开呈现', () => {
+    const view = { ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [], draft: '消息' }
+    expect(renderToStaticMarkup(createElement(ConversationView, { ...view, sending: true }))).toContain('正在发送…')
+    const blocked = renderToStaticMarkup(createElement(ConversationView, {
+      ...view, agent: { ...agents[0], online: true, requiredDaemon: '0.18.0' },
+      messages: [user, { ...reply, status: 'interrupted', text: '请将目标电脑上的 Daemon 升级到 0.18.0 或更高版本，本轮未发送' }],
+    }))
+    expect(blocked).toContain('查看电脑升级')
+    expect(blocked).not.toContain('已停止生成')
+    expect(blocked).toContain('本轮未发送')
+  })
+
   it('生成中正文进入原气泡，完成前不提供回复复制按钮', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: { ...conversations[0], status: 'running' }, messages: [user, { ...reply, text: '第一段正文', status: 'running' }], asks: [], notice: null, askHistory: [], draft: '' }))
     expect(html).toContain('第一段正文')

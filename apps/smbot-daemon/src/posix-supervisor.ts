@@ -1,0 +1,63 @@
+// launchd, systemd and foreground shells track the original PID. Keep one
+// supervisor across releases, so retiring a worker never orphans its successor.
+import { fork, type ChildProcess } from "node:child_process"
+import { lstatSync } from "node:fs"
+import path from "node:path"
+import { DAEMON_TAKEOVER_ENV, type Replacement } from "./update.js"
+
+const WORKER = "SMBOT_DAEMON_WORKER"
+
+export function managedScript(home: string): boolean {
+  if (process.platform === "win32" || process.argv[1] !== path.join(home, "smbot-daemon.cjs")) return false
+  try {
+    const dir = lstatSync(home), script = lstatSync(process.argv[1])
+    return dir.isDirectory() && script.isFile() && [dir, script].every(s =>
+      s.uid === process.getuid?.() && !(s.mode & 0o022))
+  } catch { return false }
+}
+
+export function supervised() {
+  return process.env[WORKER] === "1" && !!process.send && process.connected
+}
+
+export function supervise(script: string) {
+  const workers = new Set<ChildProcess>()
+  let stopping = false
+  for (const signal of ["SIGINT", "SIGHUP", "SIGTERM"] as const) process.on(signal, () => {
+    if (stopping) return
+    stopping = true
+    for (const child of workers) child.kill(signal)
+  })
+  function launch(previous?: ChildProcess) {
+    const child = fork(script, ["run"], {
+      execArgv: [], env: { ...process.env, [WORKER]: "1", [DAEMON_TAKEOVER_ENV]: previous ? "1" : "0" },
+    })
+    workers.add(child)
+    let next: ChildProcess | undefined
+    child.on("message", message => {
+      if (message === "replace" && !stopping && workers.size === 1) next = launch(child)
+      else if (message === "abort") next?.kill("SIGKILL")
+      else if (message === "replace" && child.connected) child.send("exited")
+    })
+    child.on("error", () => { /* close also fires on a failed spawn */ })
+    child.once("close", code => {
+      workers.delete(child)
+      if (previous?.connected) previous.send("exited")
+      if (!workers.size) process.exitCode = code ?? 1
+    })
+    return child
+  }
+  launch()
+}
+
+export function replaceWorker(): Replacement | null {
+  if (!supervised()) return null
+  const worker = {
+    exitCode: null as number | null, signalCode: null,
+    kill: () => { if (process.connected) process.send?.("abort"); return true },
+  }
+  process.once("message", () => { worker.exitCode = 1 })
+  process.channel?.unref()
+  process.send?.("replace")
+  return worker
+}

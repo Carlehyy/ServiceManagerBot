@@ -15,6 +15,7 @@ export interface AcpHost {
   os: AcpHostOs
   /** 每位用户至多一台默认主机：只用于界面预选，不参与运行时解析，离线时也保留。 */
   default?: true
+  autoUpgrade?: false
   /** Auth 用户 ID：主机的归属，助手与主机的 ownerId 必须一致。 */
   ownerId: number
 }
@@ -80,6 +81,7 @@ export function validateHost(host: AcpHost): boolean {
   if (typeof host !== "object" || host === null) return false
   if (!isText(host.id, 64) || !isText(host.name, 120) || host.kind !== "daemon") return false
   if (!["windows", "macos", "linux"].includes(host.os)) return false
+  if (host.autoUpgrade !== undefined && host.autoUpgrade !== false) return false
   if (host.default !== undefined && host.default !== true) return false
   if (host.ownerId !== undefined && (!Number.isSafeInteger(host.ownerId) || host.ownerId < 1)) return false
   return true

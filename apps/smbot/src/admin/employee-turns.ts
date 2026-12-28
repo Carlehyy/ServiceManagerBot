@@ -60,6 +60,19 @@ export class EmployeeTurns {
     this.timer.unref()
   }
 
+  requirements(agent: ManagedAgent, own: boolean) {
+    const record = this.deps.acpDaemon!.nodes.byHost(agent.host.id)
+    const hello = record && this.hub.nodeStatus(record.nodeId).hello
+    if (!hello?.turns) return {}
+    const guard = needsSessionGuards(agent.profile.preset)
+    if (guard && !hello.sessionGuards) return { requiredDaemon: "0.9.0" }
+    if (guard && !hello.isolatedSelection) {
+      if (agent.profile.model) return { requiredDaemon: "0.18.0" }
+      return own ? { selectionDaemon: "0.18.0" } : {}
+    }
+    return own && !hello.sessionControls ? { controlsDaemon: "0.13.0" } : {}
+  }
+
   controls(agent: ManagedAgent) {
     const node = this.deps.acpDaemon!.nodes.byHost(agent.host.id)
     const hello = node && this.hub.nodeStatus(node.nodeId).hello
@@ -224,7 +237,11 @@ export class EmployeeTurns {
         this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.18.0 或更高版本，本轮未发送")
       else if (!current || !this.hub.sendTurn(row.nodeId, start))
         this.cancel(ticket, "电脑不可用或助手权限已变化，本轮未发送")
-      else ticket.last = Date.now()
+      else {
+        ticket.last = Date.now()
+        active.notice = "正在连接助手…"
+        this.store.appendEvent(row.conversationId, "status", { status: "running", notice: active.notice })
+      }
     } else {
       active.notice = WAITING
       this.sync(ticket)
@@ -322,7 +339,7 @@ export class EmployeeTurns {
         ? "已按安全设置拒绝助手的授权请求（共 " + ticket.denials + " 次）"
         : "已重新连接电脑，继续接收回复"
       this.store.appendEvent(conversationId, "status", { status: ask ? "waiting_input" : "running", notice: active.notice })
-    } else if (active.notice === QUEUED) {
+    } else if (active.notice === QUEUED || active.notice === "正在连接助手…") {
       active.notice = undefined
       this.store.appendEvent(conversationId, "status", { status: "running" })
     }
@@ -367,9 +384,10 @@ export class EmployeeTurns {
 
   private cancel(ticket: Ticket, reason: string) {
     const { conversationId, nodeId, id, scope } = ticket
-    this.store.finishRun(conversationId, id, reason, "interrupted")
+    const unsent = reason.endsWith("本轮未发送")
+    this.store.finishRun(conversationId, id, reason, unsent ? "failed" : "interrupted")
     this.finish(ticket)
-    this.hub.sendTurn(nodeId, { t: "turn.cancel", id, scope })
+    if (!unsent) this.hub.sendTurn(nodeId, { t: "turn.cancel", id, scope })
   }
 
   private finish(ticket: Ticket) {

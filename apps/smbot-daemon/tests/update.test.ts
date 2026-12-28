@@ -52,6 +52,7 @@ interface Setup {
 }
 
 function setup(options: {
+  posix?: boolean
   spawn?: (version: string) => ChildProcess | null
   healthConfirmDelayMs?: number
   rollbackTimeoutMs?: number
@@ -62,7 +63,7 @@ function setup(options: {
 } = {}): Setup {
   const dir = mkdtempSync(path.join(os.tmpdir(), "smbot-daemon-update-"))
   roots.push(dir)
-  const exe = path.join(dir, "smbot-daemon.exe")
+  const exe = path.join(dir, options.posix ? "smbot-daemon.cjs" : "smbot-daemon.exe")
   const gui = path.join(dir, "smbot-daemon-run.exe")
   writeFileSync(exe, syntheticPe(0x11))
   const { privateKey, publicKey } = generateKeyPairSync("ed25519")
@@ -70,7 +71,7 @@ function setup(options: {
   const retire: string[] = []
   const spawnCalls: string[] = []
   const manager = new UpdateManager({
-    exeDir: dir,
+    exeDir: dir, posix: !!options.posix,
     currentVersion: VERSION,
     log: silentLogger,
     send: (frame) => frames.push(frame),
@@ -120,6 +121,20 @@ function feed(setup: Setup, payload: Buffer, chunkSize = 128): void {
 const traces = (setup: Setup): string[] => setup.frames.map((frame) => String(frame.t))
 
 describe("UpdateManager", () => {
+  it.each([true, false])("POSIX 仅替换安装脚本，交接成功=%s", async success => {
+    const ctx = setup({ posix: true, ...(success ? {} : { spawn: () => null }) })
+    const before = readFileSync(ctx.exe)
+    const payload = Buffer.from("console.log('updated')")
+    expect(ctx.manager.handleOffer(offerFor(ctx, payload))).toEqual({ t: "accept" })
+    feed(ctx, payload)
+    await ctx.manager.handleDone("t1")
+    if (success) expect(await ctx.manager.handleReplaced()).toBe(true)
+    expect(readFileSync(ctx.exe)).toEqual(success ? payload : before)
+    expect(existsSync(ctx.gui)).toBe(false)
+    expect(existsSync(ctx.exe + ".old")).toBe(false)
+    expect(traces(ctx)).toContain(success ? "update.applied" : "update.failed")
+  })
+
   it("版本相同或没有活跃条件时拒绝", () => {
     const current = setup()
     expect(current.manager.handleOffer({ ...(offerFor(current, syntheticPe(0x22))), version: VERSION })).toEqual({ t: "decline", reason: "same_version" })
