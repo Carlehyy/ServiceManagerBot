@@ -6,6 +6,7 @@ import {
   clearEmployeeDrafts,
   clearSentEmployeeDraft,
   employeeConversationFromSearch,
+  resolveEmployeeEntry,
   employeeConversationNeedsSnapshot,
   employeeDraftKey,
   employeeDraftsKey,
@@ -35,6 +36,14 @@ const message = (overrides: Partial<DigitalEmployeeMessage> = {}): DigitalEmploy
 })
 
 describe('数字员工控制层草稿', () => {
+  it('显式会话链接不可见时阻止回退，过期的浏览记录仍可回到名册默认选择', () => {
+    const list = [conversation()]
+    expect(resolveEmployeeEntry('missing', true, list)).toEqual({ kind: 'unavailable' })
+    expect(resolveEmployeeEntry('missing', false, list)).toEqual({ kind: 'fallback' })
+    expect(resolveEmployeeEntry('c1', true, list)).toEqual({ kind: 'found', conversation: list[0] })
+    expect(resolveEmployeeEntry('', false, list)).toEqual({ kind: 'fallback' })
+  })
+
   it('读位置按用户名隔离，空会话草稿按助手隔离', () => {
     expect(employeeReadPositionsKey('alice')).not.toBe(employeeReadPositionsKey('bob'))
     expect(employeeReadPositionsKey('甲/乙')).toContain(encodeURIComponent('甲/乙'))

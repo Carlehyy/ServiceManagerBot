@@ -146,3 +146,38 @@ it.runIf(process.platform === "darwin")("Mac ZCode 探测复制提供商配置�
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+it("云端安装器的 MiniMax 提供商同时进入探测与正式任务，拒绝重复或被替换的插件", async () => {
+  const { prepareLaunch } = await import("../src/session-guards.js")
+  const home = mkdtempSync(join(tmpdir(), "dsh-cloud-"))
+  const source = join(home, "cordis.patch.yml")
+  const launch = { file: "dsh-acp", args: ["--models", "demo-a,demo-b"], env: { DSH_HOME: home } }
+  const signal = AbortSignal.timeout(5000)
+  const row = {
+    id: "llm-pi-ai-minimax", name: "@deepseek-ai/dsh-llm-pi-ai/provider",
+    config: {
+      provider: "minimax", displayName: "MiniMax", apiKeyEnv: "MINIMAX_API_KEY", api: "openai-completions",
+      baseURL: "https://example.invalid/v1", compat: { maxTokensField: "max_tokens" },
+      models: [{ id: "demo-a" }, { id: "demo-b" }],
+    },
+  }
+  try {
+    const original = JSON.stringify([{ insert: [row, { id: "unrelated", name: "untrusted" }] }])
+    writeFileSync(source, original)
+    for (const probe of [true, false]) {
+      const stream = await prepareLaunch("deepseek", launch, signal, probe)
+      try {
+        const args = stream.launch.args
+        expect(args.slice(0, 3)).toEqual([...launch.args, "--bundle"])
+        const patches = JSON.parse(readFileSync(join(args[3]!, "runtime.yml"), "utf8"))
+        expect(patches).toContainEqual({ insert: [row] })
+        expect(JSON.stringify(patches)).not.toContain("untrusted")
+      } finally { stream.release() }
+    }
+    expect(readFileSync(source, "utf8")).toBe(original)
+    for (const insert of [[row, row], [{ ...row, name: "untrusted" }], [{ ...row, config: { ...row.config, apiKeyEnv: "OTHER" } }]]) {
+      writeFileSync(source, JSON.stringify([{ insert }]))
+      await expect(prepareLaunch("deepseek", launch, signal, true)).rejects.toMatchObject({ code: "acp_probe_unsupported" })
+    }
+  } finally { rmSync(home, { recursive: true, force: true }) }
+})

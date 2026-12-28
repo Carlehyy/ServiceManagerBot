@@ -22,6 +22,7 @@ type ModelProps = {
 
 const depthLabels: Record<string, string> = {
   default: '默认', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', none: '关闭', off: '关闭', max: '最高', ultra: '超强',
+  persistent: '持续推理',
 }
 
 function ModelDepth({ agent, model, candidate, current, thought, disabled, onChange, back }: ModelProps & {
@@ -60,6 +61,7 @@ function ModelDepth({ agent, model, candidate, current, thought, disabled, onCha
         <DropdownMenuRadioGroup aria-label="思考深度" value={selected ?? ''} onValueChange={save}>
           {levels.values.map(value => <DropdownMenuRadioItem key={value} value={value} disabled={disabled}>
             {depthLabels[value] ?? value}
+            {value === 'persistent' && <span className="text-xs text-muted-foreground">适合多轮尝试，耗时更长</span>}
           </DropdownMenuRadioItem>)}
         </DropdownMenuRadioGroup>
         {current && thought && !levels.values.includes(thought) &&
@@ -128,7 +130,11 @@ export function ModelItems({ agent, model, disabled, onChange, thought }: ModelP
       : multi ? <DropdownMenuItem aria-label="返回服务商列表" ref={sourceBack} onSelect={event => { event.preventDefault(); goBack() }}>
         <ChevronLeft aria-hidden />{provider || '未上报服务商'}
       </DropdownMenuItem> : provider && <DropdownMenuLabel>{provider}</DropdownMenuLabel>}
-    {!ids.length && <DropdownMenuItem disabled>仅检测到默认模型，请检查电脑上的模型配置</DropdownMenuItem>}
+    {model && !ids.includes(model) && !waiting && !refreshing ? <>
+      <DropdownMenuItem disabled>当前模型未在列表中</DropdownMenuItem>
+      <DropdownMenuItem disabled={disabled} onSelect={() => void onChange('', '')}>恢复助手默认</DropdownMenuItem>
+      <DropdownMenuSeparator />
+    </> : !ids.length && <DropdownMenuItem disabled>助手未报告可选模型</DropdownMenuItem>}
     {entries.map(id => {
       const current = showSources ? currentSource === id && ids.includes(selectedModel ?? '') : selectedModel === id
       const label = showSources ? id || '未上报服务商' : choiceLabel(id, provider, false)

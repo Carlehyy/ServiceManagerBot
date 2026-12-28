@@ -249,7 +249,11 @@ function ChatMessageRow({ agent, locate, quote, branch, regenerate, ownerAgent, 
 
 /** 按真实消息的形状铺的加载骨架：右侧一条用户气泡，左侧几行助手回复。 */
 function MessageSkeleton() {
-  return <div className="flex w-full flex-col gap-5 px-3 py-4 sm:px-5" role="status" aria-label="正在加载消息">
+  return <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col gap-5 overflow-hidden px-3 py-4 sm:px-5" role="status" aria-label="正在加载消息">
+    <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+      <Spinner aria-hidden className="motion-reduce:hidden" />
+      <span>正在加载消息…</span>
+    </div>
     <div className="flex justify-end"><Skeleton className="h-10 w-64 max-w-[80%]" /></div>
     <div className="flex max-w-[80%] flex-col gap-2">
       <Skeleton className="h-4 w-24" /><Skeleton className="h-4 w-full" /><Skeleton className="h-4 w-5/6" /><Skeleton className="h-4 w-2/3" />
@@ -715,8 +719,8 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
     </div>
 
     <div ref={messageAreaRef} inert={welcome} className="employee-stream relative flex min-h-0 min-w-0 flex-1 flex-col">
-      {loading ? <MessageSkeleton /> : error ? <div className="p-3 sm:p-4"><RetryAlert title="消息加载失败" error={error} onRetry={onRetry} /></div>
-        : !initialScrollAreaMeasurable ? null : <MessageScrollerProvider autoScroll={false} defaultScrollPosition={initialScrollPositionRef.current ?? 'end'}>
+      {loading || (!error && !initialScrollAreaMeasurable) ? <MessageSkeleton /> : error ? <div className="p-3 sm:p-4"><RetryAlert title="消息加载失败" error={error} onRetry={onRetry} /></div>
+        : <MessageScrollerProvider autoScroll={false} defaultScrollPosition={initialScrollPositionRef.current ?? 'end'}>
           {!island && messages.some(m => m.role === 'user') &&
             <QuestionRail key={conversation?.id} messages={messages} viewportRef={viewportRef} />}
           <UnreadObserver conversationId={conversation?.id ?? agent?.id ?? ''} messages={messages} readPositionId={readPositionId} unreadMessageId={windowed.browsing ? undefined : unreadMessageId} onRead={windowed.hasNewer ? undefined : onRead} onAnchorConsumed={setConsumedAnchorId} viewportRef={viewportRef} />

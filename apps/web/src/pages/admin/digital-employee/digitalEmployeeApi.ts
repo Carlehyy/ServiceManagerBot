@@ -1,4 +1,4 @@
-import { islandConnected, readIslandEvents } from '@/lib/island'
+import { readIslandEvents } from '@/lib/island'
 import { api, ApiError } from '@/lib/api'
 
 /** 数字员工接口只认当前登录会话；可用助手、会话与消息均由服务端按成员归属过滤。 */
@@ -192,9 +192,13 @@ export async function pollDigitalEmployeeEvents(id: string, after?: EmployeeEven
 
 /** 历史消息与 pending asks 已包含当前快照；只定位最新游标，不把历史事件作为增量重放。 */
 export async function loadDigitalEmployeeConversationSnapshot(id: string, signal?: AbortSignal): Promise<DigitalEmployeeConversationSnapshot> {
-  // 支持变更订阅的服务端在同一次读取中返回历史及其游标。旧端仍需先取游标，避免漏掉读取期间的事件。
-  const cursor = islandConnected() ? undefined : await pollDigitalEmployeeEvents(id, 'latest', signal)
-  const history = await listDigitalEmployeeMessages(id, signal, {})
+  // 消息页同时返回状态和游标。旧服务缺字段时，取游标后必须重读历史，避免漏掉两次请求间的事件。
+  let history = await listDigitalEmployeeMessages(id, signal, {})
+  let cursor: DigitalEmployeeEventsResult | undefined
+  if (history.lastEventId == null || !history.status) {
+    cursor = await pollDigitalEmployeeEvents(id, 'latest', signal)
+    history = await listDigitalEmployeeMessages(id, signal, {})
+  }
   const lastEventId = history.lastEventId ?? cursor?.lastEventId
   const status = history.status ?? cursor?.status
   if (lastEventId == null || !status) throw new Error('会话快照不完整，请重试')

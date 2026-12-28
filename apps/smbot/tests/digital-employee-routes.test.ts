@@ -2623,6 +2623,12 @@ describe("数字员工模型目录", () => {
       expect(g.store.messages(id).at(-1)?.status).toBe("failed")
       expect(g.connection.prompts).toEqual([])
       expect(g.connection.closed).toBe(false)
+      // 默认模型本身有档位，清除旧覆盖时不应强迫用户手选另一个档位。
+      const reset = await g.patch(CONVERSATIONS + "/" + id, { model: "", thought: "" })
+      expect(reset.statusCode).toBe(200)
+      expect(g.store.get(id, OWNER.id)?.model).toBeUndefined()
+      expect(g.store.get(id, OWNER.id)?.thought).toBeUndefined()
+      expect(g.store.messages(id).at(-1)?.status).toBe("failed")
     } finally { await g.close() }
   })
 })
