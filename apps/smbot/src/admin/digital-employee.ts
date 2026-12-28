@@ -582,6 +582,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return {
       agents: visible.map(agent => ({
         ...store.roster(who.userId, agent.id),
+        ...(!agent.openbot && runtime.turns?.requirements(agent, agent.ownerId === who.userId)),
         ...(agent.ownerId === who.userId
           ? { cwd: agent.profile?.cwd, hostId: agent.host.id }
           : { avatar: store.roster(agent.ownerId, agent.id).avatar }),
@@ -901,6 +902,14 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     if (!scope.usable) return reply.code(409).send({ ok: false, code: "assistant_unavailable", error: unavailableText(scope.agent, scope.who.userId) })
     if (scope.conversation.archived) return reply.code(409).send({ error: "请先恢复已归档会话" })
     if (hostOffline(scope.agent)) return reply.code(409).send({ ok: false, code: "assistant_host_offline", error: HOST_OFFLINE })
+    if (!scope.agent.openbot && runtime.turns) {
+      const needed = runtime.turns.requirements(scope.agent, scope.agent.ownerId === scope.who.userId)
+      const version = needed.requiredDaemon ||
+        ((scope.conversation.model || scope.conversation.thought) && needed.selectionDaemon) ||
+        ((scope.conversation.thought || text === "/compact") && needed.controlsDaemon)
+      if (version) return reply.code(409).send({ code: "daemon_upgrade_required",
+        error: `请将目标电脑上的 Daemon 升级到 ${version} 或更高版本，本轮未发送` })
+    }
     if (scope.conversation.cwd && (scope.agent.ownerId !== scope.who.userId || !store.sameHost(id, scope.agent.host.id)))
       return reply.code(409).send({ error: "助手电脑已更换，请新建会话" })
     const active = activeRuns.get(id)
@@ -1385,8 +1394,8 @@ function publicRunError(error: unknown): string {
     case ACP_ERROR.SESSION_BUSY: return "原生会话正被占用，请等待其他客户端结束操作后重试"
     case ACP_ERROR.MODEL_UNAVAILABLE: return "所选模型不可用，请检查助手模型配置"
     case ACP_ERROR.HOST_OFFLINE:
-    case ACP_ERROR.TRANSPORT_OFFLINE:
-    case ACP_ERROR.RESPONSE_EOF: return "目标电脑连接中断，请确认 Daemon 在线后重试"
+    case ACP_ERROR.TRANSPORT_OFFLINE: return "目标电脑连接中断，请确认 Daemon 在线后重试"
+    case ACP_ERROR.RESPONSE_EOF: return "助手进程提前退出或连接已断开，请检查电脑上的助手环境后重试"
     case ACP_ERROR.HOST_REVOKED: return "目标电脑配对已撤销，请重新配对后重试"
     case ACP_ERROR.TIMEOUT: return "助手响应超时，本轮已结束，请重新发送消息"
     // 这一种超时是用户没有回答助手的提问，与助手本身没有响应区分开。

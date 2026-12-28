@@ -26,6 +26,7 @@ import { FakeDaemon, fakeHello, type FakeDaemonOptions } from "./fixtures/fake-d
 type RawFrame = Record<string, any>
 
 interface HubFixtureOptions {
+  automatic?: () => boolean
   release?: { version: string; bytes: Buffer } | null
   helloTimeoutMs?: number
   pingIntervalMs?: number
@@ -82,7 +83,10 @@ async function startHub(options: HubFixtureOptions = {}): Promise<HubFixture> {
       byToken: (token) => nodes.byToken(token),
       signing: () => nodes.signing(),
     },
+    posixRelease: () => ({ version: "0.3.0", size: 5, sha256: createHash("sha256").update("posix").digest("hex") }),
+    posixReleaseBytes: () => Buffer.from("posix"),
     release: () => release,
+    ...(options.automatic ? { automatic: options.automatic } : {}),
     releaseBytes: () => pack?.bytes ?? null,
     ...(options.now ? { now: options.now } : {}),
     ...(options.helloTimeoutMs === undefined ? {} : { helloTimeoutMs: options.helloTimeoutMs }),
@@ -726,6 +730,47 @@ describe("流", () => {
   it("离线节点开流返回 null", async () => {
     expect(h.hub.openStream("missing", { preset: "zcode", cwd: h.dir }, recordingSink().sink)).toBeNull()
   })
+})
+
+it.each(["macos", "linux"] as const)("%s 只向声明支持升级的节点推送对应的脚本包", async name => {
+  const h = await startHub({ automatic: () => true })
+  try {
+    const os = { name, release: "1", arch: "arm64" }
+    const old = await pairDaemon(h, { os })
+    const next = await pairDaemon(h, { os, posixUpdate: true })
+    h.hub.checkUpdates()
+    expect(h.hub.nodeStatus(old.nodeId).update).toBeNull()
+    expect(() => h.hub.startUpdate(old.nodeId)).toThrow("daemon_release_unavailable")
+    const offer = await next.daemon.waitFor(frame => frame.t === "update.offer")
+    expect(offer).toMatchObject({ version: "0.3.0", size: 5 })
+    next.daemon.send({ t: "update.accept", version: "0.3.0" })
+    await next.daemon.waitFor(frame => frame.t === "update.done")
+    expect(chunkFrames(next.daemon)[0]?.data).toBe(Buffer.from("posix").toString("base64"))
+    old.daemon.close()
+    next.daemon.close()
+  } finally { await h.close() }
+})
+
+it("自动升级尊重开关、延后忙碌电脑且不降级", async () => {
+  let enabled = false
+  let now = Date.now()
+  const h = await startHub({ automatic: () => enabled, now: () => now })
+  try {
+    const old = await pairDaemon(h, { streamMode: "hold" })
+    const newer = await pairDaemon(h, { daemonVersion: "0.10.0" })
+    h.hub.openStream(old.nodeId, { preset: "codex", cwd: h.dir }, recordingSink().sink)!
+    enabled = true
+    h.hub.checkUpdates()
+    expect(h.hub.nodeStatus(old.nodeId).update).toBeNull()
+    const open = await old.daemon.waitFor<Extract<PlatformFrame, { t: "stream.open" }>>(frame => frame.t === "stream.open")
+    old.daemon.send({ t: "stream.exit", streamId: open.streamId, code: 0, signal: null })
+    now += 300_000
+    await waitUntil(() => { h.hub.checkUpdates(); return !!h.hub.nodeStatus(old.nodeId).update }, 2000, "自动升级")
+    expect(h.hub.nodeStatus(newer.nodeId).update).toBeNull()
+    expect(() => h.hub.startUpdate(newer.nodeId)).toThrow("daemon_up_to_date")
+    old.daemon.close()
+    newer.daemon.close()
+  } finally { await h.close() }
 })
 
 describe("升级推送", () => {

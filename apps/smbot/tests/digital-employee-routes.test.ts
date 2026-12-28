@@ -2678,3 +2678,24 @@ it("桌面回执缓慢时先返回已保存的模型，设置不会自动重试"
     expect(syncSettings).toHaveBeenCalledTimes(1)
   } finally { await f.close() }
 })
+
+it.each(["zcode", "deepseek"] as const)("%s 在写入消息前拦截不支持独立模型选择的旧电脑", async preset => {
+  const ownerId = OWNER.id, id = "agent-guard", hostId = "host-guard"
+  const agent = makeAgent(ownerId, { id, nodeGeneration: 1,
+    host: { id: hostId, name: hostId, ownerId, kind: "daemon", os: "linux" },
+    profile: { id, name: id, ownerId, hostId, cwd: "/tmp", preset, model: "test-model" } })
+  const hub = {
+    nodeStatus: () => ({ online: true, hello: { turns: true, sessionGuards: true, sessionControls: true } }),
+    sendTurn: () => { throw Error("unexpected turn") },
+  }
+  const daemon = { hub, generation: () => 1, nodes: { byHost: () => ({ nodeId: hostId, generation: 1, ownerId }) } }
+  const f = await start({ agent, acpDaemon: daemon as never })
+  try {
+    expect((await f.get(AGENTS)).json().agents[0]).toMatchObject({ requiredDaemon: "0.18.0" })
+    const cid = await f.createConversation(id)
+    const result = await f.post(CONVERSATIONS + "/" + cid + "/messages", { text: "test", clientMessageId: "guard-check" })
+    expect(result.statusCode).toBe(409)
+    expect(result.json()).toMatchObject({ code: "daemon_upgrade_required" })
+    expect(f.store.messages(cid)).toEqual([])
+  } finally { await f.close() }
+})

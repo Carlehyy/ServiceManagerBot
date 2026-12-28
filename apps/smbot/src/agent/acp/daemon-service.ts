@@ -15,7 +15,7 @@ import {
   DAEMON_CLOSE, DAEMON_RPC_ERROR, DAEMON_WS_PATH, type OpenBotRequest, type OpenBotResult, DAEMON_LIST_DIRS_PAGE, DAEMON_PAIRING_CODE_RE,
   type DaemonAgentConfigResult, type DaemonInspectResult, type DaemonInstallResult, type DaemonListDirsResult,
 } from "./daemon-protocol.js"
-import { DaemonHub, DaemonHubError, type DaemonUpgradeOutcome } from "./daemon-hub.js"
+import { DaemonHub, DaemonHubError, newerRelease, type DaemonUpgradeOutcome } from "./daemon-hub.js"
 import { readDaemonExe, readDaemonRelease, type DaemonRelease } from "./daemon-release.js"
 import { ACP_NODES_FILE, AcpNodeStore, AcpPairings, type AcpNodeRecord, type AcpPairing } from "./nodes.js"
 import { AcpSecretStore, type KeyProtector } from "./secrets.js"
@@ -63,6 +63,9 @@ export class AcpDaemonError extends Error {
 export interface AcpNodeView {
   state: "online" | "offline" | "revoked"
   lastSeenAt: number | null
+  latestVersion?: string | null
+  upgradeSupported?: boolean
+  upgradeAvailable?: boolean
   daemonVersion: string | null
   computerName: string | null
   os: string | null
@@ -177,6 +180,12 @@ export class AcpDaemonService implements AcpDaemonChannel {
         byToken: token => this.nodes.byToken(token),
         signing: () => this.nodes.signing(),
       },
+      automatic: hostId => {
+        const workspace = options.registry.workspace.read()
+        return workspace.status === "ready" && workspace.hosts.some(host => host.id === hostId && host.autoUpgrade !== false)
+      },
+      posixRelease: () => this.release(true),
+      posixReleaseBytes: () => this.releaseBytes(true),
       release: () => this.release(),
       releaseBytes: () => this.releaseBytes(),
       onOffline: nodeId => this.nodes.touch(nodeId),
@@ -219,8 +228,8 @@ export class AcpDaemonService implements AcpDaemonChannel {
     return this.listen?.secure ? " --pin '" + this.tls!.fingerprint + "'" : ""
   }
 
-  private release(): DaemonRelease | null {
-    return this.listen === null ? null : readDaemonRelease(this.listen.releaseDir)
+  private release(posix = false): DaemonRelease | null {
+    return this.listen === null ? null : readDaemonRelease(this.listen.releaseDir, posix)
   }
 
   private posixBytes(): Buffer | null {
@@ -251,12 +260,12 @@ export class AcpDaemonService implements AcpDaemonChannel {
    * 接入监听使用的安装包字节；下载接口与升级分块共用。
    * 校验通过的字节按发布身份缓存，同一版本反复下载不再整包读盘；安装包被替换后 release 变化，缓存自动失效。
    */
-  releaseBytes(): Buffer | null {
-    const release = this.release()
+  releaseBytes(posix = false): Buffer | null {
+    const release = this.release(posix)
     if (release === null) return null
     const key = `${release.dir}|${release.sha256}|${release.size}`
     if (this.releaseCache?.key === key) return this.releaseCache.bytes
-    const bytes = readDaemonExe(release)
+    const bytes = readDaemonExe(release, posix)
     if (bytes === null) return null
     this.releaseCache = { key, bytes }
     return bytes
@@ -413,6 +422,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
 
   nodeViews(hosts: readonly AcpHost[]): Record<string, AcpNodeView> {
     const views: Record<string, AcpNodeView> = {}
+    const releases = new Map<boolean, string | null>()
     for (const host of hosts) {
       const record = this.nodes.byHost(host.id)
       if (record === undefined || record.revoked) {
@@ -423,6 +433,9 @@ export class AcpDaemonService implements AcpDaemonChannel {
       // 只有完成 hello 的连接才算在线：握手还没走完的连接不提供计算机名等事实。
       const online = status?.online === true
       const hello = online ? status?.hello ?? null : null
+      const posix = host.os !== "windows"
+      if (!releases.has(posix)) releases.set(posix, this.release(posix)?.version ?? null)
+      const latestVersion = releases.get(posix) ?? null
       views[host.id] = {
         state: online ? "online" : "offline",
         // 在线时是这条连接最近一次有活动的时间（pong 与帧都会刷新）；离线后是登记里记下的最后在线时刻。
@@ -430,6 +443,9 @@ export class AcpDaemonService implements AcpDaemonChannel {
           ? status?.lastSeenAt ?? null
           : record.lastSeenAt ? Date.parse(record.lastSeenAt) || null : null,
         // 离线后沿用最近一次 hello 上报的事实；从未上报过才是 null。
+        latestVersion,
+        upgradeAvailable: !!hello && !!latestVersion && newerRelease(latestVersion, hello.daemonVersion),
+        upgradeSupported: host.os === "windows" || !!hello?.posixUpdate,
         daemonVersion: hello?.daemonVersion ?? record.daemonVersion ?? null,
         computerName: hello?.computerName ?? record.computerName ?? null,
         os: hello ? osText(hello.os) : record.os ?? null,
@@ -458,6 +474,10 @@ export class AcpDaemonService implements AcpDaemonChannel {
 
   /** 每人至多一台默认主机：设置时清掉同一用户其它主机上的标记。 */
   setDefault(hostId: string, value: boolean, revision: string): DaemonCommitOutcome {
+    return this.setPreference(hostId, value, revision, "default")
+  }
+
+  setPreference(hostId: string, value: boolean, revision: string, key: "default" | "autoUpgrade"): DaemonCommitOutcome {
     const { registry } = this.options
     const current = registry.workspace.read()
     if (current.status !== "ready") return { ok: false, status: 409, code: "acp_workspace_stale", message: "助手配置无效或仍是旧版本，请先运行助手工作区迁移" }
@@ -465,6 +485,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
     const target = current.hosts.find(host => host.id === hostId)
     if (target === undefined) return { ok: false, status: 404, code: "acp_host_not_found", message: NO_HOST }
     const hosts = current.hosts.map((host): AcpHost => {
+      if (key === "autoUpgrade") return host.id === hostId ? { ...host, autoUpgrade: value ? undefined : false } : host
       if (host.id === hostId) return value ? { ...host, default: true } : { ...host, default: undefined }
       return value && host.ownerId === target.ownerId ? { ...host, default: undefined } : host
     })

@@ -1,7 +1,8 @@
 import { zcodeWindow } from "./zcode-window.mjs"
 import { packMacAdapters } from "./mac-adapters.mjs"
 import { build } from "esbuild"
-import { readFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { readFileSync, writeFileSync } from "node:fs"
 import { gzipSync } from "node:zlib"
 
 // Ship the upstream standalone ESM and its license. On Mac it runs against
@@ -40,3 +41,11 @@ await build({
   },
   outfile: "apps/smbot-daemon/release/smbot-daemon.cjs",
 })
+
+const dir = "apps/smbot-daemon/release/"
+const version = /DAEMON_VERSION\s*=\s*"([^"]+)"/.exec(readFileSync("apps/smbot-daemon/src/version.ts", "utf8"))?.[1]
+if (!version) throw Error("Missing Daemon version")
+const bytes = readFileSync(dir + "smbot-daemon.cjs")
+writeFileSync(dir + "release-posix.json", JSON.stringify({
+  version, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"),
+}))

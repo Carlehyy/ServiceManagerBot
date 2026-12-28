@@ -101,10 +101,10 @@ export function registerAcpDaemonRoutes(app: FastifyInstance, deps: AdminDeps): 
   })
 
   /** 默认电脑只影响界面预选；离线时也保留，不影响助手绑定。 */
-  app.post("/api/admin/acp/hosts/:hostId/default", { bodyLimit: 1024 }, async (req, reply) => {
+  for (const key of ["default", "autoUpgrade"] as const) app.post("/api/admin/acp/hosts/:hostId/" + key, { bodyLimit: 1024 }, async (req, reply) => {
     const access = acpAccess(req)
     const reject = (status: number, error: string, code?: string) => {
-      if (access.ok) audit(access.operator.label, "acp-host-default", false, `设置默认电脑失败 ${status}`)
+      if (access.ok) audit(access.operator.label, "acp-host-" + key, false, `保存电脑设置失败 ${status}`)
       return reply.code(status).send({ ok: false, error, ...(code ? { code } : {}) })
     }
     if (!access.ok) return reject(access.status, access.error)
@@ -112,10 +112,11 @@ export function registerAcpDaemonRoutes(app: FastifyInstance, deps: AdminDeps): 
     const target = host(access.operator, (req.params as { hostId?: unknown }).hostId)
     if (!target) return reject(404, NO_HOST)
     const input = bodyOf(req, ["revision", "value"])
-    if (!input || typeof input.revision !== "string" || typeof input.value !== "boolean") return reject(400, "请提交当前的配置版本号与默认电脑标记")
-    const result = service.setDefault(target.id, input.value, input.revision)
+    if (!input || typeof input.revision !== "string" || typeof input.value !== "boolean") return reject(400, "请提交当前的配置版本号与开关状态")
+    const result = service.setPreference(target.id, input.value, input.revision, key)
     if (!result.ok) return reject(result.status, result.message, result.code)
-    audit(access.operator.label, "acp-host-default", true, `电脑 ${target.id} ${input.value ? "设为默认" : "取消默认"}`)
+    const action = key === "default" ? (input.value ? "设为默认" : "取消默认") : (input.value ? "开启自动升级" : "关闭自动升级")
+    audit(access.operator.label, "acp-host-" + key, true, `电脑 ${target.id} ${action}`)
     return { ok: true, revision: result.revision, hosts: visibleHosts(access.operator, result.hosts) }
   })
 

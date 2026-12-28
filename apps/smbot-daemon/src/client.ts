@@ -1,3 +1,4 @@
+import { managedScript, supervised, replaceWorker } from "./posix-supervisor.js"
 import { observeModelChanges } from "./model-changes.js"
 import { desktopMode } from "./background.js"
 import { TurnRunner } from "./turns.js"
@@ -118,6 +119,9 @@ export class DaemonClient {
   private online = false
   /** 认证/协议类硬失败的原文，交回给 CLI 打印。 */
   failure: string | null = null
+  private get posixUpdate() {
+    return !!this.options.turns && supervised() && managedScript(this.options.turns.home)
+  }
   private readonly pendingRpc = new Set<string>()
 
   // Called only by the head of the native FIFO, before opening a stream or
@@ -314,6 +318,7 @@ export class DaemonClient {
           ...(this.turns ? { isolatedZcodeProbe: true } : {}),
           ...(this.turns?.desktopAvailable ? { desktopSettings: true } : {}),
           ...(this.turns && desktopMode("codex") !== "off" ? { codexSettings: true, personalSettings: true } : {}),
+          ...(this.posixUpdate ? { posixUpdate: true } : {}),
           t: "hello", modelChanges: true, ...(this.turns ? { turns: true, sessionGuards: true, sessionControls: true, isolatedSelection: true } : {}),
           ...(this.options.loadLimit ? { taskPriority: true } : {}),
           ...(this.options.maxStreams ? { maxStreams: this.options.maxStreams } : {}),
@@ -485,7 +490,7 @@ export class DaemonClient {
         this.streams.kill(String(frame.streamId ?? ""), frame.force === true)
         return
       case "update.offer":
-        if ((this.options.platform ?? process.platform) !== "win32") return this.send({ t: "update.decline", version: String(frame.version), reason: "unsupported" })
+        if ((this.options.platform ?? process.platform) !== "win32" && !this.posixUpdate) return this.send({ t: "update.decline", version: String(frame.version), reason: "unsupported" })
         this.onUpdateOffer(frame)
         return
       case "update.chunk":
@@ -555,12 +560,13 @@ export class DaemonClient {
     if (this.update === null) {
       const update = this.options.createUpdateManager === undefined
         ? new UpdateManager({
-          exeDir: defaultExeDir(),
+          posix: this.posixUpdate,
+          exeDir: this.posixUpdate ? this.options.turns!.home : defaultExeDir(),
           currentVersion: this.options.version,
           log: this.options.log,
           send: (out) => this.send(out),
-          hasActiveStreams: () => this.streams.size > 0 || !!this.turns?.running,
-          spawnReplacement: (version, exeDir) => defaultSpawnReplacement(exeDir, version),
+          hasActiveStreams: () => this.streams.size > 0 || !!this.turns?.running || !!this.pendingRpc.size,
+          spawnReplacement: this.posixUpdate ? replaceWorker : (version, exeDir) => defaultSpawnReplacement(exeDir, version),
           ...(this.options.beforeSpawn === undefined ? {} : { beforeSpawn: this.options.beforeSpawn }),
           ...(this.options.afterRollback === undefined ? {} : { afterRollback: this.options.afterRollback }),
           onRetire: () => this.stop("replaced"),

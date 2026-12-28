@@ -15,6 +15,9 @@ export interface DigitalEmployeeAgent {
   /** 仅所有者可见，用于打开自己的关联电脑。 */
   hostId?: string
   avatar?: { shape: string; tone: string; revision: string; image?: boolean }
+  requiredDaemon?: string
+  selectionDaemon?: string
+  controlsDaemon?: string
   defaultModel?: string
   id: string
   name: string

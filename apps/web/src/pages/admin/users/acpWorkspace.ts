@@ -35,6 +35,7 @@ export type AcpHost = {
   os: 'windows' | 'macos' | 'linux'
   /** 每位用户最多一台默认电脑；只是新建助手时的预选项。 */
   default?: true
+  autoUpgrade?: false
 }
 export type AcpHostInput = { id: string; name: string; kind: 'daemon'; os: 'windows' | 'macos' | 'linux' }
 
@@ -61,6 +62,9 @@ export type AcpNodeState = {
   /** 最近一次在线时间（毫秒时间戳）；从未上线为 null。 */
   lastSeenAt: number | null
   daemonVersion: string | null
+  latestVersion?: string | null
+  upgradeSupported?: boolean
+  upgradeAvailable?: boolean
   /** 目标机计算机名。 */
   computerName: string | null
   /** 展示用系统名，由后端按内部版本号映射，如 "Windows 11（10.0.22631）"。 */
@@ -573,8 +577,10 @@ export function acpUpgradeState(daemon: AcpDaemonInfo, node?: AcpNodeState | nul
   // 新版本已经装上、只是还没连回平台时不再给“升级 Daemon”，避免与升级结果提示互相矛盾。
   const installed = node?.upgrade?.state === 'succeeded' || node?.update?.state === 'succeeded'
   const installedVersion = node?.upgrade?.state === 'succeeded' ? node.upgrade.version : node?.update?.version
-  const visible = acpNodeOnline(node) && Boolean(daemon.release?.version) && node?.daemonVersion !== daemon.release?.version
-    && !(installed && installedVersion === daemon.release?.version)
+  const target = node?.latestVersion === undefined ? daemon.release?.version : node.latestVersion
+  const visible = acpNodeOnline(node) && node?.upgradeSupported !== false && !!target && !!node?.daemonVersion
+    && (node.upgradeAvailable ?? (target.localeCompare(node.daemonVersion, 'en', { numeric: true }) > 0))
+    && !(installed && installedVersion === target)
   return { visible, busy: false, label: '升级 Daemon' }
 }
 
@@ -756,10 +762,10 @@ export async function revokeAcpHost(hostId: string, revision: string): Promise<A
   return result
 }
 
-export async function setAcpDefaultHost(hostId: string, revision: string, value: boolean): Promise<AcpDefaultResult> {
-  const result = await botApi<AcpDefaultResult>('POST', `/acp/hosts/${encodeURIComponent(hostId)}/default`, { revision, value })
+export async function setAcpDefaultHost(hostId: string, revision: string, value: boolean, key: 'default' | 'autoUpgrade' = 'default'): Promise<AcpDefaultResult> {
+  const result = await botApi<AcpDefaultResult>('POST', `/acp/hosts/${encodeURIComponent(hostId)}/${key}`, { revision, value })
   if (result?.ok !== true || typeof result.revision !== 'string' || !result.revision || !Array.isArray(result.hosts)) {
-    throw new Error('默认电脑响应不完整，请重试。')
+    throw new Error('电脑设置响应不完整，请重试。')
   }
   return result
 }

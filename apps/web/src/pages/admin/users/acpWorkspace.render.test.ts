@@ -185,7 +185,9 @@ describe('我的电脑列表', () => {
       expect(html).toContain(text)
     }
     expect(html).toMatch(/<button[^>]*hidden=""[^>]*aria-label="排查 Windows 开发机 的连接"/)
-    expect(html).not.toMatch(/DEV-PC|Daemon 1\.2\.0|SSH/)
+    expect(html).not.toMatch(/DEV-PC|SSH/)
+    expect(html).toContain('Daemon 1.2.0')
+    expect(html).toContain('自动升级')
   })
 
   it('离线和从未连接的电脑均可排查，列表区分连接状态', () => {
@@ -260,7 +262,7 @@ describe('我的电脑面板', () => {
     for (const text of ['电脑列表', '添加电脑', '电脑名称', '关联助手', '搜索电脑', '连接状态', 'Windows 开发机', '默认', '在线', '实验室电脑', '离线']) {
       expect(html).toContain(text)
     }
-    expect(html).not.toMatch(/刷新电脑状态|关联与诊断|电脑名称 \/ 系统|连接 \/ 最近通信|SSH|公钥|指纹|用户名@|Daemon 版本|近七天在线率/)
+    expect(html).not.toMatch(/刷新电脑状态|关联与诊断|电脑名称 \/ 系统|连接 \/ 最近通信|SSH|公钥|指纹|用户名@|近七天在线率/)
   })
 
   it('先列出有影响的设备，并区分受影响的助手数量和设备数量', () => {

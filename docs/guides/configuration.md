@@ -223,7 +223,7 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 ### Windows Agent 检测与启动
 
 - **安装位置分两层检测**：先按 PATH、`CLI_INSTALL_DIR`、`NVM_SYMLINK`、默认目录和 npm 全局根快速定位，未命中再依次查 HKCU / HKLM / WOW6432Node 卸载登记、开始菜单快捷方式目标和运行中进程。候选必须通过文件校验，所以自选目录且未加入 PATH 的安装也可识别；快路径命中时不执行第二层。`C:\nvm4w\nodejs` 仅作为 nvm4w 默认符号链接目录保留，不代表要求安装到该目录。
-- **Mac 桌面端**：Daemon 0.17.0 起随包提供 ZCode 和 DeepSeek Harness 适配器。按显式路径（`SMBOT_ACP_ZCODE`、`SMBOT_ACP_DEEPSEEK`）、PATH、桌面端的顺序选择入口。桌面端依次查找 `/Applications` 和 `~/Applications`。使用自定义 `ZCODE_BIN`、`DSH_PATH` 或 `DSH_ACP_HOST` 时请同时提供对应外部适配器。
+- **Mac 桌面端**：Daemon 0.17.0 起随包提供 ZCode 和 DeepSeek Harness 适配器。按显式路径（`SMBOT_ACP_ZCODE`、`SMBOT_ACP_DEEPSEEK`）、PATH、桌面端的顺序选择入口。0.26.0 起，如果 PATH 命中仅转发到同一 `node_modules/.bin` 下 Node 和 ZCode 适配器的旧 shell 脚本，且桌面端可用，默认改用随包适配器以兼容 Mac 沙箱。显式覆盖仍优先。桌面端依次查找 `/Applications` 和 `~/Applications`。使用自定义 `ZCODE_BIN`、`DSH_PATH` 或 `DSH_ACP_HOST` 时请同时提供对应外部适配器。
 - **Windows 安装前提**：ZCode 需要可用的 CLI 或桌面内置程序、适配器 `npm install -g zcode-acp-server` 和符合适配器要求的 Node.js（0.118.3 需要 Node.js 24+）；CodeAgent 3.x 需使用安装程序；DeepSeek 需要桌面端和 `@openma/deepseek-harness-acp`，适配包可单独全局安装或随 `zcode-acp-server` 的依赖提供。Codex 需要 Daemon 0.6.0+、Node.js 22+、全局安装的 `@agentclientprotocol/codex-acp` 与同账号的 `codex-acp cli login`。macOS 和 Linux 上可用 `SMBOT_ACP_CODEX` 指定 `codex-acp` 的绝对路径。HKCU、用户开始菜单和进程可见性以**运行 Daemon 的那个 Windows 账号**为准；没有卸载登记、快捷方式且未运行的解压版本无法可靠定位，应改用安装程序。
 - **缺失原因与复检**：电脑列表和安装说明弹窗优先显示未找到 Node.js、适配包、程序本体或 DeepSeek Harness 桌面端等具体原因。安装后复检仍失败时返回具体原因，没有原因才给通用建议。
 - **实际 ACP 启动**：Daemon 先以 `powershell.exe -EncodedCommand` 定位运行时（脚本与平台原格式一致，过长时走 gzip 载荷 + 短引导脚本），随后 `shell:false` 直接拉起原生可执行文件——不写临时 `.cmd`，PowerShell 也不驻留 stdio。DeepSeek 使用常驻的 `run\electron-console-shim.cjs` 只把 `console.*` 重定向到 stderr，不是每次启动都生成临时文件。

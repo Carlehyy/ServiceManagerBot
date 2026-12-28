@@ -320,6 +320,7 @@ export interface DaemonHelloFrame {
   taskPriority?: true
   personalSettings?: true
   isolatedZcodeProbe?: true
+  posixUpdate?: true
   isolatedSelection?: true
   sessionGuards?: true
   sessionControls?: true

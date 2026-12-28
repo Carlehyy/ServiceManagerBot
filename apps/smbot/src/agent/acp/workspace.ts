@@ -83,10 +83,11 @@ export function parseWorkspace(value: unknown): WorkspaceData {
   const hostIds = new Set<string>()
   const defaultOwners = new Set<number>()
   const hosts = doc.hosts.map((item): AcpHost => {
-    const entry = row(item, ["id", "ownerId", "name", "kind", "os", "default"])
+    const entry = row(item, ["id", "ownerId", "name", "kind", "os", "default", "autoUpgrade"])
     const { kind, os, default: isDefault } = entry
     if (kind !== "daemon") throw new Error("主机只能通过 Daemon 连接，不再支持 SSH")
     if (os !== "windows" && os !== "linux" && os !== "macos") throw new Error("电脑系统无效")
+    if (entry.autoUpgrade !== undefined && entry.autoUpgrade !== false) throw new Error("自动升级设置无效")
     if (isDefault !== undefined && isDefault !== true) throw new Error("默认主机标记无效")
     const owner = ownerId(entry.ownerId, "主机")
     if (isDefault === true) {
@@ -95,6 +96,7 @@ export function parseWorkspace(value: unknown): WorkspaceData {
     }
     const host: AcpHost = {
       id: uniqueId(entry.id, hostIds), ownerId: owner, name: text(entry.name, "主机名称"), kind, os,
+      ...(entry.autoUpgrade === false ? { autoUpgrade: false } : {}),
       ...(isDefault === undefined ? {} : { default: true }),
     }
     if (!validateHost(host)) throw new Error("主机记录无效")

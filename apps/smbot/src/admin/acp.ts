@@ -177,6 +177,8 @@ function mergeWorkspace(current: WorkspaceSnapshot, operator: AcpOperator, deps:
     if (entry.os !== before.os) throw new AcpScopeError(400, "电脑系统只能在配对时登记")
     const kept: Record<string, unknown> = { ...entry }
     delete kept.default
+    delete kept.autoUpgrade
+    if (before.autoUpgrade === false) kept.autoUpgrade = false
     return before.default === true ? { ...kept, default: true } : kept
   })
   const profiles = rows(body.profiles, "助手", foreignProfiles, profilesBefore).map((profile) => {

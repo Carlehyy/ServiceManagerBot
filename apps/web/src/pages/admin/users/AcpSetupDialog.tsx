@@ -33,6 +33,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { Skeleton } from '@/components/ui/skeleton'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { OperationsTrend, useOperations, type Operations } from './OperationsTrend'
@@ -173,10 +174,10 @@ function EnvironmentLoading() {
   </div>
 }
 
-export type AcpHostPendingAction = 'default' | 'upgrade' | 'revoke'
+export type AcpHostPendingAction = 'default' | 'autoUpgrade' | 'upgrade' | 'revoke'
 
 /** 「我的电脑」里的一行：名称、连接、关联助手和管理动作。 */
-function hostCells({ item, operations, daemon, disabled, pending, refresh, onInspect, onEdit, onSetDefault, onUpgrade, onRepair, onRevoke, onDelete }: {
+function hostCells({ item, operations, daemon, disabled, pending, refresh, onInspect, onEdit, onSetDefault, onAutoUpgrade, onUpgrade, onRepair, onRevoke, onDelete }: {
   item: Computer
   operations?: Operations
   daemon: AcpDaemonInfo
@@ -186,6 +187,7 @@ function hostCells({ item, operations, daemon, disabled, pending, refresh, onIns
   refresh?: () => void | Promise<void>
   onInspect: () => void
   onEdit: () => void
+  onAutoUpgrade?: (() => void) | undefined
   onSetDefault: () => void
   onUpgrade: () => void
   onRepair: () => void
@@ -195,7 +197,8 @@ function hostCells({ item, operations, daemon, disabled, pending, refresh, onIns
   const { host, node, upgrade, upgradeWait, busy: upgradeBusy } = item
   const status = acpNodeStatus(node)
   const details = { ...item, operations, disabled, inspect: onInspect, repair: onRepair, refresh }
-  const notice = acpUpgradeNotice(node, upgradeWait)
+  const latest = node?.latestVersion === undefined ? daemon.release?.version : node.latestVersion
+  const notice = host.autoUpgrade !== false && node?.upgrade?.reason === 'busy' && !upgradeWait ? null : acpUpgradeNotice(node, upgradeWait)
   const os = { windows: 'Windows', linux: 'Linux', macos: 'macOS' }[host.os]
   return {
     id: host.id,
@@ -207,8 +210,15 @@ function hostCells({ item, operations, daemon, disabled, pending, refresh, onIns
         <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{host.name}</span>
           {host.default && <Badge variant="warning-light"><Star aria-hidden />默认</Badge>}
         </div>
-        <span className="text-xs text-muted-foreground">{os}</span>
-        {item.available && <Badge variant="info-light">可更新至 {daemon.release?.version}</Badge>}
+        <span className="text-xs text-muted-foreground">{os} · Daemon {node?.daemonVersion ?? '版本未知'}{latest && ` · 平台 ${latest}`}</span>
+        {node?.state !== 'revoked' && <FieldLabel className="items-center">
+          <Switch size="sm" aria-label={`${host.name} 自动升级`} checked={host.autoUpgrade !== false}
+            disabled={disabled || !!pending || upgradeBusy} onCheckedChange={onAutoUpgrade} />
+          自动升级
+        </FieldLabel>}
+        {node?.state === 'online' && node.upgradeSupported === false &&
+          <span className="text-xs text-muted-foreground">此安装不支持推送，请先在本机更新 Daemon。</span>}
+        {item.available && !notice && <span className="text-xs text-muted-foreground">{host.autoUpgrade === false ? `可更新至 ${latest}` : '空闲时自动升级'}</span>}
         {upgrade.busy && !notice && <p className="text-xs text-muted-foreground">升级中…{node?.update?.version ? `（${node.update.version}）` : ''}</p>}
         {notice && <p role="status" aria-live="polite" className={cn('text-xs', UPGRADE_NOTICE_CLASS[notice.tone])}>{notice.text}</p>}
       </div>
@@ -238,7 +248,7 @@ function hostCells({ item, operations, daemon, disabled, pending, refresh, onIns
           <DropdownMenuItem disabled={disabled || pending === 'default'} onSelect={onSetDefault}>
             {host.default ? <StarOff /> : <Star />}{host.default ? '取消默认' : '设为默认'}
           </DropdownMenuItem>
-          {host.os === 'windows' && upgrade.visible && <DropdownMenuItem disabled={disabled || upgradeBusy || pending === 'upgrade'} onSelect={onUpgrade}>
+          {upgrade.visible && <DropdownMenuItem disabled={disabled || upgradeBusy || pending === 'upgrade'} onSelect={onUpgrade}>
             <ArrowUpCircle />{upgradeBusy ? '升级中…' : upgrade.label}
           </DropdownMenuItem>}
           <DropdownMenuItem disabled={disabled} onSelect={onRepair}><RotateCcw />重新配对</DropdownMenuItem>
@@ -270,7 +280,7 @@ const compactHostColumns: ColumnDef<DataGridFeatures, ComputerRow>[] = [
     </div> },
 ]
 
-export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds = [], refresh, active = true, disabled, pending, upgradeWait, searchRef, onAdd, onInspect, onEdit, onSetDefault, onUpgrade, onRepair, onRevoke, onDelete }: {
+export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds = [], refresh, active = true, disabled, pending, upgradeWait, searchRef, onAdd, onInspect, onEdit, onSetDefault, onAutoUpgrade, onUpgrade, onRepair, onRevoke, onDelete }: {
   hosts: AcpHost[]
   nodes: Record<string, AcpNodeState>
   daemon: AcpDaemonInfo
@@ -286,6 +296,7 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds =
   onAdd: () => void
   onInspect: (host: AcpHost) => void
   onEdit: (host: AcpHost) => void
+  onAutoUpgrade?: (host: AcpHost) => void
   onSetDefault: (host: AcpHost) => void
   onUpgrade: (host: AcpHost) => void
   onRepair: (host: AcpHost) => void
@@ -330,7 +341,7 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds =
       return hostCells({
         item, operations: refresh ? operations : undefined, daemon, disabled, refresh,
         pending: pending?.hostId === host.id ? pending.kind : null,
-        onInspect: () => onInspect(host), onEdit: () => onEdit(host), onSetDefault: () => onSetDefault(host),
+        onAutoUpgrade: () => onAutoUpgrade?.(host), onInspect: () => onInspect(host), onEdit: () => onEdit(host), onSetDefault: () => onSetDefault(host),
         // 升级开始后该电脑不再符合「可升级」，清除筛选以保留进度和结果。
         onUpgrade: () => { if (status === 'available') setStatus('all'); onUpgrade(host) },
         onRepair: () => onRepair(host), onRevoke: () => onRevoke(host), onDelete: () => onDelete(host),
@@ -544,16 +555,18 @@ export function AcpSetupDialog({ inline, active = true, initialMode, workspace, 
     setMessage('')
     setRefresh(value => value + 1)
   }
-  const toggleDefault = async (target: AcpHost) => {
+  const toggleDefault = async (target: AcpHost, kind: 'default' | 'autoUpgrade' = 'default') => {
     if (disabled || pending) return
-    setPending({ kind: 'default', hostId: target.id })
+    setPending({ kind, hostId: target.id })
     setMessage('')
     try {
-      await setAcpDefaultHost(target.id, revision, !target.default)
-      toast.success(target.default ? `已取消「${target.name}」的默认电脑` : `已将「${target.name}」设为默认电脑`)
+      const next = kind === 'autoUpgrade' ? target.autoUpgrade === false : !target.default
+      await setAcpDefaultHost(target.id, revision, next, kind)
+      if (kind === 'autoUpgrade') toast.success(`已${next ? '开启' : '关闭'}「${target.name}」的自动升级`)
+      else toast.success(target.default ? `已取消「${target.name}」的默认电脑` : `已将「${target.name}」设为默认电脑`)
       await reload()
     } catch (error) {
-      setMessage(daemonErrorText(error, '设置默认电脑失败'))
+      setMessage(daemonErrorText(error, '保存电脑设置失败'))
       if (error instanceof ApiError && error.status === 409) await reload()
     } finally {
       setPending(null)
@@ -734,7 +747,7 @@ export function AcpSetupDialog({ inline, active = true, initialMode, workspace, 
       {managing ? <AcpHostPanel hosts={hosts} nodes={nodes} daemon={daemon} profiles={profiles} disabled={disabled} pending={pending} active={active}
         upgradeWait={upgradeWait} offlineAgentIds={workspace.offlineAgentIds} refresh={embedded ? reload : undefined} searchRef={hostSearch}
         onAdd={addComputer} onInspect={inspect} onEdit={setEditing} onSetDefault={host => void toggleDefault(host)}
-        onUpgrade={host => void upgrade(host)} onRepair={host => { setMessage(''); setPairing(host) }}
+        onAutoUpgrade={host => void toggleDefault(host, 'autoUpgrade')} onUpgrade={host => void upgrade(host)} onRepair={host => { setMessage(''); setPairing(host) }}
         onRevoke={host => { setMessage(''); setRevoking(host) }} onDelete={setDeleting} /> : hosts.length ? <Field>
         <FieldLabel>电脑</FieldLabel>
         <AssistantHostSelect hosts={hosts} nodes={nodes} hostId={hostId} onSelect={selectHost} disabled={disabled} />

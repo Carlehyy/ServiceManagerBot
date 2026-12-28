@@ -16,7 +16,7 @@
  */
 import { createHash, createPublicKey, verify as verifySignature, type KeyObject } from "node:crypto"
 import type { ChildProcess } from "node:child_process"
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { linkSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { daemonUpdatePayload, type DaemonFrame } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { createGuiCopy } from "./gui.js"
@@ -64,13 +64,15 @@ interface Transfer {
   reported: number
 }
 
+export type Replacement = Pick<ChildProcess, "exitCode" | "signalCode" | "kill">
+
 interface Backup {
   version: string
   exe: string
   exeBackup: string
   gui: string
   guiBackup: string | null
-  child: ChildProcess | null
+  child: Replacement | null
 }
 
 export type UpdateDecision = { t: "accept" } | { t: "decline"; reason: string }
@@ -78,13 +80,14 @@ export type UpdateDecision = { t: "accept" } | { t: "decline"; reason: string }
 export interface UpdateManagerOptions {
   /** 放 `smbot-daemon.exe` / `smbot-daemon-run.exe` 的目录；测试可注入临时目录。 */
   exeDir: string
+  posix?: boolean
   currentVersion: string
   log: Logger
   send: (frame: DaemonFrame) => void
   /** 有活跃 Agent 流时不能升级：换文件会打断正在进行的会话。 */
   hasActiveStreams: () => boolean
   /** 启动新版本；失败返回 null（调用方回滚）。测试注入 `node <脚本>`。 */
-  spawnReplacement: (version: string, exeDir: string) => ChildProcess | null
+  spawnReplacement: (version: string, exeDir: string) => Replacement | null
   /**
    * 拉起新进程之前必须完成的交接：控制管道兼作单实例锁，旧进程不先关掉监听，
    * 新进程永远拿不到管道、连不上平台，升级必然回滚。调用方要等关闭完成再返回。
@@ -146,7 +149,7 @@ export class UpdateManager {
       this.options.log.info("update", `拒绝升级 version=${String(offer.version)} reason=${reason}`)
       return { t: "decline", reason }
     }
-    if (this.options.hasActiveStreams()) return decline("busy")
+    if (this.backup || this.options.hasActiveStreams()) return decline("busy")
     if (this.updateKey === null) return decline("no_update_key")
     if (typeof offer.version !== "string" || offer.version === "") return decline("invalid_offer")
     if (offer.version === this.options.currentVersion) return decline("same_version")
@@ -314,7 +317,7 @@ export class UpdateManager {
       return false
     }
     const files = exeFiles(this.options.exeDir)
-    const targets = [files.exeBackup, files.staging, files.guiBackup, files.guiStaging]
+    const targets = this.options.posix ? [path.join(this.options.exeDir, "smbot-daemon.cjs.new")] : [files.exeBackup, files.staging, files.guiBackup, files.guiStaging]
     const removed: string[] = []
     for (const file of targets) {
       if (!existsSyncSafe(file)) continue
@@ -368,6 +371,29 @@ export class UpdateManager {
 
   /** 写入新文件、改名切换、生成 GUI 副本、启动新进程。任何一步抛错都由调用方回滚。 */
   private async apply(transfer: Transfer, payload: Buffer): Promise<void> {
+    if (this.options.posix) {
+      // Hard-link the old inode, then rename on the same filesystem. The
+      // launcher's path remains valid even during the swap.
+      const exe = path.join(this.options.exeDir, "smbot-daemon.cjs")
+      const staging = exe + ".new", exeBackup = exe + ".old"
+      rmSync(staging, { force: true })
+      writeFileSync(staging, payload, { mode: 0o600, flag: "wx", flush: true })
+      if (sha256Hex(readFileSync(staging)) !== transfer.sha256) throw Error("升级文件校验失败")
+      rmSync(exeBackup, { force: true })
+      linkSync(exe, exeBackup)
+      renameSync(staging, exe)
+      this.backup = { version: transfer.version, exe, exeBackup, gui: "", guiBackup: null, child: null }
+    } else this.installWindows(transfer, payload)
+    if (this.options.beforeSpawn) {
+      this.handedOff = true
+      await this.options.beforeSpawn()
+    }
+    const child = this.options.spawnReplacement(transfer.version, this.options.exeDir)
+    if (!child) throw new Error("新版本无法启动")
+    this.backup!.child = child
+  }
+
+  private installWindows(transfer: Transfer, payload: Buffer) {
     const { exe, staging, exeBackup, gui, guiBackup, guiStaging } = exeFiles(this.options.exeDir)
     writeFileSync(staging, payload, { mode: 0o755 })
     if (sha256Hex(readFileSync(staging)) !== transfer.sha256) {
@@ -392,14 +418,6 @@ export class UpdateManager {
     rmSync(guiStaging, { force: true })
     createGuiCopy(exe, guiStaging)
     renameSync(guiStaging, gui)
-    // 交接前先放手：管道是单实例锁，监听不关掉，新进程只会打印「已在运行」然后退出。
-    if (this.options.beforeSpawn !== undefined) {
-      this.handedOff = true
-      await this.options.beforeSpawn()
-    }
-    const child = this.options.spawnReplacement(transfer.version, this.options.exeDir)
-    if (child === null) throw new Error("新版本无法启动")
-    this.backup.child = child
   }
 
   /**
@@ -425,7 +443,7 @@ export class UpdateManager {
       }
     }
     try {
-      rmSync(backup.gui, { force: true })
+      if (!this.options.posix) rmSync(backup.gui, { force: true })
     } catch {
       // 尽力而为。
     }
@@ -435,7 +453,7 @@ export class UpdateManager {
       // 尽力而为。
     }
     try {
-      rmSync(backup.exe, { force: true })
+      if (!this.options.posix) rmSync(backup.exe, { force: true })
       renameSync(backup.exeBackup, backup.exe)
       this.options.log.warn("update", `已回滚到旧版本 reason=${reason}`)
     } catch (error) {
@@ -525,7 +543,7 @@ function existsSyncSafe(file: string): boolean {
 }
 
 /** 被信号结束时 `exitCode` 仍是 null，必须同时看 `signalCode`，否则会误判成「还活着」。 */
-function childExited(child: ChildProcess): boolean {
+function childExited(child: Replacement): boolean {
   return child.exitCode !== null || child.signalCode !== null
 }
 
