@@ -41,5 +41,7 @@ export interface AuthUserView {
   role: AuthRole
   displayName?: string
   avatar?: { value: ProfileAvatar; revision: string }
+  /** 未设置时使用当前 HTTPS 域名，配置无效时为 null。 */
+  mobileOrigin?: string | null
   mustChangePassword: boolean
 }

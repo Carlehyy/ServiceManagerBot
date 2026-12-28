@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { navigationSize } from '@/components/workspace-shell'
 import { AppSidebar, WORKSPACE_TITLE } from '@/components/app-sidebar'
+import { MobileNavigation } from '@/components/mobile-navigation'
 import { WorkspaceHeader } from '@/components/workspace-header'
 import { AccountMenu } from '@/components/account-menu'
 import { ThemeToggle } from '@/components/theme-toggle'
@@ -545,7 +546,7 @@ describe('应用外壳', () => {
 
   it('账户入口显示显示名，未设置时回退登录名', () => {
     const account = (user: { username: string; displayName?: string; role: 'admin' | 'user' }) => renderToStaticMarkup(createElement(SidebarProvider, null,
-      createElement(AccountMenu, { user: { mustChangePassword: false, ...user }, onProfile: () => {}, onPassword: () => {}, onFeedback: () => {}, onIsland: () => {}, onPortrait: () => {}, onLogout: () => {} })
+      createElement(AccountMenu, { user: { mustChangePassword: false, ...user }, onProfile: () => {}, onPassword: () => {}, onFeedback: () => {}, onIsland: () => {}, onPortrait: () => {}, onRemote: () => {}, onLogout: () => {} })
     ))
     expect(account({ username: 'admin', displayName: '值班同事', role: 'admin' })).toContain('aria-label="账户菜单，值班同事"')
     expect(account({ username: 'admin', role: 'admin' })).toContain('aria-label="账户菜单，admin"')
@@ -565,7 +566,7 @@ describe('应用外壳', () => {
     const entry = (role: 'admin' | 'user') => renderToStaticMarkup(createElement(SidebarProvider, null,
       createElement(AccountMenu, {
         user: { username: 'wx100001', displayName: '张三', role, mustChangePassword: false },
-        onProfile: () => {}, onPassword: () => {}, onFeedback: () => {}, onIsland: () => {}, onPortrait: () => {}, onLogout: () => {},
+        onProfile: () => {}, onPassword: () => {}, onFeedback: () => {}, onIsland: () => {}, onPortrait: () => {}, onRemote: () => {}, onLogout: () => {},
       })
     ))
     for (const role of ['admin', 'user'] as const) {
@@ -574,6 +575,18 @@ describe('应用外壳', () => {
       expect(html).toMatch(/>张<.*>张三<.*lucide-ellipsis/)
       expect(html).not.toMatch(/平台管理员|平台用户|lucide-chevron-down/)
     }
+  })
+
+  it('手机快捷导航仅将当前快捷入口标为本页，其它页面仍能通过更多进入完整导航', () => {
+    const render = (route: '/notes' | '/models') => renderToStaticMarkup(createElement(SidebarProvider, null,
+      createElement(MobileNavigation, { route, navigate: () => {} })
+    ))
+    const notes = render('/notes')
+    expect(notes.match(/aria-current="page"/g)).toHaveLength(1)
+    expect(notes).toMatch(/aria-current="page"[^>]*>[^]*?笔记<\/button>/)
+    const models = render('/models')
+    expect(models).not.toContain('aria-current="page"')
+    expect(models).toMatch(/数字员工.*项目.*笔记.*aria-haspopup="dialog".*更多/)
   })
 
   it('顶栏：当前页面导航在最左，主题切换是最右侧的图文按钮', () => {
