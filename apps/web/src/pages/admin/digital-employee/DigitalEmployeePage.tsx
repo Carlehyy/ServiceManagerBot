@@ -1,4 +1,4 @@
-import { DeliveryContext, useDeliveries, WorkspaceFiles } from './Deliveries'
+import { DeliveryContext, useDeliveries } from './Deliveries'
 import { PresenceContext } from './EmployeeAvatar'
 import { EmployeeBranches } from './EmployeeBranches'
 import { EmployeeSearch, type SearchTarget } from './EmployeeSearch'
@@ -212,9 +212,11 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           onSelectConversation={id => { setHistoryOpen(false); openConversation(id) }} />
       </TabsContent>
       {workspaceAgent && <TabsContent value="files" className="employee-files flex min-h-0 flex-col">
-        <WorkspaceFiles key={selectedConversationId ?? workspaceAgent.id} focus={focus}>
-        <EmployeeFiles focus={focus} cwd={selectedConversation?.cwd ?? workspaceAgent.cwd} conversationId={selectedConversationId || undefined} choose={chooseDirectory} visible={!wide || !collapsed} revision={fileRevision} status={selectedConversationStatus} agent={workspaceAgent} />
-        </WorkspaceFiles>
+        {workspaceAgent.online === false && !switchingDaemon
+          ? <p className="p-3 text-sm text-muted-foreground">电脑离线，连接后可以浏览本机文件。</p>
+          : <EmployeeFiles key={selectedConversationId ?? workspaceAgent.id} focus={focus}
+            cwd={selectedConversation?.cwd ?? workspaceAgent.cwd} conversationId={selectedConversationId || undefined}
+            choose={chooseDirectory} visible={!wide || !collapsed} revision={fileRevision} status={selectedConversationStatus} agent={workspaceAgent} />}
       </TabsContent>}
       {configAgent && <TabsContent value="config" className="flex min-h-0 flex-col">
         <EmployeeSettings key={configAgent.id} agent={configAgent} settings={settings} />

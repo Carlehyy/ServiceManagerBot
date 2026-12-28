@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useState } from 'react'
 import { CloudUpload, Download, FolderSearch } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
@@ -7,14 +7,11 @@ import { FileType, getFileType } from '@/components/reui/file-type'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { Skeleton } from '@/components/ui/skeleton'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DIGITAL_EMPLOYEE_PATH } from './digitalEmployeeApi'
 import { fileUrl } from './EmployeeTools'
 import { FilePreview } from './FilePreview'
 import { MessageFile, isImage } from './MessageFile'
 import { deliveredFiles, externalLocation } from './employeeAttachments'
-import { formatEmployeeTime } from './digitalEmployeeFlow'
 
 export type Delivery = {
   id: string; messageId: string; path: string; size: number | null; createdAt: number
@@ -23,7 +20,7 @@ export type Delivery = {
 type Listing = { files: Delivery[]; indexing: boolean }
 type Desk = {
   cid: string; agent: string; cwd?: string; online: boolean; switching?: boolean; files?: Delivery[]; error?: string
-  retry: () => void; locate: (path: string) => void; save: (id: string) => void
+  locate: (path: string) => void; save: (id: string) => void
 }
 export const DeliveryContext = createContext<Desk | null>(null)
 
@@ -32,7 +29,6 @@ export function useDeliveries(agent: string | undefined, cid: string | undefined
   const base = agent && cid ? DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(cid) + '/deliveries' : ''
   const [tick, setTick] = useState(0)
   const [state,setState] = useState<Pick<Desk,'files' | 'error'> & { base: string }>({ base: '' })
-  const retry = () => setTick(i => i + 1)
   useEffect(() => {
     if (!base) { setState({base}); return }
     const abort = new AbortController()
@@ -56,9 +52,9 @@ export function useDeliveries(agent: string | undefined, cid: string | undefined
     setState(last => last.base !== base ? last : {base,files:last.files?.map(f => f.id === id ? {...f,syncing:true} : f)})
     try { await api('POST',base + '/' + encodeURIComponent(id),{}); toast.success('已保存到云端') }
     catch (error) { toast.error(error instanceof Error ? error.message : '保存失败') }
-    finally { retry() }
+    finally { setTick(i => i + 1) }
   }
-  return { agent,cid,cwd,online,switching,locate,save,retry,...(state.base === base ? state : {}) }
+  return { agent,cid,cwd,online,switching,locate,save,...(state.base === base ? state : {}) }
 }
 
 function sizeLabel(bytes: number) {
@@ -66,7 +62,7 @@ function sizeLabel(bytes: number) {
   return bytes < 1024 * 1024 ? (bytes / 1024).toFixed(1) + ' KB' : (bytes / 1024 / 1024).toFixed(1) + ' MB'
 }
 
-function DeliveryItem({ file, desk, compact }: { file: Delivery; desk: Desk; compact?: boolean }) {
+function DeliveryItem({ file, desk }: { file: Delivery; desk: Desk }) {
   const [open,setOpen] = useState(false)
   const name = file.path.split('/').at(-1)!
   const external = externalLocation(file.path)
@@ -93,7 +89,6 @@ function DeliveryItem({ file, desk, compact }: { file: Delivery; desk: Desk; com
     </div>
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
       {file.size !== null && <span>{sizeLabel(file.size)}</span>}
-      {compact && <span>{formatEmployeeTime(file.createdAt)}</span>}
       {file.cloud ? <Badge variant="success-light">已存云端</Badge>
         : file.syncing ? <span role="status">正在保存…</span>
         : desk.switching ? <span>升级后可下载</span>
@@ -104,7 +99,7 @@ function DeliveryItem({ file, desk, compact }: { file: Delivery; desk: Desk; com
     </div>
     {open && <FilePreview path={file.path} edit={false} url={url} close={() => setOpen(false)} />}
   </div>
-  return compact ? content : <Card size="sm" className="w-full min-w-0 max-w-sm"><CardContent>{content}</CardContent></Card>
+  return <Card size="sm" className="w-full min-w-0 max-w-sm"><CardContent>{content}</CardContent></Card>
 }
 
 export function MessageDeliveries({ agent, cid, mid, text }: { agent: string; cid: string; mid: string; text: string }) {
@@ -112,29 +107,4 @@ export function MessageDeliveries({ agent, cid, mid, text }: { agent: string; ci
   if (!desk || desk.cid !== cid || desk.agent !== agent || desk.error)
     return deliveredFiles(text).map(path => <MessageFile key={path} agent={agent} conversation={cid} path={path} />)
   return desk.files?.filter(file => file.messageId === mid).map(file => <DeliveryItem key={file.id} file={file} desk={desk} />)
-}
-
-export function WorkspaceFiles({ children, focus }: { children: ReactNode; focus?: { path: string } }) {
-  const desk = useContext(DeliveryContext)
-  const [tab,setTab] = useState(desk?.online === false ? 'outputs' : 'all')
-  useEffect(() => {
-    if (desk?.online === false && !desk.switching) setTab('outputs')
-    else if (focus) setTab('all')
-  },[focus,desk?.online,desk?.switching])
-  if (!desk) return children
-  return <Tabs value={tab} onValueChange={setTab} className="min-h-0 flex-1 gap-0">
-    <TabsList variant="line" className="mx-3 w-auto shrink-0">
-      <TabsTrigger value="all">全部文件</TabsTrigger>
-      <TabsTrigger value="outputs">交付文件{desk.files?.length ? ' (' + desk.files.length + ')' : ''}</TabsTrigger>
-    </TabsList>
-    <TabsContent value="all" className="flex min-h-0 flex-col">{desk.online || desk.switching ? children :
-      <p className="p-3 text-sm text-muted-foreground">电脑离线，连接后可以浏览本机文件。</p>}</TabsContent>
-    <TabsContent value="outputs" className="min-h-0 overflow-auto"><div className="flex flex-col gap-3 p-3">
-      {desk.error ? <div role="alert" className="flex items-center gap-2 text-sm">{desk.error}<Button size="sm" variant="outline" onClick={desk.retry}>重试</Button></div>
-        : !desk.files ? <Skeleton className="h-16" />
-        : !desk.files.length ? <div className="flex flex-col items-start gap-2 text-sm text-muted-foreground">本会话暂无交付文件
-          <Button size="sm" variant="outline" onClick={() => setTab('all')}>查看全部文件</Button></div>
-        : desk.files.map(file => <DeliveryItem key={file.id} file={file} desk={desk} compact />)}
-    </div></TabsContent>
-  </Tabs>
 }
