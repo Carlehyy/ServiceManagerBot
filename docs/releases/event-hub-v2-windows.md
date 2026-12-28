@@ -1,12 +1,14 @@
 # 事件中枢第二版 · Windows 真机转测单
 
-**状态为待测。** 代码固定在合并提交 `600f69b4e884f318fea77e2461f61c6790edab62`，事件中枢功能提交为 `bbcd7b8`，随主线使用 Daemon 0.24.1。转测单单独提交。对照[开发机记录](event-hub-v2-verification.md)、[验收矩阵 A01–A28](../design/event-hub-v2-plan.md#5-端到端与故障验收矩阵)、[使用指南](../guides/smart-routing.md)。
+**状态为待测。** 代码固定在合并提交 `2611508bc9251ff6c45c2d8a790dc336b6ee5d55`，本轮增量为 `204396f`，随主线使用 Daemon 0.25.1。转测单单独提交。对照[开发机记录](event-hub-v2-verification.md)、[验收矩阵 A01–A28](../design/event-hub-v2-plan.md#5-端到端与故障验收矩阵)、[使用指南](../guides/smart-routing.md)。
 
 下文按**一台独立 Windows 10/11 x64 测试机同时运行平台和目标机**编写。真实 Windows EXE 通过本机 WSS 接入，覆盖 Windows 文件、进程、DPAPI 和本机 ACP。跨电脑的网段、防火墙和下载链路需另列结果。只用测试 Windows 用户、测试模型、合成消息和空工作目录。保持正式实例、生产配置及网关原状。
 
+**本轮重点**　W01–W25 沿用原编号。按文中顺序穿插 W26–W30，最后用独立的旧版数据做 W31–W32。所有 32 项均需记录，云端构建成功不能替代本机测试。
+
 ## 1　取代码，构建并留存版本
 
-准备 Git、PowerShell 7.2+、Node.js 22.13+ 的 22.x 版本、npm、Python 3（`python` 命令可用），至少一种已配置测试账号的受支持 Agent。若选用的 Agent 依赖更高版本 Node，单独按其要求准备运行环境。在已有仓库根目录打开两个全新的 PowerShell 7 窗口。测试 Windows 用户下不应已有同名 Daemon 在运行，若有则换用独立用户。下文 A 运行平台，B 运行测试 Daemon 和投递命令。
+准备 Git、PowerShell 7.2+、Node.js 22.13+ 的 22.x 版本、npm、Python 3（`python` 命令可用），至少一种已配置测试账号的受支持 Agent。若使用 zcode-acp-server 0.118.3，另为其准备 Node.js 24 或以上的运行环境。在已有仓库根目录打开两个全新的 PowerShell 7 窗口。测试 Windows 用户下不应已有同名 Daemon 在运行，若有则换用独立用户。下文 A 运行平台，B 运行测试 Daemon 和投递命令。旧版升级演练时再开窗口 C。
 
 **窗口 A**。每条原生命令应成功。失败时停在该步，保留脱敏错误及用例名。Windows 上不能套用 macOS 失败豁免。
 
@@ -15,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 Get-ChildItem Env:SMBOT_* | Remove-Item
 $env:SMBOT_DATA_MODE = 'isolated'
 $env:SMBOT_CONNECT_GATEWAY = '0'
-$sha = '600f69b4e884f318fea77e2461f61c6790edab62'
+$sha = '2611508bc9251ff6c45c2d8a790dc336b6ee5d55'
 $qa = Join-Path $env:TEMP ("hub-" + [guid]::NewGuid().ToString('N').Substring(0,8))
 git fetch origin main
 if ($LASTEXITCODE) { throw '拉取失败' }
@@ -41,7 +43,7 @@ if ($LASTEXITCODE) { throw 'Daemon 构建失败' }
 $exe = Join-Path $qa 'apps/smbot-daemon/release/smbot-daemon.exe'
 $rel = Get-Content ./apps/smbot-daemon/release/release.json -Raw | ConvertFrom-Json
 $v = & $exe version
-if ($LASTEXITCODE -or $v -ne $rel.version -or $v -ne '0.24.1' -or
+if ($LASTEXITCODE -or $v -ne $rel.version -or $v -ne '0.25.1' -or
     (Get-FileHash $exe -Algorithm SHA256).Hash -ne $rel.sha256 -or
     (Get-Item $exe).Length -ne $rel.size) { throw '安装包校验失败' }
 $rel | Select-Object version,sha256,size
@@ -86,7 +88,7 @@ $ErrorActionPreference = 'Stop'
 Get-ChildItem Env:SMBOT_* | Remove-Item
 $qa = Read-Host '窗口 A 的临时工作树绝对路径'
 Set-Location $qa
-if ((git rev-parse HEAD) -ne '600f69b4e884f318fea77e2461f61c6790edab62') { throw '工作树不符' }
+if ((git rev-parse HEAD) -ne '2611508bc9251ff6c45c2d8a790dc336b6ee5d55') { throw '工作树不符' }
 $base = 'http://127.0.0.1:23111'
 $env:SMBOT_DAEMON_HOME = Join-Path $qa 'qa-daemon'
 $exe = Join-Path $qa 'apps/smbot-daemon/release/smbot-daemon.exe'
@@ -110,7 +112,7 @@ $before = Get-HubOutboxHash
 
 ## 4　投递工具和测试规则
 
-甲打开 [事件中枢](http://127.0.0.1:23111/smart-routing)，暂时关闭「自动处理」。新建 C1「工单」、C2「私信」，均按业务编号跟进，不选逐条独立处理。分别验证接入。在 **窗口 B** 运行下方准备命令。密钥只在创建时展示一次，保持在本次进程内。
+甲打开 [事件中枢](http://127.0.0.1:23111/smart-routing)，暂时关闭「自动处理」。新建 C1「工单」、C2「私信」，均按业务编号跟进，不选逐条独立处理。分别验证接入。创建每个通道时在 **窗口 B** 执行下面对应的第一行或第二行，把首次签发的密钥粘贴到掩码提示中。两个通道建好后，从 `$e1` 开始执行剩余命令。值只保留在当前进程内，用完清空剪贴板。
 
 ```powershell
 $c1 = Read-Host '工单通道密钥' -MaskInput
@@ -148,6 +150,9 @@ function Send-HubTest {
 }
 ```
 
+- [ ] W26 固定浏览器缩放为 100%，保持侧栏状态一致。在 1512px 下对照「模型配置」与事件总览、路由规则、事件通道、执行记录，内容区等宽、居中，宽屏上限为 `max-w-6xl`。切到 390px 再走四个页签。两个宽度都切换浅色和深色，检查长通道名、密钥弹窗和规则表单，无整页横向滚动，底部操作可达。
+- [ ] W27 在甲的 C1、C2 间交替查看，关闭后页面无明文。刷新后从通道菜单「查看密钥 → 复制密钥」，在 B 中依次执行 `(Read-Host C1 -MaskInput) -ceq $c1` 和 `(Read-Host C2 -MaskInput) -ceq $c2`，分别粘贴对应值，两次均应为 True。浏览器网络面板只核对列表没有密钥、查看响应带 `Cache-Control: no-store`，不导出请求。乙看不到甲的通道。用乙的同源会话对甲的 `POST /api/admin/smart-routing/channels/<id>/reveal` 提交当前 `revision` 的 JSON 对象，应为 404。未登录时应拒绝。用甲在另一窗口改名，再在旧窗口查看应为 409，刷新后可查看。改回原名。
+
 在 C1「投递测试样本」里找到示例中的 nonce，仅复制值。执行以下三行。
 
 ```powershell
@@ -157,10 +162,12 @@ Send-HubTest $e1 $c1 200 $nonce
 ```
 
 - [ ] W07 缺字段显示 400，合规样本返回 Verified=True，正式消息、任务、调用均为零。重复提交同一有效样本编号应为 409。样本 30 分钟内有效。
-- [ ] W08 从「样本通过 · 建规则」检查通道和类型预填，按下表配置。两条直派都选「跟进事项，由我确认完成」。处理要求填「只拟内部排查记录，写出本次摘要中的标记、已知情况和待复测项。不得承诺、调用外部系统或发消息」。用「试一条」验证只在摘要里出现的关键词也能命中。存草稿、刷新、恢复、保存启用，确认已发布顺序。
+- [ ] W28 从「路由规则 → 新建规则」选择 C2。「哪些消息」默认「全部消息」，无需填来源、事件或关键词。选择「交给谁处理」为 A1，填写「让助手做什么」，保存并重开，核对选择保留。删除这条临时规则并保存，确保 W15 能走兜底。
+- [ ] W29 新建 C1 规则，试选样本类别，再选「自定义筛选」。核对空条件不能保存，多种事件可用逗号分隔，任一种事件与其他已填条件同时满足才命中。改回「全部消息」应清空限制，切换通道后不沿用 C1 类别。取消本次编辑。W14 后再打开 C1 可直接选择收到过的 created 和 updated，重复投递不增加同类选项。
+- [ ] W08 从「样本通过 · 建规则」进入，确认已选 C1 与样本同类消息，无需手填接入代码。切到「自定义筛选」应保留样本来源和事件。按下表配置，R1、R2 的「任务记在哪里」分别选 P1、P2。两条直派都选「跟进事项，由我确认完成」。处理要求填「只拟内部排查记录，写出本次摘要中的标记、已知情况和待复测项。不得承诺、调用外部系统或发消息」。点「试一条」，只在摘要中放「登录」应命中。展开「接入字段」单独改来源或事件，再分别试一次，都应不命中。预演不产生任务和正式记录。存草稿、刷新、恢复、保存启用，确认已发布顺序。
 - [ ] W09 在两标签页编辑同一规则，第一处存草稿，第二处再存应提示冲突并保留输入。丢弃本次未发布的试验草稿，确认正式规则没被覆盖。
 
-| 顺序 | 通道 | 来源 | 类型 | 关键词 | 处理与目标 |
+| 顺序 | 通道 | 限定来源 | 限定事件 | 内容包含 | 处理与目标 |
 |---|---|---|---|---|---|
 | R1 | C1 | tickets | created | 登录 | A1，P1，公开标题「问题复核」 |
 | R2 | C1 | tickets | updated | 登录 | A1，P2，公开标题「复测跟进」 |
@@ -209,14 +216,57 @@ Send-HubTest @{event_id='m2';source='mail';type='fault';title='请委派诊断�
 
 - [ ] W20 暂停 C1，执行 `Send-HubTest $e1 $c1 403`。恢复通道。关闭自动处理后用新编号投递，执行记录应明确未执行。重新开启不补跑。关闭兜底发送未匹配的新消息，只记录。恢复原配置。
 - [ ] W21 单独建立静默测试规则，要求「先列两个选择等我决定，收到答复后只生成内部草稿」。总览仍须能答复。另建复查规则要求「首次预约一分钟后复查，复查时返回完成依据」。看到已预约后，窗口 A 用 Ctrl+C 停止，再在原窗口执行 `node ./dist/smbot/index.js`。不要重新初始化。确认相同 Windows 用户下证书、节点和凭据能继续使用，Daemon 自动重连，无需重新配对，复查只执行一次。另一次预约后主动关闭，到期无调用。
+- [ ] W30 W21 重启后，确认 `data/smbot-dev/smbot_smart_routing.db.channels/master.key` 存在。甲再次复制 C1 密钥，在 B 执行 `$check = Read-Host '重启后的 C1' -MaskInput`、`$check -ceq $c1`，应为 True。执行 `Send-HubTest $e1 $check`，仍是 W10 的 Ref 且不重复派发。执行 `Remove-Variable check` 并清空剪贴板。此项验证同一 Windows 运行账号下 DPAPI 能恢复密钥。
 - [ ] W22 在 B 执行 `& $exe stop`，核对电脑离线。关闭兜底后用新编号直派，确认没有虚报成功。执行 `& $exe start` 恢复在线，核实待办后再处理。另投耗时较长的合成任务，确定已派发时停止测试 Daemon。确认为结果未知时，刷新、重启和重投均不得自动重做。若断开前已完成，换新编号重测，不能当作已覆盖。恢复配置。
 - [ ] W23 对新的 P1 任务分别试验暂停项目、取消任务和转派给乙，再发同线程新事件。确认无额外派发、无替代任务、无覆盖人工进度。恢复可写状态后在提供重试入口的待办中只选择一项，核对其他项未恢复。另测撤销委派、禁用 A1 后不再给它发新输入。
-- [ ] W24 在没有在途工作的情况下轮换 C1 密钥。旧密钥执行 `Send-HubTest $e1 $c1 401`，再用 `$c1 = Read-Host '新通道密钥' -MaskInput` 更新。重投 e1 应复用原 Ref。检查 `(Get-HubOutboxHash) -eq $before` 返回 True，并核对无接入网关、无对外回复。发件箱检查仅覆盖平台消息路径。
-- [ ] W25 对照 W02 的可重复故障测试，核实项目已提交但确认丢失时只建一个任务、回写失败仅补动态、人工进度保留、未知结果不重发。迁移用合成副本，旧路由 v4、项目 v1 升级到 v5、v2。回退先停写，保留升级后增量，再成对恢复同一检查点的数据库与旧程序。不要在运行时替换单库。详见[升级与回退](../guides/smart-routing.md#升级与回退)。
+- [ ] W24 无在途工作时取消一次 C1 轮换，重投 e1 仍复用原 Ref。再确认轮换，刷新后从「查看密钥」复制新值。旧密钥执行 `Send-HubTest $e1 $c1 401`，再用 `$c1 = Read-Host '新通道密钥' -MaskInput` 更新。重投 e1 应复用原 Ref。检查 `(Get-HubOutboxHash) -eq $before` 返回 True，并核对无接入网关、无对外回复。发件箱检查仅覆盖平台消息路径。
+- [ ] W25 对照 W02 的可重复故障测试，核实项目已提交但确认丢失时只建一个任务、回写失败仅补动态、人工进度保留、未知结果不重发。迁移用合成副本，旧路由 v4、项目 v1 升级到 v5、v2。回退先停写，保留升级后增量，再成对恢复同一检查点的数据库、配置、配套的 `.channels/` 保护目录与旧程序。不要在运行时替换单库。详见[升级与回退](../guides/smart-routing.md#升级与回退)。
+
+### 旧通道升级演练
+
+另开 PowerShell 7 窗口 C，在仓库中取上次转测单对应的旧代码。此项使用全新测试账号，不复用甲、乙的配置。窗口 B 保留投递函数。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+Get-ChildItem Env:SMBOT_* | Remove-Item
+$env:SMBOT_DATA_MODE = 'isolated'
+$env:SMBOT_CONNECT_GATEWAY = '0'
+$candidate = Read-Host '窗口 A 的临时工作树绝对路径'
+if ((git -C $candidate rev-parse HEAD) -ne '2611508bc9251ff6c45c2d8a790dc336b6ee5d55') { throw '候选版本不符' }
+$qa = Join-Path $env:TEMP ("hub-old-" + [guid]::NewGuid().ToString('N').Substring(0,8))
+git worktree add --detach $qa 7c1eb1136d28ea8c097893ab86fd828085dd434a
+if ($LASTEXITCODE) { throw '旧版工作树创建失败' }
+Set-Location $qa
+npm ci
+if ($LASTEXITCODE) { throw '旧版依赖安装失败' }
+npm run build
+if ($LASTEXITCODE) { throw '旧版构建失败' }
+```
+
+在 C 执行第 2 节启动代码块，只把首行改为 `$ports = 25111,26181,26182,26443`。使用独立的浏览器配置文件进入 25111，避免同一主机不同端口共用 Cookie。创建普通成员丙，完成首次改密，关闭自动处理，创建 C0「旧工单」，保留旧密钥。在 B 执行以下命令并记下首条 Ref。
+
+```powershell
+$originalBase = $base
+$base = 'http://127.0.0.1:25111'
+$old = Read-Host '旧版 C0 密钥' -MaskInput
+Send-HubTest $e1 $old
+```
+
+C 按 Ctrl+C 停机，原地保留测试配置、账号和数据。仅在 C 执行下列命令，使用候选前后端和旧测试目录。不要再次初始化。
+
+```powershell
+if ($env:SMBOT_BASE_DIR -ne $qa -or $qa -eq $candidate) { throw '测试目录不符' }
+Rename-Item ./dist/web web-old
+Copy-Item (Join-Path $candidate 'dist/web') ./dist/web -Recurse
+node (Join-Path $candidate 'dist/smbot/index.js')
+```
+
+- [ ] W31 丙强制刷新重新登录。「查看密钥」提示旧版没有保存原文，无补录入口。点击轮换后取消，执行 `Send-HubTest $e1 $old`，应复用原 Ref。再执行 `Send-HubTest $e2 $old`，新消息正常受理，确认升级和取消均未改密。
+- [ ] W32 丙主动确认轮换，刷新后从同一通道复制新值。在 B 执行 `$newKey = Read-Host 'C0 新密钥' -MaskInput`、`Send-HubTest $e1 $old 401`、`Send-HubTest $e1 $newKey`。新值应复用首次 Ref，历史仍有两条消息。用 `Send-HubTest $e3 $newKey` 确认可收新消息。恢复 `$base = $originalBase`，执行 `Remove-Variable old,newKey`，清空剪贴板。撤销 C0，停止 C 并按下节工作树方法单独清理 C 的临时目录。
 
 ## 6　验收判定、记录与收尾
 
-**通过条件**　各项有实际结果，Windows 全量测试无未解释失败。派发前缺任务、重复建单、无入口待决定、越权读取或误派、结果未知自动重做、意外外发均为零。每条受理消息能追到处理步骤或明确的未执行原因。发现上述问题时停止新增投递，保存对应脱敏编号，修复后重跑受影响旅程。未测或阻塞的项目保持待测。
+**通过条件**　各项有实际结果，Windows 全量测试无未解释失败。派发前缺任务、重复建单、无入口待决定、越权读取、旧通道自动改密、轮换后旧值仍可入站、误派、结果未知自动重做、意外外发均为零。每条受理消息能追到处理步骤或明确的未执行原因。发现上述问题时停止新增投递，保存对应脱敏编号，修复后重跑受影响旅程。未测或阻塞的项目保持待测。
 
 **单独记录模型与持续运行结果**　按[计划第 6 节](../design/event-hub-v2-plan.md#6-验证与发布门槛)为邮件、私信、Issue 各准备 10 条预标注样本，各重复三轮并使用独立编号。记录漏请示、错派、误忽略、误打扰、耗时和可取得的成本。缺少成本数据填「不可得」。同机比较空闲与积压时的聊天首字和项目首屏 P50/P95，增幅超过建议值 20% 时排查。建议连续观察 72 小时，覆盖日切、复查、积压、重启和漏办。与功能验收分别下结论。
 
