@@ -122,6 +122,7 @@ ServiceManagerBot/
 ## 配置与后台
 
 - 将 `eabot_config/smbot.config.example.json` 复制为 `eabot_config/config.json` 后配置实例。活配置与密钥通过部署环境提供。字段与环境变量见[配置指南](docs/guides/configuration.md)。
+- Windows、macOS、Linux 的 Daemon 升级进度可在「我的电脑」和本人数字员工会话中查看。传输期间可读取本机文件，安装重连时预览会自动等待，云端副本仍可访问。
 - 数字员工在回复下方和「工作空间 → 交付文件」提供成果预览与下载。四种 ACP 助手都支持跨目录交付，工作目录内本轮确认的文档自动保存云端副本。目录外原件和历史路径由本人手动保存。详见[使用指南](docs/guides/服务经理智能团队使用指南.md)。
 - 本人已启用的 ACP 助手在数字员工右栏显示「工作空间」，支持文件树、Git 标记、文件预览与文件夹 ZIP 下载。配置自托管 ONLYOFFICE Docs 并升级至 Daemon 0.4.4 后，可在会话工作目录内编辑 DOCX、XLSX、PPTX，版本冲突时另存副本。只读 Office 预览依赖平台本地 LibreOffice，安装位置见[配置指南](docs/guides/configuration.md#数字员工文件预览)。Git 标记和目录消失后自动回退需要 Daemon 0.4.3 或更新版本。
 - 数字员工名册只显示已启用的助手。数字员工支持个人助手分组、首问自动命名、跨助手及会话内搜索、引用消息和从指定消息创建分支。分支沿用原工作目录，文件仍共享。可导出 Markdown、PDF 和 JSON。可从引用跳回原消息，在会话分支树定位分叉点。桌面端可拖动聊天区两侧的分隔线，分别调整助手列表和会话栏宽度。使用 Daemon 0.14.0 且 Agent 上报工具事件时，所有者还能展开执行步骤和文件差异。

@@ -69,7 +69,7 @@ export interface AcpNodeView {
   daemonVersion: string | null
   computerName: string | null
   os: string | null
-  update: { state: string; version: string; reason?: string } | null
+  update: { state: string; version: string; reason?: string; received?: number; total?: number } | null
   /** 该电脑最近一次升级的结果（以新连接上报的版本为准）；从未升级过为 null。 */
   upgrade: DaemonUpgradeOutcome | null
 }

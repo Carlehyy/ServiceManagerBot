@@ -4,7 +4,8 @@ import { zipSync } from "fflate"
 import { OfficePreview, FileProblem, previewFormat } from "./employee-preview.js"
 import { posix, win32 } from "node:path"
 import { normalizeDirectoryPath } from "../agent/acp/directories.js"
-import { posixDirectory } from "../agent/acp/daemon-protocol.js"
+import { DaemonHubError } from "../agent/acp/daemon-hub.js"
+import { DAEMON_RPC_ERROR, posixDirectory } from "../agent/acp/daemon-protocol.js"
 import { randomUUID } from "node:crypto"
 import { Readable } from "node:stream"
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify"
@@ -19,7 +20,8 @@ const safeName = (name: unknown): name is string => typeof name === "string" && 
 export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonService | undefined,
   owned: (req: FastifyRequest, reply: FastifyReply, id: string) => ManagedAgent | null,
   env: NodeJS.Dict<string> = {}, authorized?: (token: string, agent: ManagedAgent, cid?: string) => boolean,
-  saved?: (cid: string, id: string) => {path: string; data: Buffer} | undefined) {
+  saved?: (cid: string, id: string) => {path: string; data: Buffer} | undefined,
+  updateState?: (agent: ManagedAgent) => string | undefined) {
   const editor = registerEditor(app, daemon, env)
   let busy = 0
   const office = new OfficePreview()
@@ -91,6 +93,10 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
     const path = [directory.slice(root.length).split(fs.sep).join("/"), relative].filter(Boolean).join("/")
     const current = fs.join(directory, relative)
     const parent = fs.dirname(current)
+    const stage = cloud ? undefined : updateState?.(agent)
+    const waitForUpdate = () => reply.code(423).header("cache-control","no-store").header("retry-after","2")
+      .send({code:"daemon_updating",error:"Daemon 正在升级，请稍后再试"})
+    if (stage === "applying" || stage === "reconnecting") return waitForUpdate()
     try {
       if (!daemon && !cloud) throw Error()
       const archive = req.query.download === "zip"
@@ -160,6 +166,9 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
         .header("content-disposition", attachment(name)).send(file.stream)
     } catch (error) {
       if (error instanceof FileProblem) return reply.code(422).send({ error: error.message })
+      if (!cloud && error instanceof DaemonHubError &&
+          (error.code === DAEMON_RPC_ERROR.BUSY || error.code === DAEMON_RPC_ERROR.OFFLINE || error.code === DAEMON_RPC_ERROR.TIMEOUT) &&
+          (stage || updateState?.(agent))) return waitForUpdate()
       return reply.code(409).send({ error: "工作空间不可用，请检查文件权限、电脑连接和 Daemon 版本后重试" })
     }
   })

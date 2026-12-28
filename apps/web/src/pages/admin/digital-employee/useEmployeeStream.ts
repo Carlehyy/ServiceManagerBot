@@ -162,6 +162,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
 
     let dirty = false
     function nextDelay() {
+      if (agentsRef.current.some(agent => agent.daemonUpdate)) return 2500
       if (island && !islandConnected()) return 2000
       return runningElsewhere ? OTHER_ACTIVE_REFRESH_MS : BACKGROUND_REFRESH_MS
     }
@@ -222,7 +223,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     }
 
     // 切离一个运行中的会话时立即取一次列表；有其它活动会话时后续每 5 秒刷新。
-    schedule(runningElsewhere || island ? 0 : BACKGROUND_REFRESH_MS)
+    schedule(runningElsewhere || island ? 0 : nextDelay())
     refreshWorkspace.current = refresh
     const onOffline = () => setRefreshError('网络已断开，恢复连接后将自动刷新')
     window.addEventListener('offline', onOffline)

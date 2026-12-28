@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto"
 import { resolveModelId, sessionPolicy } from "../agent/acp/presets.js"
 import { EmployeeModelDirectory, hasDirectory, type ModelCatalog } from "./employee-model-directory.js"
 import { EmployeeTurns } from "./employee-turns.js"
-import { ACP_HOST_BUSY, ACP_HOST_BUSY_MESSAGE } from "../agent/acp/daemon-service.js"
+import { ACP_HOST_BUSY, ACP_HOST_BUSY_MESSAGE, type AcpNodeView } from "../agent/acp/daemon-service.js"
 import { ACP_MODEL_ID } from "../agent/acp/launch.js"
 import { registerEmployeeFiles } from "./employee-files.js"
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
@@ -69,8 +69,19 @@ export type ActiveRun = {
 }
 type ConversationLease = { connection: AcpConnection; sessionId: string; fingerprint: string; lastUsed: number }
 
-/** 主机在线状态：与 Daemon 服务的节点视图同形（按主机 id 取），这里只读 state 供名册显示与发送前拦截。 */
-export type HostPresence = Readonly<Record<string, { state: "online" | "offline" | "revoked" }>>
+/** 主机在线状态：与 Daemon 服务的节点视图同形（按主机 id 取），升级进度只对本人开放。 */
+type HostStatus = Pick<AcpNodeView, "state"> & Partial<Pick<AcpNodeView, "update" | "upgrade">>
+export type HostPresence = Readonly<Record<string, HostStatus>>
+
+function activeUpdate(host?: HostStatus) {
+  if (!host || host.state === "revoked") return
+  if (host.upgrade?.state === "applying" && (host.state === "offline" || host.update?.state === "applying")) return { state: "reconnecting", version: host.upgrade.version }
+  const current = host.update
+  if (!current) return
+  const {state,version,received,total} = current
+  if (state === "transferring") return { state, version, received, total }
+  if (state === "offering" || state === "applying") return { state, version }
+}
 
 export interface DigitalEmployeeRuntimeOptions {
   /**
@@ -331,7 +342,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       current.ownerId === user.id && current.host.ownerId === user.id && current.host.id === agent.host.id &&
       (cid ? store.get(cid,user.id)?.cwd === agent.profile.cwd && store.sameHost(cid,current.host.id)
         : current.profile.cwd === agent.profile.cwd)
-  }, (cid,id) => savedDelivery(store.db,cid,id))
+  }, (cid,id) => savedDelivery(store.db,cid,id),
+    agent => activeUpdate(runtime.presence?.([agent.host])?.[agent.host.id])?.state)
   const modelLists = new Map<string, ModelCatalog & { ownerId: number; fingerprint: string; fetchedAt: number }>()
   let lastSettingsRequest = 0
   type CatalogAgent = NonNullable<ReturnType<typeof owned>>
@@ -599,6 +611,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         shared: agent.ownerId !== who.userId, enabled: !agent.offline,
         // 对共享使用者只给在线状态；电脑标识仅供所有者定位自己的设备。
         online: presence?.[agent.host.id]?.state === "online",
+        ...(!agent.openbot && !agent.offline && agent.ownerId === who.userId && agent.host.ownerId === who.userId
+          ? { daemonUpdate: activeUpdate(presence?.[agent.host.id]) } : {}),
       })),
     }
   })

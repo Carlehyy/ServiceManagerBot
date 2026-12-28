@@ -2711,7 +2711,10 @@ it("交付文件按会话隔离，旧绝对路径可保存，离线预览和下�
     if (!online || p.root !== "/work" || p.path !== "周报.txt") throw Error()
     return { size:3, data:"YWJj" }
   })
-  const server = await start({ agent, acpDaemon:{workspace} as never })
+  const server = await start({ agent, acpDaemon:{workspace} as never, runtimeOptions: {
+    presence: () => ({ [hostId]: online ? {state:"online"} : {state:"offline",
+      upgrade:{state:"applying",version:"0.28.0",reason:null,at:1}} }),
+  } })
   const other = await start({ user:OTHER,store:server.store,agent })
   try {
     const cid = await server.createConversation()
@@ -2725,12 +2728,13 @@ it("交付文件按会话隔离，旧绝对路径可保存，离线预览和下�
     const save = route + "/" + result.files[0].id
     expect((await other.post(save,{})).statusCode).toBe(404)
     expect((await server.post(save,{})).statusCode).toBe(200)
+    const another = await server.createConversation()
     online = false
     const file = AGENTS + "/" + id + "/files?conversationId=" + cid + "&delivery=" + result.files[0].id
+    expect((await server.get(AGENTS + "/" + id + "/files?path=x.txt&preview=1")).statusCode).toBe(423)
     expect((await server.get(file+"&preview=1")).body).toBe("abc")
     expect((await server.get(file+"&download=1")).body).toBe("abc")
     expect((await other.get(file+"&download=1")).statusCode).toBe(404)
-    const another = await server.createConversation()
     expect((await server.get(file.replace(cid,another)+"&download=1")).statusCode).toBe(404)
     expect(workspace).toHaveBeenCalledTimes(1)
     expect((await server.del(CONVERSATIONS+"/"+cid)).statusCode).toBe(200)
@@ -2778,4 +2782,30 @@ it.each(["codex","zcode","deepseek","codeagent"] as const)("%s 的终态自动�
     expect(workspace).toHaveBeenLastCalledWith(hostId,{root:"/",path:"other/原件.txt",action:"read",offset:0})
     expect((await server.get(AGENTS + "/" + id + "/files?conversationId="+cid+"&delivery="+file.id+"&download=1")).body).toBe("abc")
   } finally { await server.close() }
+})
+
+it("只有本人能看升级进度，传输期允许预览，切换时返回可重试状态，恢复后重新校验", async () => {
+  const ownerId = OWNER.id, id = "reports", hostId = "mac"
+  const agent = makeAgent(ownerId,{id,host:{id:hostId,name:hostId,ownerId,kind:"daemon",os:"macos"},
+    profile:{id,name:id,ownerId,hostId,cwd:"/report",preset:"codex",shared:true}})
+  const update = {state:"transferring",version:"0.28.0",received:4,total:10,reason:"private"}
+  const runtimeOptions = {presence:()=>({[hostId]:{state:"online" as const,update}})}
+  const workspace = vi.fn(async () => ({ size:3,data:"YWJj" }))
+  const f = await start({agent,runtimeOptions,acpDaemon:{workspace,generation:()=>1} as never})
+  const other = await start({user:OTHER,agent,runtimeOptions})
+  try {
+    const response = await f.get(AGENTS)
+    expect(response.statusCode, response.body).toBe(200)
+    const info = response.json().agents[0].daemonUpdate
+    expect(info).toEqual({state:"transferring",version:"0.28.0",received:4,total:10})
+    expect((await other.get(AGENTS)).json().agents[0]).not.toHaveProperty("daemonUpdate")
+    const url = AGENTS+"/"+id+"/files?path=x.txt&preview=1"
+    expect((await f.get(url)).body).toBe("abc")
+    update.state = "applying"
+    expect((await f.get(url)).json()).toMatchObject({code:"daemon_updating"})
+    expect(workspace).toHaveBeenCalledTimes(1)
+    expect((await other.get(url)).statusCode).toBe(404)
+    update.state = "failed"
+    expect((await f.get(url)).body).toBe("abc")
+  } finally { await f.close(); await other.close() }
 })

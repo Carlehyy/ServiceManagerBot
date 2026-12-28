@@ -223,10 +223,10 @@ describe('我的电脑列表', () => {
   })
 
   it('升级进行中在行内显示进度，升级按钮由版本差异决定', () => {
-    const html = renderHostRow(HOSTS[0], { ...NODES.dev!, update: { state: 'transferring', version: '1.3.0' } })
-    expect(html).toContain('升级中…')
+    const html = renderHostRow(HOSTS[0], { ...NODES.dev!, update: { state: 'transferring', version: '1.3.0', received: 10, total: 40 } })
+    expect(html).toContain('Daemon 1.3.0 · 正在传输升级包 25%')
     const current = renderHostRow(HOSTS[0], { ...NODES.dev!, daemonVersion: '1.3.0' })
-    expect(current).not.toContain('升级中…')
+    expect(current).not.toContain('正在传输升级包')
   })
 
   it('升级完成显示目标版本，失败显示映射后的原因', () => {

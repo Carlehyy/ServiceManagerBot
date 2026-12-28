@@ -50,3 +50,35 @@ it('慢目录不会被下一次刷新抢占，切换路径后取消请求并停�
   expect(read).toHaveBeenCalledTimes(2)
   expect(failed).not.toHaveBeenCalled()
 })
+
+it('升级切换时保持预览，恢复后自动打开；关闭弹窗即取消等待', async () => {
+  vi.useFakeTimers()
+  const waiting = () => Response.json({code:'daemon_updating'}, {status:423})
+  const get = vi.fn().mockResolvedValueOnce(waiting()).mockResolvedValueOnce(waiting()).mockResolvedValueOnce(new Response('doc'))
+  vi.stubGlobal('fetch', get)
+  const stage = vi.fn()
+  const result = workspaceRead('/files?preview=1', undefined, stage)
+  await vi.runAllTimersAsync()
+  expect(await (await result).text()).toBe('doc')
+  expect(stage).toHaveBeenCalledWith(expect.stringContaining('自动'))
+  const controller = new AbortController()
+  get.mockResolvedValueOnce(waiting())
+  const cancelled = expect(workspaceRead('/files',controller.signal)).rejects.toMatchObject({name:'AbortError'})
+  await vi.advanceTimersByTimeAsync(500)
+  controller.abort()
+  await cancelled
+  expect(get).toHaveBeenCalledTimes(4)
+})
+
+it('升级等待有上限，非升级锁定不会重试', async () => {
+  vi.useFakeTimers()
+  const get = vi.fn(async () => Response.json({code:'daemon_updating'}, {status:423}))
+  vi.stubGlobal('fetch',get)
+  const failed = expect(workspaceRead('/files')).rejects.toThrow('升级尚未完成')
+  await vi.runAllTimersAsync()
+  await failed
+  expect(get).toHaveBeenCalledTimes(91)
+  get.mockResolvedValueOnce(Response.json({error:'文件已锁定'}, {status:423}))
+  await expect(workspaceRead('/files')).rejects.toThrow('文件已锁定')
+  expect(get).toHaveBeenCalledTimes(92)
+})
