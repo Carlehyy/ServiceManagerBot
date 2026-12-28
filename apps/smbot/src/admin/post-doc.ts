@@ -14,6 +14,7 @@
  *   链接只认不带账号信息的 http / https。外链图片、data: 图片与其它协议的地址不会被保存。
  * - 规模上限（序列化字节数、节点数、嵌套深度、文字总量）任何一项超出都整体拒绝（fail closed），不截断保存。
  */
+import { noteColor, noteAlign, type NoteAlign, type NoteColor } from "./note-contract.js"
 import type { NoteTable, NoteTaskList, NoteContents, NoteTask, NoteCell, NoteRowBlock } from "./note-contract.js"
 
 export type MediaKind = "image" | "audio" | "video"
@@ -56,6 +57,7 @@ export const POST_SEARCH_TEXT_MAX = 50_000
 
 export type PostTextMark =
   | { type: "bold" | "italic" | "strike" | "underline" | "code" }
+  | { type: "highlight"; attrs: { color: NoteColor } }
   | { type: "link"; attrs: { href: string } }
 
 export interface PostText { type: "text"; text: string; marks?: PostTextMark[] }
@@ -67,8 +69,8 @@ export type PostBlock =
   | NoteTaskList<PostBlock>
   | NoteTable<PostBlock>
   | NoteContents
-  | { type: "paragraph"; content?: PostInline[] }
-  | { type: "heading"; attrs: { level: 1 | 2 | 3 }; content?: PostInline[] }
+  | { type: "paragraph"; attrs?: { textAlign: NoteAlign }; content?: PostInline[] }
+  | { type: "heading"; attrs: { level: 1 | 2 | 3; textAlign?: NoteAlign }; content?: PostInline[] }
   | { type: "codeBlock"; content?: Array<{ type: "text"; text: string }> }
   | { type: "blockquote"; content: PostBlock[] }
   | { type: "bulletList"; content: PostListItem[] }
@@ -117,7 +119,7 @@ const SIMPLE_MARKS = ["bold", "italic", "strike", "underline", "code"] as const
 type SimpleMark = (typeof SIMPLE_MARKS)[number]
 const SIMPLE_MARK_SET: ReadonlySet<string> = new Set(SIMPLE_MARKS)
 /** 样式按 schema 的固定顺序输出：同一份内容规范化后只有一种写法。 */
-const MARK_ORDER = ["link", "bold", "italic", "strike", "underline", "code"] as const
+const MARK_ORDER = ["link", "highlight", "bold", "italic", "strike", "underline", "code"] as const
 
 /** 链接只认不带账号信息、不含控制字符与空白的 http / https 地址。 */
 export function isSafePostHref(href: unknown): href is string {
@@ -181,7 +183,10 @@ class Sanitizer {
       if (!isObj(mark)) continue
       const type = str(mark.type)
       if (SIMPLE_MARK_SET.has(type)) byType.set(type, { type: type as SimpleMark })
-      else if (type === "link") {
+      else if (this.notes && type === "highlight") {
+        const color = isObj(mark.attrs) && noteColor(mark.attrs.color)
+        if (color) byType.set(type, { type, attrs: { color } })
+      } else if (type === "link") {
         const href = isObj(mark.attrs) ? mark.attrs.href : undefined
         if (isSafePostHref(href)) byType.set(type, { type, attrs: { href } })
       }
@@ -321,7 +326,9 @@ class Sanitizer {
           const inlines = this.inlines(content, depth + 1)
           const filled = inlines.length > 0 ? { content: inlines } : {}
           const level = this.notes && attrs.level === 1 ? 1 : attrs.level === 3 ? 3 : 2
-          out.push(type === "heading" ? { type, attrs: { level }, ...filled } : { type, ...filled })
+          const textAlign = this.notes ? noteAlign(attrs.textAlign) : undefined
+          if (type === "heading") out.push({ type, attrs: textAlign ? { level, textAlign } : { level }, ...filled })
+          else out.push(textAlign ? { type, attrs: { textAlign }, ...filled } : { type, ...filled })
           break
         }
         case "codeBlock": {

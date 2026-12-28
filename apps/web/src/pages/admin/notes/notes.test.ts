@@ -1,3 +1,9 @@
+import { Highlight, BlockEditing, blockTransaction } from './documentBlocks'
+import { compactPostDoc } from '../community/best-practices/postDoc'
+import { sanitizePostDoc } from '../../../../../smbot/src/admin/post-doc'
+import { history, undo } from '@tiptap/pm/history'
+
+import { TaskList, TaskItem } from '@tiptap/extension-list'
 import { getSchema } from '@tiptap/react'
 import { EditorState, TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
@@ -177,4 +183,66 @@ it('复盘总结包含引言、两组要点、可勾选的行动和空行，项�
     'paragraph',
   ])
   expect(documentSeed('product-brief').content.some((b) => b.type === 'table')).toBe(true)
+})
+
+it('整块拖动保留列表、行内格式和对齐，前后移动与撤销不丢内容', () => {
+  const schema = getSchema([StarterKit, Highlight, BlockEditing, TaskList, TaskItem])
+  const doc = schema.nodeFromJSON(documentSeed('retro-summary'))
+  const state = EditorState.create({ doc, plugins: [history()] })
+  const pos = (i: number) => doc.resolve(0).posAtIndex(i)
+  const moved = state.apply(blockTransaction(state, pos(2), { gap: 0 })!)
+  expect(moved.doc.firstChild?.eq(doc.child(2))).toBe(true)
+  expect(moved.apply(blockTransaction(moved, 0, { gap: pos(3) })!).doc.eq(doc)).toBe(true)
+  undo(moved, (tr) => expect(moved.apply(tr).doc.eq(doc)).toBe(true))
+  expect(blockTransaction(state, 0, 'up')).toBeUndefined()
+  expect(blockTransaction(state, 0, { gap: pos(1) })).toBeUndefined()
+  expect(blockTransaction(state, pos(doc.childCount - 1), 'down')).toBeUndefined()
+  const copy = state.apply(blockTransaction(state, pos(1), 'duplicate')!)
+  expect(copy.apply(blockTransaction(copy, pos(2), 'delete')!).doc.eq(doc)).toBe(true)
+  const added = state.apply(blockTransaction(state, pos(1), 'insert')!)
+  expect(slashRange(added)?.query).toBe('')
+  expect(added.doc.child(3).eq(doc.child(2))).toBe(true)
+  const blank = EditorState.create({ schema })
+  expect(blockTransaction(blank, 0, 'insert')!.doc.childCount).toBe(1)
+  expect(blockTransaction(blank, 0, 'delete')!.doc.childCount).toBe(1)
+})
+
+it('笔记对齐及高亮能往返编辑器和服务端，不放宽社区帖格式', () => {
+  const schema = getSchema([StarterKit, Highlight, BlockEditing, TaskList, TaskItem])
+  const p = schema.nodes.paragraph.create(
+    { textAlign: 'right' },
+    schema.text('摘录', [schema.marks.bold.create(), schema.marks.highlight.create({ color: 'pink' })]),
+  )
+  const doc = schema.nodes.doc.create(null, p)
+  const raw = compactPostDoc(doc.toJSON(), 'note')
+  expect(compactPostDoc(doc.toJSON())).toEqual(sanitizePostDoc(raw))
+  expect(schema.nodeFromJSON(sanitizePostDoc(raw, 'note')).eq(doc)).toBe(true)
+  expect(sanitizePostDoc(raw).content[0]).toEqual({
+    type: 'paragraph',
+    content: [{ type: 'text', text: '摘录', marks: [{ type: 'bold' }] }],
+  })
+})
+
+it('单独拖出待办保留勾选状态，列表内换序、插入、删除不破坏其他项目', () => {
+  const schema = getSchema([StarterKit, Highlight, BlockEditing, TaskList, TaskItem])
+  const item = (text: string, checked: boolean) =>
+    schema.node('taskItem', { checked }, schema.node('paragraph', null, schema.text(text)))
+  const first = item('已完成', true),
+    second = item('进行中', false)
+  const doc = schema.node('doc', null, [
+    schema.node('taskList', null, [first, second]),
+    schema.node('paragraph', null, schema.text('末尾')),
+  ])
+  const state = EditorState.create({ doc })
+  const swapped = state.apply(blockTransaction(state, 1, 'down')!)
+  expect(swapped.doc.firstChild?.lastChild?.eq(first)).toBe(true)
+  const out = state.apply(blockTransaction(state, 1, { gap: doc.content.size })!)
+  expect(out.doc.lastChild?.firstChild?.eq(first)).toBe(true)
+  expect(out.doc.firstChild?.firstChild?.eq(second)).toBe(true)
+  const added = state.apply(blockTransaction(state, 1, 'insert')!)
+  expect(slashRange(added)?.query).toEqual('')
+  expect(added.doc.firstChild?.child(1).attrs.checked).toBe(false)
+  const removed = out.apply(blockTransaction(out, 1, 'delete')!)
+  expect(removed.doc.firstChild?.textContent).toBe('末尾')
+  removed.doc.check()
 })

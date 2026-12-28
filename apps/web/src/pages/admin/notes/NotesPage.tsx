@@ -269,6 +269,7 @@ function Editor({ initial, username }: { initial: Note; username: string }) {
           />
         ) : (
           <NoteDocument
+            selectTitle={initial.revision === 0}
             header={header}
             title={title}
             rename={rename}

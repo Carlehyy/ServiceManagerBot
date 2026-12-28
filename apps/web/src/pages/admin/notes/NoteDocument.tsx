@@ -25,11 +25,15 @@ import {
   Undo2,
 } from 'lucide-react'
 import { Frame } from '@/components/reui/frame'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { TableTools } from './TableTools'
 import { Toggle } from '@/components/ui/toggle'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { compactPostDoc, isSafePostHref, type PostDoc } from '../community/best-practices/postDoc'
+import { TextSelection } from '@tiptap/pm/state'
+import { BlockTools } from './BlockTools'
+import { BlockEditing, Highlight } from './documentBlocks'
+import { SelectionTools } from './SelectionTools'
 import { SlashMenu } from './SlashMenu'
 import { DocumentName, NoteContents, useHeadings } from './DocumentContents'
 import { titleLimit, titlePaste } from './documentEditing'
@@ -48,7 +52,7 @@ const bodyStyle = [
   '[&_li[data-checked]_input:not(:checked)]:appearance-none [&_li[data-checked]_input:not(:checked)]:border [&_li[data-checked]_input:not(:checked)]:border-input [&_li[data-checked]_input:not(:checked)]:rounded-xs',
   '[&_li[data-checked=true]>div>p]:text-muted-foreground [&_li[data-checked=true]>div>p]:line-through',
   '[&_.tableWrapper]:my-3 [&_.tableWrapper]:overflow-x-auto [&_table]:w-full [&_table]:table-fixed [&_table]:border-collapse',
-  '[&_th]:bg-muted [&_th]:text-left [&_th]:font-medium [&_th]:border [&_td]:border [&_td]:p-2 [&_th]:p-2 [&_table_p]:my-0 [&_.selectedCell]:bg-accent',
+  '[&_th]:bg-muted [&_th]:text-left [&_th]:font-medium [&_th]:border [&_td]:border [&_td]:px-2 [&_th]:px-2 [&_td]:py-1 [&_th]:py-1 [&_table_p]:my-0 [&_.selectedCell]:bg-accent',
 ].join(' ')
 const titleStyle = 'text-2xl leading-9 font-semibold tracking-tight [overflow-wrap:anywhere]'
 
@@ -57,8 +61,19 @@ function titleDoc(value: string) {
 }
 
 // 标题单独保存。只接收一段纯文本，粘贴富文本也不会把正文格式或换行带入标题。
-function DocumentTitle({ value, rename, body }: { value: string; rename: (title: string) => void; body: Editor }) {
+function DocumentTitle({
+  value,
+  rename,
+  body,
+  selectTitle,
+}: {
+  selectTitle: boolean
+  value: string
+  rename: (title: string) => void
+  body: Editor
+}) {
   const title = useEditor({
+    autofocus: selectTitle ? 'all' : false,
     extensions: [
       Document.extend({ content: 'heading' }),
       Heading.configure({ levels: [1] }),
@@ -193,6 +208,7 @@ function DocumentTools({ editor }: { editor: Editor }) {
 function DocumentOutline({ editor, title, scroll }: { editor: Editor; title: string; scroll: HTMLElement }) {
   const headings = useHeadings(editor)
   const [active, setActive] = useState(-1)
+  const [expanded, setExpanded] = useState(false)
   useEffect(() => {
     function track() {
       const line = scroll.getBoundingClientRect().top + scroll.clientHeight * 0.25
@@ -208,43 +224,74 @@ function DocumentOutline({ editor, title, scroll }: { editor: Editor; title: str
     return () => scroll.removeEventListener('scroll', track)
   }, [headings, scroll, editor])
   if (!headings.length) return null
+  const entries = [{ pos: -1, label: title || '未命名笔记', level: 1 }, ...headings]
+  function jump(pos: number) {
+    if (pos === -1) scroll.scrollTop = 0
+    else {
+      const target = editor.view.nodeDOM(pos)
+      if (target instanceof HTMLElement) target.scrollIntoView({ block: 'start' })
+    }
+  }
   return (
     <nav
       aria-label="文档大纲"
-      className="absolute top-8 right-3 hidden max-h-[75%] flex-col overflow-y-auto p-1 lg:flex"
+      className="absolute top-16 right-5 z-10 hidden max-h-[70%] flex-col items-end lg:flex"
+      onMouseEnter={() => setExpanded(true)}
+      onMouseLeave={() => setExpanded(false)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setExpanded(false)
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') setExpanded(false)
+      }}
     >
-      {[{ pos: -1, label: title || '未命名笔记' }, ...headings].map(({ pos, label }) => (
-        <Tooltip key={pos}>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              aria-label={label}
-              aria-current={active === pos ? 'location' : undefined}
-              onClick={() => {
-                if (pos === -1) scroll.scrollTop = 0
-                else {
-                  const target = editor.view.nodeDOM(pos)
-                  if (target instanceof HTMLElement) target.scrollIntoView({ block: 'start' })
-                }
-              }}
-            >
-              <span
-                aria-hidden
-                className={
-                  active === pos
-                    ? 'h-0.5 w-5 rounded-full bg-foreground'
-                    : pos === -1
-                      ? 'h-0.5 w-4 rounded-full bg-muted-foreground/40'
-                      : 'h-0.5 w-3 rounded-full bg-muted-foreground/40'
-                }
-              />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="left">{label}</TooltipContent>
-        </Tooltip>
-      ))}
+      <Button
+        type="button"
+        size="icon-xs"
+        variant="ghost"
+        className="absolute opacity-0 focus-visible:opacity-100"
+        aria-label="展开大纲"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(true)}
+      >
+        <List />
+      </Button>
+      <div aria-hidden className={'flex w-6 flex-col items-end gap-2.5 py-1 ' + (expanded ? 'invisible' : '')}>
+        {entries.slice(0, 30).map(({ pos, level }) => (
+          <span
+            key={pos}
+            aria-hidden
+            className={
+              active === pos
+                ? 'h-0.5 w-5 shrink-0 rounded-full bg-foreground'
+                : level === 1
+                  ? 'h-0.5 w-4 shrink-0 rounded-full bg-muted-foreground/40'
+                  : 'h-0.5 w-3 shrink-0 rounded-full bg-muted-foreground/40'
+            }
+          />
+        ))}
+      </div>
+      {expanded && (
+        <Frame variant="inverse" spacing="xs" className="absolute -top-2 right-0 max-h-[50vh] w-56">
+          <div className="flex min-h-0 flex-col overflow-y-auto">
+            {entries.map(({ pos, label, level }) => (
+              <Button
+                key={pos}
+                type="button"
+                size="xs"
+                variant={pos === active ? 'secondary' : 'ghost'}
+                className="justify-start"
+                aria-current={active === pos ? 'location' : undefined}
+                onClick={() => jump(pos)}
+              >
+                <span className={level === 1 ? 'truncate' : level === 2 ? 'truncate pl-2' : 'truncate pl-4'}>
+                  {label}
+                </span>
+              </Button>
+            ))}
+          </div>
+        </Frame>
+      )}
     </nav>
   )
 }
@@ -254,12 +301,14 @@ export default function NoteDocument({
   title,
   rename,
   initial,
+  selectTitle,
   editable,
   change,
 }: {
   header: (tools?: ReactNode) => ReactNode
   title: string
   rename: (value: string) => void
+  selectTitle: boolean
   initial: PostDoc
   editable: boolean
   change: (doc: PostDoc) => void
@@ -267,6 +316,8 @@ export default function NoteDocument({
   const [scroll, setScroll] = useState<HTMLDivElement | null>(null)
   const editor = useEditor({
     extensions: [
+      BlockEditing,
+      Highlight,
       TaskList,
       TaskItem.configure({ nested: true, a11y: { checkboxLabel: (node) => '待办事项 ' + node.textContent } }),
       TableKit.configure({ table: { renderWrapper: true } }),
@@ -285,11 +336,12 @@ export default function NoteDocument({
     editorProps: {
       attributes: { 'aria-label': '笔记正文', class: writing + ' min-h-72' },
       handleKeyDown: (view, event) => {
-        if (event.key === 'Escape' && !event.isComposing) view.dispatch(view.state.tr.setMeta('noteFormats', 'hide'))
+        if (event.key === 'Escape' && !event.isComposing)
+          view.dispatch(view.state.tr.setMeta('noteFormats', 'hide').setMeta('noteTableTools', 'hide'))
         return false
       },
     },
-    onUpdate: ({ editor }) => change(compactPostDoc(editor.getJSON())),
+    onUpdate: ({ editor }) => change(compactPostDoc(editor.getJSON(), 'note')),
   })
   useEffect(() => {
     editor?.setEditable(editable, false)
@@ -299,29 +351,36 @@ export default function NoteDocument({
       {header(editable && editor && <DocumentTools editor={editor} />)}
       <div className="relative min-h-0 flex-1">
         <div ref={setScroll} data-note-scroll className="relative h-full overflow-y-auto scroll-pt-5">
-          <div className="mx-auto max-w-[43rem] px-5 pt-4 pb-24 sm:px-6">
+          <div className="mx-auto max-w-[48rem] px-4 pt-4 pb-24 sm:px-16">
             {editable && editor ? (
-              <DocumentTitle value={title} rename={rename} body={editor} />
+              <DocumentTitle selectTitle={selectTitle} value={title} rename={rename} body={editor} />
             ) : (
               <h1 className={titleStyle}>{title}</h1>
             )}
             <DocumentName.Provider value={title}>
               <EditorContent editor={editor} className={bodyStyle} />
             </DocumentName.Provider>
+            {editable && editor && scroll && <BlockTools editor={editor} scroll={scroll} />}
+            {editable && editor && scroll && <TableTools editor={editor} scroll={scroll} />}
             {editable && editor && <SlashMenu editor={editor} />}
             {editable && editor && scroll && (
               <BubbleMenu
                 editor={editor}
                 pluginKey="noteFormats"
                 updateDelay={100}
-                className="z-10 max-w-[calc(100%-1rem)]"
+                className="z-20 max-w-[calc(100%-1rem)]"
                 options={{ scrollTarget: scroll, offset: 6, shift: { padding: 8 }, flip: true }}
                 shouldShow={({ editor, view, from, to, state }) =>
-                  view.hasFocus() && editor.isEditable && from !== to && !!state.doc.textBetween(from, to)
+                  (view.hasFocus() || !!view.dom.parentElement?.querySelector('[aria-expanded="true"]')) &&
+                  editor.isEditable &&
+                  state.selection instanceof TextSelection &&
+                  !editor.isActive('codeBlock') &&
+                  from !== to &&
+                  !!state.doc.textBetween(from, to)
                 }
               >
                 <Frame variant="inverse" spacing="xs" className="w-fit max-w-full">
-                  <Formats editor={editor} />
+                  <SelectionTools editor={editor} />
                 </Frame>
               </BubbleMenu>
             )}
