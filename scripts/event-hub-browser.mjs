@@ -89,6 +89,16 @@ try {
       .getByRole('tab', { name: /执行记录/ })
       .first()
       .waitFor()
+    await page.getByRole('tab', { name: '路由规则', exact: true }).click()
+    await page.getByRole('tab', { name: '执行记录', exact: true }).click()
+    await page.reload()
+    await page.getByRole('tab', { name: '执行记录', exact: true, selected: true }).waitFor()
+    await page.goBack()
+    assert.equal(new URL(page.url()).hash, '#rules', 'One Back action should return to the previous tab')
+    await page.getByRole('tab', { name: '路由规则', exact: true, selected: true }).waitFor()
+    await page.goForward()
+    await page.getByRole('tab', { name: '执行记录', exact: true, selected: true }).waitFor()
+    console.log('single browser Back and Forward between event hub tabs PASS')
     const view = await get(sr)
     const pageWidth = () =>
       page

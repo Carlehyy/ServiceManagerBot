@@ -78,7 +78,10 @@ export function SmartRoutingPage() {
     changeTab(id)
     const url = new URL(location.href)
     url.hash = id === 'overview' ? '' : id
-    history.pushState({...history.state,hubParent:undefined}, '', url)
+    // 一次点击可能同时触发焦点和鼠标回调，同一锚点只写入一次历史。
+    if (url.hash !== location.hash) {
+      history.pushState({ ...history.state, hubParent: undefined }, '', url)
+    }
   }
   const [reloadToken, setReloadToken] = useState(0)
   const reloadScope = useRef<'all' | 'keys' | 'rules' | 'assistant'>('all')
