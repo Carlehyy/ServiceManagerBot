@@ -24,18 +24,19 @@ function aad(scope: string, accountId: number) {
 }
 
 /** 独立目录、独立主密钥。文档与密钥均不进入通用配置接口。 */
-export class AccountStorage {
+type StorageScope = "user-portrait" | "hot-topics" | "model-config" | "channels" | "personal-plugins" | "personal-plugin-calls" | "personal-plugin-claims" | "plugin-market"
+
+export class AccountCipher {
   private readonly protector = process.platform === "win32" ? dpapiProtector() : undefined
   private cached?: { blob: Buffer; key: Buffer }
+  private readonly ephemeral: Buffer | undefined
 
-  constructor(private readonly directory: string, private readonly scope: "user-portrait" | "hot-topics" | "model-config" | "channels" | "personal-plugins" | "personal-plugin-calls" | "personal-plugin-claims" | "plugin-market") {}
-
-  private file(accountId: number) {
-    if (!Number.isSafeInteger(accountId) || accountId <= 0) return unavailable()
-    return path.join(this.directory, `${accountId}.enc`)
+  constructor(private readonly directory: string | null, private readonly scope: StorageScope | "event-channels") {
+    if (directory === null) this.ephemeral = randomBytes(32)
   }
 
   private masterKey(create: boolean): Buffer {
+    if (this.directory === null) return this.ephemeral!
     const file = path.join(this.directory, "master.key")
     let blob = readBounded(file, 16 * 1024)
     if (!blob) {
@@ -55,12 +56,8 @@ export class AccountStorage {
     return key
   }
 
-  read(accountId: number): unknown {
+  open(accountId: number, text: string): unknown {
     try {
-      const raw = readBounded(this.file(accountId), MAX_ENCODED)
-      if (!raw) return undefined
-      // base64(IV || GCM tag || ciphertext)，格式版本与账号一同参与认证。
-      const text = raw.toString("utf8")
       const data = Buffer.from(text, "base64")
       if (data.toString("base64") !== text || data.length <= HEADER_BYTES || data.length > MAX_BYTES + HEADER_BYTES) return unavailable()
       const decipher = createDecipheriv("aes-256-gcm", this.masterKey(false), data.subarray(0, IV_BYTES))
@@ -71,19 +68,46 @@ export class AccountStorage {
     } catch { return unavailable() }
   }
 
-  write(accountId: number, value: unknown): void {
+  seal(accountId: number, value: unknown, create: boolean): string {
     try {
-      const file = this.file(accountId)
       const plain = Buffer.from(JSON.stringify(value))
       if (plain.length > MAX_BYTES) return unavailable()
-      // 替换前校验原密文，损坏或密钥不匹配时保留原件。
-      this.read(accountId)
       const iv = randomBytes(IV_BYTES)
-      const cipher = createCipheriv("aes-256-gcm", this.masterKey(true), iv)
+      const cipher = createCipheriv("aes-256-gcm", this.masterKey(create), iv)
       cipher.setAAD(aad(this.scope, accountId))
       const contents = Buffer.concat([cipher.update(plain), cipher.final()])
       const data = Buffer.concat([iv, cipher.getAuthTag(), contents])
-      atomicWriteText(file, data.toString("base64"), MAX_ENCODED, 0o600)
+      return data.toString("base64")
+    } catch { return unavailable() }
+  }
+}
+
+export class AccountStorage {
+  private readonly cipher: AccountCipher
+
+  constructor(private readonly directory: string, scope: StorageScope) {
+    this.cipher = new AccountCipher(directory, scope)
+  }
+
+  private file(accountId: number) {
+    if (!Number.isSafeInteger(accountId) || accountId <= 0) return unavailable()
+    return path.join(this.directory, `${accountId}.enc`)
+  }
+
+  read(accountId: number): unknown {
+    try {
+      const raw = readBounded(this.file(accountId), MAX_ENCODED)
+      if (!raw) return undefined
+      return this.cipher.open(accountId, raw.toString("utf8"))
+    } catch { return unavailable() }
+  }
+
+  write(accountId: number, value: unknown): void {
+    try {
+      const file = this.file(accountId)
+      // 替换前校验原密文，损坏或密钥不匹配时保留原件。
+      this.read(accountId)
+      atomicWriteText(file, this.cipher.seal(accountId, value, true), MAX_ENCODED, 0o600)
     } catch { return unavailable() }
   }
 }

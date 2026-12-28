@@ -10,6 +10,7 @@ import { upgradeLedger } from "./ledger.js"
  * - 已经送出的运行不自动重试：重启后 running 收敛为 interrupted，accepted 才重新排队；
  * - 库损坏或版本高于当前服务时初始化失败，由装配处降级为「智能路由不可用」，而不是放行。
  */
+import { AccountCipher } from "../config/account-storage.js"
 import { statement } from "./statements.js"
 import { DatabaseSync } from "node:sqlite"
 import { randomUUID } from "node:crypto"
@@ -40,6 +41,9 @@ CREATE TABLE IF NOT EXISTS smart_routing_keys (
   credentials_version INTEGER NOT NULL, created_at REAL NOT NULL, last_used_at REAL
 );
 CREATE INDEX IF NOT EXISTS idx_sr_keys_owner ON smart_routing_keys(owner_id);
+CREATE TABLE IF NOT EXISTS sr_channel_secrets (
+  channel TEXT PRIMARY KEY REFERENCES smart_routing_keys(id) ON DELETE CASCADE, sealed TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sr_channels (
   key_id TEXT PRIMARY KEY REFERENCES smart_routing_keys(id) ON DELETE CASCADE,
   active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)), revision INTEGER NOT NULL DEFAULT 0,
@@ -105,7 +109,7 @@ export interface RunView {
   startedAt: number | null
   finishedAt: number | null
 }
-export interface KeyView { sample?:RoutingEvent; separate?:boolean; sources: string[]; received24h: number; revision: number; verifiedAt: number | null; expired: boolean; id: string; name: string; createdAt: number; lastUsedAt: number | null; active: boolean }
+export interface KeyView { kinds?: {source:string; type:string}[]; sample?:RoutingEvent; separate?:boolean; sources: string[]; received24h: number; revision: number; verifiedAt: number | null; expired: boolean; id: string; name: string; createdAt: number; lastUsedAt: number | null; active: boolean }
 export type Answer = string | number | { choice:"reuse"|"split"|"retry" }
 export interface AttentionView { retry?:boolean; origin?:string; previous?:string; conflict?: Destination; itemId?: string; id: string; runId: string; title: string; summary: string; options: string[]; brief?: DecisionBrief; createdAt: number }
 export interface PendingRun {
@@ -159,6 +163,7 @@ function text(value: unknown): string | null {
 export class SmartRoutingStore {
   readonly db: DatabaseSync
   readonly items: WorkItems
+  private readonly cipher: AccountCipher
   private closed = false
   /** 磁盘库的独占锁：相邻锁库上的写事务，从构造保持到 close()，用来判断能否做启动收敛。 */
   private lock: DatabaseSync | null = null
@@ -176,6 +181,7 @@ export class SmartRoutingStore {
         /* Windows 由运行账号的 ACL 控制 */
       }
     } else this.db = new DatabaseSync(":memory:")
+    this.cipher = new AccountCipher(file && file !== ":memory:" ? file + ".channels" : null, "event-channels")
     this.items = new WorkItems(this.db, now)
     try {
       this.db.exec("PRAGMA foreign_keys=ON")
@@ -417,6 +423,10 @@ export class SmartRoutingStore {
       FROM sr_event_channels c JOIN smart_routing_events e ON e.id=c.event_ref
       WHERE c.key_id=? AND e.owner_id=? AND e.received_at>? AND e.received_at<=?
       GROUP BY e.source ORDER BY latest DESC, e.source LIMIT 10`)
+    // Suggest only observed pairs. Combining unrelated providers and event types can silently match nothing.
+    const kinds = this.db.prepare(`SELECT i.source,i.type FROM sr_event_channels c JOIN sr_inbox i ON i.ref=c.event_ref
+      WHERE c.key_id=? AND i.owner=? AND i.channel=c.key_id AND i.type IS NOT NULL AND i.received>? AND i.received<=?
+      GROUP BY i.source,i.type ORDER BY max(i.received) DESC,i.source,i.type LIMIT 12`)
     return rows.map(row => {
       const stats = activity.all(now - 86_400_000, row.id!, ownerId, now - RETENTION_MS, now)
       const expired = version !== undefined && row.credentials_version !== version
@@ -430,6 +440,8 @@ export class SmartRoutingStore {
             String(this.db.prepare("SELECT sample FROM sr_samples WHERE channel=? AND expires>?").get(row.id!, now)?.sample ?? ""),
           ) ?? undefined,
         separate: !!this.db.prepare("SELECT separate FROM sr_preferences WHERE channel=?").get(row.id!)?.separate,
+        kinds: kinds.all(row.id!, ownerId, now - RETENTION_MS, now)
+          .map(pair => ({ source: String(pair.source), type: String(pair.type) })),
         sources: stats.map(entry => String(entry.source)),
         received24h: Number(stats[0]?.recent ?? 0),
         verifiedAt: row.verified_at === null ? null : Number(row.verified_at),
@@ -438,6 +450,27 @@ export class SmartRoutingStore {
         active: !expired && row.active === 1,
       }
     })
+  }
+
+  // Write the protected copy and the lookup hash in the same SQLite transaction.
+  private saveKey(owner: number, id: string, token: string) {
+    const create = !this.db.prepare("SELECT 1 FROM sr_channel_secrets LIMIT 1").get()
+    const sealed = this.cipher.seal(owner, { id, token }, create)
+    this.db.prepare("INSERT OR REPLACE INTO sr_channel_secrets(channel,sealed) VALUES(?,?)").run(id, sealed)
+  }
+
+  revealKey(owner: number, version: number, id: string, revision: number) {
+    const row = this.db.prepare(`SELECT k.token_hash, coalesce(c.revision,0) revision, s.sealed
+      FROM smart_routing_keys k LEFT JOIN sr_channels c ON c.key_id=k.id
+      LEFT JOIN sr_channel_secrets s ON s.channel=k.id
+      WHERE k.owner_id=? AND k.id=? AND k.credentials_version=?`).get(owner, id, version)
+    if (!row) throw new RoutingError(404, "key_not_found", "通道不可用")
+    if (row.revision !== revision) throw new RoutingError(409, "channel_changed", "通道已变化，请刷新")
+    if (row.sealed === null) throw new RoutingError(409, "legacy_key", "旧版通道未保存密钥原文，轮换后可查看新密钥")
+    const value = this.cipher.open(owner, String(row.sealed)) as { id?: unknown; token?: unknown } | null
+    if (value?.id !== id || typeof value.token !== "string" || hashToken(value.token) !== row.token_hash)
+      throw new RoutingError(409, "channel_changed", "密钥与当前通道不一致，请核对配置")
+    return value.token
   }
 
   rotate(owner: number, version: number, id: string, revision: number) {
@@ -450,6 +483,7 @@ export class SmartRoutingStore {
       )
         throw new RoutingError(409, "channel_changed", "通道已变化，请刷新")
       const token = createWebhookToken()
+      this.saveKey(owner, id, token)
       this.db.prepare("UPDATE smart_routing_keys SET token_hash=? WHERE id=? AND owner_id=?").run(hashToken(token), id, owner)
       this.db.prepare("DELETE FROM sr_samples WHERE channel=?").run(id)
       return { token, key: this.listKeys(owner, version).find(k => k.id === id)! }
@@ -513,6 +547,7 @@ export class SmartRoutingStore {
           "INSERT INTO smart_routing_keys(id,owner_id,name,token_hash,credentials_version,created_at,last_used_at) VALUES(?,?,?,?,?,?,NULL)",
         )
         .run(id, ownerId, name, hashToken(token), credentialsVersion, createdAt)
+      this.saveKey(ownerId, id, token)
       if (separate) this.db.prepare("INSERT INTO sr_preferences VALUES(?,1)").run(id)
       return {
         key: {

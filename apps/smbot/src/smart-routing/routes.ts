@@ -6,7 +6,7 @@ import { routingTrace } from "./matcher.js"
  * 授权口径：
  * - 管理面只认真实登录会话，全局 Bearer 没有账号身份，一律 403；每个处理器内按 ownerId 复核，
  *   他人与不存在同形；
- * - 入站只认一次性签发的 Webhook 密钥，密钥属主决定事件进入谁的规则集；请求体不能声明属主、助手或权限；
+ * - 入站只认通道当前有效的 Webhook 密钥，密钥属主决定事件进入谁的规则集；请求体不能声明属主、助手或权限；
  * - 所有响应 no-store；错误只回固定文案与稳定 code，不回显密钥、请求体、底层异常或路径。
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
@@ -336,6 +336,22 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     })
   })
 
+  app.post<{ Params: { id: string } }>(`${ADMIN_PATH}/channels/:id/reveal`, async (req, reply) => {
+    reply.header("cache-control", "no-store")
+    const who = operator(req, reply)
+    if (!who) return reply
+    if (!isSameOriginRequest(req)) return fail(reply, 403, "session_required", "请从本人工作台查看密钥")
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    const body = z.strictObject({ revision: z.int().nonnegative() }).safeParse(req.body)
+    if (!body.success) return fail(reply, 400, "invalid_revision", "请检查通道版本")
+    return guarded(reply, () => {
+      const token = active.store.revealKey(who.userId, who.version, req.params.id, body.data.revision)
+      audit(who.username, "外部集成", "smart-routing-key-reveal", req.params.id, "webhook", true)
+      return { token }
+    })
+  })
+
   app.post<{ Params: { id: string } }>(`${ADMIN_PATH}/channels/:id/rotate`, async (req, reply) => {
     const who = operator(req, reply),
       active = who && requireRuntime(reply)
@@ -345,7 +361,12 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
       .nonnegative()
       .safeParse(exactBody(req.body, ["revision"])?.revision)
     if (!revision.success) return fail(reply, 400, "invalid_revision", "请检查通道版本")
-    return guarded(reply, () => active.store.rotate(who.userId, who.version, req.params.id, revision.data))
+    reply.header("cache-control", "no-store")
+    return guarded(reply, () => {
+      const rotated = active.store.rotate(who.userId, who.version, req.params.id, revision.data)
+      audit(who.username, "外部集成", "smart-routing-key-rotate", req.params.id, "webhook", true)
+      return rotated
+    })
   })
 
   app.post<{ Params: { id: string } }>(`${ADMIN_PATH}/channels/:id/test`, async (req, reply) => {
@@ -373,6 +394,7 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     const name = body ? label.safeParse(body.name) : null
     if (!name?.success) return fail(reply, 400, "invalid_name", "密钥名称须为 1 至 64 个字符")
     return guarded(reply, () => {
+      reply.header("cache-control", "no-store")
       const created = active.store.createKey(who.userId, name.data, who.version, body?.separate === true)
       audit(who.username, "外部集成", "smart-routing-key-create", created.key.id, "webhook", true)
       return reply.code(201).send(created)

@@ -37,6 +37,7 @@ export interface SmartRoutingAgent { id: string; name: string; online: boolean }
 export interface SmartRoutingKey {
   separate?: boolean
   sample?: { thread_id?: string; source: string; type: string; title: string; summary?: string; body?: string }
+  kinds?: { source: string; type: string }[]
   sources?: string[]
   received24h?: number
   revision?: number

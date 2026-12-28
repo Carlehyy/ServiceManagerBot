@@ -13,6 +13,27 @@ import { Switch } from '@/components/ui/switch'
 import type { SmartRoutingAgent, SmartRoutingKey, SmartRoutingAttentionPolicy } from './smartRoutingApi'
 import { emptyRuleDraft, ruleDraftError, type RuleDraft } from './smartRoutingFlow'
 
+const eventLabels = new Map([
+  ['issues.opened', '新建 Issue'],
+  ['issues.closed', '关闭 Issue'],
+  ['issues.reopened', '重新打开 Issue'],
+  ['issue_comment.created', '新增评论'],
+  ['pull_request.opened', '新建合并请求'],
+  ['created', '新建'],
+  ['updated', '更新'],
+  ['closed', '关闭'],
+  ['notice', '通知'],
+])
+
+function eventName(type: string) {
+  return eventLabels.get(type) ?? type
+}
+
+function scopeOf(rule: RuleDraft) {
+  if (rule.keyword || rule.eventTypes?.length || !!rule.source !== !!rule.eventType) return 'custom'
+  return rule.eventType ? 'kind' : 'all'
+}
+
 /** 规则编辑弹窗：结构化条件用于匹配，处理要求与完成条件交给命中的助手。 */
 export function RuleDialog({
   open,
@@ -43,7 +64,8 @@ export function RuleDialog({
   onOpenChange: (open: boolean) => void
   onSubmit: (draft: RuleDraft, publish: boolean) => void
 }) {
-  const [form, setForm] = useState<RuleDraft>(() => draft ?? emptyRuleDraft(agents[0]?.id ?? ''))
+  const [form, setForm] = useState<RuleDraft>(() => draft ?? emptyRuleDraft(''))
+  const [scope, setScope] = useState<'all' | 'custom' | 'kind' | ''>(() => scopeOf(form))
   const [preview, setPreview] = useState(false)
   const [error, setError] = useState('')
 
@@ -54,54 +76,69 @@ export function RuleDialog({
       setPreview(false)
       return
     }
-    setForm(
-      draft?.eventTypes?.length
-        ? { ...draft, eventType: draft.eventTypes.join(', ') }
-        : (draft ?? emptyRuleDraft(agents[0]?.id ?? '')),
-    )
+    setScope(draft ? scopeOf(draft) : 'all')
+    setForm(draft?.eventTypes?.length ? { ...draft, eventType: draft.eventTypes.join(', ') } : (draft ?? emptyRuleDraft('')))
     setError('')
-  }, [open, draft, agents])
+  }, [open, draft])
 
-  const channel = channels.find(c => c.id === form.channelId)
-  const autoName = [channel?.name || '所有通道', form.eventType || form.keyword || '全部消息'].join(' · ').slice(0, 64)
-  const submit = (publish: boolean, test = false) => {
-    if (!form.id && !channel) return setError('请先选择事件通道')
-    const types = [
-      ...new Set(
-        form.eventType
-          .split(/[,，]/)
-          .map(t => t.trim())
-          .filter(Boolean),
-      ),
-    ]
-    const normalized = {
-      ...form,
-      name: form.name.trim() || autoName,
-      source: form.source.trim(),
-      keyword: form.keyword.trim(),
-      eventType: types.length === 1 ? types[0]! : '',
-      eventTypes: types.length > 1 ? types : undefined,
+  const channel = channels.find((c) => c.id === form.channelId)
+  const kinds = new Map<string, { source: string; type: string }>()
+  const addKind = (source: string, type: string) => kinds.set(JSON.stringify([source, type]), { source, type })
+  if (channel?.sample) addKind(channel.sample.source, channel.sample.type)
+  for (const kind of channel?.kinds ?? []) addKind(kind.source, kind.type)
+  // Saved conditions remain selectable even after the sample and recent activity expire.
+  if (scope === 'kind') addKind(form.source, form.eventType)
+  const scopeValue = scope === 'kind' ? JSON.stringify([form.source, form.eventType]) : scope
+  const autoName = [channel?.name || '所有通道', eventName(form.eventType) || form.keyword || form.source || '全部消息']
+    .join(' · ')
+    .slice(0, 64)
+  function changeScope(value: string) {
+    setError('')
+    if (value === 'custom') {
+      setScope('custom')
+      return
     }
-    const problem = ruleDraftError(normalized)
+    const kind = kinds.get(value)
+    if (value !== 'all' && !kind) return
+    setScope(kind ? 'kind' : 'all')
+    setForm({ ...form, source: kind?.source ?? '', eventType: kind?.type ?? '', eventTypes: undefined, keyword: '' })
+  }
+  const types = [
+    ...new Set(
+      form.eventType
+        .split(/[,，]/)
+        .map((t) => t.trim())
+        .filter(Boolean),
+    ),
+  ]
+  const current = {
+    ...form,
+    name: form.name.trim() || autoName,
+    source: form.source.trim(),
+    keyword: form.keyword.trim(),
+    eventType: types.length === 1 ? types[0]! : '',
+    eventTypes: types.length > 1 ? types : undefined,
+  }
+  const submit = (publish: boolean, test = false) => {
+    if ((!form.id || form.channelId) && (!channel || channel.expired)) return setError('请先选择事件通道')
+    if (!scope) return setError('请选择要处理的消息')
+    if (scope === 'custom' && !types.length && !form.source.trim() && !form.keyword.trim())
+      return setError('请添加筛选条件，或选择「全部消息」')
+    const problem = ruleDraftError(current)
     setError(problem ?? '')
     if (!problem) {
       if (test) setPreview(true)
-      else onSubmit(normalized, publish)
+      else onSubmit(current, publish)
     }
   }
 
-  const types = form.eventType
-    .split(/[,，]/)
-    .map(t => t.trim())
-    .filter(Boolean)
-  const current = { ...form, name: form.name || autoName, eventType: '', eventTypes: types }
   const simulation = position < 0 ? [...rules, current] : rules.map((r, i) => (i === position ? current : r))
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent returnFocusTo={returnFocusTo} className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-xl">
         <DialogHeader className="shrink-0">
           <DialogTitle>{note !== undefined ? '核对草稿' : draft?.id ? '编辑规则' : '新建规则'}</DialogTitle>
-          <DialogDescription>选定通道后，留空条件即可接收全部消息。多项条件需要同时满足。</DialogDescription>
+          <DialogDescription>选择要处理的消息，再安排谁来处理、做什么。</DialogDescription>
         </DialogHeader>
         <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-1 py-1">
           {preview ? (
@@ -112,7 +149,8 @@ export function RuleDialog({
               assistant={assistant}
               channels={channels}
               channel={form.channelId}
-              initialSource={channel?.sample?.source ?? form.source}
+              initialSource={form.source || channel?.sample?.source || ''}
+              initialType={types[0]}
               prefix="edit-preview-"
             />
           ) : (
@@ -120,128 +158,174 @@ export function RuleDialog({
               {note && <p className="text-sm break-all text-muted-foreground">{note}</p>}
               <Field>
                 <FieldLabel htmlFor="rule-channel">
-                  哪些消息
+                  事件通道
                   <RequiredMark />
                 </FieldLabel>
-                <Select value={form.channelId ?? ''} onValueChange={channelId => setForm({ ...form, channelId })}>
-                  <SelectTrigger id="rule-channel">
+                <Select
+                  value={form.channelId ?? ''}
+                  onValueChange={(channelId) => {
+                    if (channelId === form.channelId) return
+                    setError('')
+                    if (scope !== 'all' && form.channelId) {
+                      setScope('')
+                      setForm({ ...form, channelId, source: '', eventType: '', keyword: '', eventTypes: undefined })
+                    } else setForm({ ...form, channelId })
+                  }}
+                >
+                  <SelectTrigger id="rule-channel" className="w-full">
                     <SelectValue placeholder={form.id ? '所有通道（原规则）' : '选择事件通道'} />
                   </SelectTrigger>
                   <SelectContent>
                     {channels
-                      .filter(c => !c.expired)
-                      .map(c => (
+                      .filter((c) => !c.expired)
+                      .map((c) => (
                         <SelectItem key={c.id} value={c.id}>
                           {c.name}
                         </SelectItem>
                       ))}
                   </SelectContent>
                 </Select>
-                {channel?.sample && (
-                  <Button variant="outline" size="sm" onClick={() => setForm({ ...form, eventType: channel.sample!.type })}>
-                    使用样本类型 · {channel.sample.type}
-                  </Button>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="rule-scope">哪些消息</FieldLabel>
+                <Select value={scopeValue} onValueChange={changeScope} disabled={!form.channelId && !form.id}>
+                  <SelectTrigger id="rule-scope" className="w-full min-w-0">
+                    <SelectValue placeholder="选择要处理的消息" />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    {form.channelId && <SelectItem value="all">全部消息</SelectItem>}
+                    {Array.from(kinds, ([id, kind]) => (
+                      <SelectItem key={id} value={id}>
+                        <span className="truncate">
+                          {eventName(kind.type)} · {kind.source}
+                          {channel?.sample?.type === kind.type && channel.sample.source === kind.source ? '（与样本同类）' : ''}
+                        </span>
+                      </SelectItem>
+                    ))}
+                    <SelectItem value="custom">自定义筛选</SelectItem>
+                  </SelectContent>
+                </Select>
+                {scope === 'kind' && (
+                  <FieldDescription className="wrap-anywhere">
+                    {channel?.sample?.source === form.source && channel.sample.type === form.eventType
+                      ? '与「' + channel.sample.title + '」同类的消息，标题和内容可以不同。'
+                      : '仅处理来源为 ' + form.source + '、事件为 ' + form.eventType + ' 的消息。'}
+                  </FieldDescription>
+                )}
+                {scope === 'all' && channel && (
+                  <FieldDescription>
+                    {kinds.size ? '需要分开处理时，可以从收到过的消息中选一类。' : '收到样本或正式消息后，可以直接选择其中一类。'}
+                  </FieldDescription>
                 )}
               </Field>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Field>
-                  <FieldLabel htmlFor="rule-source">来源代码（可选）</FieldLabel>
-                  <Input
-                    id="rule-source"
-                    value={form.source}
-                    maxLength={64}
-                    autoComplete="off"
-                    spellCheck={false}
-                    placeholder="例如：tickets"
-                    onChange={event => setForm({ ...form, source: event.target.value })}
-                  />
-                  <FieldDescription>匹配所有通道的相同来源，留空不限。</FieldDescription>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="rule-type">类型</FieldLabel>
-                  <Input
-                    id="rule-type"
-                    value={form.eventType}
-                    maxLength={3030}
-                    autoComplete="off"
-                    spellCheck={false}
-                    placeholder="例如：created"
-                    onChange={event => setForm({ ...form, eventType: event.target.value })}
-                  />
-                  <FieldDescription>多个类型用逗号隔开。</FieldDescription>
-                </Field>
-              </div>
+              {scope === 'custom' && (
+                <>
+                  <Field>
+                    <FieldLabel htmlFor="rule-keyword">内容包含</FieldLabel>
+                    <Input
+                      id="rule-keyword"
+                      value={form.keyword}
+                      maxLength={100}
+                      autoComplete="off"
+                      placeholder="例如：无法登录"
+                      onChange={(event) => setForm({ ...form, keyword: event.target.value })}
+                    />
+                    <FieldDescription>在标题、摘要或正文中查找这段文字。需要理解语义时，可交给超级助理判断。</FieldDescription>
+                  </Field>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field>
+                      <FieldLabel htmlFor="rule-source">限定来源（可选）</FieldLabel>
+                      <Input
+                        id="rule-source"
+                        value={form.source}
+                        maxLength={64}
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder="例如：github"
+                        onChange={(event) => setForm({ ...form, source: event.target.value })}
+                      />
+                      <FieldDescription>一个通道接入多个系统时，用消息里的 source 区分。</FieldDescription>
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="rule-type">限定事件（可选）</FieldLabel>
+                      <Input
+                        id="rule-type"
+                        value={form.eventType}
+                        maxLength={3030}
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder="例如：issues.opened"
+                        onChange={(event) => setForm({ ...form, eventType: event.target.value })}
+                      />
+                      <FieldDescription>填写消息里的 type，多个值用逗号隔开，命中其一即可。</FieldDescription>
+                    </Field>
+                  </div>
+                  <FieldDescription>只处理同时满足已填条件的消息。</FieldDescription>
+                </>
+              )}
               <Field>
-                <FieldLabel htmlFor="rule-keyword">关键词</FieldLabel>
-                <Input
-                  id="rule-keyword"
-                  value={form.keyword}
-                  maxLength={100}
-                  autoComplete="off"
-                  placeholder="例如：无法登录"
-                  onChange={event => setForm({ ...form, keyword: event.target.value })}
-                />
-                <FieldDescription>标题、摘要或正文里包含它就算命中，不区分大小写。</FieldDescription>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="rule-action">交给谁处理</FieldLabel>
+                <FieldLabel htmlFor="rule-action">
+                  交给谁处理
+                  <RequiredMark />
+                </FieldLabel>
                 <Select
-                  value={form.action ?? 'direct'}
-                  onValueChange={value =>
-                    setForm({
-                      ...form,
-                      action: value as RuleDraft['action'],
-                      agentId: value === 'direct' ? (agents[0]?.id ?? '') : '',
-                      projectId: undefined,
-                      publicTitle: undefined,
-                      goal: undefined,
-                    })
+                  value={
+                    form.action === 'archive' || form.action === 'assistant'
+                      ? form.action
+                      : form.agentId
+                        ? 'agent/' + form.agentId
+                        : ''
                   }
+                  onValueChange={(value) => {
+                    if (value.startsWith('agent/')) {
+                      setForm({ ...form, action: 'direct', agentId: value.slice(6) })
+                    } else {
+                      setForm({
+                        ...form,
+                        action: value === 'archive' ? 'archive' : 'assistant',
+                        agentId: '',
+                        goal: undefined,
+                        ...(value === 'archive' && { projectId: undefined, publicTitle: undefined }),
+                      })
+                    }
+                  }}
                 >
-                  <SelectTrigger id="rule-action">
-                    <SelectValue />
+                  <SelectTrigger id="rule-action" className="w-full">
+                    <SelectValue placeholder="选择助手或处理方式" />
                   </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="direct">指定助手</SelectItem>
+                  <SelectContent position="popper">
+                    {agents.map((agent) => (
+                      <SelectItem key={agent.id} value={'agent/' + agent.id}>
+                        {agent.name}
+                        {agent.online ? '' : '（电脑未连接）'}
+                      </SelectItem>
+                    ))}
                     <SelectItem value="assistant">超级助理判断</SelectItem>
                     <SelectItem value="archive">仅归档，不创建任务</SelectItem>
                   </SelectContent>
                 </Select>
+                {form.action === 'assistant' && !assistant?.enabled && (
+                  <FieldDescription>请在路由规则的「编辑策略」中启用超级助理。</FieldDescription>
+                )}
               </Field>
               {form.action !== 'archive' && (
                 <>
-                  {(!form.action || form.action === 'direct') && (
-                    <Field data-invalid={!form.agentId}>
-                      <FieldLabel htmlFor="rule-agent">
-                        交给哪个助手
-                        <RequiredMark />
-                      </FieldLabel>
-                      {agents.length ? (
-                        <Select value={form.agentId} onValueChange={value => setForm({ ...form, agentId: value })}>
-                          <SelectTrigger id="rule-agent" aria-label="交给哪个助手">
-                            <SelectValue placeholder="选择一个助手" />
-                          </SelectTrigger>
-                          <SelectContent position="popper">
-                            <SelectGroup>
-                              {agents.map(agent => (
-                                <SelectItem key={agent.id} value={agent.id}>
-                                  {agent.name}
-                                  {agent.online ? '' : '（电脑未连接）'}
-                                </SelectItem>
-                              ))}
-                            </SelectGroup>
-                          </SelectContent>
-                        </Select>
-                      ) : (
-                        <p className="text-xs text-muted-foreground">还没有已启用的助手，请先到助手管理启用一个。</p>
-                      )}
-                    </Field>
-                  )}
+                  <Field>
+                    <FieldLabel htmlFor="rule-instruction">让助手做什么</FieldLabel>
+                    <Textarea
+                      id="rule-instruction"
+                      value={form.instruction ?? ''}
+                      maxLength={1000}
+                      placeholder="分析工单并拟好回复。需要对客户作出承诺时，先给我几个方案。"
+                      onChange={(event) => setForm({ ...form, instruction: event.target.value })}
+                    />
+                    <FieldDescription>写清助手要做什么、何时复查，以及哪些情况需要你决定。</FieldDescription>
+                  </Field>
                   <Field>
                     <FieldLabel htmlFor="rule-project">任务记在哪里</FieldLabel>
                     <Select
                       value={form.projectId ?? 'private'}
-                      onValueChange={value =>
+                      onValueChange={(value) =>
                         setForm({ ...form, projectId: value === 'private' ? undefined : value, publicTitle: undefined })
                       }
                     >
@@ -250,7 +334,7 @@ export function RuleDialog({
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="private">事件收件箱 · 仅自己</SelectItem>
-                        {projects.map(p => (
+                        {projects.map((p) => (
                           <SelectItem key={p.id} value={p.id}>
                             {p.name}
                           </SelectItem>
@@ -267,7 +351,7 @@ export function RuleDialog({
                           id="public-title"
                           value={form.publicTitle ?? ''}
                           maxLength={64}
-                          onChange={e => setForm({ ...form, publicTitle: e.target.value })}
+                          onChange={(e) => setForm({ ...form, publicTitle: e.target.value })}
                         />
                         <FieldDescription>
                           项目成员可见「{form.publicTitle || '任务标题'}」和办理状态。原消息、决定与草稿仅本人可见。
@@ -280,7 +364,7 @@ export function RuleDialog({
                       <FieldLabel htmlFor="rule-goal">交付目标</FieldLabel>
                       <Select
                         value={form.goal ?? 'follow'}
-                        onValueChange={value => setForm({ ...form, goal: value as RuleDraft['goal'] })}
+                        onValueChange={(value) => setForm({ ...form, goal: value as RuleDraft['goal'] })}
                       >
                         <SelectTrigger id="rule-goal">
                           <SelectValue />
@@ -293,31 +377,20 @@ export function RuleDialog({
                     </Field>
                   )}
                   <Field>
-                    <FieldLabel htmlFor="rule-instruction">处理要求</FieldLabel>
-                    <Textarea
-                      id="rule-instruction"
-                      value={form.instruction ?? ''}
-                      maxLength={1000}
-                      placeholder="分析工单并拟好回复。需要对客户作出承诺时，先给我几个方案。"
-                      onChange={event => setForm({ ...form, instruction: event.target.value })}
-                    />
-                    <FieldDescription>写清助手要做什么、何时复查，以及哪些情况需要你决定。</FieldDescription>
-                  </Field>
-                  <Field>
                     <FieldLabel htmlFor="rule-completion">完成条件</FieldLabel>
                     <Textarea
                       id="rule-completion"
                       value={form.completion ?? ''}
                       maxLength={300}
                       placeholder="给出原因、处理建议和一份回复草稿"
-                      onChange={event => setForm({ ...form, completion: event.target.value })}
+                      onChange={(event) => setForm({ ...form, completion: event.target.value })}
                     />
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="rule-attention">提醒方式</FieldLabel>
                     <Select
                       value={form.attention}
-                      onValueChange={value => setForm({ ...form, attention: value as SmartRoutingAttentionPolicy })}
+                      onValueChange={(value) => setForm({ ...form, attention: value as SmartRoutingAttentionPolicy })}
                     >
                       <SelectTrigger id="rule-attention" aria-label="提醒方式">
                         <SelectValue />
@@ -344,12 +417,16 @@ export function RuleDialog({
                   value={form.name}
                   maxLength={64}
                   placeholder={autoName}
-                  onChange={e => setForm({ ...form, name: e.target.value })}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
                 />
               </Field>
               {dirty && <p className="text-sm text-muted-foreground">已有未发布改动。本次可存入草稿，核对顺序后统一发布。</p>}
               <div className="flex items-center gap-2">
-                <Switch id="rule-enabled" checked={form.enabled} onCheckedChange={checked => setForm({ ...form, enabled: checked })} />
+                <Switch
+                  id="rule-enabled"
+                  checked={form.enabled}
+                  onCheckedChange={(checked) => setForm({ ...form, enabled: checked })}
+                />
                 <Label htmlFor="rule-enabled" className="text-sm">
                   启用这条规则
                 </Label>

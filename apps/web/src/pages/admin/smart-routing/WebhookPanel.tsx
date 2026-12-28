@@ -17,13 +17,69 @@ import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } fr
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
-import { api } from '@/lib/api'
+import { api, ApiError } from '@/lib/api'
 import { Switch } from '@/components/ui/switch'
 import { copyText } from '@/lib/clipboard'
 import { createSmartRoutingKey, setChannelActive, verifyChannel, revokeSmartRoutingKey, smartRoutingErrorMessage, type SmartRoutingKey } from './smartRoutingApi'
 import { formatRoutingTime, ingestExample, ingestUrl } from './smartRoutingFlow'
 
-/** Webhook 接入：地址、请求示例与密钥。明文密钥只在签发后的一次性弹窗里出现。 */
+function ChannelKeyDialog({ channel, close, rotate }: {
+  channel: SmartRoutingKey
+  close: () => void
+  rotate: () => void
+}) {
+  const [result, setResult] = useState<{ token?: string; error?: string; legacy?: boolean }>({})
+  const [copied, setCopied] = useState(false)
+  const [attempt, retry] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    const path = '/api/admin/smart-routing/channels/' + channel.id + '/reveal'
+    api<{ token: string }>('POST', path, { revision: channel.revision }, { signal: controller.signal }).then(
+      response => { if (!controller.signal.aborted) setResult({ token: response.token }) },
+      error => {
+        if (!controller.signal.aborted) setResult({
+          legacy: error instanceof ApiError && error.code === 'legacy_key',
+          error: smartRoutingErrorMessage(error, '密钥暂时无法读取，请重试'),
+        })
+      },
+    )
+    return () => controller.abort()
+  }, [channel.id, channel.revision, attempt])
+  const token = result.token
+  return (
+    <Dialog open onOpenChange={open => { if (!open) close() }}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="break-all">「{channel.name}」的密钥</DialogTitle>
+          <DialogDescription>
+            {result.legacy ? '旧版通道没有保存密钥原文。原密钥仍有效，轮换后请同步更新发送端。'
+              : channel.active ? '查看和复制不会更换当前密钥。' : '通道已暂停，恢复接收后可继续使用此密钥。'}
+          </DialogDescription>
+        </DialogHeader>
+        {token ? (
+          <Field>
+            <FieldLabel htmlFor="current-channel-key">当前密钥</FieldLabel>
+            <Input id="current-channel-key" value={token} readOnly autoComplete="off" spellCheck={false}
+              className="font-mono" onFocus={event => event.currentTarget.select()} />
+          </Field>
+        ) : result.error ? (
+          !result.legacy && <FieldError>{result.error}</FieldError>
+        ) : <Spinner aria-label="正在读取密钥" />}
+        <DialogFooter>
+          <Button variant="outline" onClick={close}>关闭</Button>
+          {token ? <Button onClick={async () => {
+            const ok = await copyText(token)
+            setCopied(ok)
+            if (!ok) toast.error('自动复制不可用，请手动选中后复制')
+          }}>{copied ? '已复制' : '复制密钥'}</Button> : result.legacy ? (
+            <Button onClick={rotate}>轮换密钥</Button>
+          ) : result.error && <Button onClick={() => { setResult({}); retry(n => n + 1) }}>重试</Button>}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export function WebhookPanel({ endpoint, keys, onChanged, onRules }: {
   onRules?: (source?: string) => void
   endpoint: string
@@ -36,6 +92,7 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules }: {
   const [name, setName] = useState('')
   const [separate, setSeparate] = useState(false)
   const [rename, setRename] = useState<SmartRoutingKey | null>(null)
+  const [viewing, setViewing] = useState<SmartRoutingKey | null>(null)
   const [rotation, setRotation] = useState<SmartRoutingKey | null>(null)
   const [sample, setSample] = useState<{ nonce: string; key: SmartRoutingKey } | null>(null)
   async function manage(key: SmartRoutingKey, action: 'rotate' | 'test') {
@@ -76,6 +133,7 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules }: {
     setName('')
     setSeparate(false)
     setNameError('')
+    setViewing(null)
     setIssued(null)
     setTesting(null)
     setSecret('')
@@ -358,6 +416,7 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules }: {
                             {key.active && !!key.lastUsedAt && (
                               <DropdownMenuItem onSelect={() => test(key)}>验证接入</DropdownMenuItem>
                             )}
+                            {!key.expired && <DropdownMenuItem onSelect={() => setViewing(key)}>查看密钥</DropdownMenuItem>}
                             <DropdownMenuItem onSelect={() => setGuide(true)}>接入说明</DropdownMenuItem>
                             {!key.expired && (
                               <DropdownMenuItem
@@ -394,6 +453,8 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules }: {
           {keys.length >= 5 && '已达到 5 个通道上限。'}来源取自近 7 天的消息，每个通道最多显示最近 10 个。暂停不影响在办事项。
         </p>
       )}
+      {viewing && <ChannelKeyDialog channel={viewing} close={() => setViewing(null)}
+        rotate={() => { setRotation(viewing); setViewing(null) }} />}
       <Dialog open={guide} onOpenChange={setGuide}>
         <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
@@ -443,7 +504,7 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules }: {
               </p>
               <p className="text-sm">GitHub 可用仓库和 Issue 编号作业务编号，私信用会话编号，邮件用邮件线程编号。</p>
               <p className="text-xs text-muted-foreground">
-                规则按 source 匹配来源，与通道名称无关。同一个事件重复发送只会处理一次，内容变了请换新的 event_id。
+                新建规则时可以直接选这个通道。重复投递同一条消息只处理一次，内容变了请换新的 event_id。
               </p>
               <p className="text-xs text-muted-foreground">
                 可选字段 thread_id 用于关联同一事项。工单有新进展时，沿用原工单号并发送新的事件编号。
@@ -466,7 +527,7 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules }: {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>轮换「{rotation?.name}」的密钥？</AlertDialogTitle>
-            <AlertDialogDescription>旧密钥立即失效。通道、规则和历史消息保留。</AlertDialogDescription>
+            <AlertDialogDescription>确认后旧密钥立即失效，请同步更新发送端。通道、规则和历史消息保留。</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>取消</AlertDialogCancel>
@@ -531,7 +592,7 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules }: {
               <DialogHeader>
                 <DialogTitle>{rename ? '修改通道名称' : '新建通道'}</DialogTitle>
                 <DialogDescription>
-                  {rename ? '通道 ID 保持不变，历史记录保留原名称。' : '用信息系统的名称区分通道，创建后将显示一次密钥。'}
+                  {rename ? '通道 ID 保持不变，历史记录保留原名称。' : '用信息系统的名称区分通道，创建后可随时在通道菜单查看密钥。'}
                 </DialogDescription>
               </DialogHeader>
               <Field data-invalid={!!nameError}>
@@ -584,7 +645,7 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules }: {
                   {issued ? `已签发「${issued.name}」的密钥` : `验证「${testing?.name}」`}
                 </DialogTitle>
                 <DialogDescription>
-                  {issued ? '请复制保存密钥，关闭后无法再次查看。' : '输入创建通道时保存的密钥。'}
+                  {issued ? '稍后可在通道菜单中查看密钥。' : '输入创建通道时保存的密钥。'}
                   验证只检查当前地址和密钥，不会派发任务。
                 </DialogDescription>
               </DialogHeader>

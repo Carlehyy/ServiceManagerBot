@@ -55,7 +55,7 @@ M1–M3 可以在合成环境单独演示。正式启用按完整候选版本和
 |---|---|---|
 | 现有 `POST /api/smart-routing/ingest` | 保留当前标准事件与响应中的 `run`。追加 eventRef、重复标记和初始处置 | 先持久收件。旧 run.id 作为可查的首轮或收件占位引用，未执行记录不计为真实模型轮次。不向来源返回内部任务、成员或模型内容 |
 | 新增 `POST /api/smart-routing/test-ingest` | 同一通道凭据、短期测试标识、标准事件。只返回校验状态 | 与正式队列、去重、统计隔离。样本仅本人可见，建议 30 分钟删除。拒绝过期及跨通道测试标识 |
-| `GET /channels`、`POST /channels/:id/test`、`POST /channels/:id/rotate` | 状态与近期类型、测试地址、轮换结果。创建仍兼容现有 keys 路径 | 修改带 revision。有效密钥只在创建或轮换时明文显示一次。区分轮换和撤销 |
+| `GET /channels`、`POST /channels/:id/test`、`POST /channels/:id/rotate` | 状态与近期类型、测试地址、轮换结果。创建仍兼容现有 keys 路径 | 修改带 revision。新签发密钥加密保存，通道本人可通过 `POST /channels/:id/reveal` 查看。旧密钥仅主动轮换后可查看新值。区分轮换和撤销 |
 | `POST /preview` | channelId、样本或本人 eventRef、草稿或生效版本、是否模拟。返回规则逐条原因、预计任务、经办人、授权与开关差异 | 无正式写入。相同规范化输入及配置版本与真实收件首选一致。模型结果另标模拟 |
 | `PUT /rules`、`PUT /assistant`、新增 `PUT /drafts/:id` | 规则条件、去向、任务目标、可公开模板或助理原则。保存前返回影响清单 | 草稿、已发布规则、助理策略各自并发校验。发布冲突返回 409，不能覆盖另一窗口 |
 | `GET /events`、`GET /events/:ref/trace` | 过滤、游标、分页、当前状态与历史步骤。列表只返摘要，按需取证据 | 历史和实时授权分开。旧 runs、items 路径保留。任意编号均重新校验归属 |

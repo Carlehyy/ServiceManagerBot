@@ -22,23 +22,26 @@ const examples = [
 
 type Props = {
   channels?:readonly import('./smartRoutingApi').SmartRoutingKey[]
+  initialType?: string
   channel?:string
   initialSource?: string; assistant?: AssistantSettings; rules: readonly SmartRoutingRule[]; agents: readonly SmartRoutingAgent[]
 }
 
-export function Simulation({ channels=[],channel,rules, agents, assistant, initialSource, prefix, disabled, focus }: Props & {
+export function Simulation({ channels=[],channel,rules, agents, assistant, initialSource, initialType, prefix, disabled, focus }: Props & {
   prefix: string; disabled?: boolean; focus?: boolean
 }) {
   const [selected, setSelected] = useState(channel ?? '')
-  const initial = channels.find(c => c.id === channel)?.sample
+  const example = channels.find(c => c.id === channel)?.sample
+  const initial = example && (!initialType || initialType === example.type) &&
+    (!initialSource || initialSource === example.source) ? example : undefined
   const [thread, setThread] = useState(initial?.thread_id ?? '')
   const [destination, setDestination] = useState('')
   const [summary, setSummary] = useState(initial?.summary ?? '')
   const [sample, setSample] = useState(
     initial
       ? { source: initial.source, type: initial.type, title: initial.title, body: initial.body ?? '' }
-      : initialSource !== undefined
-        ? { source: initialSource || 'tickets', type: 'created', title: '客户反馈无法登录', body: '' }
+      : initialSource !== undefined || initialType !== undefined
+        ? { source: initialSource || 'tickets', type: initialType || 'created', title: '客户反馈无法登录', body: '' }
         : examples[0]!,
   )
   const [result, setResult] = useState<RoutingPreview | null>(null)
@@ -174,32 +177,8 @@ export function Simulation({ channels=[],channel,rules, agents, assistant, initi
           </Field>
         )}
         <Field>
-          <FieldLabel htmlFor={prefix + 'thread'}>业务编号</FieldLabel>
-          <Input id={prefix + 'thread'} value={thread} maxLength={160} onChange={e => setThread(e.target.value)} />
-        </Field>
-        <Field>
           <FieldLabel htmlFor={prefix + 'summary'}>摘要</FieldLabel>
           <Input id={prefix + 'summary'} value={summary} onChange={e => setSummary(e.target.value)} />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor={prefix + 'source'}>来源</FieldLabel>
-          <Input
-            id={prefix + 'source'}
-            required
-            value={source}
-            maxLength={64}
-            onChange={e => setSample({ ...sample, source: e.target.value })}
-          />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor={prefix + 'type'}>类型</FieldLabel>
-          <Input
-            id={prefix + 'type'}
-            required
-            value={type}
-            maxLength={100}
-            onChange={e => setSample({ ...sample, type: e.target.value })}
-          />
         </Field>
       </div>
       <Field>
@@ -216,6 +195,37 @@ export function Simulation({ channels=[],channel,rules, agents, assistant, initi
         <FieldLabel htmlFor={prefix + 'body'}>正文</FieldLabel>
         <Textarea id={prefix + 'body'} maxLength={8000} value={body} onChange={e => setSample({ ...sample, body: e.target.value })} />
       </Field>
+      <Collapsible>
+        <CollapsibleTrigger asChild>
+          <Button type="button" size="sm" variant="ghost" className="max-w-full">接入字段<span className="truncate">{source} / {type}</span><ChevronDown aria-hidden /></Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="grid min-w-0 gap-3 sm:grid-cols-3">
+          <Field>
+            <FieldLabel htmlFor={prefix + 'thread'}>业务编号</FieldLabel>
+            <Input id={prefix + 'thread'} value={thread} maxLength={160} onChange={e => setThread(e.target.value)} />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={prefix + 'source'}>来源</FieldLabel>
+            <Input
+              id={prefix + 'source'}
+              required
+              value={source}
+              maxLength={64}
+              onChange={e => setSample({ ...sample, source: e.target.value })}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={prefix + 'type'}>类型</FieldLabel>
+            <Input
+              id={prefix + 'type'}
+              required
+              value={type}
+              maxLength={100}
+              onChange={e => setSample({ ...sample, type: e.target.value })}
+            />
+          </Field>
+        </CollapsibleContent>
+      </Collapsible>
       <div ref={output} className="flex scroll-my-4 flex-col gap-2 break-all text-sm" role="status" aria-live="polite">
         {channels.find(c => c.id === selected && !c.active) && <p>此通道已暂停或失效，正式消息将被拒收。</p>}
         {destination && <p>{destination}</p>}
