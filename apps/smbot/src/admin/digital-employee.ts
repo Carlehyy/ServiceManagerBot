@@ -432,7 +432,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       const node = daemon.nodes.byHost(agent.host.id)
       return node ? daemon.hub.modelRevision(node.nodeId, agent.profile.preset) : undefined
     },
-    busy: agent => activeProbes.has(probeHost(agent)) || [...runtime.runs.values()].some(run => run.hostId === agent.host.id),
+    busy: agent => activeProbes.has(probeHost(agent)) || [...runtime.runs.values()].some(run => run.hostId === agent.host.id)
+      || !!activeUpdate(runtime.presence?.([agent.host])?.[agent.host.id]),
     probe: (agent, model, signal) => readModels(agent, model, signal, true),
   })
 

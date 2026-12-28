@@ -640,13 +640,17 @@ describe("升级", () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  it("在线节点发起升级并完成：新版本进程连上后 nodeViews 反映 succeeded", { timeout: 30_000 }, async () => {
-    const paired = await pairNew(h, 1, "升级电脑")
+  it("在线节点发起升级时推迟模型探测，新版本连上后恢复探测", { timeout: 30_000 }, async () => {
+    const paired = await pairNew(h, 1, "升级电脑", { autoPong: false })
     hostId = paired.pairing.hostId
     daemon = paired.daemon
     expect(viewsOf(h)[hostId]?.update).toBeNull()
     expect(viewsOf(h)[hostId]?.upgrade).toBeNull()
 
+    addProfile(h, hostId, "catalog-helper")
+    const probe = () => h.registry.open(h.registry.catalog().agents.get("catalog-helper")!, { probe: true })
+    const markers: Buffer[] = []
+    daemon.ws.on("ping", data => { if (data.length) markers.push(data) })
     h.service.upgrade(hostId)
     const offer = await daemon.waitFor<Extract<PlatformFrame, { t: "update.offer" }>>((frame) => frame.t === "update.offer")
     expect(offer.version).toBe("0.2.0")
@@ -654,17 +658,28 @@ describe("升级", () => {
     expectDaemonError(busy, 409, "daemon_busy")
 
     daemon.send({ t: "update.accept", version: offer.version })
+    // 模型目录恰好在最后一块到达时同步，不能让探测占用升级所需的空闲窗口。
+    for (let i = 0; i < 3; i++) {
+      await waitUntil(() => markers.length > i)
+      if (i === 2) expect(thrown(probe)).toMatchObject({ code: ACP_ERROR.HOST_BUSY })
+      daemon.ws.pong(markers[i]!)
+    }
     await daemon.waitFor((frame) => frame.t === "update.done")
+    expect(daemon.frames.some(frame => frame.t === "stream.open")).toBe(false)
     daemon.send({ t: "update.applied", version: offer.version })
     // update.applied 只表示文件已替换：状态停在 applying，等新版本进程连上来确认。
     await waitUntil(() => viewsOf(h)[hostId]?.upgrade?.state === "applying", 5_000, "等待新连接确认")
     expect(viewsOf(h)[hostId]?.update).toMatchObject({ state: "applying", version: "0.2.0" })
     expect(viewsOf(h)[hostId]?.upgrade).toMatchObject({ state: "applying", version: "0.2.0", reason: null })
 
-    const upgraded = await FakeDaemon.connect({ url: h.url, token: daemon.paired!.token, daemonVersion: "0.2.0" })
+    const upgraded = await FakeDaemon.connect({ url: h.url, token: daemon.paired!.token, daemonVersion: "0.2.0", streamMode: "fail" })
     await upgraded.waitFor((frame) => frame.t === "welcome")
     await waitUntil(() => viewsOf(h)[hostId]?.upgrade?.state === "succeeded", 5_000, "升级完成")
     expect(viewsOf(h)[hostId]?.upgrade).toMatchObject({ state: "succeeded", version: "0.2.0", reason: null })
+    // 让新进程回报启动失败，确定探测已到达目标机且测试没有遗留活动流。
+    const resumed = probe()!
+    await expect(resumed.initialize(AbortSignal.timeout(5_000))).rejects.toMatchObject({ code: ACP_ERROR.SPAWN_FAILED })
+    resumed.close()
     upgraded.close()
   })
 
