@@ -5,9 +5,9 @@
  * 退避重试三次（覆盖环境检测等短时占用的时长）。
  * 缓存只活在组件里：切换电脑或卸载即清空，收起浏览区时保留。
  */
-import { useCallback, useEffect, useReducer, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react'
 import { ApiError } from '@/lib/api'
-import { listHostDirectories, type DirectoryEntry, type DirectoryPage } from './acpWorkspace'
+import { hostCwdError, listHostDirectories, type DirectoryEntry, type DirectoryPage } from './acpWorkspace'
 
 export type { DirectoryEntry, DirectoryPage }
 
@@ -50,6 +50,21 @@ export function sameDirectory(a: string | null, b: string | null): boolean {
   const left = normalizeDirectoryPath(a)
   const right = normalizeDirectoryPath(b)
   return left !== null && right !== null && left.toLowerCase() === right.toLowerCase()
+}
+
+export function directoryLocation(raw: string, posix: boolean): { path: string } | { message: string } {
+  const error = hostCwdError(raw, posix ? 'linux' : 'windows')
+  if (error) return { message: error }
+  const path = raw.trim()
+  if (posix) return { path: path.replace(/\/+$/, '') || '/' }
+  if (path.startsWith('\\\\')) return { message: '共享路径只能手动输入，可继续保存。' }
+  return { path: normalizeDirectoryPath(path) ?? path }
+}
+
+export function handleDirectoryEnter(event: { key: string; nativeEvent: { isComposing: boolean }; preventDefault: () => void }, locate: () => void) {
+  if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+  event.preventDefault()
+  locate()
 }
 
 /* ------------------------------- 续页判定 ------------------------------- */
@@ -172,6 +187,8 @@ export type DirectoryBrowserState = {
   home: string | null
   /** 浏览区是否展开；收起后缓存与展开的目录都保留。 */
   open: boolean
+  /** 从手输路径直接定位时，只渲染该目录及其子项。 */
+  location?: string
   cache: Record<string, DirectoryCacheEntry>
   expanded: Record<string, true>
 }
@@ -179,6 +196,7 @@ export type DirectoryBrowserState = {
 export type DirectoryBrowserAction =
   | { type: 'reset'; hostId: string }
   | { type: 'setOpen'; open: boolean }
+  | { type: 'locate'; path: string | null }
   | { type: 'request'; epoch: number; path: string | null; offset: number }
   | { type: 'success'; epoch: number; path: string | null; offset: number; page: DirectoryPage }
   | { type: 'failure'; epoch: number; path: string | null; offset: number; error: DirectoryError }
@@ -233,6 +251,8 @@ export function directoryBrowserReducer(state: DirectoryBrowserState, action: Di
       return { ...createDirectoryBrowserState(action.hostId, { open: state.open }), epoch: state.epoch + 1 }
     case 'setOpen':
       return state.open === action.open ? state : { ...state, open: action.open }
+    case 'locate':
+      return { ...state, open: true, location: action.path ?? undefined }
     case 'request': {
       if (action.epoch !== state.epoch) return state
       const key = directoryKey(state.hostId, action.path)
@@ -322,8 +342,12 @@ export function isDirectoryExpanded(state: DirectoryBrowserState, path: string):
 
 /** 目录是否需要（重新）加载：根在看板展开且未请求过，或某个文件夹已展开但还没请求过 / 刚点过重试。 */
 export function directoryNeedsLoad(state: DirectoryBrowserState, path: string | null): boolean {
-  if (path === null && !state.open) return false
-  if (path !== null && !state.expanded[path]) return false
+  if (state.location) {
+    if (!state.open || path !== state.location) return false
+  } else {
+    if (path === null && !state.open) return false
+    if (path !== null && !state.expanded[path]) return false
+  }
   const entry = directoryEntryAt(state, path)
   return !entry || entry.status === 'idle'
 }
@@ -456,6 +480,7 @@ export type DirectoryBrowserController = {
   entry: (path: string | null) => DirectoryCacheEntry | undefined
   expanded: (path: string) => boolean
   toggle: () => void
+  locate: (path: string | null) => void
   select: (path: string) => void
   retry: (path: string | null) => void
   loadMore: (path: string | null) => void
@@ -476,46 +501,45 @@ export function useDirectoryBrowser(options: {
     undefined,
     () => options.initialState ?? createDirectoryBrowserState(hostId),
   )
-  const hostRef = useRef(hostId)
-  hostRef.current = hostId
   const stateRef = useRef(state)
   stateRef.current = state
   const fetchRef = useRef(options.fetchPage)
   fetchRef.current = options.fetchPage
-  const schedulerRef = useRef<DirectoryScheduler | null>(null)
-  if (!schedulerRef.current) {
-    schedulerRef.current = new DirectoryScheduler({
-      fetchPage: (path, offset) => (fetchRef.current ?? ((target, start) => listHostDirectories(hostRef.current, target, start)))(path, offset),
-      onSuccess: (request, page) => dispatch({ type: 'success', epoch: request.epoch, path: request.path, offset: request.offset, page }),
-      onError: (request, error) => dispatch({ type: 'failure', epoch: request.epoch, path: request.path, offset: request.offset, error }),
-    })
-  }
+  const scheduler = useMemo(() => new DirectoryScheduler({
+    fetchPage: (path, offset) => fetchRef.current ? fetchRef.current(path, offset) : listHostDirectories(hostId, path, offset),
+    onSuccess: (request, page) => dispatch({ type: 'success', epoch: request.epoch, path: request.path, offset: request.offset, page }),
+    onError: (request, error) => dispatch({ type: 'failure', epoch: request.epoch, path: request.path, offset: request.offset, error }),
+  }), [hostId])
 
   // 换电脑：清缓存、代号递增；卸载：丢弃在途请求。
   useEffect(() => {
     if (stateRef.current.hostId === hostId) return
-    schedulerRef.current?.reset()
     dispatch({ type: 'reset', hostId })
   }, [hostId])
-  useEffect(() => () => { schedulerRef.current?.reset() }, [])
+  useEffect(() => () => { scheduler.reset() }, [scheduler])
 
   // 展开浏览区或某个文件夹后，把需要加载的目录排进队列。
   useEffect(() => {
     if (!enabled || state.hostId !== hostId) return
-    const scheduler = schedulerRef.current
-    if (!scheduler) return
     const visit = (path: string | null) => {
       if (!directoryNeedsLoad(state, path)) return
       const offset = directoryEntryAt(state, path)?.retryOffset ?? 0
       dispatch({ type: 'request', epoch: state.epoch, path, offset })
       scheduler.enqueue({ path, offset, epoch: state.epoch })
     }
-    if (state.open) visit(null)
-    for (const path of Object.keys(state.expanded)) visit(path)
-  }, [state, hostId, enabled])
+    if (state.location) visit(state.location)
+    else {
+      if (state.open) visit(null)
+      for (const path of Object.keys(state.expanded)) visit(path)
+    }
+  }, [state, hostId, enabled, scheduler])
 
   const toggle = useCallback(() => {
     dispatch({ type: 'setOpen', open: !stateRef.current.open })
+  }, [])
+
+  const locate = useCallback((path: string | null) => {
+    dispatch({ type: 'locate', path })
   }, [])
 
   const select = useCallback((path: string) => {
@@ -527,12 +551,13 @@ export function useDirectoryBrowser(options: {
   }, [])
 
   const loadMore = useCallback((path: string | null) => {
+    if (!enabled || stateRef.current.hostId !== hostId) return
     const current = directoryEntryAt(stateRef.current, path)
     if (!current || current.status !== 'done' || current.loadingMore || current.nextOffset === null) return
     const offset = current.nextOffset
     dispatch({ type: 'request', epoch: stateRef.current.epoch, path, offset })
-    schedulerRef.current?.enqueue({ path, offset, epoch: stateRef.current.epoch })
-  }, [])
+    scheduler.enqueue({ path, offset, epoch: stateRef.current.epoch })
+  }, [enabled, hostId, scheduler])
 
   const entry = useCallback((path: string | null) => directoryEntryAt(stateRef.current, path), [])
 
@@ -541,6 +566,7 @@ export function useDirectoryBrowser(options: {
     entry,
     expanded: path => state.expanded[path] === true,
     toggle,
+    locate,
     select,
     retry,
     loadMore,

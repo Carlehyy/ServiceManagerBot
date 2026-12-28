@@ -27,13 +27,14 @@ const chart = {
 }
 
 
-function useHistory(kind: HistoryKind, scope: string) {
+function useHistory(kind: HistoryKind, scope: string, active: boolean) {
   const key = kind + scope
   const [snapshot, setSnapshot] = useState<{ key: string; data?: HistoryData; updated?: string; error?: string }>()
   const [busy, setBusy] = useState(false)
   const [version, setVersion] = useState(0)
   useEffect(() => {
     if (!scope) { setBusy(false); setSnapshot(undefined); return }
+    if (!active) { setBusy(false); return }
     const controller = new AbortController()
     const { signal } = controller
     let loading = false
@@ -54,7 +55,7 @@ function useHistory(kind: HistoryKind, scope: string) {
     void load()
     const timer = window.setInterval(() => { if (!document.hidden) void load() }, 60_000)
     return () => { controller.abort(); window.clearInterval(timer) }
-  }, [kind, scope, key, version])
+  }, [active, kind, scope, key, version])
   const current = snapshot?.key === key ? snapshot : undefined
   return { data: current?.data, updated: current?.updated, error: current?.error, busy, reload: () => setVersion(n => n + 1) }
 }
@@ -146,14 +147,14 @@ function HistoryBody({ report, hosts, select, expanded, setExpanded, comparison 
   </>
 }
 
-export function useOperations(kind: HistoryKind, resources: Resource[]) {
+export function useOperations(kind: HistoryKind, resources: Resource[], active = true) {
   const [period, setPeriod] = useState<HistoryPeriod>(7)
   const [id, setId] = useState('')
   const target = useResultList()
   const [expanded, setExpanded] = useState(false)
   const selected = resources.some(r => r.id === id) ? id : ''
   const scope = resources.length ? JSON.stringify(resources.map(r => r.id)) : ''
-  const { data, updated, error, busy, reload } = useHistory(kind, scope)
+  const { data, updated, error, busy, reload } = useHistory(kind, scope, active)
   const weeks = useMemo(() => data && resourceWeeks(data, resources), [data, resources])
   const comparison = useMemo(() => data && previousPeriods(data, period, resources, selected), [data, period, resources, selected])
   const report = data && historySummary(data, period, resources, selected)

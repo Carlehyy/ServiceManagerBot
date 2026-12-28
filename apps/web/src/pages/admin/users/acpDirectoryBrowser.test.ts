@@ -12,6 +12,8 @@ import {
   directoryErrorFrom,
   directoryKey,
   directoryNeedsLoad,
+  directoryLocation,
+  handleDirectoryEnter,
   failedDirectoryEntry,
   isDirectoryExpanded,
   loadMoreReached,
@@ -25,6 +27,40 @@ import {
   type DirectoryPage,
   type DirectorySchedulerRequest,
 } from './acpDirectoryBrowser'
+
+describe('手输定位目录', () => {
+  it('回车阻止表单默认提交，输入法确认与其他按键不定位', () => {
+    const preventDefault = vi.fn()
+    const locate = vi.fn()
+    handleDirectoryEnter({ key: 'Enter', nativeEvent: { isComposing: false }, preventDefault }, locate)
+    handleDirectoryEnter({ key: 'Enter', nativeEvent: { isComposing: true }, preventDefault }, locate)
+    handleDirectoryEnter({ key: 'Tab', nativeEvent: { isComposing: false }, preventDefault }, locate)
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+    expect(locate).toHaveBeenCalledTimes(1)
+    expect(preventDefault.mock.invocationCallOrder[0]).toBeLessThan(locate.mock.invocationCallOrder[0]!)
+  })
+
+  it('识别 Windows、POSIX、相对路径和只能手填的 UNC', () => {
+    expect(directoryLocation(' c:/work/项目/ ', false)).toEqual({ path: 'C:\\work\\项目' })
+    expect(directoryLocation(' /work/项目/ ', true)).toEqual({ path: '/work/项目' })
+    expect(directoryLocation('/', true)).toEqual({ path: '/' })
+    expect(directoryLocation('..', true)).toHaveProperty('message')
+    expect(directoryLocation('\\\\server\\share', false)).toEqual({ message: '共享路径只能手动输入，可继续保存。' })
+  })
+
+  it('只读取最新定位的目录，返回目录树后仍能展开之前的分支', () => {
+    const state = run(createDirectoryBrowserState('dev'), { type: 'select', path: 'C:\\' },
+      { type: 'locate', path: 'C:\\work' }, { type: 'locate', path: 'C:\\Users' })
+    expect(state.open).toBe(true)
+    expect(directoryNeedsLoad(state, 'C:\\Users')).toBe(true)
+    expect(directoryNeedsLoad(state, 'C:\\work')).toBe(false)
+    expect(directoryNeedsLoad(state, null)).toBe(false)
+    const tree = run(state, { type: 'locate', path: null })
+    expect(directoryNeedsLoad(tree, 'C:\\')).toBe(true)
+    expect(directoryNeedsLoad(tree, null)).toBe(true)
+    expect(run(state, { type: 'reset', hostId: 'other' }).location).toBeUndefined()
+  })
+})
 
 const C_ROOT: DirectoryEntry = { name: 'C:', path: 'C:\\' }
 const D_ROOT: DirectoryEntry = { name: 'D:', path: 'D:\\' }

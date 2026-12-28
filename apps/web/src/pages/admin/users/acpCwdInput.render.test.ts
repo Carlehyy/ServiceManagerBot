@@ -142,6 +142,16 @@ describe('工作目录输入框', () => {
     expect(html).toContain('title="C:\\Users\\demo"')
   })
 
+  it('定位视图呈现输入的目录和子项，提供回到整台电脑的入口', () => {
+    const html = render({ initialState: loadedState({ location: 'C:\\work' }) })
+    expect(button(html, '定位')).not.toContain('disabled=""')
+    expect(button(html, '此电脑')).not.toContain('disabled=""')
+    expect(html).toContain('C:\\work')
+    expect(html).toContain('project-a')
+    expect(html).not.toContain('用户目录')
+    expect(html).not.toContain('>D:<')
+  })
+
   it('加载中的目录在真实行位置铺骨架并播报', () => {
     const state = loadedState({
       cache: {

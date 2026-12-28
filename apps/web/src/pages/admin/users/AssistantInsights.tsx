@@ -3,16 +3,15 @@ import { Badge } from '@/components/reui/badge'
 import { Frame, FrameHeader, FrameTitle, FramePanel } from '@/components/reui/frame'
 import { MessageCircle, Monitor, Cpu, BotMessageSquare } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChartNoAxesColumn, Bot, Timer, MessagesSquare, CircleCheck, ChevronDown, ChevronRight, CircleAlert, MessageCircleQuestion, MonitorOff } from 'lucide-react'
+import { Bot, Timer, MessagesSquare, CircleCheck, ChevronDown, ChevronRight, CircleAlert, MessageCircleQuestion, MonitorOff } from 'lucide-react'
 import { Pie, PieChart, Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import { botApi } from '@/lib/botApi'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
-import { CheckRow, RefreshButton, OverviewPanel, Stat, Stripe } from './WorkspaceOverview'
+import { RefreshButton, OverviewPanel, Stat, Stripe } from './WorkspaceOverview'
 import { Button } from '@/components/ui/button'
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetFooter, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { activityRates, activitySummary, metrics, validActivity, type Activity, type ActivitySummary, type AgentActivity, type AssistantRow, type Attention, type Period } from './assistantActivity'
@@ -83,10 +82,26 @@ function Trend({ series }: { series: Pick<ActivitySummary['series'][number], 'la
 }
 
 const attentionRows = [
-  { key: 'connection', label: '连接异常', icon: MonitorOff },
-  { key: 'failed', label: '有失败记录', icon: CircleAlert },
-  { key: 'waiting', label: '等我回答', icon: MessageCircleQuestion },
+  { key: 'connection', label: '连接异常' },
+  { key: 'failed', label: '有失败记录' },
+  { key: 'waiting', label: '等我回答' },
 ] as const
+
+export function AssistantAttentionFilters({ counts, selected, period, filter }: {
+  counts: Record<Attention, number | undefined>
+  selected: Attention | null
+  period: Period
+  filter: (value: Attention) => void
+}) {
+  return <div role="group" aria-label="需要关注" className="flex min-w-0 flex-wrap items-center gap-1">
+    {attentionRows.map(({ key, label }) => <Button key={key} type="button" size="sm"
+      variant={selected === key ? 'secondary' : 'ghost'} aria-pressed={selected === key}
+      disabled={counts[key] === undefined && selected !== key}
+      title={key === 'failed' ? `近 ${period} 天有失败记录` : undefined} onClick={() => filter(key)}>
+      {label} <span className="tabular-nums">{counts[key] ?? '—'}</span>
+    </Button>)}
+  </div>
+}
 
 export function ActivityPeriod({ activity }: { activity: ReturnType<typeof useAssistantActivity> }) {
   const { period, setPeriod } = activity
@@ -140,11 +155,8 @@ export function ReplyPerformance({ usage }: { usage?: AgentActivity }) {
   </div>
 }
 
-export function AssistantInsights({ activity, counts, selected, filter, mobile, refresh }: {
+export function AssistantInsights({ activity, mobile, refresh }: {
   activity: ReturnType<typeof useAssistantActivity>
-  counts: Record<Attention, number>
-  selected: Attention | null
-  filter: (value: Attention) => void
   mobile: boolean
   refresh: () => void
 }) {
@@ -156,8 +168,11 @@ export function AssistantInsights({ activity, counts, selected, filter, mobile, 
       <TrendLegend counts={summary.totals} />
     </> : <p className="text-sm text-muted-foreground">近 {period} 天还没有结束的对话</p>}
   </div>
-  const trend = <OverviewPanel title="我的对话 · 数字员工" controls={
-    <span className="ml-auto text-xs text-muted-foreground">近 {period} 天</span>
+  return <OverviewPanel title="我的对话 · 数字员工" controls={
+    <div className="ml-auto flex items-center gap-2">
+      <span className="text-xs text-muted-foreground">近 {period} 天</span>
+      <RefreshButton label="刷新助手和统计" run={refresh} busy={activity.loading} />
+    </div>
   }>
     {error ? <Alert variant="destructive"><AlertTitle>对话统计加载失败</AlertTitle>
       <AlertAction><Button type="button" size="sm" variant="outline" onClick={retry}>重试</Button></AlertAction>
@@ -172,20 +187,6 @@ export function AssistantInsights({ activity, counts, selected, filter, mobile, 
         <Button asChild size="sm" variant="outline"><a href="/digital-employee">前往数字员工<ChevronRight data-icon="inline-end" /></a></Button>
       </div>}
   </OverviewPanel>
-  return <div className="grid min-w-0 gap-3 @min-[49rem]:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
-    {trend}
-    <OverviewPanel title="需要关注" controls={
-      <div className="ml-auto"><RefreshButton label="刷新助手和统计" run={refresh} busy={activity.loading} /></div>
-    }>
-      <div className="flex flex-1 flex-col divide-y">
-        {attentionRows.map(({ key, label, icon }) => <CheckRow key={key} icon={icon} unit="个"
-          label={key === 'failed' ? `近 ${period} 天有失败记录` : label}
-          count={key === 'connection' || summary ? counts[key] : undefined}
-          selected={selected === key} onClick={() => filter(key)}
-          tone={key === 'connection' ? 'destructive' : key === 'failed' ? 'warning' : 'info'} />)}
-      </div>
-    </OverviewPanel>
-  </div>
 }
 
 type DetailProps = {
@@ -193,7 +194,6 @@ type DetailProps = {
   canChat: boolean
   error: boolean
   retry: () => void
-  mobile: boolean
   row: AssistantRow
   series?: ActivitySummary['series']
   usage?: AgentActivity
@@ -203,21 +203,18 @@ type DetailProps = {
   onHosts?: () => void
 }
 
-export function AssistantDetail({ mobile, ...props }: DetailProps) {
+export function AssistantDetail(props: DetailProps) {
   const { row } = props
-  return <Sheet>
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <SheetTrigger asChild>
-          <Button type="button" size={mobile ? 'sm' : 'icon-sm'} variant="outline" aria-label={`查看 ${row.name} 详情`}>
-            {mobile ? '详情' : <ChartNoAxesColumn />}
-          </Button>
-        </SheetTrigger>
-      </TooltipTrigger>
-      <TooltipContent>对话统计与详情</TooltipContent>
-    </Tooltip>
+  const [open, setOpen] = useState(false)
+  return <Sheet open={open} onOpenChange={setOpen}>
+    <SheetTrigger asChild>
+      <Button id={`assistant-detail-${row.id}`} type="button" size="sm" variant="link"
+        aria-label={`查看 ${row.name} 详情`} className="min-w-0 max-w-full justify-start self-start whitespace-normal break-all text-left text-foreground">
+        {row.name}
+      </Button>
+    </SheetTrigger>
     <AssistantSheet>
-      <AssistantContent {...props} />
+      <AssistantContent {...props} onHosts={props.onHosts && (() => { setOpen(false); props.onHosts?.() })} />
     </AssistantSheet>
   </Sheet>
 }
@@ -231,7 +228,7 @@ export function AssistantSheet({ children }: { children: ReactNode }) {
   </SheetContent>
 }
 
-export function AssistantContent({ row, usage, period, series, issue, children, onHosts, actions, canChat, error, retry }: Omit<DetailProps, 'mobile'>) {
+export function AssistantContent({ row, usage, period, series, issue, children, onHosts, actions, canChat, error, retry }: DetailProps) {
   return <>
       <SheetHeader className="shrink-0 border-b">
         <div className="flex items-center gap-3 pe-7">

@@ -128,7 +128,7 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle }
   </Card>
 }
 
-export function ChannelsPanel() {
+export function ChannelsPanel({ active = true }: { active?: boolean }) {
   const [filter, setFilter] = useState<keyof typeof filters>('all')
   const [view, setView] = useState<View>()
   const [editing, setEditing] = useState<Kind>()
@@ -138,7 +138,7 @@ export function ChannelsPanel() {
   const seq = useRef(0)
   const resources = useMemo(() => view?.channels.flatMap(c => Object.hasOwn(sources, c.kind)
     ? [{ id: c.id, name: sources[c.kind].name }] : []) ?? [], [view])
-  const operations = useOperations('channels', resources)
+  const operations = useOperations('channels', resources, active)
   const reload = useCallback(async () => {
     const id = ++seq.current
     setRefreshing(true)
@@ -150,18 +150,19 @@ export function ChannelsPanel() {
     finally { if (id === seq.current) setRefreshing(false) }
   }, [])
   useEffect(() => {
-    if (editing || pending) return
+    if (!active || editing || pending) return
     let timer: number
-    let active = true
+    let polling = true
     const schedule = () => {
-      if (active) timer = window.setTimeout(async () => {
+      if (polling) timer = window.setTimeout(async () => {
         if (!document.hidden) await reload()
         schedule()
       }, 10_000)
     }
     void reload().then(schedule)
-    return () => { active = false; clearTimeout(timer); seq.current++ }
-  }, [editing, pending, reload])
+    return () => { polling = false; clearTimeout(timer); seq.current++ }
+  }, [active, editing, pending, reload])
+  useEffect(() => { if (!active) setEditing(undefined) }, [active])
 
   async function toggle(channel: Channel) {
     setPending(channel.kind)
@@ -173,6 +174,7 @@ export function ChannelsPanel() {
     finally { setPending(undefined) }
   }
 
+  if (!active) return null
   if (error) return <Alert variant="destructive">
     <AlertTitle>无法加载消息通道</AlertTitle><AlertDescription>{error}</AlertDescription>
     <AlertAction><Button type="button" size="sm" variant="outline" disabled={refreshing} onClick={() => void reload()}>

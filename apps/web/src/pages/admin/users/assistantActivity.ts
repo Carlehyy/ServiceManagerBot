@@ -38,6 +38,17 @@ export function connectionIssue(row: AssistantRow, nodes: AcpWorkspaceView['node
   return state === 'revoked' ? '配对已撤销' : state === 'offline' ? '电脑离线' : '未连接'
 }
 
+export function assistantAttention(rows: AssistantRow[], nodes: AcpWorkspaceView['nodes'], usage?: ActivitySummary['agents']) {
+  const groups = { connection: new Set<string>(), waiting: new Set<string>(), failed: new Set<string>() }
+  for (const row of rows) {
+    const activity = usage?.get(row.id)
+    if (connectionIssue(row, nodes)) groups.connection.add(row.id)
+    if (activity?.failed) groups.failed.add(row.id)
+    if (activity?.waiting.length) groups.waiting.add(row.id)
+  }
+  return groups
+}
+
 function emptyCounts() {
   return { complete: 0, failed: 0, interrupted: 0, elapsedMs: 0, timed: 0, total: 0 }
 }

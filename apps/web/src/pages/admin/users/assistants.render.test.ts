@@ -47,7 +47,8 @@ describe('独立助手清单', () => {
       const rows = render(workspace).match(/<tr\b[^>]*>.*?<\/tr>/gs)!
       const bot = rows.find(row => row.includes('技术支持'))
       expect(bot).toContain('/digital-employee?agent=' + encodeURIComponent(id))
-      expect(bot).toContain('测试连接')
+      expect(bot).toContain('aria-label="管理 技术支持"')
+      expect(bot).toContain('aria-label="查看 技术支持 详情"')
       expect(bot).toContain('停用助手 技术支持')
       expect(bot).toContain('仅自己')
       expect(bot).not.toMatch(/配置|共享|删除/)
@@ -151,7 +152,7 @@ describe('独立助手清单', () => {
   it('一行一个助手，展示一对一电脑、固定 Agent、启停和独立操作', () => {
     const rows = render(workspace).match(/<tr\b[^>]*>.*?<\/tr>/gs)!
     expect(rows).toHaveLength(4)
-    for (const text of ['待绑定助手', 'reviewer-bot', '未绑定 Agent', '未绑定电脑', '已启用', '未共享', '测试连接']) expect(rows[1]).toContain(text)
+    for (const text of ['待绑定助手', 'reviewer-bot', '未绑定 Agent', '未绑定电脑', '已启用', '未共享', '管理 待绑定助手']) expect(rows[1]).toContain(text)
     expect(rows[1]).not.toMatch(/上线|下线/)
     for (const text of ['写作助手', 'writer', 'ZCode', 'demo/model', 'Windows · 开发机', '已停用', '管理 写作助手', '查看 写作助手 详情']) expect(rows[2]).toContain(text)
     expect(rows[2]).not.toContain('C:\\work')
@@ -173,6 +174,13 @@ describe('独立助手清单', () => {
     const hint = html.match(/<p[^>]*>左右滑动查看电脑与操作<\/p>/)?.[0]
     expect(hint).toContain('@min-[63rem]:hidden')
     expect(hint).toContain('border-t')
+  })
+
+  it('关注筛选与搜索同在清单工具栏，状态暂不可读时不冒充零', () => {
+    const html = render(workspace)
+    const toolbar = html.slice(html.indexOf('搜索助手'), html.indexOf('<table '))
+    expect(toolbar).toContain('aria-label="需要关注"')
+    expect(toolbar).toMatch(/连接异常.*>1<.*有失败记录.*>—<.*等我回答.*>—</)
   })
 
   it('只有同事共享的助手时，保留对话和首次配对入口，不提供他人的管理权限', () => {

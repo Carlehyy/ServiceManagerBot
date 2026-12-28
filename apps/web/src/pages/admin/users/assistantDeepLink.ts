@@ -1,4 +1,14 @@
 export type AssistantDeepLinkAction = 'hosts' | 'channels' | 'create'
+export type AssistantTab = 'assistants' | 'hosts' | 'channels'
+
+export function assistantTab(action: AssistantDeepLinkAction | null): AssistantTab {
+  return action === 'hosts' || action === 'channels' ? action : 'assistants'
+}
+
+export function assistantTabHash(tab: AssistantTab, hostId = ''): string {
+  if (tab === 'hosts') return hostId ? `#computers/${hostId}` : '#computers'
+  return tab === 'channels' ? '#channels' : ''
+}
 
 /** 设备标识与 ACP 工作区的登记格式一致，未知或畸形锚点不参与定位。 */
 export function assistantDeepLinkHost(hash: string): string {

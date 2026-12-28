@@ -77,14 +77,17 @@ describe('新增助手的固定 Agent 选择', () => {
   const available = { id: 'zcode', name: 'ZCode', command: 'zcode-acp', installed: true, installPackages: [], instructions: '' }
   const missing = { ...available, id: 'codeagent', name: 'CodeAgent3.x', command: 'codeagent', installed: false }
 
-  it('可用环境使用 ToggleGroup，未检测到的环境只展示状态', () => {
-    const html = renderToStaticMarkup(createElement(EnvironmentChoices, { entries: [missing, available], selected: 'zcode', onSelect: vi.fn() }))
+  it('Agent 共用单选项，未检测到的禁用并保留原因', () => {
+    const reason = '未找到程序文件'
+    const html = renderToStaticMarkup(createElement(EnvironmentChoices, { entries: [{ ...missing, missing: reason }, available], selected: 'zcode', onSelect: vi.fn() }))
     const buttons = html.match(/<button\b.*?<\/button>/g) ?? []
-    expect(buttons).toHaveLength(1)
-    expect(buttons[0]).toContain('data-state="on"')
-    expect(buttons[0]).toContain('ZCode')
-    expect(buttons[0]).toContain('已检测到')
-    expect(html).toMatch(/未检测到.*CodeAgent3.x/)
+    expect(buttons).toHaveLength(2)
+    expect(buttons[0]).toMatch(/role="radio".*aria-checked="false"/)
+    expect(buttons[0]).toContain('disabled=""')
+    expect(buttons[0]).toContain('aria-describedby=')
+    expect(buttons[1]).toMatch(/role="radio".*aria-checked="true"/)
+    expect(buttons[1]).not.toContain('disabled=""')
+    expect(html).toMatch(/CodeAgent3.x.*未检测到.*未找到程序文件.*ZCode.*可用/)
   })
 
   it('环境列表在未检测到的条目下显示缺失原因，没有原因时不额外渲染', () => {
@@ -147,7 +150,7 @@ describe('助手与电脑操作', () => {
 
   it('旧机主登记没有远程 profile 时不展示必然失败的改绑或删除动作', () => {
     const html = render('owner')
-    expect(html).toContain('测试连接')
+    expect(html).toContain('aria-haspopup="menu"')
     expect(html).not.toContain('配置')
     expect(html).not.toContain('删除')
   })

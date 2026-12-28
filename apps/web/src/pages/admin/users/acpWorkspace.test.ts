@@ -19,6 +19,8 @@ import {
   createAcpPairing,
   daemonErrorText,
   fixedAgentEnvironments,
+  selectedAssistantEnvironment,
+  suggestedAssistantDirectory,
   formatLastSeenAt,
   getAcpPairing,
   hostCwdError,
@@ -159,6 +161,19 @@ describe('助手表单', () => {
 })
 
 describe('固定 Agent 与电脑环境', () => {
+  it('仅在线且唯一可用时自动选择，已选择但后来失效时等待用户重选', () => {
+    const available = { id: 'deepseek', name: 'DeepSeek', installed: true, command: 'deepseek', installPackages: [], instructions: '' }
+    const missing = { ...available, id: 'codeagent', installed: false }
+    expect(selectedAssistantEnvironment([available, missing], '', true)).toBe(available)
+    expect(selectedAssistantEnvironment([available, missing], '', false)).toBeUndefined()
+    expect(selectedAssistantEnvironment([available, missing], 'codeagent', true)).toBeUndefined()
+    expect(selectedAssistantEnvironment([available, { ...available, id: 'codex' }], '', true)).toBeUndefined()
+    expect(suggestedAssistantDirectory(available, 'C:\\preview\\', 'assistant-01')).toBe('')
+    const capable = { ...available, runtime: { source: 'cli' as const, desktop: 'off' as const } }
+    expect(suggestedAssistantDirectory(capable, undefined, 'assistant-01')).toBe('')
+    expect(suggestedAssistantDirectory(capable, 'C:\\preview\\', 'assistant-01')).toBe('C:\\preview\\assistant-01')
+  })
+
   it('提供四种 ACP 助手，其他预设和空电脑均不可选', () => {
     expect(ACP_AGENT_PRESETS.map(item => item.id)).toEqual(['zcode', 'codeagent', 'deepseek', 'codex'])
     expect(presetsForHost(WORKSPACE.presets, '').map(item => item.id)).toEqual([])

@@ -98,9 +98,9 @@ export function PairFirstComputer() {
   </>
 }
 
-export function ComputersTab({ onCreated }: { onCreated: () => void }) {
+export function ComputersTab({ onCreated, active }: { onCreated: () => void; active: boolean }) {
   const ctx = useContext(Context)
-  return ctx && <AcpSetupDialog {...ctx} initialMode="hosts" inline onClose={onCreated} />
+  return ctx && <AcpSetupDialog {...ctx} initialMode="hosts" inline active={active} onClose={onCreated} />
 }
 
 export function AcpWorkspaceActions({ onCreated, initialMode, onInitialModeHandled }: {
@@ -524,18 +524,20 @@ export function AcpRowActions({ agentId, onDismiss, labeled }: { agentId: string
     {labeled && profile && !readOnlyShared && <Button type="button" size="sm" variant="outline" disabled={locked} onClick={() => setDialog('config')}>
       <Pencil data-icon="inline-start" />配置
     </Button>}
-    {!onDismiss && !readOnlyShared && (profile ? <DropdownMenu>
+    {!onDismiss && !readOnlyShared && <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button ref={trigger} type="button" size={labeled ? 'sm' : 'icon-sm'} variant={labeled ? 'outline' : 'ghost'}
           disabled={locked} title="管理助手" aria-label={`管理 ${name}`}>{labeled && '更多'}<Ellipsis /></Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {!labeled && <DropdownMenuItem onSelect={() => setDialog('config')}><Pencil />配置</DropdownMenuItem>}
+        {profile && !labeled && <DropdownMenuItem onSelect={() => setDialog('config')}><Pencil />配置</DropdownMenuItem>}
         <DropdownMenuItem onSelect={() => void connect()}><Plug />测试连接</DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" onSelect={() => { setMessage(''); setDialog('delete') }}><Trash2 />删除</DropdownMenuItem>
+        {profile && <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onSelect={() => { setMessage(''); setDialog('delete') }}><Trash2 />删除</DropdownMenuItem>
+        </>}
       </DropdownMenuContent>
-    </DropdownMenu> : <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => void connect()}>测试连接</Button>)}
+    </DropdownMenu>}
     {profile && dialog === 'config' && <ConfigureDialog returnFocusTo={returnFocusTo} agent={agent} profile={profile} ctx={ctx} close={() => setDialog(null)} />}
     <Dialog open={testOpen} onOpenChange={open => { if (!open) closeTest() }}>
       <DialogContent returnFocusTo={returnFocusTo} className="sm:max-w-[min(34rem,calc(100%-2rem))]">
@@ -558,7 +560,10 @@ export function AcpRowActions({ agentId, onDismiss, labeled }: { agentId: string
         <AlertDialogHeader>
           <AlertDialogMedia className="bg-destructive/10 text-destructive"><Trash2 /></AlertDialogMedia>
           <AlertDialogTitle>删除助手</AlertDialogTitle>
-          <AlertDialogDescription className="wrap-anywhere">确定删除「{name}」？助手登记会移除，电脑和运行环境会保留。</AlertDialogDescription>
+          <AlertDialogDescription className="wrap-anywhere">确定删除「{name}」？助手登记会移除，电脑和运行环境会保留。
+            {profile?.shared && ' 同事将无法再使用这个共享助手。'}
+            {profile?.welinkConfigured && ' 此助手的 WeLink 身份配置也会删除。'}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         {message && <Alert variant="warning"><AlertDescription>{message}</AlertDescription></Alert>}
         <AlertDialogFooter>

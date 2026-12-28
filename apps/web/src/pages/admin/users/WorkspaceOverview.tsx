@@ -3,7 +3,6 @@ import { Spinner } from '@/components/ui/spinner'
 import { RefreshCw, type LucideIcon } from 'lucide-react'
 import { Area, Bar, ComposedChart, Pie, PieChart, YAxis } from 'recharts'
 import { IconTile } from '@/components/reui/icon-tile'
-import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { ChartContainer } from '@/components/ui/chart'
@@ -104,21 +103,6 @@ export function Stat({ icon: Icon, label, value, total, period, hint, tone, valu
   </Card>
 }
 
-export function CheckRow({ icon: Icon, label, count, selected, onClick, tone, unit }: {
-  icon: LucideIcon; label: string; count?: number; selected: boolean; onClick: () => void
-  tone: 'warning' | 'info' | 'destructive'; unit: string
-}) {
-  return <div className="relative flex flex-1 items-center gap-2 py-2">
-    <IconTile size="sm" variant="frame"><Icon aria-hidden style={{ color: count ? 'var(--' + tone + ')' : 'var(--muted-foreground)' }} /></IconTile>
-    <span className="flex-1">{label}</span>
-    <Badge variant={count ? `${tone}-light` : 'outline'}>{count === undefined ? '—' : count + ' ' + unit}</Badge>
-    {(!!count || selected) && <Button type="button" size="sm" variant={selected ? 'secondary' : 'outline'} aria-pressed={selected}
-      className="after:absolute after:inset-0" aria-label={label + (selected ? '，取消筛选' : '，筛选')} onClick={onClick}>
-      {selected ? '取消' : '筛选'}
-    </Button>}
-  </div>
-}
-
 export function Stripe({ id, color }: { id: string; color: string }) {
   return <pattern id={id} width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
     <rect width="5" height="5" fill={color} fillOpacity={0.32} />
@@ -128,7 +112,7 @@ export function Stripe({ id, color }: { id: string; color: string }) {
 
 // 只传递当前页面内的导航目标，不把资源 ID、搜索词或草稿写入地址栏。
 export const AssistantLink = createContext<((id: string, name: string) => ReactNode) | null>(null)
-export const HostFocus = createContext<{ id: string; clear: () => void } | null>(null)
+export const HostFocus = createContext<{ id: string; clear: () => void; back?: () => void } | null>(null)
 
 export function RefreshButton({ label, run, busy, disabled }: {
   label: string; run: () => void | Promise<void>; busy?: boolean; disabled?: boolean

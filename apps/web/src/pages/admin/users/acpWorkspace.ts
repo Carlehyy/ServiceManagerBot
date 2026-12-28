@@ -238,6 +238,15 @@ export function fixedAgentEnvironments(entries: readonly AcpEnvironment[]): AcpE
     .map(entry => ({ ...entry, name: AGENT_PRESET_BY_ID.get(entry.id)!.name }))
 }
 
+export function selectedAssistantEnvironment(entries: readonly AcpEnvironment[], preset: string, online: boolean) {
+  const available = entries.filter(entry => entry.installed)
+  return preset ? available.find(entry => entry.id === preset) : online && available.length === 1 ? available[0] : undefined
+}
+
+export function suggestedAssistantDirectory(environment: AcpEnvironment | undefined, root: string | undefined, child: string) {
+  return environment?.runtime && root ? root + child : ''
+}
+
 export function profileFormError(form: ProfileFormState, workspace: AcpWorkspaceView, ignoreId?: string): string | null {
   const id = acpIdError(form.id)
   if (id) return id

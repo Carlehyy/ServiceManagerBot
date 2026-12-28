@@ -1,5 +1,5 @@
 import { useDraftExit } from './DraftExit'
-import { Plug } from 'lucide-react'
+import { Ellipsis, Eye, EyeOff, Plug } from 'lucide-react'
 import { IconTile } from '@/components/reui/icon-tile'
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
@@ -12,6 +12,7 @@ import { Badge } from '@/components/reui/badge'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/spinner'
@@ -44,7 +45,7 @@ type Operation = { hostId: string } & (
 const path = '/acp/openbot'
 const message = (err: unknown) => err instanceof ApiError ? err.message : '无法连接 OpenBot，请稍后重试'
 
-export function useOpenBot(workspace: AcpWorkspaceView) {
+export function useOpenBot(workspace: AcpWorkspaceView, active = true) {
   const [catalog, setCatalog] = useState<Catalog>()
   const [failure, setFailure] = useState('')
   const [pending, setPending] = useState('')
@@ -108,13 +109,13 @@ export function useOpenBot(workspace: AcpWorkspaceView) {
     }
   }, [nodes, refresh, run])
   useEffect(() => {
-    if (!workspace.hosts.length) return
+    if (!active || !workspace.hosts.length) return
     let cancelled = false
     const scan = () => { void reload(() => cancelled) }
     const initial = window.setTimeout(scan, 0)
     const timer = window.setInterval(scan, 60_000)
     return () => { cancelled = true; clearTimeout(initial); clearInterval(timer) }
-  }, [reload, workspace.hosts.length])
+  }, [active, reload, workspace.hosts.length])
   return { catalog, failure, errors, run, pending, reload }
 }
 
@@ -238,14 +239,26 @@ export function OpenBotToggle({ bot }: { bot: OpenBotAssistant }) {
   </div>
 }
 
-export function OpenBotActions({ bot, online }: { bot: OpenBotAssistant; online: boolean }) {
+export function OpenBotActions({ bot, online, menu }: { bot: OpenBotAssistant; online: boolean; menu?: boolean }) {
   const state = useContext(OpenBotContext)
   const { hidden, missing, id, hostId } = bot
+  const canTest = !hidden && !missing
+  const mustDisable = bot.enabled && canTest
+  const test = () => void state?.run({ op: 'test', id, hostId })
+  const hide = () => void state?.run({ op: 'hide', id, hostId, value: !hidden })
+  const visibilityLabel = hidden ? '取消隐藏' : '隐藏'
+  if (menu) return <DropdownMenu>
+    <DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon-sm" title="管理助手" aria-label={`管理 ${bot.name}`}><Ellipsis /></Button></DropdownMenuTrigger>
+    <DropdownMenuContent align="end">
+      {canTest && <DropdownMenuItem disabled={!online || !!state?.pending} onSelect={test}><Plug />测试连接</DropdownMenuItem>}
+      <DropdownMenuItem disabled={!!state?.pending || mustDisable} onSelect={hide}>
+        {hidden ? <Eye /> : <EyeOff />}{mustDisable ? '停用后可隐藏' : visibilityLabel}
+      </DropdownMenuItem>
+    </DropdownMenuContent>
+  </DropdownMenu>
   return <div className="inline-flex items-center gap-1">
-    {!hidden && !missing && <Button type="button" size="sm" variant="ghost" disabled={!online || !!state?.pending}
-      onClick={() => void state?.run({ op: 'test', id, hostId })}>测试连接</Button>}
-    <Button type="button" size="sm" variant="ghost" disabled={!!state?.pending || (bot.enabled && !hidden && !missing)}
-      title={bot.enabled && !hidden && !missing ? '请先停用助手' : undefined}
-      onClick={() => void state?.run({ op: 'hide', id, hostId, value: !hidden })}>{hidden ? '取消隐藏' : '隐藏'}</Button>
+    {canTest && <Button type="button" size="sm" variant="ghost" disabled={!online || !!state?.pending} onClick={test}>测试连接</Button>}
+    <Button type="button" size="sm" variant="ghost" disabled={!!state?.pending || mustDisable}
+      title={mustDisable ? '请先停用助手' : undefined} onClick={hide}>{visibilityLabel}</Button>
   </div>
 }

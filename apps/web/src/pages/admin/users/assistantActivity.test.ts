@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activityRates, activitySummary, connectionIssue, inSource, metrics, validActivity, type Activity, type AssistantRow } from './assistantActivity'
+import { activityRates, activitySummary, assistantAttention, connectionIssue, inSource, metrics, validActivity, type Activity, type AssistantRow } from './assistantActivity'
 import type { AcpWorkspaceView } from './acpWorkspace'
 
 const mine = { id: 'mine', canManage: true, profile: { hostId: 'pc', shared: true } } as AssistantRow
@@ -17,6 +17,16 @@ const data: Activity = {
 }
 
 describe('我的助手统计', () => {
+  it('关注项只统计其他条件筛选后仍在清单里的助手', () => {
+    const usage = activitySummary(data, 7, [mine, shared]).agents
+    const base = [mine, shared].filter(row => inSource(row, 'incoming'))
+    const groups = assistantAttention(base, {}, usage)
+    expect([...groups.waiting]).toEqual(['shared'])
+    expect(groups.failed.size).toBe(0)
+    expect(groups.connection.size).toBe(0)
+    expect([...assistantAttention([mine], {}, usage).failed]).toEqual(['mine'])
+  })
+
   it('补齐跨年日期，周期限制历史，当前待答独立于时间段，汇总只含列表可见助手', () => {
     const week = activitySummary(data, 7, [mine, shared])
     expect(week.series.map(d => d.total)).toEqual([8, 0, 0, 0, 0, 0, 8])

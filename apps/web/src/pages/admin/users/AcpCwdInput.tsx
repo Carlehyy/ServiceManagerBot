@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type Ref } from 'react'
 import { ChevronDown, ChevronRight, ChevronUp, Folder, FolderOpen } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
-  LOAD_MORE_REACH, createDirectoryBrowserState, directoryAutoLoadAllowed, loadMoreReached, sameDirectory, useDirectoryBrowser,
+  LOAD_MORE_REACH, createDirectoryBrowserState, directoryAutoLoadAllowed, directoryLocation, handleDirectoryEnter, loadMoreReached, sameDirectory, useDirectoryBrowser,
   type DirectoryBrowserController, type DirectoryBrowserState, type DirectoryError, type DirectoryErrorTone, type DirectoryFetcher,
 } from './acpDirectoryBrowser'
 
@@ -52,7 +52,6 @@ export interface AcpCwdInputProps {
   spellCheck?: boolean
   'aria-invalid'?: boolean
   'aria-describedby'?: string
-  onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
   /** 静态渲染测试用的初始状态；生产行为下不传。 */
   initialState?: DirectoryBrowserState
   /** 静态渲染测试用：浏览区初始展开。 */
@@ -176,14 +175,15 @@ function DirectoryBranch({ path, name, detail, depth, browser, value, canRetry, 
   canRetry: boolean
   onChange: (value: string) => void
 }) {
-  const expanded = browser.expanded(path)
+  const located = Boolean(browser.state.location)
+  const expanded = !located && browser.expanded(path)
   const current = sameDirectory(value, path)
   return <div className="flex min-w-0 flex-col gap-1">
-    <Button type="button" variant="ghost" size="sm" aria-expanded={expanded}
+    <Button type="button" variant="ghost" size="sm" aria-expanded={located ? undefined : expanded}
       aria-current={current ? 'true' : undefined}
       className={cn('min-w-0 justify-start gap-1.5', current && 'bg-muted')}
       style={{ marginLeft: depth * INDENT }}
-      onClick={() => { onChange(path); browser.select(path) }}>
+      onClick={() => { onChange(path); if (located) browser.locate(path); else browser.select(path) }}>
       {expanded ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
       {expanded ? <FolderOpen aria-hidden /> : <Folder aria-hidden />}
       <span title={name} className={cn('min-w-0 truncate', current && 'font-semibold')}>{name}</span>
@@ -195,22 +195,27 @@ function DirectoryBranch({ path, name, detail, depth, browser, value, canRetry, 
 }
 
 /** 浏览区：确定高度、内部滚动；外层弹窗也可能是滚动区，所以用 overscroll-contain 隔开。 */
-function CwdBrowser({ id, value, canRetry, onChange, browser }: {
+function CwdBrowser({ id, value, canRetry, onChange, browser, panelRef }: {
   id: string
   value: string
   canRetry: boolean
   onChange: (value: string) => void
   browser: DirectoryBrowserController
+  panelRef: Ref<HTMLDivElement>
 }) {
-  return <div id={id} className={cn('flex min-w-0 flex-col text-foreground', BROWSER_HEIGHT)}>
+  const path = browser.state.location ?? null
+  return <div ref={panelRef} id={id} className={cn('flex min-w-0 flex-col text-foreground', BROWSER_HEIGHT)}>
     {/* Frame 是风格拥有的部件，守卫不允许在它上面写 min-h-*；用内联 minHeight 表达“允许被压缩到父级高度”，
         否则 min-height:auto 会按内容高度撑开，滚动区就失效了。FramePanel 自带 overflow-hidden，自动最小高度为 0，无需再加。 */}
     <Frame spacing="sm" className="min-w-0 flex-1" style={{ minHeight: 0 }}>
-      <FramePanel className="flex min-w-0 flex-col">
+      <FramePanel className="flex min-w-0 flex-col gap-2">
+        {path ? <div className="flex min-w-0 items-center justify-between gap-2">
+          <p className="min-w-0 break-all font-mono text-xs text-muted-foreground">{path}</p>
+          <Button type="button" variant="ghost" size="xs" onClick={() => browser.locate(null)}>此电脑</Button>
+        </div> : <p className="text-xs text-muted-foreground">此电脑</p>}
         {/* data-browser-scroll 标记滚动区：续页入口以它为交叉观察的根与“到没到”的比对基准。 */}
-        <div data-browser-scroll="" className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain">
-          <p className="text-xs text-muted-foreground">此电脑</p>
-          <DirectoryContent path={null} depth={0} emptyText="没有可浏览的目录" browser={browser} value={value}
+        <div key={path} data-browser-scroll="" className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain">
+          <DirectoryContent path={path} depth={0} emptyText={path ? '没有子文件夹' : '没有可浏览的目录'} browser={browser} value={value}
             canRetry={canRetry} onChange={onChange} />
         </div>
       </FramePanel>
@@ -224,9 +229,11 @@ function CwdBrowser({ id, value, canRetry, onChange, browser }: {
  */
 export function AcpCwdInput({
   id, value, onChange, hostId, online, posix = false, busy = false, disabled = false, className, placeholder, spellCheck,
-  'aria-invalid': ariaInvalid, 'aria-describedby': ariaDescribedBy, onKeyDown,
+  'aria-invalid': ariaInvalid, 'aria-describedby': ariaDescribedBy,
   initialState, defaultOpen = false, fetchPage,
 }: AcpCwdInputProps) {
+  const [locationNotice, setLocationNotice] = useState<{ hostId: string; value: string; message: string }>()
+  const panel = useRef<HTMLDivElement>(null)
   const browser = useDirectoryBrowser({
     hostId,
     // busy 表示 Daemon 正被环境检测 / 安装占用，此时不发目录请求，避免必然出现的 429。
@@ -235,27 +242,41 @@ export function AcpCwdInput({
     fetchPage,
   })
   const locked = disabled || !hostId
-  const open = browser.state.open
+  const open = browser.state.hostId === hostId && browser.state.open
   const panelId = `${id}-browser`
   const hintId = `${id}-hint`
-  const hint = !hostId ? '' : !online ? OFFLINE_HINT : busy ? BUSY_HINT : ''
+  const locationMessage = locationNotice?.hostId === hostId && locationNotice.value === value ? locationNotice.message : ''
+  const hint = !hostId ? '' : !online ? OFFLINE_HINT : busy ? BUSY_HINT : locationMessage
   // 说明行属于输入框的补充描述：并入调用方传入的值，不覆盖它。
   const describedBy = [ariaDescribedBy, hint ? hintId : ''].filter(Boolean).join(' ') || undefined
   const canRetry = online && !disabled && !busy
+  const reveal = () => requestAnimationFrame(() => panel.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+  const locate = () => {
+    if (locked || !canRetry) return
+    const result = directoryLocation(value, posix)
+    if ('message' in result) setLocationNotice({ hostId, value, message: result.message })
+    else {
+      setLocationNotice(undefined)
+      browser.locate(result.path)
+      reveal()
+    }
+  }
+  const change = (path: string) => { setLocationNotice(undefined); onChange(path) }
   return <div className="flex min-w-0 flex-col gap-2">
     <InputGroup>
       <InputGroupInput id={id} value={value} disabled={locked} className={className} spellCheck={spellCheck}
-        placeholder={posix ? '/path/to/project' : placeholder} aria-invalid={ariaInvalid} aria-describedby={describedBy} onKeyDown={onKeyDown}
-        autoComplete="off" onChange={event => onChange(event.target.value)} />
+        placeholder={posix ? '/path/to/project' : placeholder} aria-invalid={ariaInvalid} aria-describedby={describedBy}
+        onKeyDown={event => handleDirectoryEnter(event, locate)} autoComplete="off" onChange={event => change(event.target.value)} />
       <InputGroupAddon align="inline-end">
+        {!!value.trim() && canRetry && !locked && <InputGroupButton type="button" onClick={locate}>定位</InputGroupButton>}
         <InputGroupButton type="button" disabled={locked || !online || busy} aria-expanded={open} aria-controls={panelId}
-          onClick={browser.toggle}>
+          onClick={() => { browser.toggle(); if (!open) reveal() }}>
           浏览{open ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
         </InputGroupButton>
       </InputGroupAddon>
     </InputGroup>
-    {hint && <p id={hintId} className="text-xs text-muted-foreground">{hint}</p>}
+    {hint && <p id={hintId} role={locationMessage ? 'status' : undefined} className="text-xs text-muted-foreground">{hint}</p>}
     {/* 电脑在刷新后消失时 hostId 为空：不渲染浏览区，避免留下一直转圈的骨架。 */}
-    {open && hostId && <CwdBrowser id={panelId} value={value} canRetry={canRetry} onChange={onChange} browser={browser} />}
+    {open && hostId && <CwdBrowser id={panelId} value={value} canRetry={canRetry} onChange={change} browser={browser} panelRef={panel} />}
   </div>
 }

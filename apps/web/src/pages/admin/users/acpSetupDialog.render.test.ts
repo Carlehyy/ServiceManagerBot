@@ -68,7 +68,6 @@ describe('新增助手对话框', () => {
     expect(agent).toBeGreaterThan(computer)
     expect(name).toBeGreaterThan(agent)
     expect(html).toContain('正在检测运行环境')
-    expect(html).toContain('选择一个已检测到的 Agent 作为助手预设')
     // 检测完成前不能重新检测，也没有可选的 Agent，因此创建按钮保持禁用。
     expect(button(html, '重新检测')).toContain('disabled=""')
     expect(button(html, '创建助手')).toContain('disabled=""')
@@ -83,7 +82,7 @@ describe('新增助手对话框', () => {
     const html = render()
     expect(html).toContain('id="acp-create-cwd"')
     expect(html).toContain('acp-create-cwd-description')
-    expect(html).toContain('从这台电脑的目录里逐级选择，或直接输入绝对路径')
+    expect(html).toContain('选择已有目录，或输入绝对路径')
     const browse = button(html, '浏览')
     expect(browse).toContain('aria-expanded="false"')
     // 选中电脑后会立刻开始环境检测（测试里不执行 effect，因此一直处于“检测中”）：浏览按钮禁用但可手输。
@@ -91,7 +90,7 @@ describe('新增助手对话框', () => {
     expect(html).toContain('id="acp-create-cwd-hint"')
     expect(html).toContain('这台电脑正在检测或安装环境，完成后再浏览；也可以直接输入完整路径')
     expect(html).toContain('aria-describedby="acp-create-cwd-description acp-create-cwd-hint"')
-    // 输入框不被自动预填：创建目录完全来自使用者输入或点选。
+    // 环境检测尚未返回，不能从未经核实的电脑路径预填。
     expect(html).toContain('value=""')
     expect(html).not.toContain('此电脑')
   })
