@@ -610,7 +610,10 @@ export class AcpDaemonService implements AcpDaemonChannel {
     const hub = this.hub
     if (hub === null || !hub.isOnline(record.nodeId)) throw new AcpError(ACP_ERROR.HOST_OFFLINE)
     // 流数已满与离线区分开：路由层会回收同一台电脑上最旧的空闲会话后重试。
-    const hello = hub.nodeStatus(record.nodeId).hello
+    const { hello, update } = hub.nodeStatus(record.nodeId)
+    // 模型探测不能在升级协商后抢占空闲窗口。旧客户端可能无法在协议帧中标识探测。
+    if (options.probe && (update?.state === "offering" || update?.state === "transferring" || update?.state === "applying"))
+      throw new AcpError(ACP_HOST_BUSY)
     const probe = options.probe && (needsSessionGuards(agent.profile.preset) ||
       (agent.profile.preset === "codex" && (hello?.taskPriority || hello?.modelChanges)))
     if (hub.isFull(record.nodeId, !probe)) throw new AcpError(ACP_HOST_BUSY)
