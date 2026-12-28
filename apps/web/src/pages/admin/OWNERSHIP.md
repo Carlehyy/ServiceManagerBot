@@ -195,7 +195,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 ### 超级助理
 
-`components/assistant-briefs.tsx` 归属「工作事项 → 工作简报」，也可从「事件总览」工具栏直达。同一个视图按日期显示晨报、晚报，保存当期记录，设置工作日自动生成和是否纳入本人项目任务。事项详情和待办弹窗共用 `smart-routing/DecisionReview.tsx` 的决策表单。历史简报打开当前待办，项目任务仍在日程管理修改。
+`components/assistant-briefs.tsx` 归属「工作事项 → 工作简报」。「事件总览」工具栏通过 `components/assistant-briefs-drawer.tsx` 在右侧抽屉打开同一个按日期查看晨报和晚报的视图。可保存当期记录，设置工作日自动生成和是否纳入本人项目任务。事项详情和待办弹窗共用 `smart-routing/DecisionReview.tsx` 的决策表单。历史简报打开当前待办，项目任务仍在日程管理修改。
 
 `components/assistant-items.tsx` 展示本人的待决策、处理设置和跟进结果，通过 `AttentionPanel` 显示待办卡片，与事件中枢共用 `DecisionReview`、`AssistantPanel` 和 `Timeline`。事件总览由 `Workbench` 将办理入口放在 `RoutingItems` 表格的操作列。两个入口共享已保存的经办人和委派名单，保留本地未提交草稿。试用成员可改用个人助理或改回原助手。事项内的 `smart-routing/ProjectLink.tsx` 提供任务选择和确认，正式办理先自动登记或复用任务。日程管理按地址中的项目、任务编号打开详情并保存进展。任务详情可反查本人的关联消息。并行窗口的待办变化提示和跨项目选择由 `DecisionReview` 负责。`smart-routing/navigation.ts` 按账号保留当前浏览历史条目的筛选与页码，`EventsPanel` 负责消息历程、任务反查和分诊归档。`projects/EventResults.tsx` 负责私人成果版本比对、全文预览和采纳到任务资料。
 

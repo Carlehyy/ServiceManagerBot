@@ -18,6 +18,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/spinner'
 import { Switch } from '@/components/ui/switch'
 import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   OPEN_ASSISTANT_BRIEFS_EVENT, SMART_ROUTING_CHANGED_EVENT, getSmartRouting, onAssistantSaved, saveAssistant, saveSmartRoutingEnabled, saveSmartRoutingRules, smartRoutingErrorMessage,
   type AssistantSettings, type SmartRoutingRule, type SmartRoutingView,
@@ -278,13 +279,18 @@ export function SmartRoutingPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {tab === 'overview' && view.personal && <Button type="button" variant="outline" size="sm"
-            onClick={() => window.dispatchEvent(new Event(OPEN_ASSISTANT_BRIEFS_EVENT))}>
+            aria-haspopup="dialog" onClick={event => window.dispatchEvent(new CustomEvent(OPEN_ASSISTANT_BRIEFS_EVENT, { detail: event.currentTarget }))}>
             <NotebookText data-icon="inline-start" aria-hidden />工作简报
           </Button>}
           <Badge variant={view.enabled ? 'success-light' : 'outline'}>{view.enabled ? '已启用' : '已暂停'}</Badge>
           <Label htmlFor="smart-routing-enabled">自动处理</Label>
-          <Switch id="smart-routing-enabled" checked={view.enabled} disabled={pending !== null}
-            aria-label="事件中枢总开关" onCheckedChange={enabled => setToggleRequest({ enabled, revision: view.revision })} />
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Switch id="smart-routing-enabled" checked={view.enabled} disabled={pending !== null}
+                aria-label="事件中枢总开关" onCheckedChange={enabled => setToggleRequest({ enabled, revision: view.revision })} />
+            </TooltipTrigger>
+            <TooltipContent>开启后按路由规则处理消息。暂停后仍会接收消息并留档。</TooltipContent>
+          </Tooltip>
         </div>
       </div>
       <AlertDialog open={toggleRequest !== null} onOpenChange={open => { if (!open && !pending) setToggleRequest(null) }}>

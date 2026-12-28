@@ -16,7 +16,7 @@ const labels = { morning: '晨报', evening: '晚报' }
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
 export function AssistantBriefs({ username, back, open, navigate, ask }: {
-  username: string; back: () => void; open: (id: string) => void; navigate: () => void; ask?: (text: string) => void
+  username: string; back?: () => void; open: (id: string) => void; navigate: () => void; ask?: (text: string) => void
 }) {
   const [view, setView] = useState<BriefView>()
   const [period, setPeriod] = useState<Period>('morning')
@@ -47,9 +47,9 @@ export function AssistantBriefs({ username, back, open, navigate, ask }: {
     if (!view) return
     void load(view.day, { action: 'settings', revision: view.revision, automatic: view.automatic, mine: view.mine, [field]: value }, period)
   }
-  return <section aria-label="工作简报" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <Button type="button" size="sm" variant="ghost" onClick={back}><ArrowLeft data-icon="inline-start" />返回工作事项</Button>
+  return <section aria-label="工作简报" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-1">
+    <div className={'flex flex-wrap items-center gap-2 ' + (back ? 'justify-between' : 'justify-end')}>
+      {back && <Button type="button" size="sm" variant="ghost" onClick={back}><ArrowLeft data-icon="inline-start" />返回工作事项</Button>}
       <Button type="button" size="sm" variant="outline" disabled={busy} onClick={refresh}>
         <RefreshCw data-icon="inline-start" />刷新简报
       </Button>
@@ -57,7 +57,7 @@ export function AssistantBriefs({ username, back, open, navigate, ask }: {
     {!view || error ? <QueryState error={error} label="工作简报" retry={refresh} /> : <>
       <Frame dense>
         <FrameHeader className="flex-row flex-wrap items-center justify-between gap-2">
-          <FrameTitle>工作简报</FrameTitle>
+          {back && <FrameTitle>工作简报</FrameTitle>}
           {!!view.dates.length && <Button type="button" size="sm" variant="ghost" aria-expanded={expanded}
             onClick={() => setExpanded(v => !v)}>{expanded ? '收起设置' : '简报设置'}</Button>}
           <Select disabled={busy} value={view.day} onValueChange={day => void load(day)}>

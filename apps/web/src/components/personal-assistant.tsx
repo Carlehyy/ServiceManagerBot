@@ -1,5 +1,6 @@
 import { OPEN_ASSISTANT_BRIEFS_EVENT } from '@/pages/admin/smart-routing/smartRoutingApi'
 import { AssistantCat } from '@/components/assistant-cat'
+import { AssistantBriefsDrawer } from '@/components/assistant-briefs-drawer'
 import { type Activity, AssistantLauncher, assistantState, DEFAULT_ASSISTANT_NAME } from '@/components/assistant-launcher'
 import { useAssistantEntrance, useAssistantWindow, type LaunchOrigin, type WindowMode } from '@/components/assistant-window'
 import { AssistantMessageBody, ConversationList, type Conversation } from './assistant-conversation'
@@ -7,7 +8,7 @@ import { Switch } from '@/components/ui/switch'
 import { useSidebar } from '@/components/ui/sidebar'
 import { AssistantContext, type AssistantMessage, type ContextBase } from '@/components/assistant-context'
 import { DialogContent } from '@/components/dialog-content'
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowUp, ChevronRight, ChevronUp, Download, History, Maximize2, Minimize2, Minus, Plus, Settings, Square, SquarePen, X, type LucideIcon } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -27,6 +28,7 @@ import { Message } from '@/components/ui/message'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Alert, AlertDescription } from '@/components/reui/alert'
 import { Spinner } from '@/components/spinner'
+import { toast } from 'sonner'
 
 import { QRCodeSVG } from 'qrcode.react'
 import { requestId } from '@/lib/request-id'
@@ -103,7 +105,9 @@ export function usePersonalAssistant(member?: Member) {
   const [retry, setRetry] = useState(0)
   const [tracking, setTracking] = useState<string>()
   const [mode, setMode] = useState<WindowMode | null>(null)
-  const [briefRequest, setBriefRequest] = useState(0)
+  const [briefTrigger, setBriefTrigger] = useState<HTMLButtonElement | null>(null)
+  const [briefRequest, setBriefRequest] = useState<string>()
+  const clearBriefRequest = useCallback(() => setBriefRequest(undefined), [])
   const trigger = useRef<HTMLButtonElement>(null)
   const origin = useRef<DOMRect | undefined>(undefined)
   const [linkedRoom,setLinkedRoom]=useState<string>()
@@ -117,15 +121,19 @@ export function usePersonalAssistant(member?: Member) {
   },[member?.username])
   useEffect(() => {
     if (!username) return
-    const openBriefs = () => {
-      setLinkedRoom(undefined)
-      setBriefRequest(request => request + 1)
-      setMode(previous => previous === 'full' ? 'full' : 'floating')
+    const openBriefs = (event: Event) => {
+      const button = (event as CustomEvent<HTMLButtonElement>).detail
+      if (button instanceof HTMLButtonElement) setBriefTrigger(button)
     }
     window.addEventListener(OPEN_ASSISTANT_BRIEFS_EVENT, openBriefs)
     return () => window.removeEventListener(OPEN_ASSISTANT_BRIEFS_EVENT, openBriefs)
   }, [username])
-  const close = useCallback(() => {setLinkedRoom(undefined);setBriefRequest(0);setMode(null)}, [])
+  const close = useCallback(() => {
+    setLinkedRoom(undefined)
+    setBriefRequest(undefined)
+    setBriefTrigger(null)
+    setMode(null)
+  }, [])
   const opened = mode !== null
   useEffect(() => {
     if (!username) return
@@ -183,14 +191,23 @@ export function usePersonalAssistant(member?: Member) {
   return {
     launcher: <AssistantLauncher name={assistantName} activity={status?.activity ?? null} retry={() => setRetry(n => n + 1)}
       compact={!isMobile && !open} state={assistantState(status, !!tracking)} mode={mode} trigger={trigger} toggle={toggle} />,
-    dialog: <AssistantDialog linkedRoom={linkedRoom} briefRequest={briefRequest} {...member} mode={mode} setMode={setMode} trigger={trigger} origin={origin}
-      assistantName={assistantName} setAssistantName={setAssistantName} status={status} track={setTracking} close={close} />,
+    dialog: <>
+      <AssistantDialog linkedRoom={linkedRoom} briefRequest={briefRequest} clearBriefRequest={clearBriefRequest}
+        {...member} mode={mode} setMode={setMode} trigger={trigger} origin={origin}
+        assistantName={assistantName} setAssistantName={setAssistantName} status={status} track={setTracking} close={close} />
+      {briefTrigger && <AssistantBriefsDrawer username={member.username} trigger={briefTrigger} close={() => setBriefTrigger(null)} ask={question => {
+        setLinkedRoom(undefined)
+        setBriefRequest(question)
+        setMode(previous => previous === 'full' ? 'full' : 'floating')
+      }} />}
+    </>,
   }
 }
 
 type WorkspaceProps = Member & {
   linkedRoom?:string
-  briefRequest: number
+  briefRequest?: string
+  clearBriefRequest: () => void
   origin: LaunchOrigin
   assistantName: string; setAssistantName: (value: string) => void
   mode: WindowMode; setMode: (mode: WindowMode) => void; close: () => void
@@ -229,7 +246,7 @@ function Processing({ status }: { status: Observation | null }) {
   </div>
 }
 
-function Workspace({ linkedRoom, briefRequest, username, displayName, assistantName, setAssistantName, mode, setMode, title, close, status, track, layoutControls, origin }: WorkspaceProps & {
+function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, displayName, assistantName, setAssistantName, mode, setMode, title, close, status, track, layoutControls, origin }: WorkspaceProps & {
   title: React.RefObject<HTMLHeadingElement | null>; layoutControls: ReturnType<typeof useAssistantWindow>
 }) {
   const full = mode === 'full'
@@ -246,13 +263,7 @@ function Workspace({ linkedRoom, briefRequest, username, displayName, assistantN
   const following = space?.tasks.find(t => t.id === follow && !t.done)
   const [file, setFile] = useState('')
   const [drafts, setDrafts] = useState(() => readDrafts(username))
-  const [pane, setPane] = useState(briefRequest ? '简报' : '对话')
-  useEffect(() => {
-    if (briefRequest) {
-      setPane('简报')
-      title.current?.focus()
-    }
-  }, [briefRequest, title])
+  const [pane, setPane] = useState('对话')
   const [itemCount, setItemCount] = useState<number>()
   useEffect(() => { setItemCount(status?.routingCount) }, [status?.routingCount])
   const [error, setError] = useState('')
@@ -551,6 +562,19 @@ function Workspace({ linkedRoom, briefRequest, username, displayName, assistantN
     setDrafts(previous => ({ ...previous, pending: { ...turn } }))
     void submit('send', { taskId: !file && !plugin ? following?.id : undefined, installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: message, room: turn.room, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
   }
+
+  const interpretBrief = useEffectEvent((question: string) => {
+    clearBriefRequest()
+    if (!space?.model || busy || active.current || draft || file || plugin || following) {
+      toast.info('请先选择模型，处理完当前对话和草稿后再试')
+      return
+    }
+    changePane('对话')
+    send(question)
+  })
+  useEffect(() => {
+    if (space && briefRequest) interpretBrief(briefRequest)
+  }, [space, briefRequest])
 
   function toggleFull() {
     setMode(full ? 'floating' : 'full')
