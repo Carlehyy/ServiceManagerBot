@@ -2,7 +2,7 @@ import { deliverySchema, indexOutputs } from "./employee-deliveries.js"
 import { deliveryRefs, type Output } from "../agent/acp/deliveries.js"
 import { DatabaseSync } from "node:sqlite"
 import { randomUUID } from "node:crypto"
-import { chmodSync, mkdirSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, renameSync } from "node:fs"
 import path from "node:path"
 import { employeeSteps, type EmployeeStep } from "../agent/acp/employee-steps.js"
 import type { EmployeeActivityRange } from "./employee-activity-range.js"
@@ -213,6 +213,18 @@ export class DigitalEmployeeStore {
           const code = (error as { errcode?: unknown }).errcode
           if (typeof code === "number" && (code & 0xff) === 5) recover = false
           else throw new Error(`数字员工锁库不可用（${file}.lock）: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+        }
+      }
+      if (file && file !== ":memory:") {
+        const columns = this.db.prepare("PRAGMA table_info(digital_employee_messages)").all()
+        if (columns.length && !columns.some(c => c.name === "files_indexed")) {
+          if (!recover) throw new Error("升级交付文件前请先停止旧服务")
+          // Include committed WAL pages. Publish the snapshot only once SQLite finishes.
+          const directory = mkdtempSync(file + ".pre-deliveries-")
+          const pending = path.join(directory, "backup.tmp")
+          this.db.prepare("VACUUM INTO ?").run(pending)
+          chmodSync(pending, 0o600)
+          renameSync(pending, path.join(directory, "backup.db"))
         }
       }
       this.db.exec("BEGIN IMMEDIATE")

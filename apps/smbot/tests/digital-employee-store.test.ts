@@ -3,7 +3,7 @@
  * 待答/已回答过滤、会话列表的最近文本与已结束回复，以及数据库重开时把「运行态」收敛为中断/取消。
  * 用注入时钟拿到确定的秒级时间戳；重开用例只在系统临时目录里落一个真实库文件，测试后删除。
  */
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -624,4 +624,24 @@ it("旧库开启过模型取名也只按首问命名，后续回复和追问保�
     expect(s.startTurn(id, "继续", "follow-up").kind).toBe("started")
     expect(s.get(id, 11)?.title).toBe("手动标题")
   } finally { s.close() }
+})
+
+it("首次升级交付文件前备份旧会话库，重开时不重复备份", async () => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const file = tempDbFile()
+  const old = new DigitalEmployeeStore(file)
+  const c = old.create(11, "agent", "历史会话")
+  old.db.exec("DROP TABLE employee_deliveries; ALTER TABLE digital_employee_messages DROP COLUMN files_indexed")
+  old.close()
+  const snapshots = () => readdirSync(path.dirname(file)).filter(name => name.includes(".pre-deliveries-"))
+  expect(snapshots()).toHaveLength(0)
+  new DigitalEmployeeStore(file).close()
+  new DigitalEmployeeStore(file).close()
+  expect(snapshots()).toHaveLength(1)
+  const copy = new DatabaseSync(path.join(path.dirname(file), snapshots()[0]!, "backup.db"), { readOnly: true })
+  try {
+    expect(copy.prepare("SELECT id FROM digital_employee_conversations").get()?.id).toBe(c.id)
+    expect(copy.prepare("PRAGMA table_info(digital_employee_messages)").all().some(col => col.name === "files_indexed")).toBe(false)
+    expect(copy.prepare("PRAGMA quick_check").get()?.quick_check).toBe("ok")
+  } finally { copy.close() }
 })
