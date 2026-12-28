@@ -52,7 +52,7 @@ function DirectoryList({ projects, mineCount, selected, go }: Omit<Props, 'creat
           <Layers />
         )}
         <span className="min-w-0 flex-1 truncate text-start">{label}</span>
-        {project?.phase && !editable(project) ? (
+        {project?.phase && (!editable(project) || project.phase === 'completed') ? (
           <span className="text-xs text-muted-foreground">{phaseNames[project.phase]}</span>
         ) : (
           count > 0 && <span className="text-xs text-muted-foreground tabular-nums">{count}</span>

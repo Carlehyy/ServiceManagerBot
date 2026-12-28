@@ -1,9 +1,10 @@
 import { projectRequest } from './request'
-import { lazy, useRef, useEffect, useState } from 'react'
+import { lazy, Suspense, useRef, useEffect, useState } from 'react'
 import { ChevronRight, Ellipsis, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
-import { Frame, FrameHeader, FramePanel } from '@/components/reui/frame'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Frame } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, DropdownMenuItem } from '@/components/ui/dropdown-menu'
@@ -29,9 +30,11 @@ import {
 } from '@/components/ui/alert-dialog'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
 import { MemberPicker } from './MemberPicker'
-import { Files, History } from './Records'
+import { Files, History, ProgressNote } from './Records'
 import {
   root,
+  detailTask,
+  scheduleRows,
   taskRows,
   editable,
   summarize,
@@ -96,14 +99,19 @@ function AllTasks(props: Props) {
   return (
     <>
       <TaskSummary title="全部任务" rows={taskRows(data.projects)} />
-      {view === 'list' ? (
-        <ProjectTaskTable {...props} username={data.me.username} projects={data.projects} views={views} />
-      ) : (
-        <>
-          <FrameHeader>{views}</FrameHeader>
-          <Timeline projects={data.projects.filter(editable)} go={go} edit={edit} refresh={refresh} />
-        </>
-      )}
+      <ProjectTaskTable
+        {...props}
+        username={data.me.username}
+        projects={data.projects}
+        views={views}
+        alternative={
+          view === 'timeline' && (
+            <Suspense fallback={<Skeleton className="flex-1" />}>
+              <Timeline projects={data.projects.filter(editable)} go={go} edit={edit} refresh={refresh} />
+            </Suspense>
+          )
+        }
+      />
     </>
   )
 }
@@ -262,9 +270,9 @@ function Detail({ p, ...props }: Props & { p: Project }) {
   const [decision, setDecision] = useState<{ action: 'terminate' | 'close'; snapshot: Project }>()
   const confirm = decision?.action
   const setConfirm = (action?: 'terminate' | 'close') => setDecision(action ? { action, snapshot: p } : undefined)
-  const rows = taskRows([p])
+  const rows = scheduleRows([p])
   function openTask(id: string, title: string) {
-    const row = rows.find((t) => t.id === id)
+    const row = detailTask([p], undefined, p.id, id)
     return row ? (
       <Button
         type="button"
@@ -310,7 +318,7 @@ function Detail({ p, ...props }: Props & { p: Project }) {
       text: action === 'note' ? note : undefined,
     })
   const views = (
-    <Tabs value={view} onValueChange={setView} className="overflow-x-auto">
+    <Tabs value={view} onValueChange={setView} className="shrink-0">
       <TabsList aria-label="项目内容">
         {[
           ['list', '任务清单'],
@@ -359,53 +367,31 @@ function Detail({ p, ...props }: Props & { p: Project }) {
           </DropdownMenu>
         )}
       </ProjectHeader>
-      {view === 'list' ? (
-        <ProjectTaskTable
-          {...props}
-          project={p}
-          projects={props.data.projects}
-          username={props.data.me.username}
-          views={views}
-        />
-      ) : (
-        <>
-          <div className="min-w-0 px-3 py-2">{views}</div>
-          {view === 'timeline' ? (
-            <Timeline projects={[p]} refresh={refresh} edit={edit} />
+      <ProjectTaskTable
+        {...props}
+        project={p}
+        projects={props.data.projects}
+        username={props.data.me.username}
+        views={views}
+        alternative={
+          view === 'list' ? null : view === 'timeline' ? (
+            <Suspense fallback={<Skeleton className="flex-1" />}>
+              <Timeline projects={[p]} refresh={refresh} edit={edit} />
+            </Suspense>
           ) : (
-            <FramePanel className="flex flex-1 flex-col gap-4 overflow-y-auto">
+            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
               {view === 'files' ? (
                 <Files project={p} openTask={openTask} changed={() => setChange((c) => c + 1)} />
               ) : (
                 <>
-                  {manage && (
-                    <form
-                      className="flex flex-col gap-2"
-                      onSubmit={(e) => {
-                        e.preventDefault()
-                        void move('note')
-                      }}
-                    >
-                      <Textarea
-                        disabled={busy}
-                        aria-label="项目说明"
-                        placeholder="记录项目决定或补充说明"
-                        maxLength={2000}
-                        value={note}
-                        onChange={(e) => setNote(e.target.value)}
-                      />
-                      <Button type="submit" className="self-end" size="sm" disabled={busy || !note.trim()}>
-                        发布说明
-                      </Button>
-                    </form>
-                  )}
+                  {manage && <ProgressNote note={note} setNote={setNote} busy={busy} save={() => move('note')} />}
                   <History project={p} openTask={openTask} change={change} />
                 </>
               )}
-            </FramePanel>
-          )}
-        </>
-      )}
+            </div>
+          )
+        }
+      />
       {manage && quick && (
         <Dialog open onOpenChange={setQuick}>
           <DialogContent className="sm:max-w-4xl">

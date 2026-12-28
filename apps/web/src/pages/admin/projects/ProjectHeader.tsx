@@ -1,12 +1,11 @@
 import { useState, type ReactNode } from 'react'
-import { ChevronDown, Diamond } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
 import { FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
 import { Progress } from '@/components/ui/progress'
 import { Person } from './MemberPicker'
-import { completionRate } from './timeline'
 import { dueOrder, editable, phaseNames, type summarize, type Project, type Row } from './model'
 
 type Props = {
@@ -58,7 +57,6 @@ function ProjectInfo({ project, rows, open }: Pick<Props, 'project' | 'rows' | '
                   open(t)
                 }}
               >
-                <Diamond />
                 <span className="min-w-0 flex-1 truncate text-start">{t.title}</span>
                 <span className="tabular-nums">{t.progress === 100 ? '已达成' : t.due}</span>
               </Button>
@@ -83,7 +81,7 @@ export function ProjectHeader({ project: p, stats, rows, open, children }: Props
   const current = editable(p)
   const target = p.target
   const beyond = current && target && rows.some((t) => t.progress < 100 && t.due > target)
-  const rate = completionRate(stats)
+  const rate = stats.progress
   const waiting = current && stats.ready && !p.owned
   const hasNotice = current && (stats.overdue > 0 || stats.blocked > 0 || waiting)
   return (
@@ -94,7 +92,7 @@ export function ProjectHeader({ project: p, stats, rows, open, children }: Props
             {p.name}
           </FrameTitle>
           {p.eventInbox && <Button variant="outline" size="sm" asChild><a href="/smart-routing#runs/archive">分诊归档</a></Button>}
-          <Badge variant="outline">{phaseNames[p.phase ?? 'planning']}</Badge>
+          <Badge variant={current && stats.ready ? 'success-light' : 'outline'}>{current && stats.ready ? '已完成' : phaseNames[p.phase ?? 'planning']}</Badge>
         </div>
         {(p.goal || p.criteria) && (
           <p className="col-span-2 row-start-2 truncate text-xs text-muted-foreground @min-[36rem]:col-span-1">
@@ -124,15 +122,15 @@ export function ProjectHeader({ project: p, stats, rows, open, children }: Props
             {target || '未设置'}
           </Fact>
           <Fact label="里程碑" className="pe-3 @min-[36rem]:border-s @min-[36rem]:ps-3">
-            {stats.milestones ? stats.achieved + ' / ' + stats.milestones : '未设置'}
+            {stats.milestones ? '已达成 ' + stats.achieved + '/' + stats.milestones : '未设置'}
           </Fact>
           <Fact
             label={
               <>
-                <span>任务进度</span>
+                <span>项目进度</span>
                 {rate !== null && (
                   <span>
-                    已完成 {stats.completed}/{stats.total}
+                    一级任务已完成 {stats.rootCompleted}/{stats.rootTotal}
                   </span>
                 )}
               </>
@@ -146,8 +144,8 @@ export function ProjectHeader({ project: p, stats, rows, open, children }: Props
                 <span>{rate}%</span>
                 <Progress
                   value={rate}
-                  aria-label={p.name + ' 任务完成率'}
-                  aria-valuetext={'已完成 ' + stats.completed + '/' + stats.total}
+                  aria-label={p.name + ' 项目进度'}
+                  aria-valuetext={rate + '%，一级任务已完成 ' + stats.rootCompleted + '/' + stats.rootTotal}
                 />
               </>
             )}

@@ -8,9 +8,13 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/reui/badge'
 import { ReturnFocusTarget, useReturnFocus } from '@/hooks/use-return-focus'
-import { Files, History } from './Records'
+import { ApiError } from '@/lib/api'
+import { toast } from 'sonner'
+import { projectRequest } from './request'
+import { Files, History, ProgressNote } from './Records'
 import {
   editable,
+  root,
   parentTitle,
   phaseNames,
   taskDate,
@@ -34,13 +38,35 @@ export function TaskDetail({
   refresh: () => Promise<void>
 }) {
   const { project } = task
-  const shift = task.originalDue && task.due ? differenceInCalendarDays(parseISO(task.due), parseISO(task.originalDue)) : 0
+  const [note, setNote] = useState('')
+  const [posting, setPosting] = useState(false)
+  const shift =
+    task.originalDue && task.due ? differenceInCalendarDays(parseISO(task.due), parseISO(task.originalDue)) : 0
   const focus = useReturnFocus()
   const parent = parentTitle(task)
   const canEdit = editable(project)
+  const children = task.group ? project.tasks.filter((t) => t.parent === task.id && !t.cancelled) : []
   const [change, setChange] = useState(0)
   const editor = useTaskProgress(task, refresh)
-  const { busy, composing, event, saving, setUploading, onFile } = editor
+  const { composing, event, saving, setUploading, onFile } = editor
+  const busy = posting || editor.busy
+  async function saveNote() {
+    setPosting(true)
+    try {
+      await projectRequest('POST', root + '/tasks/' + task.id + '/actions', {
+        action: 'note',
+        revision: task.revision,
+        text: note,
+      })
+      setNote('')
+      toast.success('已保存进展')
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '未能保存，请重试')
+    } finally {
+      await refresh()
+      setPosting(false)
+    }
+  }
   return (
     <Sheet
       open
@@ -54,21 +80,20 @@ export function TaskDetail({
       >
         <ReturnFocusTarget capture={focus.capture} />
         <SheetHeader>
-          <SheetTitle className="me-5 wrap-anywhere">
-            {task.milestone ? '◆ ' : ''}
-            {task.title}
-          </SheetTitle>
+          <SheetTitle className="me-5 wrap-anywhere">{task.title}</SheetTitle>
           <SheetDescription className="wrap-anywhere">
             <a className="underline underline-offset-4" href={'#projects/' + project.id}>
               {project.name}
             </a>
             {parent && ' / ' + parent}
           </SheetDescription>
-          <TaskEvents task={task.id}/>
+          {!task.group && <TaskEvents task={task.id} />}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            <span className="flex min-w-0 items-center gap-1">
-              <Person member={task.assignee} /> 负责
-            </span>
+            {!task.group && (
+              <span className="flex min-w-0 items-center gap-1">
+                <Person member={task.assignee} /> 负责
+              </span>
+            )}
             <span>{task.due ? '截止 ' + task.due : taskDate(task)}</span>
             {!canEdit && project.phase && <Badge variant="secondary">{phaseNames[project.phase]}</Badge>}
           </div>
@@ -81,7 +106,7 @@ export function TaskDetail({
               </Badge>
             )}
             {!!task.blockedAt && task.progress > 0 && <span>{task.progress}%</span>}
-            {canEdit && late(task, projectDay()) && <Badge variant="destructive-light">已逾期</Badge>}
+            {canEdit && (!task.group || task.milestone) && late(task, projectDay()) && <Badge variant="destructive-light">已逾期</Badge>}
             {task.milestone && <Badge variant="info-light">里程碑</Badge>}
             {task.priority !== 'normal' && <Badge variant="outline">{priorities[task.priority]}优先级</Badge>}
             {task.start && <span className="text-xs text-muted-foreground">{task.start} 开始</span>}
@@ -93,7 +118,7 @@ export function TaskDetail({
                 比原定{shift > 0 ? '晚' : '早'} {Math.abs(shift)} 天
               </span>
             )}
-            {canEdit && project.owned && (
+            {!task.group && canEdit && project.owned && (
               <Button
                 type="button"
                 size="sm"
@@ -113,12 +138,43 @@ export function TaskDetail({
             </div>
           )}
           {task.mine && canEdit && <ProgressEditor task={task} editor={editor} />}
-          {task.mine && project.owned && <EventResults key={task.id} change={change} task={task.id} project={project.name} onAdopt={()=>setChange(c=>c+1)} />}
-          <Files change={change}
+          {task.mine && project.owned && (
+            <EventResults
+              key={task.id}
+              change={change}
+              task={task.id}
+              project={project.name}
+              onAdopt={() => setChange((c) => c + 1)}
+            />
+          )}
+          {task.group && (
+            <div className="flex flex-col gap-2">
+              <h3 className="font-medium">子任务</h3>
+              {!children.length && <p className="text-sm text-muted-foreground">暂无有效子任务</p>}
+              {children.map((child) => (
+                <Button
+                  key={child.id}
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="justify-between"
+                  onClick={() => edit({ type: 'detail', task: { ...child, project } })}
+                >
+                  <span className="truncate">{child.title}</span>
+                  {child.progress === 100 ? '已完成' : child.progress + '%'}
+                </Button>
+              ))}
+            </div>
+          )}
+          {task.group && project.owned && canEdit && (
+            <ProgressNote parent note={note} setNote={setNote} busy={busy} save={saveNote} />
+          )}
+          <Files
+            change={change}
             project={project}
             task={task}
             event={composing ? undefined : event}
-            saving={saving}
+            saving={saving || posting}
             onBusy={setUploading}
             onFile={onFile}
             composing={composing}

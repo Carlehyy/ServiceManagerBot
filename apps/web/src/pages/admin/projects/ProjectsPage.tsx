@@ -1,3 +1,4 @@
+import { routeLabel } from '@/lib/router'
 import { isValid, parseISO } from 'date-fns'
 import { projectRequest } from './request'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -24,9 +25,9 @@ import { TaskDetail } from './TaskDetail'
 const ProjectCalendar = lazy(() => import('./Schedules').then((m) => ({ default: m.ProjectCalendar })))
 const TeamChat = lazy(() => import('./team-chat/TeamChat'))
 const nav = {
-  overview: ['项目总览', ChartNoAxesCombined],
-  projects: ['项目任务', ListChecks],
-  calendar: ['项目日历', CalendarDays],
+  overview: ['总览', ChartNoAxesCombined],
+  projects: ['任务', ListChecks],
+  calendar: ['日历', CalendarDays],
   members: ['团队成员', UsersRound],
 } as const
 
@@ -100,7 +101,7 @@ export default function ProjectsPage({ username, unread, onUnread }: {
         if (project && !current) return undefined
         if (old.type !== 'project' && old.task) {
           const task = current?.tasks.find((t) => t.id === old.task?.id)
-          if (!task || task.group || task.cancelled || task.mine !== old.task.mine) return undefined
+          if (!task || (task.group && old.type !== 'detail') || task.cancelled || task.mine !== old.task.mine) return undefined
         }
         return old
       })
@@ -171,7 +172,7 @@ export default function ProjectsPage({ username, unread, onUnread }: {
   const current = !chatting && detailTask(data?.projects ?? [], editor, selected, linkedTask)
   return (
     <WorkspaceProjectIds.Provider value={projectIds}>
-      <h1 className="sr-only">项目管理</h1>
+      <h1 className="sr-only">{routeLabel('/todo')}</h1>
       <WorkspaceTabs
         value={tab}
         onValueChange={(value) => open(value as Tab)}
@@ -179,7 +180,7 @@ export default function ProjectsPage({ username, unread, onUnread }: {
       >
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b pb-1">
           <div className="min-w-0 overflow-x-auto overflow-y-hidden pb-0.5">
-            <TabsList variant="line" aria-label="项目视图" className="sm:gap-4">
+            <TabsList variant="line" aria-label="日程视图" className="sm:gap-4">
               {tabs
                 .filter((key) => key !== 'mine')
                 .map((key) => {

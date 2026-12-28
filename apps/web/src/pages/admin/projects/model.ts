@@ -1,5 +1,5 @@
 import { addDays, format, parseISO } from 'date-fns'
-import { editable, projectDay, type Project, type ProjectTask } from '../../../../../smbot/src/admin/project-contract'
+import { editable, projectDay, rollup, type Project, type ProjectTask } from '../../../../../smbot/src/admin/project-contract'
 
 export type {
   Project,
@@ -24,6 +24,18 @@ export function taskRows(projects: Project[], mine = false): Row[] {
   )
 }
 
+// API snapshots already carry the rollup. Locally composed views may only have raw tasks.
+export function projectTasks(project: Project) {
+  return project.summary ? project.tasks : rollup(project.tasks).rows
+}
+
+// Milestone parents have a deadline but never enter personal or workload counts.
+export function scheduleRows(projects: Project[]): Row[] {
+  return projects.flatMap((project) =>
+    projectTasks(project).filter((t) => !t.cancelled && (!t.group || t.milestone)).map((t) => ({ ...t, project })),
+  )
+}
+
 // Browser history can emit both popstate and hashchange for the same task.
 // Resolve it from the latest authorized workspace even if the editor was reset.
 export function detailTask(projects: Project[], editor: Editor | undefined, projectId: string, taskId?: string) {
@@ -32,7 +44,15 @@ export function detailTask(projects: Project[], editor: Editor | undefined, proj
     projectId = editor.task.project.id
     taskId = editor.task.id
   }
-  if (taskId) return taskRows(projects.filter(p => p.id === projectId)).find(t => t.id === taskId)
+  const project = projects.find(p => p.id === projectId)
+  if (!project || !taskId) return
+  const task = projectTasks(project).find(t => t.id === taskId && !t.cancelled)
+  if (!task) return
+  if (!task.group || task.milestone) return { ...task, project }
+  // A split task can still store its pre-split deadline. Match the list for non-milestone parents.
+  const due = project.tasks.reduce((last, child) =>
+    child.parent === task.id && !child.cancelled && child.due > last ? child.due : last, '')
+  return { ...task, project, due, originalDue: undefined }
 }
 
 export function taskMatches(row: Row, filter: string, today: string) {
@@ -60,11 +80,13 @@ export const status = (task: ProjectTask) =>
   task.progress === 100 ? '已完成' : task.blockedAt ? '受阻' : task.ongoing || task.progress ? '进行中' : '待开始'
 export const late = (task: ProjectTask, today: string) => task.progress < 100 && !!task.due && task.due < today
 
+export const scheduleTitle = (task: ProjectTask) => (task.milestone ? '里程碑 · ' : '') + task.title
+
 // The calendar and Gantt use exclusive ends. Dates entered by members include the due day.
 export function schedule(row: Row, color: string) {
   return {
     id: row.id,
-    title: (row.milestone ? '◆ ' : '') + row.title,
+    title: scheduleTitle(row),
     start: parseISO(row.start || row.due),
     end: addDays(parseISO(row.due), 1),
     allDay: true,
@@ -146,6 +168,7 @@ export function performance(rows: Row[], period: Period, now: Date) {
 // can send a task edit. A drop must never move a task onto another row.
 export function scheduleChange(row: Row, change: { start: Date; end: Date; resourceId?: string; allDay: boolean }) {
   if (
+    (row.group && (!row.milestone || change.end.getTime() !== addDays(change.start, 1).getTime())) ||
     !editable(row.project) ||
     !row.project.owned ||
     !row.assignee.username ||

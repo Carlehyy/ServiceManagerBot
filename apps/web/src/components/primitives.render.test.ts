@@ -427,7 +427,7 @@ describe('应用外壳', () => {
     expect(html).not.toContain('作战地图')
     expect(html.match(/待建设/g)).toHaveLength(1)
     expect(html).toContain('运营看板</span><span data-slot="badge"')
-    for (const label of ['运营看板', '数字员工', '项目管理', '开放社区', '知识治理', '轻量应用', '事件中枢', '助手管理', '外部集成']) {
+    for (const label of ['运营看板', '数字员工', '日程管理', '开放社区', '知识治理', '轻量应用', '事件中枢', '助手管理', '外部集成']) {
       expect(html).toContain(label)
     }
     for (const group of ['服务', '共享', '配置']) expect(html).toContain(`aria-label="${group}"`)
@@ -491,7 +491,7 @@ describe('应用外壳', () => {
     for (const entry of ['用户管理', '用户反馈', '知识治理', '登录页面', '作战地图']) expect(html).toContain(`>${entry}</span>`)
     expect(html).not.toContain('登录与地图')
     expect(html).not.toContain('返回平台工作区')
-    for (const platformEntry of ['运营看板', '数字员工', '项目管理', '开放社区', '事件中枢', '助手管理', '外部集成']) {
+    for (const platformEntry of ['运营看板', '数字员工', '日程管理', '开放社区', '事件中枢', '助手管理', '外部集成']) {
       expect(html).not.toContain(`>${platformEntry}</span>`)
     }
     // 修改密码、退出登录、意见反馈与角色说明在账户菜单里（菜单内容在 Portal 中），侧栏本身不重复这些操作。
@@ -524,9 +524,9 @@ describe('应用外壳', () => {
     expect(atKnowledge).not.toContain('>共享知识库</span>')
   })
 
-  it('项目管理侧栏只有一级入口，日历深链不产生子菜单', () => {
+  it('日程管理侧栏只有一级入口，日历深链不产生子菜单', () => {
     const html = sidebar({ route: '/todo', section: 'calendar' })
-    expect(html).toContain('项目管理')
+    expect(html).toContain('日程管理')
     expect(html).not.toContain('href="/todo#')
     expect(html).not.toContain('nav-sub-todo')
     expect(html.match(/aria-current="page"/g)).toHaveLength(1)

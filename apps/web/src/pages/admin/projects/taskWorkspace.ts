@@ -1,4 +1,16 @@
-import { editable, summarize, type Project, type ProjectWorkspace, type Row } from './model'
+import { scopeTasks, taskOrder } from './taskList'
+import type { TaskView } from './TaskView'
+import {
+  editable,
+  projectTasks,
+  taskMatches,
+  taskRows,
+  scheduleRows,
+  summarize,
+  type Project,
+  type ProjectWorkspace,
+  type Row,
+} from './model'
 
 const key = (username: string) => 'projects.selection.v1.' + username
 
@@ -52,9 +64,15 @@ export function taskTree(projects: Project[], visible: Row[], filtered: boolean)
   const parents = new Map<string, TaskNode>()
   const roots: TaskNode[] = []
   for (const project of projects) {
-    for (const t of project.tasks) {
+    for (const t of projectTasks(project)) {
       if (!t.cancelled && t.group) {
-        parents.set(t.id, { ...t, project, children: [], totals: { completed: 0, total: 0 }, due: '' })
+        parents.set(t.id, {
+          ...t,
+          project,
+          children: [],
+          totals: { completed: 0, total: 0 },
+          due: t.milestone ? t.due : '',
+        })
       }
     }
     for (const t of project.tasks) {
@@ -63,19 +81,48 @@ export function taskTree(projects: Project[], visible: Row[], filtered: boolean)
       if (!parent?.totals) continue
       parent.totals.total++
       if (t.progress === 100) parent.totals.completed++
-      if (t.due > parent.due) parent.due = t.due
+      if (!parent.milestone && t.due > parent.due) parent.due = t.due
     }
   }
+  const added = new Set<string>()
   for (const task of visible) {
+    if (task.group) {
+      const group = parents.get(task.id)
+      if (group && !added.has(group.id)) roots.push(group)
+      added.add(task.id)
+      continue
+    }
     const parent = task.parent ? parents.get(task.parent) : undefined
     if (!parent?.children) roots.push(task)
     else {
-      if (!parent.children.length) roots.push(parent)
+      if (!added.has(parent.id)) roots.push(parent)
+      added.add(parent.id)
       parent.children.push(task)
     }
   }
   if (!filtered) {
-    for (const parent of parents.values()) if (!parent.children?.length) roots.push(parent)
+    for (const parent of parents.values()) if (!added.has(parent.id)) roots.push(parent)
   }
   return roots
+}
+
+// A parent without children has no execution row to match its title.
+export function tableRows(projects: Project[], view: TaskView, query: string, today: string) {
+  const searching = !!query.trim()
+  const rows = view.filter === '里程碑' ? scheduleRows(projects) : taskRows(projects)
+  const filtered = searching || view.filter !== '全部' || view.priority !== 'all'
+  if (filtered && (view.filter === '全部' || view.filter === '待办')) {
+    const parents = new Set(rows.map((t) => t.parent))
+    for (const project of projects) {
+      for (const task of projectTasks(project)) {
+        if (task.group && !task.cancelled && !parents.has(task.id)) rows.push({ ...task, project })
+      }
+    }
+  }
+  const visible = scopeTasks(rows, view, query, '').filter((t) => taskMatches(t, view.filter, today))
+  if (view.sorting.length) visible.sort((a, b) => taskOrder(a, b, view.sorting))
+  const tree = taskTree(projects, visible, filtered)
+  // New work first, but keep the entered order within a split task.
+  if (!view.sorting.length) for (const root of tree) root.children?.reverse()
+  return tree
 }

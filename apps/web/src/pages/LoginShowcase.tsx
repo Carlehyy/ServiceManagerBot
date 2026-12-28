@@ -1,3 +1,4 @@
+import { routeLabel } from '@/lib/router'
 import { memo, useEffect, useRef, useState } from 'react'
 import { Quote } from 'lucide-react'
 import { PlatformMark } from '@/components/layout'
@@ -18,7 +19,7 @@ const capabilities = [
     description: '输入问题，检索团队资料中的相关段落。核对合同编号或条款时，还能逐字匹配，直接查看原文。',
   },
   {
-    name: '项目管理', portrait: '100% 0%', features: '甘特图 · 项目日历',
+    name: routeLabel('/todo'), portrait: '100% 0%', features: '甘特图 · 项目日历',
     title: '一次更新，团队同步进度',
     description: '成员只需更新自己的任务，负责人就能在甘特图上看排期、在日历里查交付日期，省去逐人收集进度的时间。',
   },

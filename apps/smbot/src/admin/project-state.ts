@@ -240,13 +240,16 @@ export function transition(db: DatabaseSync, id: string, actor: number, body: un
     if (action === "pause") next = "paused"
     else if (action === "close") {
       const stats = db
-        .prepare("SELECT count(*) n,min(progress) low FROM tasks WHERE project=? AND isGroup=0 AND cancelled=0")
+        .prepare(`WITH active AS (SELECT id,parent,isGroup,progress FROM tasks WHERE project=? AND cancelled=0 AND eventArchived=0)
+          SELECT min(CASE WHEN isGroup=0 THEN progress
+            WHEN EXISTS (SELECT 1 FROM active child WHERE child.parent=t.id AND child.isGroup=0) THEN 100
+            ELSE 0 END) low FROM active t`)
         .get(id)
       if (stats?.low !== 100) throw new ProjectError(409, "请先完成项目中的有效任务")
       next = "closed"
     } else if (action !== "note" || !text) invalid("请检查项目操作")
   }
   db.prepare("UPDATE projects SET phase=?,previous=?,revision=revision+1 WHERE id=?").run(next, phase, id)
-  event(db, id, null, actor, "页面", action === "note" ? "项目说明" : phaseNames[phase] + " → " + phaseNames[next], text)
+  event(db, id, null, actor, "页面", action === "note" ? "记录进展" : phaseNames[phase] + " → " + phaseNames[next], text)
   return { ok: true }
 }

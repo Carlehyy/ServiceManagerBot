@@ -66,7 +66,7 @@ export function changeFile(db: DatabaseSync, id: string, user: number, author: s
   const owner = visible(db, id, user)
   const q = parse(command, body)
   const task = q.task
-    ? db.prepare("SELECT assignee FROM tasks WHERE project=? AND id=? AND cancelled=0 AND isGroup=0").get(id, q.task)
+    ? db.prepare("SELECT CASE WHEN isGroup=0 THEN assignee END AS assignee FROM tasks WHERE project=? AND id=? AND cancelled=0 AND eventArchived=0").get(id, q.task)
     : null
   if ((q.task && !task) || (!owner && task?.assignee !== user)) missing()
   checkPhase(db, id)

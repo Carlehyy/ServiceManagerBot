@@ -42,7 +42,7 @@ describe('侧栏导航结构', () => {
     for (const path of [...inSidebar, ...HIDDEN_ROUTES]) expect(all).toContain(path)
   })
 
-  it('项目管理与数字员工都是一级入口', () => {
+  it('日程管理与数字员工都是一级入口', () => {
     expect(sectionsOf('/todo')).toEqual([])
     expect(sectionsOf('/digital-employee')).toEqual([])
   })

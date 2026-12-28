@@ -77,8 +77,12 @@ export function scopeTasks(rows: Row[], view: TaskView, query: string, projectId
       (!projectId || t.project.id === projectId) &&
       (view.priority === 'all' || t.priority === view.priority) &&
       (!needle ||
-        [t.title, parentTitle(t), t.project.name, t.assignee.name, t.assignee.username].some((v) =>
-          v?.toLowerCase().includes(needle),
-        )),
+        [
+          t.title,
+          parentTitle(t),
+          t.project.name,
+          t.group ? undefined : t.assignee.name,
+          t.group ? undefined : t.assignee.username,
+        ].some((v) => v?.toLowerCase().includes(needle))),
   )
 }

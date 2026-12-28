@@ -1,6 +1,7 @@
 import { AccountAvatar } from '@/components/account-avatar'
 import { scopeFromKey } from './portfolio'
-import { dueOn } from './agenda'
+import { calendarRows, dueOn, rangeTitle, scheduleHeading } from './agenda'
+import { creationProject } from './taskList'
 import { timelineData } from './timeline'
 import { useProjectColor } from './useProjectColor'
 import { DayItems, monthClasses, MoreLabel, ProjectMonth } from './ProjectMonth'
@@ -95,6 +96,7 @@ const ganttText = {
     scales: { day: '日', week: '周', month: '月', quarter: '季度', year: '年' },
   },
   formats,
+  functions: { formatTitle: scheduleHeading, formatDayRange: rangeTitle },
 }
 const calendarText = {
   labels: {
@@ -109,6 +111,7 @@ const calendarText = {
     timeFrom: (t: string) => t + ' 起',
     timeUntil: (t: string) => '截至 ' + t,
   },
+  functions: { formatTitle: scheduleHeading, formatDayRange: rangeTitle },
   viewNames: { day: '日', week: '周', month: '月', agenda: '日程' },
   formats: { ...formats, monthDayHeader: 'EEE', moreDayHeader: 'M 月 d 日', monthCellAriaLabel: 'yyyy 年 M 月 d 日' },
 }
@@ -164,10 +167,10 @@ export function ProjectTimeline({
   const person = people.has(assignee) ? assignee : ''
   const avatars = [...people].filter(([id]) => id && (!person || person === id))
   const mobile = useIsMobile()
-  const { index, resources, events, rates } = useMemo(() => {
+  const { index, parents, resources, events, rates } = useMemo(() => {
     const selection = personal ?? (person ? taskRows(projects).filter((t) => t.assignee.username === person) : undefined)
     const data = timelineData(projects, selection && new Set(selection.map((t) => t.id)))
-    return { ...data, events: data.rows.filter((t) => t.due).map((t) => scheduledTask(t, color(t.project))) }
+    return { ...data, events: data.scheduled.map((t) => scheduledTask(t, color(t.project))) }
   }, [projects, person, personal, color])
   const today = projectDay()
   const columns: GanttColumn[] = [
@@ -181,8 +184,8 @@ export function ProjectTimeline({
           const rate = rates.get(resource.id)
           return (
             rate != null && (
-              <span className="text-xs tabular-nums" title="全部有效任务的完成率">
-                完成 {rate}%
+              <span className="text-xs tabular-nums" title="按层级等权汇总的进度">
+                {rate === 100 ? '已完成' : rate + '%'}
               </span>
             )
           )
@@ -223,8 +226,8 @@ export function ProjectTimeline({
       title: '截止日期',
       width: 94,
       render: ({ resource }) => {
-        const row = index.get(resource.id)
-        if (!row) return null
+        const row = index.get(resource.id) ?? parents.get(resource.id)
+        if (!row || (row.group && !row.milestone)) return null
         if (editable(row.project) && late(row, today))
           return (
             <Badge variant="destructive-light" title={row.due}>
@@ -236,7 +239,8 @@ export function ProjectTimeline({
     },
   ]
   const visibleColumns = columns.filter((c) => !hidden.includes(c.id))
-  const owned = projects.find((p) => p.owned && editable(p))
+  const canCreate = projects.some((p) => p.owned && editable(p))
+  const defaultProject = creationProject(projects, '')
   return (
     <Gantt<Row>
       key={String(mobile)}
@@ -254,11 +258,11 @@ export function ProjectTimeline({
       barLabel="auto"
       rowCheckboxes={false}
       columns={visibleColumns}
-      metrics={mobile ? { minTimelineWidth: 120 } : undefined}
+      metrics={mobile ? { minTimelineWidth: 120, minRowHeight: 3 } : undefined}
       renderNoResources={() => <EmptyState title="还没有项目" desc="点击新建项目开始排期" />}
       treePanel={
         mobile
-          ? { width: 158, minWidth: 120, maxWidth: 220, nameColumnWidth: 158 }
+          ? { width: 172, minWidth: 120, maxWidth: 220, nameColumnWidth: 172 }
           : { width: 220 + visibleColumns.reduce((n, c) => n + (c.width ?? 0), 0), nameColumnWidth: 220 }
       }
       interactions={{ drag: true, resize: true, selectSlot: false }}
@@ -268,27 +272,27 @@ export function ProjectTimeline({
       }}
       canDropEvent={(change) => !change.resourceId || change.resourceId === change.event.id}
       onResourceClick={({ resource }) => {
-        const task = index.get(resource.id)
+        const task = index.get(resource.id) ?? parents.get(resource.id)
         if (task) edit({ type: 'detail', task })
       }}
       renderResourceLabel={({ resource }) => {
-        const row = index.get(resource.id)
+        const row = index.get(resource.id) ?? parents.get(resource.id)
         if (row)
           return (
-            <Button
-              type="button"
-              size="xs"
-              className="min-w-0 shrink"
-              variant="ghost"
-              title={row.title}
-              onClick={() => edit({ type: 'detail', task: row })}
-            >
-              <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: color(row.project) }} />
-              <span className="truncate">
-                {row.milestone ? '◆ ' : ''}
-                {row.title}
-              </span>
-            </Button>
+            <div className={mobile ? 'flex min-w-0 flex-col items-start' : 'flex min-w-0 items-center gap-1'}>
+              <Button
+                type="button"
+                size="xs"
+                className="min-w-0 max-w-full shrink"
+                variant="ghost"
+                title={row.title}
+                onClick={() => edit({ type: 'detail', task: row })}
+              >
+                {!mobile && <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: color(row.project) }} />}
+                <span className="truncate">{row.title}</span>
+              </Button>
+              {row.milestone && <Badge variant="info-light">里程碑</Badge>}
+            </div>
           )
         const p = projects.find((item) => item.id === resource.id)
         if (!p)
@@ -389,9 +393,7 @@ export function ProjectTimeline({
                   id && (
                     <DropdownMenuItem key={id} onSelect={() => setAssignee(id)}>
                       <AccountAvatar size="sm" name={member.name} avatarRef={member.avatarRef} />
-                      <span className="truncate">
-                        {member.name} · {id}
-                      </span>
+                      <span className="truncate">{member.name} · {id}</span>
                       {id === person && <Check />}
                     </DropdownMenuItem>
                   ),
@@ -401,7 +403,7 @@ export function ProjectTimeline({
         )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="显示列">
+            <Button type="button" variant="ghost" size="icon" aria-label="显示列" title="显示列">
               <Columns3 />
             </Button>
           </DropdownMenuTrigger>
@@ -420,36 +422,36 @@ export function ProjectTimeline({
           </DropdownMenuContent>
         </DropdownMenu>
         {!personal &&
-          (owned ? (
+          (canCreate ? (
             <div className="flex items-center gap-1">
-              <Button type="button" onClick={() => edit({ type: 'task', project: owned })}>
-                <Plus />
+              <Button type="button" onClick={() => edit({ type: 'task', project: defaultProject })}>
+                <Plus data-icon="inline-start" />
                 新建任务
               </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button type="button" size="icon" aria-label="更多新建选项">
-                    <ChevronDown />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={() => edit({ type: 'project' })}>
-                    <FolderPlus />
-                    新建项目
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
+              {go && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button type="button" size="icon" aria-label="更多新建选项">
+                      <ChevronDown />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onSelect={() => edit({ type: 'project' })}>
+                      <FolderPlus />
+                      新建项目
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
             </div>
-          ) : (
+          ) : go && (
             <Button type="button" size="sm" onClick={() => edit({ type: 'project' })}>
               <FolderPlus />
               新建项目
             </Button>
           ))}
       </GanttNav>
-      <FramePanel className="flex flex-1 flex-col p-0">
-        <GanttView />
-      </FramePanel>
+      <GanttView />
     </Gantt>
   )
 }
@@ -477,16 +479,15 @@ export function ProjectCalendar({
   const mobile = useIsMobile()
   const [hidden, setHidden] = useState<string[]>([])
   const visible = useMemo(() => projects.filter((p) => !hidden.includes(p.id)), [projects, hidden])
-  const owned = visible.find((p) => p.owned)
+  const canCreate = visible.some((p) => p.owned && editable(p))
+  const defaultProject = creationProject(visible, '')
   const [only, setOnly] = useState(false)
   const [openOnly, setOpenOnly] = useState(false)
   const [showUnscheduled, setShowUnscheduled] = useState(false)
   const [who, setWho] = useState('')
-  const rows = taskRows(visible)
-  const people = new Map(rows.map((t) => [t.assignee.username, t.assignee]))
-  const person = people.has(who) ? who : ''
+  const { rows, people, person } = calendarRows(visible, who)
   const matching = rows.filter(
-    (t) => (!only || t.milestone) && (!person || person === t.assignee.username) && (!openOnly || t.progress < 100),
+    (t) => (!only || t.milestone) && (!openOnly || t.progress < 100),
   )
   if (day && focusDue) {
     const suffix = scope ? '~' + scope : ''
@@ -517,8 +518,8 @@ export function ProjectCalendar({
           <Button asChild size="sm" variant="outline">
             <a href={'#calendar/full-' + day}>查看完整日历</a>
           </Button>
-          {owned && (
-            <Button size="sm" type="button" onClick={() => edit({ type: 'task', project: owned, day })}>
+          {canCreate && (
+            <Button size="sm" type="button" onClick={() => edit({ type: 'task', project: defaultProject, day })}>
               <Plus />
               新建任务
             </Button>
@@ -554,7 +555,7 @@ export function ProjectCalendar({
       color: color(p),
     }))
   const create = (date?: Date) => {
-    if (owned) edit({ type: 'task', project: owned, day: date && dateKey(date), milestone: only })
+    if (canCreate) edit({ type: 'task', project: defaultProject, day: date && dateKey(date), milestone: only })
   }
   const openEvent = (event: CalendarEvent<Row>) => {
     if (event.data) edit({ type: 'detail', task: event.data })
@@ -583,11 +584,15 @@ export function ProjectCalendar({
           return (
             <>
               <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ backgroundColor: event.color }} />
-              <span className="min-w-0 truncate">{event.title}</span>
+              <span className="min-w-0 truncate">{row ? row.title : event.title}</span>
+              {row?.milestone && <Badge variant="info-light">里程碑</Badge>}
+              {row && (row.progress === 100 ? <Badge variant="success-light">已完成</Badge> :
+                row.blockedAt ? <Badge variant="warning-light">受阻</Badge> :
+                late(row, projectDay()) ? <Badge variant="destructive-light">已逾期</Badge> : null)}
               {row && (
                 <>
                   <span className="hidden min-w-0 truncate text-muted-foreground sm:inline">
-                    {row.project.name} · {row.assignee.name}
+                    {row.project.name}{!row.group && ' · ' + row.assignee.name}
                   </span>
                   <span className="ms-auto shrink-0 text-xs text-muted-foreground">
                     {segment.isEnd ? '截止' : row.due.slice(5) + ' 截止'}
@@ -606,11 +611,11 @@ export function ProjectCalendar({
         navButtonSize="default"
         className="flex-1"
         eventTooltip
-        showDayAddButton={!!owned}
+        showDayAddButton={canCreate}
         interactions={{ drag: true, resize: true, selectSlot: false }}
         onEventUpdate={update}
         onEventClick={({ event }) => openEvent(event)}
-        onSlotClick={owned ? ({ date }) => create(date) : undefined}
+        onSlotClick={canCreate ? ({ date }) => create(date) : undefined}
       >
         <EventCalendarNav className="@container shrink-0 gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-1">
@@ -646,13 +651,14 @@ export function ProjectCalendar({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
-                <DropdownMenuItem onSelect={() => setWho('')}>全部负责人</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setWho('')}>全部负责人{!person && <Check />}</DropdownMenuItem>
                 {[...people].map(
                   ([id, member]) =>
                     id && (
                       <DropdownMenuItem key={id} onSelect={() => setWho(id)}>
                         <AccountAvatar size="sm" name={member.name} avatarRef={member.avatarRef} />
-                        {member.name} · {id}
+                        <span className="truncate">{member.name} · {id}</span>
+                        {id === person && <Check />}
                       </DropdownMenuItem>
                     ),
                 )}
@@ -676,7 +682,7 @@ export function ProjectCalendar({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-56">
-                  <DropdownMenuLabel>项目日历</DropdownMenuLabel>
+                  <DropdownMenuLabel>筛选项目</DropdownMenuLabel>
                   <DropdownMenuCheckboxItem
                     checked={visible.length === projects.length}
                     onSelect={(e) => e.preventDefault()}
@@ -712,7 +718,7 @@ export function ProjectCalendar({
                 onClick={() => setShowUnscheduled(!showUnscheduled)}
               >
                 待排期 · {unscheduled.length}
-                <ChevronDown />
+                <ChevronDown className={showUnscheduled ? 'rotate-180' : undefined} />
               </Button>
             )}
             {(only || openOnly || person || visible.length !== projects.length) && (
@@ -731,7 +737,7 @@ export function ProjectCalendar({
                 <span className="@max-[66rem]:sr-only">清除筛选</span>
               </Button>
             )}
-            {owned ? (
+            {canCreate ? (
               <Button type="button" onClick={() => create()}>
                 <Plus data-icon="inline-start" className="@max-[66rem]:hidden" />
                 新建任务

@@ -46,7 +46,7 @@ const gallery = (active: string | null) =>
 it.each([
   ['/digital-employee', '数字员工', 'agent.mp4'],
   ['/knowledge', '知识治理', 'wiki.mp4'],
-  ['/todo', '项目管理', 'plan.mp4'],
+  ['/todo', '日程管理', 'plan.mp4'],
   ['/apps', '轻量应用', 'apps.mp4'],
 ])('展开 %s 时只加载对应的静音循环录屏，保留四个工作区入口', (href, name, file) => {
   const html = gallery(href)

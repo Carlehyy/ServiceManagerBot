@@ -197,3 +197,21 @@ it("助理的未排期、受阻、里程碑统计与成员页一致，预览不�
   expect(JSON.parse(await next.call("list_tasks", { dueTo: "2021-01-01" })).total).toBe(1)
   expect(JSON.parse(await next.call("list_tasks", { status: "overdue" })).total).toBe(1)
 })
+
+it("助理查到一级里程碑与逐层等权进度，父任务不进入执行人清单", async () => {
+  const { turn, owner, access, projectId, taskId, data } = setup()
+  owner.taskAction(taskId, { revision: 1, action: "mark", marked: true })
+  owner.taskAction(taskId, { revision: 2, action: "split", titles: ["甲", "乙", "丙"] })
+  const first = access(2).workspace().projects[0]!.tasks.find((t) => t.mine)!
+  access(2).progress(first.id, { revision: 1, progress: 100 })
+  const other = owner.saveTask("POST", projectId, { ...data, title: "准备" }).id!
+  access(2).progress(other, { revision: 1, progress: 100 })
+  const session = await turn(2)
+  expect(JSON.parse(await session.call("get_project", { projectId }))).toMatchObject({
+    averageProgress: 67, rootCompleted: 1, rootTotal: 2, nextMilestone: taskId,
+  })
+  expect(JSON.parse(await session.call("list_tasks", { q: "联调" })).items[0]).toMatchObject({
+    taskId, group: true, milestone: true, progress: 33,
+  })
+  expect(JSON.parse(await session.call("list_tasks", { mine: true })).total).toBe(2)
+})

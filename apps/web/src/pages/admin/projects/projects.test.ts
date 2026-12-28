@@ -1,11 +1,14 @@
-import { createElement } from 'react'
-import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server'
+import { createElement, type ReactElement } from 'react'
+import { renderToReadableStream, renderToStaticMarkup as render } from 'react-dom/server'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { expect, it } from 'vitest'
 import { parseHashTab } from '@/hooks/use-hash-tabs'
 import { directoryGroups, lastSelection, taskTree } from './taskWorkspace'
 import { readView } from './TaskView'
 import ProjectsPage from './ProjectsPage'
 import { detailTask, dateKey, performance, projectDay, schedule, scheduleChange, tabs, taskRows, type Project } from './model'
+
+const renderToStaticMarkup = (element: ReactElement) => render(createElement(TooltipProvider, null, element))
 
 const day = new Date('2028-02-29T23:59:00+08:00')
 const member = { name: '成员', username: 'user1' }
@@ -34,11 +37,11 @@ const project: Project = {
 
 it('项目默认总览，团队成员在项目日历后，原项目和日历书签仍可用', () => {
   const html = renderToStaticMarkup(createElement(ProjectsPage, { username: 'user1', unread: 127, onUnread: () => {} }))
-  for (const name of ['项目总览', '项目任务', '项目日历', '团队成员']) expect(html).toContain(name)
+  for (const name of ['总览', '任务', '日历', '团队成员']) expect(html).toContain('>' + name)
   expect(html.match(/role="tab"/g)).toHaveLength(4)
   expect(html).toContain('未读消息 127 条')
   expect(html).toContain('99+')
-  expect(html.indexOf('团队成员')).toBeGreaterThan(html.indexOf('项目日历'))
+  expect(html.indexOf('团队成员')).toBeGreaterThan(html.indexOf('>日历'))
   for (const id of ['calendar', 'projects', 'mine', 'members']) expect(parseHashTab('#' + id, tabs, 'overview')).toBe(id)
   expect(parseHashTab('', tabs, 'overview')).toBe('overview')
 })
@@ -306,8 +309,8 @@ it('单日、并列和没有排期时不提示最集中日期', async () => {
   expect(agenda([], today)).toMatchObject({ total: 0, mine: [], issues: [], busiest: undefined })
 })
 
-it('项目完成率按有效执行项计数，筛选和未排期都不改变项目或父任务完成率', async () => {
-  const { timelineData, completionRate } = await import('./timeline')
+it('项目进度按层级等权平均，筛选不改变项目或父任务进度', async () => {
+  const { timelineData } = await import('./timeline')
   const p = {
     ...project,
     tasks: [
@@ -319,18 +322,19 @@ it('项目完成率按有效执行项计数，筛选和未排期都不改变项�
     ],
   }
   const all = timelineData([p])
-  expect(all.rates.get(p.id)).toBe(67)
-  expect(all.rates.get('a')).toBe(50)
+  expect(all.rates.get(p.id)).toBe(73)
+  expect(all.rates.get('a')).toBe(65)
   expect(all.rows).toHaveLength(6)
   const visible = timelineData([p], new Set(['f']))
   expect(visible.rows.map((t) => t.id)).toEqual(['f'])
-  expect(visible.rates.get(p.id)).toBe(67)
-  expect(visible.rates.get('a')).toBe(50)
+  expect(visible.rates.get(p.id)).toBe(73)
+  expect(visible.rates.get('a')).toBe(65)
   expect(visible.resources[0].children).toMatchObject([{ id: 'a', children: [{ id: 'f' }] }])
   expect(visible.rows[0].project).toBe(p)
   expect(timelineData([p], new Set()).resources).toEqual([])
-  expect(completionRate({ completed: 0, total: 0 })).toBeNull()
-  expect(completionRate({ completed: 999, total: 1000 })).toBe(99)
+  expect(timelineData([{ ...p, tasks: [] }]).rates.get(p.id)).toBeNull()
+  const almost = Array.from({ length: 1000 }, (_, i) => ({ ...task, id: String(i), progress: i ? 100 : 0 }))
+  expect(timelineData([{ ...p, tasks: almost }]).rates.get(p.id)).toBe(99)
 })
 
 it('受阻任务不重复计为进行中，今天、里程碑和待排期只看未完成任务', async () => {
@@ -375,7 +379,7 @@ it('项目颜色在色板容量内不重复，活动排序变化也不换色', a
 it('总览按项目去重，越过目标日、排期冲突和多重异常都能进入明细', async () => {
   const { portfolio } = await import('./portfolio')
   const open = { ...project.tasks[1], blockedAt: 1, milestone: true }
-  const active: Project = { ...project, phase: 'active', tasks: [open, { ...open, id: 'repeat', group: true }] }
+  const active: Project = { ...project, phase: 'active', tasks: [open, { ...open, id: 'repeat', group: true, milestone: false }] }
   const projects: Project[] = [
     ...Array.from({ length: 6 }, (_, i) => ({ ...project, id: 'ready' + i, target: '2028-02-20', tasks: [task] })),
     { ...active, id: 'planned', target: '2028-02-29', tasks: [{ ...open, blockedAt: null, due: '2028-03-01' }] },
@@ -488,7 +492,8 @@ it('桌面清单直接显示受阻原因，协作者可以跟进但不能改排�
     }),
   )
   expect(html).toContain('等待客户签字')
-  expect(html).toContain('跟进')
+  expect(html).toContain('aria-label="跟进 确认"')
+  expect(html).not.toContain('确认 操作')
   expect(html).not.toContain('安排日期')
   expect(html).not.toContain('新建任务')
 })
@@ -544,7 +549,7 @@ it('子任务筛选保留父任务与完整进度，排除已取消子项，空�
 it('项目任务表展示父子层级，只给负责人进展入口，只给创建人分工权限', async () => {
   const { Projects } = await import('./Workspace')
   const tasks = [
-    { ...task, title: '整理资料', group: true },
+    { ...task, title: '整理资料', group: true, milestone: true },
     { ...task, id: 'b', parent: 'a', title: '输入材料', progress: 0, completedAt: null },
     { ...task, id: 'done', parent: 'a', title: '核对信息' },
     { ...task, id: 'cancelled', parent: 'a', title: '取消的子项', cancelled: true },
@@ -564,6 +569,7 @@ it('项目任务表展示父子层级，只给负责人进展入口，只给创�
       }),
     )
   const memberHtml = render(false, 'active')
+  expect(memberHtml).toContain('>里程碑</span>')
   expect(memberHtml).toContain('收起子任务')
   expect(memberHtml).toContain('已完成 1 项，共 2 项子任务')
   expect(memberHtml).toContain('无子任务')
@@ -571,11 +577,19 @@ it('项目任务表展示父子层级，只给负责人进展入口，只给创�
   expect(memberHtml).not.toContain('完成 整理资料')
   expect(memberHtml).toContain('取消完成 核对信息')
   expect(memberHtml).toContain('完成 输入材料')
+  expect(memberHtml).toContain('aria-label="记录进展 输入材料"')
+  expect(memberHtml).toContain('aria-label="查看详情 整理资料"')
+  expect(memberHtml).not.toContain('记录进展 整理资料')
+  expect(memberHtml).not.toContain('记录进展 核对信息')
+  expect(memberHtml).not.toContain('复核材料 操作')
   expect(memberHtml).not.toContain('完成 复核材料')
   expect(memberHtml).not.toContain('项目操作')
   expect(memberHtml).not.toContain('新建任务')
   const owner = render(true, 'active')
   expect(owner).toContain('项目操作')
+  expect(owner).toContain('整理资料 操作')
+  expect(render(true, 'paused')).not.toContain('输入材料 操作')
+  expect(render(true, 'paused')).not.toContain('记录进展 输入材料')
   expect(owner).toContain('新建任务')
   expect(owner).not.toContain('完成 复核材料')
   expect(render(true, 'paused')).not.toContain('完成 输入材料')
@@ -602,8 +616,8 @@ it('项目摘要区分未设目标、无任务与零进度，停用项目不再�
   const scheduled = { ...project, target: '2028-02-27', tasks: [{ ...project.tasks[1], milestone: true }] }
   const active = render(scheduled)
   expect(active).toContain('排期超出目标日')
-  expect(active).toContain('0 / 1')
-  expect(active).toContain('aria-valuetext="已完成 0/1"')
+  expect(active).toContain('已达成 0/1')
+  expect(active).toContain('aria-valuetext="12%，一级任务已完成 0/1"')
   expect(render({ ...scheduled, phase: 'paused' })).not.toContain('排期超出目标日')
   expect(render({ ...scheduled, tasks: [task] })).not.toContain('排期超出目标日')
 })
@@ -614,4 +628,74 @@ it('从助理同页打开任务时，仅凭地址和最新项目数据可恢复�
   expect(detailTask([project], undefined, '2', 'b')).toBeUndefined()
   expect(detailTask([{ ...project, tasks: [{ ...task, cancelled: true }] }], undefined, '1', 'a')).toBeUndefined()
   expect(detailTask([project], { type: 'task', project }, '1', 'b')).toBeUndefined()
+})
+
+it('一级里程碑按子任务真实进度汇总，排期与详情可查，个人执行量不重复', async () => {
+  const { scheduleRows, summarize } = await import('./model')
+  const { agenda } = await import('./agenda')
+  const { portfolio } = await import('./portfolio')
+  const p: Project = {
+    ...project, phase: 'active', tasks: [
+      { ...task, group: true, milestone: true, start: '' },
+      { ...task, id: 'b', parent: 'a', due: '' },
+      { ...task, id: 'c', parent: 'a', due: '', progress: 20, completedAt: null },
+      { ...task, id: 'other', due: '' },
+    ],
+  }
+  const rows = scheduleRows([p])
+  const { timelineData } = await import('./timeline')
+  expect(timelineData([p]).scheduled).toMatchObject([{ id: 'a', progress: 60, due: task.due }])
+  expect(timelineData([p], new Set(['other'])).scheduled).toEqual([])
+  expect(summarize(p.tasks)).toMatchObject({ progress: 80, rootTotal: 2, rootCompleted: 1, achieved: 0 })
+  expect(taskRows([p], true)).toHaveLength(3)
+  expect(detailTask([p], undefined, p.id, 'a')).toMatchObject({ progress: 60, mine: false })
+  expect(taskTree([p], rows.filter((r) => r.milestone), true)[0]).toMatchObject({ progress: 60, due: task.due })
+  expect(agenda([p], task.due)).toMatchObject({ total: 1, milestones: 1 })
+  expect(portfolio([p], 'risk', '2028-03-01').items[0].issues[0].task?.id).toBe('a')
+  p.tasks[2].progress = 100
+  expect(agenda([p], task.due).total).toBe(0)
+  expect(portfolio([p], 'active').items).toHaveLength(0)
+  expect(summarize(p.tasks)).toMatchObject({ progress: 100, ready: true, achieved: 1 })
+})
+
+it('未标记里程碑的父任务可打开详情，不单独占用日历或个人工作量', async () => {
+  const { scheduleRows } = await import('./model')
+  const p = { ...project, tasks: [{ ...task, group: true }, { ...task, id: 'c', parent: task.id, progress: 40, due: '2028-03-01' }] }
+  expect(detailTask([p], undefined, p.id, task.id)).toMatchObject({ group: true, progress: 40, mine: false, due: '2028-03-01' })
+  expect(scheduleRows([p]).map(t => t.id)).toEqual(['c'])
+  expect(taskRows([p], true).map(t => t.id)).toEqual(['c'])
+  expect(schedule({ ...task, project, milestone: true }, 'blue').title).toContain('里程碑')
+})
+
+it('日历按负责人筛选不沿用拆分前的负责人，同一里程碑仍可在未筛选时查看', async () => {
+  const { calendarRows } = await import('./agenda')
+  const p = { ...project, tasks: [
+    { ...task, group: true, milestone: true },
+    { ...task, id: 'child', parent: 'a', assignee: { name: '协作者', username: 'other' } },
+  ] }
+  const all = calendarRows([p], '')
+  expect([...all.people.keys()]).toEqual(['other'])
+  expect(all.rows.map(t => t.id)).toEqual(['a', 'child'])
+  expect(calendarRows([p], 'other').rows.map(t => t.id)).toEqual(['child'])
+  expect(calendarRows([p], 'missing').person).toBe('')
+})
+
+it('时间范围使用中文日期，跨年并且不包含结束日', async () => {
+  const { rangeTitle } = await import('./agenda')
+  expect(rangeTitle({ start: new Date(2026, 11, 29), end: new Date(2026, 11, 30) })).toBe('2026年12月29日')
+  expect(rangeTitle({ start: new Date(2026, 11, 29), end: new Date(2027, 0, 4) })).toBe('2026年12月29日 – 2027年1月3日')
+  expect(rangeTitle({ start: new Date(2028, 1, 26), end: new Date(2028, 2, 1) })).toBe('2028年2月26日 – 29日')
+})
+
+it('搜索能找回没有有效子任务的父任务，保留其后续操作入口', async () => {
+  const { tableRows } = await import('./taskWorkspace')
+  const p = { ...project, tasks: [
+    { ...task, group: true, title: '待拆分' },
+    { ...task, parent: 'a', id: 'b', cancelled: true },
+  ] }
+  const result = tableRows([p], { ...readView(null), filter: '全部' }, '待拆分', '2028-03-01')
+  expect(result).toMatchObject([{ id: 'a', totals: { total: 0 } }])
+  expect(tableRows([p], readView(null), '', '2028-03-01')).toMatchObject([{ id: 'a' }])
+  expect(tableRows([p], readView(null), '未命中', '2028-03-01')).toEqual([])
+  expect(tableRows([p], { ...readView(null), filter: '已完成' }, '待拆分', '2028-03-01')).toEqual([])
 })
