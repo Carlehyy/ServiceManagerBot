@@ -138,14 +138,15 @@ class AcpStream {
   /** 不与调用方竞争：定位与启动都在后台完成，期间的 stdin 先进缓存。 */
   private readonly pendingLaunch = new AbortController()
 
-  start(storage?: string, codexActive?: () => boolean): void {
+  start(storage?: string, codexActive?: () => boolean, owner = false): void {
     const probe = this.probe
+    const personal = owner && !probe
     const { signal } = this.pendingLaunch
     void this.options.launch(this.preset, { probe, native: storage !== undefined, signal }).then(
       async (launch) => {
         if (this.finished) return
         try {
-          const prepared = await prepareLaunch(this.preset, launch, signal, probe, storage, this.options.daemonHome)
+          const prepared = await prepareLaunch(this.preset, launch, signal, probe, storage, this.options.daemonHome, personal)
           let isolated: Awaited<ReturnType<typeof macBackground>> | undefined
           const release = () => {
             isolated?.release()
@@ -157,7 +158,7 @@ class AcpStream {
             if (launch.macHome && this.preset !== "codeagent" && (probe || storage !== "desktop")) {
               if (!prepared.home) throw Error("缺少隔离目录")
               isolated = await macBackground(prepared.launch, {
-                daemon: launch.macHome, home: prepared.home, cwd: this.cwd, probe, codexActive,
+                daemon: launch.macHome, home: prepared.home, cwd: this.cwd, probe, codexActive, personal,
               })
             }
             this.spawn(isolated?.launch ?? prepared.launch, !!isolated, prepared.launch.modelProvider)
@@ -520,7 +521,7 @@ export class StreamManager {
    * 校验并登记流。**不等待进程启动**：平台紧接着就会送 `stream.stdin`，
    * 这里一 await，那些帧就会在进程起来之前被丢掉。
    */
-  open(frame: { streamId: string; preset: string; cwd: string; probe?: boolean }, storage?: string, codexActive?: () => boolean): void {
+  open(frame: { streamId: string; preset: string; cwd: string; probe?: boolean }, storage?: string, codexActive?: () => boolean, owner = false): void {
     const { streamId, preset, cwd } = frame
     if (typeof streamId !== "string" || streamId.length === 0 || streamId.length > 200) {
       this.options.sink.failed(String(streamId), "invalid_params", "streamId 无效")
@@ -546,7 +547,7 @@ export class StreamManager {
       this.streams.delete(id)
     })
     this.streams.set(streamId, stream)
-    stream.start(storage, codexActive)
+    stream.start(storage, codexActive, owner)
   }
 
   write(streamId: string, data: string): void {

@@ -10,6 +10,19 @@ export function deliveryPath(path: string) {
     /\.[\p{L}0-9]{1,12}$/u.test(path) &&
     !/\.(?:tmp|bak|old|lock|log|db|sqlite3?|part|crdownload|pem|key|p12|pfx|kdbx|env|exe|dll|dylib|so|pyc)$/i.test(path)
 }
+// External links are owner-initiated reads only. Keep the wire output schema
+// relative so an agent cannot trigger automatic uploads from arbitrary paths.
+export function externalDelivery(value: string) {
+  const drive = /^[a-z]:\//i.test(value)
+  if (!drive && !value.startsWith("/")) return
+  const root = drive ? value.slice(0,2).toUpperCase() + "\\" : "/"
+  const path = value.slice(root.length)
+  const parts = path.split("/")
+  if (path.length > 4096 || parts.length > 100 || !deliveryPath(parts.pop()!) ||
+      !parts.every(part => deliveryPart(part) || /^(?:tmp|temp|build|dist|cache|附件|预览|临时)$/i.test(part))) return
+  return { root, path }
+}
+
 export const outputs = z.array(z.object({
   path: z.string().max(1024).refine(deliveryPath),
   size: z.int().nonnegative(),
@@ -18,12 +31,12 @@ export const outputs = z.array(z.object({
 export type Output = z.infer<typeof outputs>[number]
 
 /** Text references are hints for the owner, never permission to upload a file. */
-export function deliveryRefs(text: string, cwd: string): string[] {
+export function deliveryRefs(text: string, cwd: string, ownerLinks = false): string[] {
   const found = new Set<string>()
   if (!cwd) return []
   const root = cwd.replaceAll("\\","/").replace(/\/+$/, "") + "/"
-  const windows = /^[a-z]:\//i.test(root)
-  const add = (raw: string) => {
+  const windows = /^[a-z]:\//i.test(root) || root.startsWith("//")
+  const add = (raw: string, link = false) => {
     if (found.size >= 20 || raw.length > 4096) return
     let value: string
     try { value = decodeURIComponent(raw).replaceAll("\\","/") } catch { return }
@@ -31,6 +44,7 @@ export function deliveryRefs(text: string, cwd: string): string[] {
     if (windows ? value.toLowerCase().startsWith(root.toLowerCase()) : value.startsWith(root)) value = value.slice(root.length)
     else value = value.replace(/^\.\//,"")
     if (deliveryPath(value)) found.add(value)
+    else if (ownerLinks && link && windows === /^[a-z]:\//i.test(value) && externalDelivery(value)) found.add(value)
   }
   let fence = ""
   for (const line of text.split("\n")) {
@@ -45,7 +59,7 @@ export function deliveryRefs(text: string, cwd: string): string[] {
     const plain = line.replace(/`([^`]+)`/g, (_, path: string) => {
       if (/^(?:[a-z]:[\\/]|\/|\.\/|file:\/\/\/)/i.test(path)) add(path)
       return " "
-    }).replace(/\[[^\]]{1,512}\]\(([^)]{1,4096})\)/g, (_, path: string) => { add(path.trim()); return " " })
+    }).replace(/\[[^\]]{1,512}\]\(([^)]{1,4096})\)/g, (_, path: string) => { add(path.trim(), true); return " " })
     if (root === "/") continue
     const normalized = plain.replaceAll("\\","/")
     const source = windows ? normalized.toLowerCase() : normalized

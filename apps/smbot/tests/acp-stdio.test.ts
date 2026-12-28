@@ -327,6 +327,31 @@ describe("ACP stdio：elicitation 表单往返", () => {
     expect(conn.skillNames).toEqual(["dsh-doc"])
   })
 
+  it("本人会话仅转交匹配的原生权限选择，答复一次且不代为选中", async () => {
+    const { conn, written, deliver } = memoryAgent()
+    conn.enableFormElicitation()
+    await conn.initialize(NEVER)
+    await conn.newSession(NEVER)
+    const asks: AcpElicitationRequest[] = []
+    const turn = conn.prompt("s-mem","read",NEVER,{ ownerPermissions:true, onElicitation:ask=>asks.push(ask) })
+    const request = (id:number,sessionId="s-mem") => deliver({jsonrpc:"2.0",id,method:"session/request_permission",
+      params:{sessionId,toolCall:{title:"Read report"},options:[
+        {kind:"allow_once",optionId:"one",name:"Allow"},{kind:"reject_once",optionId:"no",name:"Reject"}]}})
+    request(801,"other")
+    request(802)
+    request(803)
+    expect(asks).toHaveLength(1)
+    expect(written.filter(r=>r.id===801 || r.id===803)).toMatchObject([801,803].map(id=>({id,result:{outcome:{outcome:"cancelled"}}})))
+    expect(written.some(r=>r.id===802)).toBe(false)
+    const answer = (permission:string) => conn.answerElicitation(asks[0]!.id,{action:"accept",content:{permission}})
+    expect(answer("unknown")).toBe("invalid")
+    expect(answer("one")).toBe("ok")
+    expect(answer("one")).toBe("unknown")
+    expect(written.find(r=>r.id===802)).toMatchObject({result:{outcome:{outcome:"selected",optionId:"one"}}})
+    deliver({jsonrpc:"2.0",id:written.find(r=>r.method==="session/prompt")?.id,result:{stopReason:"end_turn"}})
+    await turn
+  })
+
   it("integer 的 minimum / maximum 允许负数，越界答复仍被拒绝", async () => {
     const { conn, written, deliver } = memoryAgent()
     conn.enableFormElicitation()

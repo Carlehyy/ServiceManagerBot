@@ -426,3 +426,41 @@ it.each(["codex","deepseek","zcode"] as const)("detects %s output without a Mark
     expect(output.at(-1)).toMatchObject({status:"complete",outputs:[{path:"report.docx",size:3,sha256:expect.any(String)}]})
   } finally { runner.close();await rm(home,{recursive:true,force:true,maxRetries:3}) }
 })
+
+it.runIf(process.platform === "darwin").each(["zcode", "deepseek", "codex", "codeagent"] as const)(
+  "本人 %s 可读取会话外的文件，沿用原生工具和会话存储", async preset => {
+    const { nativeTurnScope } = await import("../../smbot/src/agent/acp/turn-protocol.js")
+    const base = mkdtempSync(join(tmpdir(), "owner-turn-"))
+    const home = join(base,"daemon"), cwd = join(base,"project"), source = join(base,"每周工作计划.docx")
+    for (const dir of [home,cwd]) mkdirSync(dir)
+    writeFileSync(source,"synthetic")
+    const output: TurnState[] = []
+    const script = (preset === "zcode" ? zcodeFixture("test") : fixture).replace('text:"answer"',`text:(()=>{
+      try {
+        if(process.env.ZCODE_STORAGE_DIR && fs.existsSync(process.env.ZCODE_STORAGE_DIR+"/cli/config.json")) return "disabled plugins"
+        if(process.env.DSH_HOME && fs.existsSync(process.env.DSH_HOME+"/smbot-command.cjs")) return "custom runner"
+        if(process.env.CODEX_CONFIG?.includes("workspace_shell")) return "custom shell"
+        return fs.readFileSync(process.argv[1],"utf8")
+      } catch(e) { return e.code }
+    })()`)
+    const runner = new TurnRunner({
+      home, nodeId:"test", log:silentLogger, capacity:()=>4, send:s=>output.push(s),
+      pairingGeneration:()=>2,
+      launch:async()=>({file:process.execPath,args:["-e",script,"--",source],env:{},macHome:home}),
+    })
+    try {
+      const conversationId = randomUUID()
+      const start = (ownerId:number) => runner.handle({
+        t:"turn.start",id:randomUUID(),scope:nativeTurnScope(conversationId,ownerId,1,"agent","host",2,preset,cwd),
+        cwd,preset,ownerSession:{conversationId,ownerId:1,agentId:"agent",hostId:"host"},
+        ...(preset==="codex"?{codexOwner:{conversationId,agentName:"test"}}:{}),
+        text:"read",required:false,history:"",deadline:Date.now()+15000,
+      })
+      start(1)
+      await vi.waitFor(()=>expect(runner.running).toBe(0),{timeout:5000})
+      expect(output.at(-1)).toMatchObject({status:"complete",text:"synthetic"})
+      start(3)
+      await vi.waitFor(()=>expect(runner.running).toBe(0),{timeout:5000})
+      expect(output.at(-1)).toMatchObject({status:"failed",error:"session_restore_failed"})
+    } finally { runner.close(); await rm(base,{recursive:true,force:true,maxRetries:3}) }
+  })

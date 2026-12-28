@@ -127,7 +127,7 @@ export async function openZcodeSession(
 
 // Only an explicitly linked personal turn may reference the desktop history.
 // The profile, patches and credentials remain disposable in both modes.
-function prepareDshHome(home: string, dir: string, store: string, linked: boolean) {
+function prepareDshHome(home: string, dir: string, store: string, linked: boolean, personal: boolean) {
   const local = privateDirectory(dir, "home")
   snapshot(home, local, ["acp-standalone-model.json", "acp-standalone-permission.json",
     ".credentials.yaml", ".env", "settings.yaml"], (name, data) => {
@@ -143,7 +143,7 @@ function prepareDshHome(home: string, dir: string, store: string, linked: boolea
     if (name !== "settings.yaml") return data
     const settings = parse(data.toString(), { maxAliasCount: 0, logLevel: "silent" })
     return JSON.stringify({
-      permission: { defaultPreset: settings?.permission?.defaultPreset },
+      permission: personal ? settings?.permission : { defaultPreset: settings?.permission?.defaultPreset },
       "agent-default-model": settings?.["agent-default-model"],
     })
   })
@@ -225,12 +225,14 @@ export function apply(ctx, { choice }) {
 }
 `
 
-// Keep provider selection and sandbox limits. Never run the personal client's
-// notification commands, hooks, MCP processes or storage overrides.
-function codexConfig(config: unknown) {
+// Owner turns keep native policies and tools. Probes and other callers only
+// receive the model and sandbox settings. Storage stays local to the session.
+function codexConfig(config: unknown, personal = false) {
   if (!config || typeof config !== "object" || Array.isArray(config)) throw Error("Codex 配置无效")
   const allowed = ["model", "model_provider", "model_providers", "model_reasoning_effort", "model_context_window",
     "approval_policy", "sandbox_mode", "sandbox_workspace_write", "forced_login_method", "forced_chatgpt_workspace_id"]
+  if (personal) return Object.fromEntries(Object.entries(config).filter(([key]) =>
+    !["sqlite_home", "log_dir", "history", "session_store"].includes(key)))
   return Object.fromEntries(Object.entries(config).filter(([key]) => allowed.includes(key)))
 }
 
@@ -304,17 +306,18 @@ function prepareMacZcodeDefaults(local: string, packages: string | undefined, pr
 
 // `storage` is selected locally by TurnRunner. Wire streams never supply it.
 export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, signal: AbortSignal, probe: boolean,
-  storage?: string, daemonHome?: string) {
+  storage?: string, daemonHome?: string, owner = false) {
+  const personal = owner && !probe
   if (preset === "codeagent") return { launch, release: () => {} }
   const linked = !probe && storage === "desktop"
-  const base: Record<string, string> = { ...launch.env, NO_BROWSER: "1" }
+  const base: Record<string, string> = personal ? { ...launch.env } : { ...launch.env, NO_BROWSER: "1" }
   if (linked && preset !== "deepseek") return { launch: { ...launch, env: base }, release: () => {} }
   const lease = await acquireHome(probe || linked ? undefined : storage, signal, daemonHome)
   const { dir } = lease
   let clearDefaults: (() => void) | undefined
   try {
     if (preset === "deepseek") {
-      const dsh = prepareHarness({ ...launch, env: base }, probe, linked, dir, daemonHome)
+      const dsh = prepareHarness({ ...launch, env: base }, probe, linked, dir, daemonHome, personal)
       return { home: dir, launch: dsh.launch, release() { dsh.release(); lease.release() } }
     }
     const env: Record<string, string> = { ...base }
@@ -328,8 +331,8 @@ export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, s
       const overrides = launch.env.CODEX_CONFIG ?? process.env.CODEX_CONFIG
       const override = overrides ? JSON.parse(overrides) : {}
       let provider: unknown = override?.model_provider
-      env.CODEX_CONFIG = overrides ? JSON.stringify(codexConfig(override)) : ""
-      let shell = process.platform === "darwin" && !!launch.macHome && !probe && !!storage &&
+      env.CODEX_CONFIG = overrides ? JSON.stringify(codexConfig(override, personal)) : ""
+      let shell = !personal && process.platform === "darwin" && !!launch.macHome && !probe && !!storage &&
         permitsWorkspaceShell(override)
       clear = snapshot(launch.env.CODEX_HOME || process.env.CODEX_HOME || join(homedir(), ".codex"),
         local, codexInputs, (name, data) => {
@@ -337,12 +340,24 @@ export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, s
           const config = parseToml(data.toString())
           provider ??= config.model_provider
           shell = shell && permitsWorkspaceShell(config)
-          return stringifyToml(codexConfig(config))
+          return stringifyToml(codexConfig(config, personal))
         })
       launch = { ...launch, codexShell: shell, modelProvider: probe && safeModelProvider(provider) ? provider : undefined }
     } else {
       const local = privateDirectory(dir, ".zcode")
-      if (process.platform === "darwin") clearDefaults = prepareMacZcodeDefaults(local, launch.zcodePackages, probe)
+      const source = zcodeSource({ ...process.env, ...launch.env })
+      if (personal) {
+        // Respect an existing session override. Otherwise use a disposable
+        // copy of the owner’s CLI policies, MCP servers and plugin settings.
+        const cli = join(local, "cli")
+        const existing = lstatSync(cli, { throwIfNoEntry:false })
+        if (!existing) privateDirectory(local, "cli")
+        else if (!existing.isDirectory()) throw Error("助手配置目录无效")
+        if (!lstatSync(join(cli, "config.json"), { throwIfNoEntry:false }) &&
+            lstatSync(join(source, "cli", "config.json"), { throwIfNoEntry:false })) {
+          clearDefaults = snapshot(join(source, "cli"), cli, ["config.json"])
+        }
+      } else if (process.platform === "darwin") clearDefaults = prepareMacZcodeDefaults(local, launch.zcodePackages, probe)
       // The bridge uses ZCODE_HOME for aliases, but the native CLI also resolves
       // its session DB and rollouts via os.homedir() and separate overrides.
       // Change the child only. Read the source snapshot from the original env below.
@@ -358,7 +373,7 @@ export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, s
       env.ZCODE_ACP_BACKEND = "zcode"
       env.ZCODE_ACP_PUSH_ENABLED = "0"
       env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = ""
-      clear = snapshot(join(zcodeSource({ ...process.env, ...launch.env }), "v2"),
+      clear = snapshot(join(source, "v2"),
         privateDirectory(local, "v2"), zcodeInputs)
     }
     return { home: dir, launch: { ...launch, env }, release() { clear(); clearDefaults?.(); lease.release() } }
@@ -369,7 +384,7 @@ export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, s
   }
 }
 
-function prepareHarness(launch: StreamLaunch, probe: boolean, linked: boolean, store: string, daemonHome?: string) {
+function prepareHarness(launch: StreamLaunch, probe: boolean, linked: boolean, store: string, daemonHome: string | undefined, personal: boolean) {
   const home = launch.env.DSH_HOME || process.env.DSH_HOME || join(homedir(), ".dsh")
   if (!isAbsolute(home)) throw new AcpError(ACP_ERROR.PROBE_UNSUPPORTED)
   if (probe) {
@@ -387,7 +402,7 @@ function prepareHarness(launch: StreamLaunch, probe: boolean, linked: boolean, s
     void rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
   }
   try {
-    const local = prepareDshHome(home, dir, linked ? home : store, linked)
+    const local = prepareDshHome(home, dir, linked ? home : store, linked, personal)
     const env: Record<string, string> = { ...launch.env, DSH_HOME: local }
     const profile = (launch.dshDesktopCli && harnessModels(join(home, "profiles", "desktop", "cordis.patch.yml")))
       || harnessModels(join(home, "cordis.patch.yml"))
@@ -399,7 +414,7 @@ function prepareHarness(launch: StreamLaunch, probe: boolean, linked: boolean, s
     }
     if (profile?.miniMax) patches.push({ insert: [profile.miniMax] })
     if (profile?.providers) patches.push({ id: "llm-pi-ai", config: { providers: profile.providers } })
-    const runner = !linked && !probe && launch.macHome && process.platform === "darwin"
+    const runner = !personal && !linked && !probe && launch.macHome && process.platform === "darwin"
       ? join(local, "smbot-command.cjs") : undefined
     if (runner) patches.push(harnessRunner(runner))
     if (profile?.choice) patches.push({ id: "agent-default-model", config: profile.choice })

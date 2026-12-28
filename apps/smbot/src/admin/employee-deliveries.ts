@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import type { AcpDaemonService } from "../agent/acp/daemon-service.js"
 import type { ManagedAgent } from "../agent/acp/registry.js"
-import { deliveryLimit, deliveryPath, type Output } from "../agent/acp/deliveries.js"
+import { deliveryLimit, deliveryPath, externalDelivery, type Output } from "../agent/acp/deliveries.js"
 import type { DigitalEmployeeStore, EmployeeConversation } from "./digital-employee-store.js"
 
 export const deliverySchema = `
@@ -19,15 +19,18 @@ CREATE TABLE IF NOT EXISTS employee_deliveries (
 export function indexOutputs(db: DatabaseSync, cid: string, mid: string, files: Array<Partial<Output> & { path: string }>) {
   if (files.length) {
     const insert = db.prepare("INSERT OR IGNORE INTO employee_deliveries(id,conversation_id,message_id,path,size,sha256) VALUES(?,?,?,?,?,?)")
-    for (const f of files) if (deliveryPath(f.path)) insert.run(randomUUID(),cid,mid,f.path,f.size ?? null,f.sha256 ?? null)
+    for (const f of files) {
+      if (deliveryPath(f.path)) insert.run(randomUUID(),cid,mid,f.path,f.size ?? null,f.sha256 ?? null)
+      else if (externalDelivery(f.path)) insert.run(randomUUID(),cid,mid,f.path,null,null)
+    }
   }
   db.prepare("UPDATE digital_employee_messages SET files_indexed=1 WHERE conversation_id=? AND id=?").run(cid,mid)
 }
 
 export function savedDelivery(db: DatabaseSync, cid: string, id: string) {
   const row = db.prepare("SELECT path,content FROM employee_deliveries WHERE conversation_id=? AND id=? AND content IS NOT NULL").get(cid,id)
-  if (row && deliveryPath(String(row.path)) && row.content instanceof Uint8Array)
-    return { path: String(row.path), data: Buffer.from(row.content) }
+  if (row && (deliveryPath(String(row.path)) || externalDelivery(String(row.path))) && row.content instanceof Uint8Array)
+    return { path: String(row.path).split("/").at(-1)!, data: Buffer.from(row.content) }
 }
 
 type Owner = { agent: ManagedAgent; c: EmployeeConversation }
@@ -59,13 +62,16 @@ export function registerDeliveries(app: FastifyInstance, store: DigitalEmployeeS
     const copy = async () => {
       allowed()
       const file = db.prepare("SELECT path,size,sha256,content IS NOT NULL AS saved FROM employee_deliveries WHERE conversation_id=? AND id=?").get(c.id,id)
-      if (!file || !daemon || !deliveryPath(String(file.path))) throw Error()
+      if (!file || !daemon) throw Error()
+      const path = String(file.path)
+      const external = externalDelivery(path)
+      if (external ? (agent.host.os === "windows") !== (external.root !== "/") : !deliveryPath(path)) throw Error()
       if (file.saved) return
       const chunks: Buffer[] = []
       let size = file.size
       for (let offset = 0;;) {
         allowed()
-        const request = () => daemon.workspace(host,{root,path:String(file.path),action:"read",offset})
+        const request = () => daemon.workspace(host,{...(external ?? { root,path }),action:"read",offset})
         const part = await request().catch(async error => {
           if (offset) throw error
           await delay(450)

@@ -6,7 +6,7 @@ const kind = z.enum(["read", "edit", "delete", "move", "search", "execute", "thi
 const status = z.enum(["pending", "in_progress", "completed", "failed"])
 const fileName = z.string().min(1).max(160).regex(/^[^/\\:?#"\x00-\x1f\x7f]+$/)
 const sensitivePath = /(^|[\\/])(?:\.env(?:\..*)?|\.git|\.ssh|eabot_config|credentials?|secrets?|[^\\/]*\.(?:pem|key|p12|pfx|kdbx))($|[\\/])/i
-const sensitiveText = /(?:-----BEGIN [^-]*PRIVATE KEY|(?:authorization|password|passwd|secret|token|api[_-]?key|private[_-]?key|口令|密码|密钥)["']?\s*[:=]|bearer\s+\S|sk-[\w-]{12}|[\x00-\x08\x0b\x0c\x0e-\x1f])/i
+export const sensitiveText = /(?:-----BEGIN [^-]*PRIVATE KEY|(?:authorization|password|passwd|secret|token|api[_-]?key|private[_-]?key|口令|密码|密钥)["']?\s*[:=]|bearer\s+\S|sk-[\w-]{12}|[\x00-\x08\x0b\x0c\x0e-\x1f])/i
 const change = z.object({
   name: fileName.refine(name => !sensitivePath.test(name)),
   patch: z.string().max(6000).refine(text => !sensitiveText.test(text)),

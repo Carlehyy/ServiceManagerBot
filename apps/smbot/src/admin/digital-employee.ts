@@ -205,10 +205,10 @@ export function continuationPrefix(messages: readonly EmployeeMessage[], budget 
 function withFiles(agent: EmployeeAgent, conversation: EmployeeConversation, text: string, promptText: string) {
   if (
     agent.ownerId === conversation.ownerId &&
-    /文件|附件|下载|导出|周计划|周报|文档|表格|演示稿|幻灯片|图片|word|excel|ppt|pdf|生成.{0,8}(表格|文档|图片)|\.(pdf|txt|xlsx?|docx?|pptx?|csv|md|png|zip)\b/i.test(text)
+    /文件|附件|下载|发给我|发我|导出|周计划|周报|文档|表格|演示稿|幻灯片|图片|word|excel|ppt|pdf|生成.{0,8}(表格|文档|图片)|\.(pdf|txt|xlsx?|docx?|pptx?|csv|md|png|zip)\b/i.test(text)
   ) {
     return (
-      "如有生成可供用户下载的文件，请保存在当前工作目录内，在回复末尾每个已生成的文件单独一行写 [下载文件](相对路径)，不要编造文件。\n" +
+      "交付文件前请确认原件可读。在回复末尾每个文件单独一行写 [下载文件](路径)。工作目录内用相对路径，其他目录用目标电脑的绝对路径，无需复制。路径中的空格、括号和百分号请用 URL 编码。不要编造文件。\n" +
       promptText
     )
   }

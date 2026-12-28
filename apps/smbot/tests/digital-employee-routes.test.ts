@@ -2290,7 +2290,7 @@ it("共享者不能通过请求体冒充 Codex 助手所有者，持续占用提
   const sent: Command[] = []
   const hub = {
     onTurn: undefined as ((node: string, state: State) => void) | undefined,
-    nodeStatus: () => ({ online: true, hello: { turns: true } }),
+    nodeStatus: () => ({ online: true, hello: { turns: true, ownerTurns: true } }),
     sendTurn: (_: string, cmd: Command) => { sent.push(cmd); return true },
   }
   const daemon = { hub, generation: () => 1, nodes: { byHost: () => ({ nodeId: "mac", generation: 1, ownerId: OWNER.id }) } }
@@ -2299,7 +2299,7 @@ it("共享者不能通过请求体冒充 Codex 助手所有者，持续占用提
     const id = await f.createConversation(agent.id)
     const body = { clientMessageId: "busy-case", text: "test" }
     const url = CONVERSATIONS + "/" + id + "/messages"
-    const response = await f.post(url, { ...body, codexOwner: { conversationId:id, agentName:agent.name } })
+    const response = await f.post(url, { ...body, ownerSession:{conversationId:id,ownerId:OWNER.id,agentId:agent.id,hostId:host.id}, codexOwner: { conversationId:id, agentName:agent.name } })
     if (response.statusCode === 400) {
       expect(sent).toHaveLength(0)
       await f.post(url, body)
@@ -2308,6 +2308,8 @@ it("共享者不能通过请求体冒充 Codex 助手所有者，持续占用提
     expect(turn.t).toBe("turn.start")
     expect(turn).not.toHaveProperty("codexOwner")
     expect(turn).not.toHaveProperty("platformControls")
+    expect(turn).not.toHaveProperty("ownerSession")
+    expect(turn).not.toHaveProperty("reportFiles")
     hub.onTurn!("mac", {t:"turn.state", id:turn.id, scope:turn.scope, seq:2, status:"failed", text:"", error:"codex_session_busy"})
     await f.waitForRun(id)
     expect(f.store.messages(id).at(-1)?.content).toContain("本次提问未发送")
@@ -2737,7 +2739,7 @@ it("交付文件按会话隔离，旧绝对路径可保存，离线预览和下�
   } finally { await other.app.close(); await other.runtime.close(); await server.close() }
 })
 
-it.each(["codex","zcode","deepseek"] as const)("%s 的终态自动同步本轮文件，拒绝错配摘要与重放", async preset => {
+it.each(["codex","zcode","deepseek","codeagent"] as const)("%s 的终态自动同步本轮文件，拒绝错配摘要与重放", async preset => {
   const ownerId = OWNER.id, id = "output-agent", hostId = "test-host"
   const agent = makeAgent(ownerId,{id,host:{id:hostId,name:hostId,ownerId,kind:"daemon",os:"linux"},
     profile:{id,name:id,ownerId,hostId,cwd:"/work",preset}})
@@ -2746,7 +2748,7 @@ it.each(["codex","zcode","deepseek"] as const)("%s 的终态自动同步本轮�
   const sent:Command[] = []
   const hub = {
     onTurn: undefined as ((node: string,state: State) => void) | undefined,
-    nodeStatus: () => ({online:true,hello:{turns:true,sessionGuards:true}}),
+    nodeStatus: () => ({online:true,hello:{turns:true,sessionGuards:true,ownerTurns:true}}),
     sendTurn: (_:string,cmd:Command) => {sent.push(cmd);return true},
   }
   const workspace = vi.fn(async () => ({size:3,data:"YWJj"}))
@@ -2757,8 +2759,8 @@ it.each(["codex","zcode","deepseek"] as const)("%s 的终态自动同步本轮�
     const route = CONVERSATIONS+"/"+cid
     await server.post(route+"/messages",{clientMessageId:"output-1",text:"制作一个周计划"})
     const start = sent[0]!
-    expect(start).toMatchObject({t:"turn.start",reportFiles:true,preset})
-    const reply:State = {t:"turn.state",id:start.id,scope:start.scope,seq:2,status:"complete",text:"完成",outputs:[
+    expect(start).toMatchObject({t:"turn.start",reportFiles:true,preset,ownerSession:{conversationId:cid,ownerId,agentId:id,hostId}})
+    const reply:State = {t:"turn.state",id:start.id,scope:start.scope,seq:2,status:"complete",text:"完成\n[下载文件](/other/原件.txt)",outputs:[
       {path:"资料/周报.docx",size:3,sha256:"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
       {path:"编辑中.xlsx",size:3,sha256:"a".repeat(64)}, {path:"未确认.md",size:3},
     ]}
@@ -2767,9 +2769,13 @@ it.each(["codex","zcode","deepseek"] as const)("%s 的终态自动同步本轮�
     await server.waitForRun(cid)
     const listing = await server.get(route+"/deliveries")
     expect(listing.json().files).toMatchObject([
-      {path:"资料/周报.docx",cloud:true},{path:"编辑中.xlsx",cloud:false,failed:true},{path:"未确认.md",cloud:false},
+      {path:"资料/周报.docx",cloud:true},{path:"编辑中.xlsx",cloud:false,failed:true},{path:"未确认.md",cloud:false},{path:"/other/原件.txt",cloud:false},
     ])
     expect(listing.body).not.toContain("sha256")
     expect(workspace).toHaveBeenCalledTimes(2)
+    const file = listing.json().files.at(-1)
+    expect((await server.post(route+"/deliveries/"+file.id,{})).statusCode).toBe(200)
+    expect(workspace).toHaveBeenLastCalledWith(hostId,{root:"/",path:"other/原件.txt",action:"read",offset:0})
+    expect((await server.get(AGENTS + "/" + id + "/files?conversationId="+cid+"&delivery="+file.id+"&download=1")).body).toBe("abc")
   } finally { await server.close() }
 })

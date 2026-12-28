@@ -6,7 +6,7 @@
  * - 客户端默认不声明任何能力：initialize 不带 fs/terminal/elicitation，session/new 只传 cwd 与空 mcpServers。
  *   只有显式调用 enableFormElicitation() 的连接（数字员工聊天）才声明表单 elicitation。
  * - 入站请求默认不放行：session/request_permission 回 cancelled，其余方法回 JSON-RPC -32601。
- *   唯一例外是 elicitation/create：仅在连接显式启用、且 prompt 注册了 onElicitation、表单通过规范校验时交给调用方，
+ *   本人原生会话可转交权限选择。elicitation/create：仅在连接显式启用、且 prompt 注册了 onElicitation、表单通过规范校验时交给调用方，
  *   由 answerElicitation 把答复写回；其余情况（未启用、无回调、非法 schema、会话不符、已有在途 ASK）一律回 cancel。
  *   请求里的标题、描述等文案只是数据，不作为任何授权依据。
  * - 出站请求不重试；连接一旦失败即清理进程（输入 EOF → 宽限 → 终止），之后不可复用。
@@ -15,7 +15,8 @@
  * 同一连接同一时刻只允许一个在途操作；调用方负责超时（经 AbortSignal 传入）。
  */
 import { resolveModelId, safeModelProvider } from "./presets.js"
-import { stepCollector, type EmployeeStep } from "./employee-steps.js"
+import { sensitiveText, stepCollector, type EmployeeStep } from "./employee-steps.js"
+import { randomUUID } from "node:crypto"
 import { StringDecoder } from "node:string_decoder"
 import { log } from "../../logger.js"
 
@@ -255,18 +256,20 @@ export type AcpElicitationReply = "ok" | "unknown" | "invalid"
 
 /** prompt 的可选交互回调：只投递 ASK，不等待；调用方稍后用 answerElicitation(id, answer) 发回。 */
 export interface AcpPromptOptions {
+  ownerPermissions?: boolean
   onSteps?: (steps: EmployeeStep[]) => void
   onElicitation?: (request: AcpElicitationRequest) => void
   /** 每收到一段正文分块就回调一次，参数是到目前为止的完整正文；用于把回复边生成边展示。 */
   onText?: (text: string) => void
   /**
    * 助手请求执行需要授权的操作（读写文件、运行命令等）时回调，参数是操作标题。
-   * 平台一律自动拒绝；回调只用于让调用方提示用户，不改变拒绝结果。
+   * 未转交本人处理时通知调用方，不改变拒绝结果。
    */
   onPermissionDenied?: (title: string) => void
 }
 
 interface ActivePrompt {
+  ownerPermissions?: boolean
   onTool?: (update: Record<string, unknown>) => void
   sessionId: string
   text: string
@@ -276,6 +279,7 @@ interface ActivePrompt {
 }
 
 interface ElicitationAsk {
+  permission?: { wireId: string | number; cancel: string }
   id: number | string
   sessionId: string
   fields: AcpElicitationField[]
@@ -1009,7 +1013,7 @@ export class AcpConnection {
       { sessionId, prompt: [{ type: "text", text }] },
       signal,
       validateStopReason,
-      { sessionId, onElicitation, onText, onPermissionDenied, onTool: onSteps && stepCollector(this.sessionCwd, onSteps) },
+      { sessionId, ownerPermissions: options?.ownerPermissions === true, onElicitation, onText, onPermissionDenied, onTool: onSteps && stepCollector(this.sessionCwd, onSteps) },
     )
     return { text: collected, stopReason: value }
   }
@@ -1031,7 +1035,7 @@ export class AcpConnection {
     }
     if (!result) return "invalid"
     this.clearAsk()
-    this.replyElicitation(ask.id, result)
+    this.replyAsk(ask, result)
     return "ok"
   }
 
@@ -1080,7 +1084,7 @@ export class AcpConnection {
   private onAbort(entry: Pending): void {
     if (this.pending.get(entry.id) !== entry) return
     // 尽力而为：先结束未应答的 ASK，再通知 agent 取消当前 turn，随后清理进程。
-    if (this.ask) this.replyElicitation(this.ask.id, { action: "cancel" })
+    if (this.ask) this.replyAsk(this.ask, { action: "cancel" })
     if (entry.method === METHOD_PROMPT) {
       this.send({ jsonrpc: "2.0", method: METHOD_CANCEL, params: { sessionId: this.active?.sessionId } })
     }
@@ -1292,17 +1296,17 @@ export class AcpConnection {
 
   /**
    * agent 发来的请求：elicitation/create 交给当前 prompt 的 onElicitation（仅 form、仅当前 session），
-   * 权限请求仍回 cancelled，其余方法（文件、终端、工具等）仍回 method not found。
+   * 仅本人的当前会话可向用户询问权限，其余方法（文件、终端等）回 method not found。
    */
   private answer(id: unknown, method: string, params: unknown): void {
     if (method === METHOD_ELICITATION) {
       this.onElicitationRequest(id, params)
       return
     }
-    // 请求内容（标题、描述、选项）不参与判断：无论写什么都按拒绝处理。
     const requestId = typeof id === "string" || typeof id === "number" ? id : null
     const reply = { jsonrpc: "2.0", id: requestId }
     if (method === METHOD_PERMISSION) {
+      if (this.offerPermission(requestId, params)) return
       this.send({ ...reply, result: { outcome: { outcome: "cancelled" } } })
       // 记一条日志并通知调用方：用户看到的不能只有“正在思考”，要知道助手卡在授权上。
       const params_ = isRecord(params) ? params : null
@@ -1311,6 +1315,45 @@ export class AcpConnection {
       log("ACP", "已按安全设置拒绝助手的授权请求")
       try { this.active?.onPermissionDenied?.(title) } catch { /* 提示回调不影响协议处理 */ }
     } else this.send({ ...reply, error: { code: JSONRPC_METHOD_NOT_FOUND, message: "Method not found" } })
+  }
+
+  private offerPermission(wireId: number | string | null, params: unknown) {
+    const active = this.active
+    if (!active?.ownerPermissions || !active.onElicitation || !this.formElicitation || this.ask ||
+        wireId === null || !isRecord(params) || params.sessionId !== active.sessionId ||
+        !isRecord(params.toolCall) || !Array.isArray(params.options) ||
+        !params.options.length || params.options.length > ACP_ELICITATION_MAX_OPTIONS) return false
+    const title = params.toolCall.title
+    if (typeof title !== "string" || !title.trim() || title.length > 1800 || sensitiveText.test(title) || /[\x00-\x08\x0b-\x1f\x7f]/.test(title)) return false
+    const labels = new Map([["allow_once","允许一次"],["allow_always","始终允许"],["reject_once","拒绝一次"],["reject_always","始终拒绝"]])
+    const options: AcpElicitationOption[] = []
+    for (const item of params.options) {
+      if (!isRecord(item) || typeof item.kind !== "string" || typeof item.optionId !== "string" ||
+          !item.optionId.trim() || sensitiveText.test(item.optionId) || item.optionId.length > ACP_ELICITATION_MAX_LABEL_CHARS ||
+          /[\x00-\x1f\x7f]/.test(item.optionId) || options.some(o => o.value === item.optionId)) return false
+      const label = labels.get(item.kind)
+      if (!label) return false
+      const name = typeof item.name === "string" && !sensitiveText.test(item.name) ? item.name.replace(/\s+/g," ").trim() : ""
+      options.push({ value:item.optionId, title:name && name !== label ? label + "（" + name.slice(0,160) + "）" : label })
+    }
+    // A fresh local id prevents reusing an earlier answer when an adapter reuses JSON-RPC ids.
+    const cancel = randomUUID()
+    if (!params.options.some(o => o.kind.startsWith("reject_"))) {
+      if (options.length >= ACP_ELICITATION_MAX_OPTIONS) return false
+      options.push({ value:cancel, title:"取消" })
+    }
+    this.publishAsk({ id:randomUUID(), sessionId:active.sessionId, message:"助手请求授权\n" + title,
+      fields:[{ name:"permission", type:"string", title:"操作权限", required:true, options }] },
+      active.onElicitation, { wireId, cancel })
+    return true
+  }
+
+  private replyAsk(ask: ElicitationAsk, result: Record<string, unknown>) {
+    if (!ask.permission) return this.replyElicitation(ask.id,result)
+    const optionId = isRecord(result.content) && result.content.permission
+    const outcome = typeof optionId === "string" && optionId !== ask.permission.cancel
+      ? { outcome:"selected", optionId } : { outcome:"cancelled" }
+    this.replyElicitation(ask.permission.wireId,{ outcome })
   }
 
   /**
@@ -1352,22 +1395,23 @@ export class AcpConnection {
     if (!fields) return reject()
     const request: AcpElicitationRequest = { id: requestId, sessionId: active.sessionId, message, fields }
     if (toolCallId !== undefined) request.toolCallId = toolCallId
-    let ask!: ElicitationAsk
-    ask = {
-      id: requestId,
-      sessionId: active.sessionId,
-      fields,
+    this.publishAsk(request, active.onElicitation)
+  }
+
+  private publishAsk(request: AcpElicitationRequest, notify: (request: AcpElicitationRequest) => void, permission?: ElicitationAsk["permission"]) {
+    const ask: ElicitationAsk = {
+      id: request.id, sessionId: request.sessionId, fields: request.fields, permission,
       timer: setTimeout(() => this.onElicitationTimeout(ask), this.elicitationTimeoutMs),
     }
     ask.timer.unref()
     this.ask = ask
     try {
-      active.onElicitation(request)
+      notify(request)
     } catch {
       // 回调自身的异常不改变 turn 的走向：只要 ASK 还没被应答，就按取消处理。
       if (this.ask === ask) {
         this.clearAsk()
-        this.replyElicitation(requestId, { action: "cancel" })
+        this.replyAsk(ask, { action: "cancel" })
       }
     }
   }
@@ -1375,7 +1419,7 @@ export class AcpConnection {
   /** ASK 到期：先回 cancel，再按既有终止逻辑结束本轮（acp_elicitation_timeout）并清理进程。 */
   private onElicitationTimeout(ask: ElicitationAsk): void {
     if (this.ask !== ask) return
-    this.replyElicitation(ask.id, { action: "cancel" })
+    this.replyAsk(ask, { action: "cancel" })
     this.fail(ACP_ERROR.ELICITATION_TIMEOUT)
   }
 

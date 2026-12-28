@@ -323,6 +323,7 @@ export interface DaemonHelloFrame {
   posixUpdate?: true
   isolatedSelection?: true
   sessionGuards?: true
+  ownerTurns?: true
   sessionControls?: true
   desktopSettings?: true
   codexSettings?: true

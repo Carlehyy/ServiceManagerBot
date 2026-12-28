@@ -15,6 +15,7 @@ interface Background {
   home: string
   cwd: string
   probe: boolean
+  personal?: boolean
   codexActive?: () => boolean
 }
 
@@ -168,6 +169,15 @@ export async function macBackground(launch: StreamLaunch, options: Background): 
       env[key] = value
     }
     const home = options.home
+    // Keep the short socket path and system proxy. The owner's adapter
+    // runs directly, including its own shell, sandbox and permission prompts.
+    if (options.personal && !options.probe) {
+      if (process.env.SSH_AUTH_SOCK) env.SSH_AUTH_SOCK = process.env.SSH_AUTH_SOCK
+      return {
+        launch: { ...launch, env: { ...env, ...proxy, ...launch.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp } },
+        release,
+      }
+    }
     const args = sandbox(launch, options, scratch)
     const child = { ...launch.env }
     if (launch.codexShell && !options.probe && options.codexActive) {

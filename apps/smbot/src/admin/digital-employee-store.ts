@@ -721,7 +721,7 @@ export class DigitalEmployeeStore {
    * 本轮收尾：助手回复的终态、对应的消息事件、会话状态与状态事件在同一事务里落库；
    * 失败或中断时再记一条 error 事件，仍在等待的 ASK 一并取消。写入中途失败时整笔回滚。
    */
-  finishRun(conversationId: string, messageId: string, content: string, status: "complete" | "failed" | "interrupted", files?: Output[]): void {
+  finishRun(conversationId: string, messageId: string, content: string, status: "complete" | "failed" | "interrupted", files?: Array<Partial<Output> & { path: string }>): void {
     const conversationStatus = status === "interrupted" ? "interrupted" : "idle"
     const createdAt = this.now()
     this.transaction(() => {

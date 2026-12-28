@@ -5,6 +5,7 @@ import { needsSessionGuards } from "../agent/acp/presets.js"
 import { ACP_MODEL_ID, planSession } from "../agent/acp/launch.js"
 import type { ManagedAgent } from "../agent/acp/registry.js"
 import { DaemonHubError, type DaemonHub } from "../agent/acp/daemon-hub.js"
+import { deliveryRefs } from "../agent/acp/deliveries.js"
 import { nativeTurnScope, turnCommand, type TurnCommand, type TurnState } from "../agent/acp/turn-protocol.js"
 import { log } from "../logger.js"
 import type { ActiveRun } from "./digital-employee.js"
@@ -219,7 +220,12 @@ export class EmployeeTurns {
       const current = this.current(ticket)
       if (current && current.c.ownerId === current.agent.ownerId) {
         start.reportSteps = true
-        if (["codex","zcode","deepseek"].includes(start.preset) && start.text !== "/compact") start.reportFiles = true
+        if (start.text !== "/compact") start.reportFiles = true
+        if (this.hub.nodeStatus(row.nodeId).hello?.ownerTurns) {
+          start.ownerSession = {
+            conversationId: current.c.id, ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id,
+          }
+        }
       }
       if (current && current.c.ownerId === current.agent.ownerId &&
           (start.preset === "zcode" || start.preset === "deepseek") && this.hub.nodeStatus(row.nodeId).hello?.desktopSettings) {
@@ -309,6 +315,9 @@ export class EmployeeTurns {
       if (status === "complete") this.store.usage(conversationId,state.usage)
       const complete = status === "complete" && !!text.trim()
       if (status === "interrupted" && text) this.store.appendPartial(conversationId, id, text)
+      const files = complete && current.agent.ownerId === current.c.ownerId
+        ? [...(state.outputs ?? []), ...deliveryRefs(text, current.c.cwd ?? current.agent.profile.cwd, true).map(path => ({path}))]
+        : undefined
       this.store.finishRun(
         conversationId,
         id,
@@ -316,7 +325,7 @@ export class EmployeeTurns {
           ? "DeepSeek Harness 的这条会话正在使用中，本次提问未发送。请稍后重试。"
           : this.reason(state.error),
         complete ? "complete" : status === "interrupted" ? "interrupted" : "failed",
-        current.agent.ownerId === current.c.ownerId ? state.outputs : undefined,
+        files,
       )
       this.finish(ticket)
       this.hub.sendTurn(nodeId, { t: "turn.ack", id, scope, seq })

@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { DatabaseSync } from "node:sqlite"
 import { AcpConnection, AcpError, ACP_ERROR, type AcpTransportSink } from "../../smbot/src/agent/acp/stdio.js"
 import { DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS } from "../../smbot/src/agent/acp/daemon-protocol.js"
-import type { TurnCommand, TurnStart, TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
+import { nativeTurnScope, type TurnCommand, type TurnStart, type TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import type { Logger } from "./log.js"
 import { isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
 import { desktopMode, recoverAgentInputs, sessionRoot, type DesktopMode } from "./background.js"
@@ -69,7 +69,7 @@ export class TurnRunner {
   private readonly waiting = new Set<Job>()
   private readonly streams: StreamManager
   private readonly sinks = new Map<string, AcpTransportSink>()
-  private readonly idle = new Map<string, { connection: AcpConnection; session: string; model?: string; expires: number }>()
+  private readonly idle = new Map<string, { owner: boolean; connection: AcpConnection; session: string; model?: string; expires: number }>()
   private cursor = 0
   private readonly timer: NodeJS.Timeout
   private closed = false
@@ -295,7 +295,7 @@ export class TurnRunner {
     this.db.prepare("INSERT INTO tasks VALUES(?,?,?,?,0)").run(id, scope, Date.now() + RETENTION, JSON.stringify(initial))
     const lease = this.idle.get(scope)
     this.idle.delete(scope)
-    const warm = lease?.connection.alive && lease.model === frame.model && !frame.required
+    const warm = lease?.connection.alive && lease.owner === this.isOwner(frame) && lease.model === frame.model && !frame.required
     if (!warm) lease?.connection.close()
     const connection = warm ? lease.connection : undefined
     const task: Job = { state: initial, controller: new AbortController(), connection, session: warm ? lease.session : undefined }
@@ -303,13 +303,23 @@ export class TurnRunner {
     void this.run(task, frame, remaining, queueable).catch(() => this.options.log.error("turns", "本轮本地存储失败，未重新执行"))
   }
 
-  private connect(frame: TurnStart, storage?: string) {
+  // This identity is supplied by the platform after checking the logged-in user.
+  // Rebuild both owner slots from a single id and the local pairing generation.
+  private isOwner(frame: TurnStart) {
+    const identity = frame.ownerSession
+    const generation = this.options.pairingGeneration?.()
+    if (!identity || !generation) return false
+    const { conversationId, ownerId, agentId, hostId } = identity
+    return frame.scope === nativeTurnScope(conversationId,ownerId,ownerId,agentId,hostId,generation,frame.preset,frame.cwd)
+  }
+
+  private connect(frame: TurnStart, storage: string | undefined, owner: boolean) {
     const connection: AcpConnection = new AcpConnection(
       (sink) => {
         const streamId = randomUUID()
         this.sinks.set(streamId, sink)
         const streams = this.streams
-        streams.open({ streamId, preset: frame.preset, cwd: frame.cwd }, storage, () => connection.codexWorkspaceActive)
+        streams.open({ streamId, preset: frame.preset, cwd: frame.cwd }, storage, () => connection.codexWorkspaceActive, owner)
         return {
           write: (data) => {
             streams.write(streamId, data)
@@ -368,6 +378,8 @@ export class TurnRunner {
         await this.waitForSlot(job, signal, frame.deadline)
         signal.throwIfAborted()
       }
+      const owner = this.isOwner(frame)
+      if (frame.ownerSession && !owner) throw new AcpError("session_restore_failed")
       const mode = this.mode(frame.preset)
       const native = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
       const pinned = frame.preset === "codex" && native &&
@@ -388,7 +400,7 @@ export class TurnRunner {
       }
       if (linked && this.live?.inUse(scope)) throw new AcpError("desktop_in_use")
       const root = guarded && !linked ? sessionRoot(this.options.home, frame.preset, scope) : undefined
-      const connection = job.connection ??= this.connect(frame, linked ? "desktop" : root)
+      const connection = job.connection ??= this.connect(frame, linked ? "desktop" : root, owner)
       if (!job.session) {
         restoring = !!native || frame.required
         connection.enableFormElicitation()
@@ -448,6 +460,7 @@ export class TurnRunner {
       this.save(state)
       if (frame.reportFiles) collect = await beginDelivery(frame.cwd)
       const result = await connection.prompt(job.session, history + frame.text, signal, {
+        ownerPermissions: owner,
         onSteps: frame.reportSteps ? steps => {
           state.steps = steps
           progress()
@@ -483,7 +496,7 @@ export class TurnRunner {
       if (state.bound && !native && frame.preset === "deepseek" && linked && personal() && this.live)
         connection.onClose(() => { if (!this.closed && personal()) this.live?.announce(scope, frame.cwd) })
       if (!state.bound && connection.alive && this.idle.size < 8 && this.size < this.options.capacity() - 1)
-        this.idle.set(scope, { connection, session: job.session, model: frame.model, expires: Date.now() + 30 * 60_000 })
+        this.idle.set(scope, { owner, connection, session: job.session, model: frame.model, expires: Date.now() + 30 * 60_000 })
     } catch (error) {
       const code = error instanceof AcpError ? error.code : "failed"
       state.status = signal.aborted || code === ACP_ERROR.ABORTED ? "interrupted" : "failed"

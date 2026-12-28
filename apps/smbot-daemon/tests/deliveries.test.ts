@@ -2,7 +2,7 @@ import { expect, it } from "vitest"
 import { mkdtemp, rm, mkdir, writeFile, link } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { deliveryRefs } from "../../smbot/src/agent/acp/deliveries.js"
+import { deliveryRefs, externalDelivery } from "../../smbot/src/agent/acp/deliveries.js"
 import { beginDelivery } from "../src/deliveries.js"
 
 it("历史回复只识别工作目录下的真实路径形式，过滤外链、代码围栏与越界", () => {
@@ -34,4 +34,15 @@ it("新建和修改的成果带摘要，排除附件、临时文件、硬链接�
     await put("周报.docx")
     expect(await c("已经做好了",[])).toEqual([{path:"周报.docx",size:3}])
   } finally { await rm(root,{recursive:true,force:true}) }
+})
+
+it("仅新本人回复的明确交付链接可跨目录，分卷并逐段校验", () => {
+  const text = "[下载文件](/Users/demo/资料/周报%20A.docx)\n[下载文件](/work/a.txt)"
+  expect(deliveryRefs(text, "/work")).toEqual(["a.txt"])
+  expect(deliveryRefs(text, "/work", true)).toEqual(["/Users/demo/资料/周报 A.docx","a.txt"])
+  expect(deliveryRefs("[下载文件](D:\\资料\\周报.pdf)", "C:\\work", true)).toEqual(["D:/资料/周报.pdf"])
+  expect(externalDelivery("D:/资料/周报.pdf")).toEqual({root:"D:\\",path:"资料/周报.pdf"})
+  for (const path of ["//server/share/a.txt","/a/../b.txt","/a/%2e%2e/b.txt","/a/.ssh/id_rsa.txt","/b/eabot_config/key.txt","/b/account.pem","https://host/a.pdf","D:/notes/a.txt"])
+    expect(deliveryRefs("[下载文件]("+path+")","/work",true)).toEqual([])
+  expect(deliveryRefs("/other/a.pdf\n> [下载文件](/a/b.txt)\n~~~\n[下载文件](/a/c.txt)\n~~~","/work",true)).toEqual([])
 })

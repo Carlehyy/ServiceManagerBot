@@ -13,7 +13,7 @@ import { DIGITAL_EMPLOYEE_PATH } from './digitalEmployeeApi'
 import { fileUrl } from './EmployeeTools'
 import { FilePreview } from './FilePreview'
 import { MessageFile, isImage } from './MessageFile'
-import { deliveredFiles } from './employeeAttachments'
+import { deliveredFiles, externalLocation } from './employeeAttachments'
 import { formatEmployeeTime } from './digitalEmployeeFlow'
 
 export type Delivery = {
@@ -69,8 +69,10 @@ function sizeLabel(bytes: number) {
 function DeliveryItem({ file, desk, compact }: { file: Delivery; desk: Desk; compact?: boolean }) {
   const [open,setOpen] = useState(false)
   const name = file.path.split('/').at(-1)!
+  const external = externalLocation(file.path)
   const url = file.cloud
     ? fileUrl(desk.agent,desk.cid) + '&delivery=' + encodeURIComponent(file.id)
+    : external ? fileUrl(desk.agent,desk.cid,name) + '&directory=' + encodeURIComponent(external.directory)
     : fileUrl(desk.agent,desk.cid,file.path)
   const available = file.cloud || desk.online
   const large = (file.size ?? 0) > 32 * 1024 * 1024
@@ -78,7 +80,7 @@ function DeliveryItem({ file, desk, compact }: { file: Delivery; desk: Desk; com
   const icon = <FileType type={getFileType(name)} size="xs" aria-hidden="true" />
   const content = <div className="flex min-w-0 flex-col gap-1">
     <div className="flex min-w-0 items-center gap-1">
-      {available && isImage(name) && !large
+      {available && (!external || file.cloud) && isImage(name) && !large
         ? <Avatar><AvatarImage alt="" src={url + '&preview=1'} /><AvatarFallback>{icon}</AvatarFallback></Avatar> : icon}
       {preview ? <Button variant="ghost" size="sm" className="min-w-0 flex-1 justify-start" title={file.path} aria-label={'预览 ' + name}
         disabled={!available} onClick={() => setOpen(true)}><span className="truncate">{name}</span></Button>

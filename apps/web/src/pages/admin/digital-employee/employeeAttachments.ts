@@ -38,6 +38,15 @@ export function deliveredFiles(text: string) {
   return [...paths]
 }
 
+// Delivery paths are normalized to forward slashes on the server.
+export function externalLocation(path: string) {
+  const drive = /^[a-z]:\//i.test(path)
+  if (!drive && !path.startsWith('/')) return
+  const last = path.lastIndexOf('/')
+  const directory = path.slice(0, Math.max(last, drive ? 3 : 1))
+  return { directory: drive ? directory.replaceAll('/', '\\') : directory, name: path.slice(last + 1) }
+}
+
 // Preserve the excerpt in the plain-text draft, queue and exported transcript.
 export function splitQuote(text: string) {
   const match = /^> 引用 · ([^\n]+?)(?: ⟦([a-f0-9-]{36})⟧)?\n((?:> [^\n]*\n)+)\n/.exec(text)

@@ -14,6 +14,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { pollDirectory, workspaceRead } from './workspaceRead'
 import { loadRenderer, usesPdf } from './pdfRenderer'
 import { DIGITAL_EMPLOYEE_PATH, type DigitalEmployeeAgent } from './digitalEmployeeApi'
+import { externalLocation } from './employeeAttachments'
 import { FilePreview } from './FilePreview'
 
 const states = {
@@ -42,6 +43,12 @@ export function EmployeeFiles({ focus, cwd, agent, revision, status, visible, co
   }, [refresh])
   useEffect(() => {
     if (!focus || !cwd) return
+    const external = externalLocation(focus.path)
+    if (external) {
+      navigate(external.directory)
+      setHighlight(external.name)
+      return
+    }
     const parts = focus.path.split('/')
     const file = parts.pop()!
     const separator = cwd.startsWith('/') ? '/' : '\\'

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { deliveredFiles, splitAttachments, withAttachments } from './employeeAttachments'
+import { externalLocation, deliveredFiles, splitAttachments, withAttachments } from './employeeAttachments'
 
 it('附件可独立发送、移除，普通正文不丢失', () => {
   const files = ['图片.png', '录音.wav', '录像.mp4'].map(name => '附件/11223344-abcd-abcd-abcd-123456789012/' + name)
@@ -25,4 +25,11 @@ it('有卡片才缩短确认的绝对路径，保留目录外路径和正文示�
   const example = '~~~\n/work/每周工作计划.docx\n~~~'
   expect(displayDeliveryText(example,'/work', paths)).toBe(example)
   expect(displayDeliveryText('/work/每周工作计划.docx','/work', [])).toBe('/work/每周工作计划.docx')
+})
+
+it('跨目录原件的下载和定位使用同一绝对目录，保留盘符根', () => {
+  expect(externalLocation('/资料/每周 计划.docx')).toEqual({directory:'/资料',name:'每周 计划.docx'})
+  expect(externalLocation('D:/计划.xlsx')).toEqual({directory:'D:\\',name:'计划.xlsx'})
+  expect(externalLocation('D:/资料/日报.txt')).toEqual({directory:'D:\\资料',name:'日报.txt'})
+  expect(externalLocation('资料/日报.txt')).toBeUndefined()
 })

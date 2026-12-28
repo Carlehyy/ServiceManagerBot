@@ -177,6 +177,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
       ...(frame.posixUpdate === true ? { posixUpdate: true } : {}),
       ...(frame.isolatedSelection === true ? { isolatedSelection: true } : {}),
       ...(frame.turns === true && frame.isolatedSelection === true && frame.desktopSettings === true ? { desktopSettings: true } : {}),
+      ...(frame.turns === true && frame.ownerTurns === true ? { ownerTurns: true } : {}),
       ...(frame.sessionControls === true ? { sessionControls: true } : {}),
       ...(frame.sessionGuards === true ? { sessionGuards: true } : {}),
       ...(frame.turns === true ? { turns: true } : {}),

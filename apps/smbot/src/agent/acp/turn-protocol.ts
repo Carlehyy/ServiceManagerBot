@@ -64,6 +64,7 @@ export const turnCommand = z.discriminatedUnion("t", [
     history: z.string().max(24000),
     required: z.boolean(),
     // Server-derived identity only. No permission setting is accepted from the network.
+    ownerSession: personalIdentity.extend({ conversationId: z.uuid() }).optional(),
     personal: personalIdentity.optional(),
     conversationId: z.uuid().optional(),
     codexOwner: z.strictObject({ conversationId: z.uuid(), agentName: z.string().min(1).max(512) }).optional(),
