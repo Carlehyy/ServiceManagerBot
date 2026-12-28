@@ -1190,3 +1190,55 @@ it("分块确认超时会中止传输，保留原版本连接和工作空间访�
     daemon.close()
   } finally { await h.close() }
 })
+
+it.each(["windows", "macos", "linux"] as const)("%s 低速连接切换到 HTTP，只有本轮确认后才可安装", async (name) => {
+  const h = await startHub({ automatic: () => true })
+  try {
+    const { daemon, nodeId } = await pairDaemon(h, {
+      os: { name, release: "1", arch: "x64" },
+      posixUpdate: true,
+      autoPong: false,
+    })
+    h.hub.checkUpdates()
+    const offer = await daemon.waitFor<Extract<PlatformFrame, { t: "update.offer" }>>((f) => f.t === "update.offer")
+    daemon.send({ t: "update.accept", version: offer.version, http: true })
+    const first = await daemon.waitFor<Extract<PlatformFrame, { t: "update.chunk" }>>((f) => f.t === "update.chunk")
+    expect(Buffer.from(first.data, "base64").length).toBeLessThanOrEqual(32768)
+    const pull = await daemon.waitFor<Extract<PlatformFrame, { t: "update.pull" }>>((f) => f.t === "update.pull")
+    expect(pull.transferId).toBe(first.transferId)
+    daemon.send({ t: "update.ready", transferId: "stale" })
+    daemon.send({ t: "update.progress", transferId: pull.transferId, received: offer.size - 1 })
+    await waitUntil(() => h.hub.nodeStatus(nodeId).update?.received === offer.size - 1)
+    expect(daemon.frames.some((f) => f.t === "update.done")).toBe(false)
+    daemon.send({ t: "update.ready", transferId: pull.transferId })
+    await daemon.waitFor((f) => f.t === "update.done")
+    expect(chunkFrames(daemon)).toHaveLength(1)
+    daemon.close()
+  } finally {
+    await h.close()
+  }
+})
+
+it("HTTPS 失败后沿用同一轮 WebSocket 前缀，后续分块无重复或缺漏", async () => {
+  const h = await startHub({ automatic: () => true })
+  try {
+    const { daemon } = await pairDaemon(h, { autoPong: false })
+    let first = true
+    daemon.ws.on("ping", (data) => {
+      if (!data.length) return
+      if (!first) daemon.ws.pong(data)
+      first = false
+    })
+    h.hub.checkUpdates()
+    const offer = await daemon.waitFor<Extract<PlatformFrame, { t: "update.offer" }>>((f) => f.t === "update.offer")
+    daemon.send({ t: "update.accept", version: offer.version, http: true })
+    const pull = await daemon.waitFor<Extract<PlatformFrame, { t: "update.pull" }>>((f) => f.t === "update.pull")
+    daemon.send({ t: "update.resume", transferId: pull.transferId })
+    await daemon.waitFor((f) => f.t === "update.done")
+    const received = Buffer.concat(chunkFrames(daemon).map((f) => Buffer.from(f.data, "base64")))
+    expect(received.equals(h.releaseBytes!)).toBe(true)
+    daemon.close()
+  } finally {
+    await h.close()
+  }
+})

@@ -412,3 +412,24 @@ describe("UpdateManager", () => {
     expect(context.manager.handleChunk("t1", 1, payload.subarray(16, 32).toString("base64"))).toBe(false)
   })
 })
+
+it.each([true,false])("HTTP 下载与本次升级绑定，拒绝错包和无效签名，切换前复查忙碌状态 (posix=%s)", async posix=>{
+  let busy=false
+  const ctx=setup({posix,hasActiveStreams:()=>busy})
+  const initial=readFileSync(ctx.exe)
+  const body=syntheticPe(0x44)
+  const offer=offerFor(ctx,body)
+  ctx.manager.handleOffer({...offer,signature:"11".repeat(64)})
+  expect(ctx.manager.downloadSize("first")).toBeUndefined()
+  expect(ctx.manager.handleOffer(offer).t).toBe("accept")
+  expect(ctx.manager.downloadSize("live")).toBe(body.length)
+  expect(ctx.manager.supplyDownload("first",body)).toBe(false)
+  expect(ctx.manager.supplyDownload("live",Buffer.alloc(body.length))).toBe(false)
+  expect(ctx.manager.supplyDownload("live",body.subarray(1))).toBe(false)
+  expect(ctx.manager.supplyDownload("live",body)).toBe(true)
+  busy=true
+  await ctx.manager.handleDone("live")
+  expect(ctx.frames.at(-1)).toMatchObject({t:"update.failed",reason:"busy"})
+  expect(readFileSync(ctx.exe)).toEqual(initial)
+  expect(ctx.spawnCalls).toEqual([])
+})

@@ -3,6 +3,7 @@
  * 启动失败（端口被占用、证书生成失败）只让 Daemon 功能不可用，由调用方降级，不影响平台其余部分。
  * 证书到期前用同一把密钥自动续期并热替换，Daemon 固定的公钥指纹不变，续期不需要重新配对。
  */
+import { DAEMON_UPDATE_PATH } from "./daemon-protocol.js"
 import http from "node:http"
 import https from "node:https"
 import os from "node:os"
@@ -56,11 +57,15 @@ export async function startDaemonListener(options: DaemonListenerOptions): Promi
     tls = injected ?? await loadOrCreateDaemonTls(options.registry.configDir, certificateNames(listen.publicUrl), tlsOptions)
     if (injected === null) log("Daemon", `接入证书有效期至 ${tls.notAfter}，到期前自动续期`)
   }
-  // 这个端口只服务 WebSocket 升级；普通 HTTP 请求一律 404，不暴露任何页面。
+  // 接入监听只额外允许已配对节点的升级请求。
   const server: Server = tls
     ? https.createServer(tlsServerOptions(tls))
     : http.createServer()
-  server.on("request", (_req, res) => { res.writeHead(404, { "content-type": "text/plain" }); res.end("Not Found") })
+  server.on("request", (req, res) => {
+    if (req.url === DAEMON_UPDATE_PATH && req.method === "POST") return service.httpUpdate(req, res, true)
+    res.writeHead(404, { "content-type": "text/plain" })
+    res.end("Not Found")
+  })
   const service = new AcpDaemonService({ ...options, listen, tls: tls ? { fingerprint: tls.fingerprint, notAfter: tls.notAfter } : null })
   const hub = service.hub
   if (hub === null) throw new Error("Daemon 接入服务未启用")

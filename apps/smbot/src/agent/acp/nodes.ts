@@ -220,6 +220,15 @@ export class AcpNodeStore {
     this.save()
   }
 
+  /** HTTPS 升级只更新版本，保留最近一次 WebSocket 在线时间。 */
+  recordUpgrade(nodeId: string, daemonVersion: string): void {
+    this.assertWritable()
+    const node = this.doc.nodes.find(item => item.nodeId === nodeId)
+    if (!node || node.revoked || node.daemonVersion === daemonVersion) return
+    node.daemonVersion = daemonVersion
+    this.save()
+  }
+
   /** 主机从工作区删除后同步删除节点；返回被删除的节点 ID。登记表损坏时不做任何改动。 */
   removeWhereHost(keep: (hostId: string) => boolean): string[] {
     if (this.broken !== null) return []

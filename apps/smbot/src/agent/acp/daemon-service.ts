@@ -3,7 +3,8 @@
  * 并向注册表提供「打开 agent 连接」的唯一入口。管理接口只跟这里打交道，不直接碰接入层。
  */
 import { needsSessionGuards, sessionPolicy } from "./presets.js"
-import type { IncomingMessage } from "node:http"
+import { DaemonHttpUpdates } from "./daemon-http-update.js"
+import type { IncomingMessage, ServerResponse } from "node:http"
 import type { Duplex } from "node:stream"
 import { daemonProxyClient, type DaemonProxy } from "./daemon-proxy.js"
 import { readFileSync } from "node:fs"
@@ -189,9 +190,12 @@ export class AcpDaemonService implements AcpDaemonChannel {
       release: () => this.release(),
       releaseBytes: () => this.releaseBytes(),
       onOffline: nodeId => this.nodes.touch(nodeId),
-      onHello: (nodeId, hello) => this.nodes.observe(nodeId, {
-        computerName: hello.computerName, daemonVersion: hello.daemonVersion, os: osText(hello.os),
-      }),
+      onHello: (nodeId, hello) => {
+        this.httpUpdates.clear(nodeId)
+        this.nodes.observe(nodeId, {
+          computerName: hello.computerName, daemonVersion: hello.daemonVersion, os: osText(hello.os),
+        })
+      },
     })
     // 工作区里已经没有的主机，节点登记一并清掉；工作区读不出来时不动，等管理员处理。
     const workspace = options.registry.workspace.read()
@@ -228,7 +232,24 @@ export class AcpDaemonService implements AcpDaemonChannel {
     return this.listen?.secure ? " --pin '" + this.tls!.fingerprint + "'" : ""
   }
 
-  private release(posix = false): DaemonRelease | null {
+  readonly httpUpdates = new DaemonHttpUpdates()
+
+  updateHost(id: string) {
+    const snapshot = this.options.registry.workspace.read()
+    return snapshot.status === "ready" ? snapshot.hosts.find(h => h.id === id) : undefined
+  }
+
+  httpUpdate(req: IncomingMessage, res: ServerResponse, direct = false) {
+    const remote = direct ? req.socket.remoteAddress : daemonProxyClient(this.options.proxy, req)
+    if (!remote || req.method !== "POST" || req.headers["transfer-encoding"] || Number(req.headers["content-length"] ?? 0) !== 0) {
+      res.writeHead(403).end()
+      return
+    }
+    try { this.httpUpdates.respond(this, req, res, remote) }
+    catch { if (!res.headersSent) res.writeHead(503); res.end() }
+  }
+
+  release(posix = false): DaemonRelease | null {
     return this.listen === null ? null : readDaemonRelease(this.listen.releaseDir, posix)
   }
 
@@ -275,8 +296,8 @@ export class AcpDaemonService implements AcpDaemonChannel {
    * 公开下载的准入：同时下载数与来源频率都设上限，慢速客户端不会各占一份完整 Buffer。
    * 放行时调用方必须在响应结束后调用 release()。
    */
-  beginDownload(remote: string, posix = false): DaemonDownloadAdmission {
-    const bytes = posix ? this.posixBytes() : this.releaseBytes()
+  beginDownload(remote: string, posix = false, verified = false): DaemonDownloadAdmission {
+    const bytes = posix && !verified ? this.posixBytes() : this.releaseBytes(posix)
     if (bytes === null) return { ok: false, status: 503, error: DAEMON_DOWNLOAD_UNAVAILABLE }
     if (this.activeDownloads >= DOWNLOAD_MAX_ACTIVE) return { ok: false, status: 429, error: DOWNLOAD_BUSY }
     if (!this.takeDownload(remote)) return { ok: false, status: 429, error: DOWNLOAD_TOO_FREQUENT }
@@ -436,6 +457,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
       const posix = host.os !== "windows"
       if (!releases.has(posix)) releases.set(posix, this.release(posix)?.version ?? null)
       const latestVersion = releases.get(posix) ?? null
+      const fallback = online ? null : this.httpUpdates.view(record)
       views[host.id] = {
         state: online ? "online" : "offline",
         // 在线时是这条连接最近一次有活动的时间（pong 与帧都会刷新）；离线后是登记里记下的最后在线时刻。
@@ -449,8 +471,8 @@ export class AcpDaemonService implements AcpDaemonChannel {
         daemonVersion: hello?.daemonVersion ?? record.daemonVersion ?? null,
         computerName: hello?.computerName ?? record.computerName ?? null,
         os: hello ? osText(hello.os) : record.os ?? null,
-        update: status?.update ?? null,
-        upgrade: this.hub?.upgradeOutcome(record.nodeId) ?? null,
+        update: fallback ? fallback.update : status?.update ?? null,
+        upgrade: fallback ? fallback.upgrade : this.hub?.upgradeOutcome(record.nodeId) ?? null,
       }
     }
     return views
@@ -461,6 +483,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
     const record = this.nodes.byHost(hostId)
     if (record === undefined) return
     this.nodes.revoke(record.nodeId)
+    this.httpUpdates.clear(record.nodeId)
     this.hub?.disconnect(record.nodeId, DAEMON_CLOSE.UNAUTHORIZED, "revoked")
   }
 
@@ -468,6 +491,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
   pruneHosts(keepHostIds: readonly string[]): void {
     const keep = new Set(keepHostIds)
     for (const nodeId of this.nodes.removeWhereHost(hostId => keep.has(hostId))) {
+      this.httpUpdates.clear(nodeId)
       this.hub?.disconnect(nodeId, DAEMON_CLOSE.UNAUTHORIZED, "host removed")
     }
   }

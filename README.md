@@ -236,6 +236,7 @@ flowchart TB
 
 - [服务端](apps/smbot/src/) · [Web 工作区](apps/web/src/) · [页面归属](apps/web/src/pages/admin/OWNERSHIP.md) · [设计规范](DESIGN.md)
 - [Daemon](apps/smbot-daemon/src/) · [配对与权限](docs/architecture/local-acp.md) · [超级助理扩展](docs/guides/assistant-extensions.md)
+- Windows、macOS 和 Linux 从 Daemon 0.29.0 起优先通过 WebSocket 升级，传输慢时自动切换到 HTTPS。已配对电脑在 WebSocket 持续不可用时也能独立检查和安装更新。详见[运行手册](docs/guides/runbook.md)。
 - 本地检查依次运行 `npm run typecheck`、`npm test`、`npm run build`。参见 [macOS 已知差异](docs/releases/1.0.0-rc.4.md)。Windows 安装包仅在 Windows 上运行 `npm run build:daemon` 构建。
 - 开发使用隔离数据和发件箱，不连接真实网关。配置与凭据由部署环境提供。Python 版仅作回退，保留原目录。详见[工作区约定](AGENTS.md)。
 

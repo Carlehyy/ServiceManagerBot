@@ -144,6 +144,13 @@ export function registerAcpDaemonRoutes(app: FastifyInstance, deps: AdminDeps): 
     return { ok: true }
   })
 
+  // Only the configured HTTPS proxy and a paired node token may reach this route.
+  app.post("/api/daemon/update", async (req, reply) => {
+    if (!service) return reply.code(503).send({})
+    reply.hijack()
+    service.httpUpdate(req.raw, reply.raw)
+  })
+
   /** 安装包下载：安装命令从这里取文件后再按命令里的 SHA-256 校验，所以不需要登录，也不带配对码。 */
   app.get("/api/daemon/download", async (req, reply) => {
     if (!service) return reply.code(503).send({ ok: false, error: DAEMON_DOWNLOAD_UNAVAILABLE })
