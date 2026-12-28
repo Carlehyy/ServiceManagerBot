@@ -37,11 +37,10 @@ const project: Project = {
 
 it('项目默认总览，团队成员在项目日历后，原项目和日历书签仍可用', () => {
   const html = renderToStaticMarkup(createElement(ProjectsPage, { username: 'user1', unread: 127, onUnread: () => {} }))
-  for (const name of ['总览', '任务', '日历', '团队成员']) expect(html).toContain('>' + name)
+  expect(html.match(/项目总览|项目任务|项目日历|团队成员/g)).toEqual(['项目总览', '项目任务', '项目日历', '团队成员'])
   expect(html.match(/role="tab"/g)).toHaveLength(4)
   expect(html).toContain('未读消息 127 条')
   expect(html).toContain('99+')
-  expect(html.indexOf('团队成员')).toBeGreaterThan(html.indexOf('>日历'))
   for (const id of ['calendar', 'projects', 'mine', 'members']) expect(parseHashTab('#' + id, tabs, 'overview')).toBe(id)
   expect(parseHashTab('', tabs, 'overview')).toBe('overview')
 })

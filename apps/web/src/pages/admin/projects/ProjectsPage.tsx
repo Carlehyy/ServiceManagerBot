@@ -25,9 +25,9 @@ import { TaskDetail } from './TaskDetail'
 const ProjectCalendar = lazy(() => import('./Schedules').then((m) => ({ default: m.ProjectCalendar })))
 const TeamChat = lazy(() => import('./team-chat/TeamChat'))
 const nav = {
-  overview: ['总览', ChartNoAxesCombined],
-  projects: ['任务', ListChecks],
-  calendar: ['日历', CalendarDays],
+  overview: ['项目总览', ChartNoAxesCombined],
+  projects: ['项目任务', ListChecks],
+  calendar: ['项目日历', CalendarDays],
   members: ['团队成员', UsersRound],
 } as const
 
@@ -178,16 +178,16 @@ export default function ProjectsPage({ username, unread, onUnread }: {
         onValueChange={(value) => open(value as Tab)}
         className={tab === 'overview' ? 'min-w-0 gap-5' : 'h-full min-w-0 gap-5'}
       >
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b pb-1">
-          <div className="min-w-0 overflow-x-auto overflow-y-hidden pb-0.5">
-            <TabsList variant="line" aria-label="日程视图" className="sm:gap-4">
+        <div className="@container flex min-w-0 items-center justify-between gap-2">
+          <div className="-m-1 flex min-w-0 items-center overflow-x-auto p-1">
+            <TabsList aria-label="日程视图">
               {tabs
                 .filter((key) => key !== 'mine')
                 .map((key) => {
                   const [title, Icon] = nav[key]
                   return (
                     <TabsTrigger value={key} key={key}>
-                      <Icon aria-hidden className="hidden sm:block" />
+                      <Icon data-icon="inline-start" aria-hidden className="hidden @min-[29rem]:block" />
                       {title}
                       {key === 'members' && unread > 0 && (
                         <Badge variant="outline" radius="full">
