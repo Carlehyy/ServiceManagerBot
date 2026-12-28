@@ -1796,6 +1796,48 @@ describe("个人会话归档、模型与工作空间", () => {
     } finally { exited(); await f.close() }
   })
 
+  it.each(["同一台 Mac", "另一台 Mac", "等待时撤销助手"] as const)(
+    "单次模型补试给正式任务让位（%s）", async scenario => {
+      const a = makeAgent(OWNER.id)
+      a.host = { ...a.host, os: "macos" }
+      const b = makeAgent(OWNER.id, { id: "second", fingerprint: "second-fp", host: a.host })
+      const task = makeAgent(OWNER.id, { id: "task", fingerprint: "task-fp",
+        host: scenario === "另一台 Mac" ? { ...a.host, id: "other" } : a.host })
+      const first = new FakeConnection(), busy = new FakeConnection(), formal = new FakeConnection(), retry = new FakeConnection()
+      const f = await start({ agents: [a, b, task], connections: [first, busy, formal, retry] })
+      let releaseProbe!: () => void, releaseTask!: () => void
+      const probeDone = new Promise<void>(resolve => { releaseProbe = resolve })
+      const taskDone = new Promise<void>(resolve => { releaseTask = resolve })
+      first.initialize = vi.fn(() => probeDone)
+      busy.initialize = async () => { throw new AcpError(ACP_ERROR.HOST_BUSY) }
+      formal.script = async () => { await taskDone; return { text: "完成", stopReason: "end_turn" } }
+      retry.initialize = vi.fn(async () => {})
+      try {
+        const id = await f.createConversation(task.id)
+        const previous = f.get(AGENTS + "/" + a.id + "/models").then(r => r.statusCode)
+        await vi.waitFor(() => expect(first.initialize).toHaveBeenCalledOnce())
+        const next = f.get(AGENTS + "/" + b.id + "/models").then(r => r.statusCode)
+        await vi.waitFor(() => expect(busy.closed).toBe(true))
+        await f.post(CONVERSATIONS + "/" + id + "/messages", { text: "只执行一次", clientMessageId: "probe-priority" })
+        await vi.waitFor(() => expect(formal.prompts).toHaveLength(1))
+        releaseProbe()
+        expect(await previous).toBe(200)
+        if (scenario === "另一台 Mac") {
+          await vi.waitFor(() => expect(retry.initialize).toHaveBeenCalledOnce())
+        } else {
+          await new Promise<void>(resolve => setImmediate(resolve))
+          expect(retry.initialize).not.toHaveBeenCalled()
+        }
+        if (scenario === "等待时撤销助手") f.agents.delete(b.id)
+        releaseTask()
+        await f.waitForRun(id)
+        expect(await next).toBe(scenario === "等待时撤销助手" ? 404 : 200)
+        expect(retry.initialize).toHaveBeenCalledTimes(scenario === "等待时撤销助手" ? 0 : 1)
+        expect(formal.prompts).toHaveLength(1)
+      } finally { releaseProbe(); releaseTask(); await f.close() }
+    },
+  )
+
   it.each(["正常", "仍忙", "登记已变", "其他电脑", "认证失败", "前次失败"] as const)(
     "同机模型探测争用时只在前一个探测释放后补试一次，独立校验和缓存（%s）", async scenario => {
       const first = new FakeConnection(), busy = new FakeConnection(), retry = new FakeConnection()
