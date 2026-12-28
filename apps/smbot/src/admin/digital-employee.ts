@@ -1,4 +1,5 @@
 import { posix, win32 } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { registerRoster } from "./employee-roster.js"
 import { normalizeDirectoryPath } from "../agent/acp/directories.js"
 import { posixDirectory } from "../agent/acp/daemon-protocol.js"
@@ -50,6 +51,7 @@ class RunRefusedError extends Error {}
 
 export type ActiveRun = {
   managed?: boolean
+  hostId?: string
   botId?: string
   notice?: string
   insertNow?: boolean
@@ -206,8 +208,8 @@ function withFiles(agent: EmployeeAgent, conversation: EmployeeConversation, tex
   return promptText
 }
 
-function newRun(replyId: string, managed: boolean): ActiveRun {
-  return { managed, controller: new AbortController(), replyId, connection: null, sessionId: null, asks: new Map(), done: null }
+function newRun(replyId: string, managed: boolean, agent: EmployeeAgent, controller = new AbortController()): ActiveRun {
+  return { managed, hostId: agent.openbot ? undefined : agent.host.id, controller, replyId, connection: null, sessionId: null, asks: new Map(), done: null }
 }
 
 export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminDeps, runtime: DigitalEmployeeRuntime): void {
@@ -417,7 +419,13 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         if (!previousProbe || previousProbe.claimed || !(error instanceof AcpError && error.code === ACP_HOST_BUSY)) throw error
         // 每次释放最多唤醒一个请求。等待和补试共用本次请求原有的截止时间。
         previousProbe.claimed = true
-        if (!await previousProbe.released || signal.aborted || ![...replies].some(r => !r.raw.destroyed)) throw error
+        if (!await previousProbe.released) throw error
+        // Mac 在探测退出后还要复查负载。补试即使最终被拒，也会在复查期间短暂占用名额。
+        for (;;) {
+          if (signal.aborted || ![...replies].some(r => !r.raw.destroyed)) throw error
+          if (agent.host.os !== "macos" || ![...activeRuns.values()].some(run => run.hostId === agent.host.id)) break
+          await delay(200, undefined, { signal }).catch(() => { throw error })
+        }
         const current = currentAgent(agent)
         if (current) return readModels(current, model, signal)
       }).finally(() => pendingModels.delete(key))
@@ -778,7 +786,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const turn = store.startTurn(conversation.id, text, clientMessageId, target && { ...target, username, deadline })
     if (turn.kind !== "started") return turn
     text = turn.userMessage.content
-    const active = newRun(turn.replyMessage.id, !!target)
+    const active = newRun(turn.replyMessage.id, !!target, agent)
     activeRuns.set(conversation.id, active)
     auditSharedRun(username, agent, conversation.ownerId)
     let done: Promise<void>
@@ -1164,7 +1172,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         try {
           const turn = scratch.startTurn(key, text, randomUUID())
           if (turn.kind !== "started") throw Error("delegate_busy")
-          const active: ActiveRun = { controller, replyId: turn.replyMessage.id, connection: null, sessionId: null, asks: new Map(), done: null }
+          const active = newRun(turn.replyMessage.id, false, agent, controller)
           activeRuns.set(key, active)
           auditSharedRun(username, agent, userId)
           active.done = runPrompt(agent, conversation, text, turn.userMessage, turn.replyMessage, active, scratch, guard)
@@ -1190,7 +1198,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         store.finishRun(row.conversationId, row.id, "账号、助手或电脑的授权已变化", "interrupted")
         continue
       }
-      const active = newRun(row.id, true)
+      const active = newRun(row.id, true, current.agent)
       activeRuns.set(row.conversationId, active)
       followUp(turns.track(row, active), active, current.c, current.agent, row.username)
     }
