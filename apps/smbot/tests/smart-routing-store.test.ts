@@ -1,6 +1,6 @@
 /**
  * 智能路由运行库的不变量（临时目录与内存库，不起服务）。
- * 覆盖：revision 乐观锁、密钥只存哈希、事件幂等与内容冲突、属主隔离、排队过期、启动收敛、待办去重。
+ * 覆盖：revision 乐观锁、通道密钥加密保护、事件幂等与内容冲突、属主隔离、排队过期、启动收敛、待办去重。
  */
 import { randomUUID } from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
@@ -88,7 +88,7 @@ describe("智能路由设置与规则", () => {
 })
 
 describe("Webhook 密钥", () => {
-  it("只存哈希：明文不出现在库里，按哈希能查到属主", () => {
+  it("入站仍按摘要验证，明文不出现在列表里，按哈希能查到属主", () => {
     const store = open()
     const { key, token } = store.createKey(OWNER, "值班系统", 3)
     expect(token.startsWith("smrt_")).toBe(true)
@@ -96,6 +96,41 @@ describe("Webhook 密钥", () => {
     expect(row.token_hash).toBe(hashToken(token))
     expect(JSON.stringify(store.listKeys(OWNER))).not.toContain(token)
     expect(store.findKey(hashToken(token))).toMatchObject({ id: key.id, ownerId: OWNER, version: 3 })
+  })
+
+  it("重启可查看当前密钥，密文损坏和旧版仅摘要通道均不泄漏或误轮换", () => {
+    const dir = mkdtempSync(path.join(tmpdir(),"hub-keys-"))
+    dirs.push(dir)
+    const file = path.join(dir,"test.db")
+    const {key,token} = open(file).createKey(OWNER,"通道",3)
+    stores.pop()!.close()
+    const store = open(file)
+    expect(store.revealKey(OWNER,3,key.id,0) === token).toBe(true)
+    expect(() => store.revealKey(OWNER,4,key.id,0)).toThrow(RoutingError)
+    expect(JSON.stringify(store.db.prepare("SELECT * FROM sr_channel_secrets").all())).not.toContain(token)
+    store.db.exec("UPDATE sr_channel_secrets SET sealed='invalid'")
+    expect(() => store.revealKey(OWNER,3,key.id,0)).toThrow()
+    store.db.exec("DELETE FROM sr_channel_secrets")
+    expect(() => store.revealKey(OWNER,3,key.id,0)).toThrow(/旧版/)
+    expect(store.findKey(hashToken(token))?.id).toBe(key.id)
+    const rotated=store.rotate(OWNER,3,key.id,0)
+    expect(store.revealKey(OWNER,3,key.id,1) === rotated.token).toBe(true)
+    store.deleteKey(OWNER,key.id)
+    expect(store.db.prepare("SELECT 1 FROM sr_channel_secrets").get()).toBeUndefined()
+  })
+
+  it("保护文件丢失时拒绝读取和轮换，不更换入站摘要或通道版本", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hub-master-"))
+    dirs.push(dir)
+    const file = path.join(dir, "test.db")
+    const {key,token} = open(file).createKey(OWNER, "通道", 1)
+    stores.pop()!.close()
+    rmSync(path.join(file + ".channels", "master.key"))
+    const store = open(file)
+    expect(() => store.revealKey(OWNER,1,key.id,0)).toThrow()
+    expect(() => store.rotate(OWNER,1,key.id,0)).toThrow()
+    expect(store.findKey(hashToken(token))?.id).toBe(key.id)
+    expect(store.listKeys(OWNER)[0]?.revision).toBe(0)
   })
 
   it("每账号最多 5 把；撤销只作用于本人", () => {

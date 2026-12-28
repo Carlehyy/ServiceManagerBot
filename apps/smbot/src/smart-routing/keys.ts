@@ -1,5 +1,5 @@
 /**
- * Webhook 密钥：明文只在签发响应里出现一次，落盘只存 SHA-256。
+ * Webhook 密钥：摘要用于入站验证，受保护副本仅供本人按需查看。
  * 密钥只代表签发它的平台账号，作用域限于「把事件送进这个账号的智能路由」，碰不到任何管理接口。
  */
 import { createHash, randomBytes } from "node:crypto"

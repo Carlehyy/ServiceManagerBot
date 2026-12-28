@@ -172,7 +172,7 @@ describe("智能路由管理面：身份与归属", () => {
     expect((await w.call("GET", ADMIN_PATH, owner)).json().rules).toHaveLength(1)
   })
 
-  it("密钥明文只在签发响应里出现一次；撤销只作用于本人", async () => {
+  it("通道密钥仅本人按需查看，列表不含明文；轮换、撤销及过期版本受限", async () => {
     const w = await start()
     const owner = await w.login(OWNER)
     const other = await w.login(OTHER)
@@ -183,8 +183,22 @@ describe("智能路由管理面：身份与归属", () => {
     const listed = (await w.call("GET", ADMIN_PATH, owner)).json().keys
     expect(listed).toEqual([expect.objectContaining({ id: key.id, name: "值班系统", active: true })])
     expect(JSON.stringify(listed)).not.toContain(token)
+    const path = `${ADMIN_PATH}/channels/${key.id}`
+    const view = (headers:Record<string,string>, revision=0) => w.call("POST", path+"/reveal", headers, {revision})
+    const revealed = await view(owner)
+    expect(revealed.statusCode).toBe(200)
+    expect(revealed.headers["cache-control"]).toContain("no-store")
+    expect(revealed.json().token === token).toBe(true)
+    expect((await view(other)).statusCode).toBe(404)
+    expect((await view({...owner, origin:"https://wrong.invalid"})).statusCode).toBe(403)
+    expect((await view({authorization:"Bearer "+TOKEN})).statusCode).toBe(403)
+    const next = (await w.call("POST", path+"/rotate", owner, {revision:0})).json()
+    expect((await view(owner)).statusCode).toBe(409)
+    expect((await view(owner,1)).json().token === next.token).toBe(true)
+    expect(next.token !== token).toBe(true)
     expect((await w.call("DELETE", `${ADMIN_PATH}/keys/${key.id}`, other)).statusCode).toBe(404)
     expect((await w.call("DELETE", `${ADMIN_PATH}/keys/${key.id}`, owner)).statusCode).toBe(200)
+    expect((await view(owner,1)).statusCode).toBe(404)
     expect((await w.call("GET", ADMIN_PATH, owner)).json().keys).toEqual([])
   })
 })
@@ -708,6 +722,9 @@ it("使用真实项目库验收分流、样本、草稿竞争、受限公开字�
   await w.call("PUT", api("/settings"), owner, { enabled: true, revision })
   const first = (await w.send(a.token, e)).json()
   await w.settled(owner, first.run.id)
+  const choices = (await w.call("GET", ADMIN_PATH, owner)).json().keys
+  expect(choices.find((k: {id: string}) => k.id === a.key.id).kinds).toEqual([{source: e.source, type: e.type}])
+  expect(choices.find((k: {id: string}) => k.id === b.key.id).kinds).toEqual([])
   const second = (await w.send(b.token, e)).json()
   await w.settled(owner, second.run.id)
   expect((await w.send(a.token, e)).json().eventRef).toBe(first.eventRef)

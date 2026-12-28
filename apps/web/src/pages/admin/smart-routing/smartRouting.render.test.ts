@@ -1,6 +1,6 @@
 /**
  * 事件中枢页面的静态渲染与源码约定（node 环境，不发真实请求、不执行浏览器事件）。
- * 覆盖：首屏骨架、四视图标签与无障碍名称、规则空态与列表、密钥一次性弹窗不写进列表、
+ * 覆盖：首屏骨架、四视图标签与无障碍名称、规则空态与列表、密钥明文不写进列表、
  * 注意力空态、无助手提示指向助手管理、侧栏徽标接线。
  */
 import { createElement, type ReactNode } from 'react'
@@ -135,7 +135,7 @@ describe('规则列表', () => {
     expect(html).toContain('检查新工单')
     expect(html).toContain('来源是 tickets')
     expect(html).toContain('信息来源')
-    expect(html).toContain('>tickets<')
+    expect(html).toContain('来源 · tickets')
     expect(html).toContain('值班助手')
     expect(html).toContain('需要时才提醒我')
     expect(html).toContain('aria-label="编辑规则：检查新工单"')

@@ -47,7 +47,15 @@ export function RulesPanel({ projects,rules, channels = [], initialSource = '', 
 
   const openEditor = (index: number | null, element: HTMLElement) => {
     trigger.current = element
-    setEditing(index === null ? { index: -1, draft: { ...emptyRuleDraft(agents[0]?.id ?? ''),channelId:source||undefined,eventType:selected?.sample?.type??'',...(!agents.length?{action:'assistant' as const}:{}) } } : { index, draft: { ...rules[index]! } })
+    if (index !== null) return setEditing({ index, draft: { ...rules[index]! } })
+    const available = channels.filter(channel => !channel.expired)
+    setEditing({ index: -1, draft: {
+      ...emptyRuleDraft(agents.length === 1 ? agents[0]!.id : ''),
+      channelId: source || (available.length === 1 ? available[0]?.id : undefined),
+      source: selected?.sample?.source ?? '',
+      eventType: selected?.sample?.type ?? '',
+      ...(!agents.length ? { action: 'assistant' as const } : {}),
+    } })
   }
 
   const submit = (next: RuleDraft,publish:boolean) => {
@@ -66,7 +74,7 @@ export function RulesPanel({ projects,rules, channels = [], initialSource = '', 
           <IconTile variant="frame" size="sm" aria-hidden><ListChecks /></IconTile>
           <div className="flex min-w-0 flex-col gap-0.5">
             <div className="flex min-h-8 items-center"><FrameTitle role="heading" aria-level={2}>分派顺序</FrameTitle></div>
-            <FrameDescription>按通道和条件从上往下匹配，只执行第一条命中的启用规则。</FrameDescription>
+            <FrameDescription>每条消息只交给第一条匹配的规则。把处理全部消息的规则放在最后。</FrameDescription>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -139,7 +147,7 @@ export function RulesPanel({ projects,rules, channels = [], initialSource = '', 
                     <div className="flex min-w-0 flex-col gap-1">
                       <span className="break-all font-medium">{rule.channelId?channelsFor(rule.channelId)||'通道已撤销':'全部通道'}</span>
                       {rule.source && <span className="break-all text-xs text-muted-foreground">
-                        {rule.source}
+                        来源 · {rule.source}
                       </span>}
                     </div>
                   </TableCell>
@@ -148,7 +156,7 @@ export function RulesPanel({ projects,rules, channels = [], initialSource = '', 
                       <span className="font-medium break-all">{rule.name}</span>
                       {rule.instruction && <span className="line-clamp-2 max-w-md text-xs break-all text-muted-foreground">{rule.instruction}</span>}
                       <div className="flex flex-wrap items-center gap-1.5" aria-label={describeConditions(rule)}>
-                        {!rule.eventType && !rule.eventTypes?.length && !rule.keyword && <Badge variant="outline">全部消息</Badge>}
+                        {!rule.source && !rule.eventType && !rule.eventTypes?.length && !rule.keyword && <Badge variant="outline">全部消息</Badge>}
                         {rule.eventTypes?.join('、')}{conditionParts({ ...rule, source: '' }).map(part => <Badge key={part} variant="outline" className="max-w-full"><span className="truncate" title={part}>{part}</span></Badge>)}
                       </div>
                     </div>

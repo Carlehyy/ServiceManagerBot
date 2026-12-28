@@ -90,8 +90,26 @@ try {
       .first()
       .waitFor()
     const view = await get(sr)
+    const pageWidth = () =>
+      page
+        .locator('div.max-w-6xl')
+        .first()
+        .evaluate((el) => el.getBoundingClientRect().width)
+    const hubWidth = await pageWidth()
+    const models = await context.newPage()
+    await models.goto(url + '/models')
+    assert.equal(
+      hubWidth,
+      await models
+        .locator('div.max-w-6xl')
+        .first()
+        .evaluate((el) => el.getBoundingClientRect().width),
+    )
+    await models.close()
+    console.log('same desktop container width as models PASS')
 
-    const agentId = view.agents.find((a) => a.online).id
+    const agent = view.agents.find((a) => a.online)
+    const agentId = agent.id
     let a
     await page
       .getByRole('tab', { name: /事件通道/ })
@@ -109,6 +127,28 @@ try {
     await page.getByRole('dialog').getByRole('button', { name: '验证接入' }).click()
     await text('验证通过').waitFor()
     await click('我已保存')
+    await page.reload()
+    await button('管理通道：' + a.key.name).click()
+    await page.getByRole('menuitem', { name: '查看密钥' }).click()
+    const current = page.locator('#current-channel-key')
+    await current.waitFor()
+    assert((await current.inputValue()) === a.token)
+    await page.keyboard.press('Escape')
+    await current.waitFor({ state: 'detached' })
+    assert(!JSON.stringify(await get(sr)).includes(a.token))
+    await page.route(
+      '**/channels/' + a.key.id + '/reveal',
+      (route) => route.fulfill({ status: 409, json: { code: 'legacy_key', error: '旧版' } }),
+      { times: 1 },
+    )
+    await button('管理通道：' + a.key.name).click()
+    await page.getByRole('menuitem', { name: '查看密钥' }).click()
+    await page.getByText(/旧版通道没有保存密钥原文/).waitFor()
+    await click('轮换密钥')
+    await page.getByRole('alertdialog').getByRole('button', { name: '取消' }).click()
+    assert((await post(sr + '/channels/' + a.key.id + '/reveal', { revision: 0 })).token === a.token)
+    console.log('legacy prompt and cancelled rotation leave channel unchanged PASS')
+    console.log('owner reveal after refresh, dismiss, no secret in list PASS')
     const b = await post(sr + '/keys', { name: '私信' }, 201)
     const p1 = await post(pr, { name: '产品支持' })
     const p2 = await post(pr, { name: '故障处理' })
@@ -143,16 +183,39 @@ try {
       .click()
     await click('新建规则')
     await page.getByRole('dialog').first().waitFor()
-    assert(
-      (await page.getByRole('dialog').first().innerText()).includes('created') ||
-        (await page
-          .getByRole('dialog')
-          .first()
-          .locator('input')
-          .evaluateAll((es) => es.some((e) => e.value.includes('created')))),
-    )
+    const scope = page.locator('#rule-scope')
+    assert.match(await scope.innerText(), /与样本同类/)
+    assert.equal(await page.locator('#rule-source, #rule-type, #rule-keyword').count(), 0)
+    await scope.click()
+    await page.getByRole('option', { name: '自定义筛选' }).click()
+    assert.equal(await page.locator('#rule-type').inputValue(), 'created')
+    assert.equal(await page.locator('#rule-source').inputValue(), 'tickets')
+    await page.locator('#rule-keyword').fill('登录')
+    await scope.click()
+    await page.getByRole('option', { name: '全部消息' }).click()
+    assert.equal(await page.locator('#rule-keyword').count(), 0)
+    await scope.click()
+    await page.getByRole('option', { name: '自定义筛选' }).click()
+    for (const id of ['source', 'type', 'keyword']) assert.equal(await page.locator('#rule-' + id).inputValue(), '')
+    await click('存草稿')
+    await text('请添加筛选条件，或选择「全部消息」').waitFor()
     await page.keyboard.press('Escape')
     console.log('UI channel, key verification, test + prefill PASS')
+    await page.reload()
+    await click('新建规则')
+    await page.locator('#rule-channel').click()
+    await page.getByRole('option', { name: '私信', exact: true }).click()
+    assert.match(await scope.innerText(), /全部消息/)
+    await page.locator('#rule-action').click()
+    await page.getByRole('option', { name: agent.name, exact: true }).first().click()
+    await page.locator('#rule-instruction').fill('先起草内部回复，涉及减免时请我决定')
+    await click('保存启用')
+    const allMessages = await wait(async () => (await get(sr)).rules.find((r) => r.channelId === b.key.id))
+    assert.equal(allMessages.agentId, agentId)
+    assert(!allMessages.source && !allMessages.keyword && !allMessages.eventType && !allMessages.eventTypes?.length)
+    await page.reload()
+    await button('编辑规则：' + allMessages.name).waitFor()
+    console.log('new rule with channel, assignee and instructions only PASS')
     const rule = {
       name: '创建',
       agentId,
@@ -373,8 +436,8 @@ try {
     console.log('daily report grouped, opened task, manually completed and revisited snapshot PASS')
 
     const more = await post(sr + '/keys', { name: '邮件' }, 201)
-    const current = await get(sr)
-    await put(sr + '/settings', { revision: current.revision, enabled: false })
+    const snapshot = await get(sr)
+    await put(sr + '/settings', { revision: snapshot.revision, enabled: false })
     for (let n = 0; n < 23; n++)
       await send(make('row' + n, 'log', 'list' + n, '分页样本' + String(n).padStart(2, '0')), n < 14 ? more : b)
     await open('#runs')
