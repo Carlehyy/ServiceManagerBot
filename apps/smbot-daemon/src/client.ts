@@ -1,3 +1,4 @@
+import { observeModelChanges } from "./model-changes.js"
 import { desktopMode } from "./background.js"
 import { TurnRunner } from "./turns.js"
 import { turnCommand } from "../../smbot/src/agent/acp/turn-protocol.js"
@@ -99,6 +100,7 @@ export class DaemonClient {
   private negotiated = false
   private clockOffset = 0
   private desktopEnabled = false
+  private checkModels?: ReturnType<typeof observeModelChanges>
   private settingsEnabled = false
   private streams: StreamManager
   /** RPC 方法登记表：分发只按方法名查表，未登记的一律回 daemon_not_supported。 */
@@ -170,7 +172,7 @@ export class DaemonClient {
       launch: this.launch,
       daemonHome: options.turns?.home,
       sink: {
-        spawned: (streamId, pid) => this.send({ t: "stream.spawned", streamId, pid }),
+        spawned: (streamId, pid, modelProvider) => this.send({ t: "stream.spawned", streamId, pid, modelProvider: this.checkModels ? modelProvider : undefined }),
         stdout: (streamId, data) => this.send({ t: "stream.stdout", streamId, data }),
         stderr: (streamId, bytes) => this.send({ t: "stream.stderr", streamId, bytes }),
         exit: (streamId, code, signal) => this.send({ t: "stream.exit", streamId, code, signal }),
@@ -312,7 +314,7 @@ export class DaemonClient {
           ...(this.turns ? { isolatedZcodeProbe: true } : {}),
           ...(this.turns?.desktopAvailable ? { desktopSettings: true } : {}),
           ...(this.turns && desktopMode("codex") !== "off" ? { codexSettings: true, personalSettings: true } : {}),
-          t: "hello", ...(this.turns ? { turns: true, sessionGuards: true, sessionControls: true, isolatedSelection: true } : {}),
+          t: "hello", modelChanges: true, ...(this.turns ? { turns: true, sessionGuards: true, sessionControls: true, isolatedSelection: true } : {}),
           ...(this.options.loadLimit ? { taskPriority: true } : {}),
           ...(this.options.maxStreams ? { maxStreams: this.options.maxStreams } : {}),
           protocol: DAEMON_PROTOCOL_VERSION,
@@ -540,6 +542,7 @@ export class DaemonClient {
       return
     }
     if (this.options.turns && this.options.turns.nodeId !== nodeId) return this.stop("unauthorized")
+    this.checkModels = frame.modelChanges === true ? observeModelChanges() : undefined
     this.desktopEnabled = frame.turns === true && frame.desktopSettings === true
     this.settingsEnabled = desktopMode("codex") !== "off" &&
       frame.turns === true && frame.codexSettings === true
@@ -637,6 +640,9 @@ export class DaemonClient {
       if (socket === null || socket.readyState !== WebSocket.OPEN) return
       try {
         socket.ping()
+        if (this.online && this.checkModels && socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES) {
+          for (const preset of this.checkModels()) this.send({ t: "models.changed", preset })
+        }
       } catch {
         // 发送失败由 close 事件体现。
       }
@@ -656,6 +662,7 @@ export class DaemonClient {
   }
 
   private clearHeartbeat(): void {
+    this.checkModels = undefined
     if (this.pingTimer !== null) clearInterval(this.pingTimer)
     if (this.heartbeatTimer !== null) clearInterval(this.heartbeatTimer)
     this.pingTimer = null

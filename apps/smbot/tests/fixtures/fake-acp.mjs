@@ -223,6 +223,10 @@ const digitalLatestInput = (text) => {
  */
 const previewDepth = currentValue => ({ id: "effort", type: "select", category: "thought_level", currentValue,
   options: ["off","low","medium","high"].map(value => ({ value, name: value })) })
+const previewModels = ["Alpha\\Demo", "Beta\\Demo"]
+let previewModel = previewModels[0]
+const previewOptions = level => [{ id: "model", type: "select", category: "model", currentValue: previewModel,
+  options: previewModels.map(value => ({ value })) }, previewDepth(level)]
 async function onDigitalPrompt(message, sessionId, text) {
   await update(sessionId, { sessionUpdate: "usage_update", size: 10000, used: text === "/compact" ? 500 : 2400 })
   if (text === "/compact") {
@@ -565,9 +569,12 @@ lines.on("line", (line) => {
       const sessionId = SCENARIO === "digital_employee" ? `${DIGITAL_SESSION_ID}#${++digitalSessions}` : SESSION_ID
       if (SCENARIO === "digital_employee") void update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact" }] })
       void reply(message.id, {
-        sessionId, ...(SCENARIO === "digital_employee" ? { configOptions: [previewDepth("medium")] } : {}),
+        sessionId, ...(SCENARIO === "digital_employee" ? { configOptions: process.env.FAKE_ACP_DIRECTORY ? previewOptions("medium") : [previewDepth("medium")] } : {}),
         models: { currentModelId: "demo/default", availableModels: [{ modelId: "demo/default" }, { modelId: "demo/fast" }] },
       })
+    } else if (message.method === "session/set_config_option" && process.env.FAKE_ACP_DIRECTORY) {
+      if (message.params.configId === "model") previewModel = message.params.value
+      void reply(message.id, { configOptions: previewOptions(message.params.configId === "effort" ? message.params.value : "medium") })
     } else if (message.method === "session/set_config_option" && SCENARIO === "digital_employee" && message.params.configId === "effort")
       void reply(message.id, { configOptions: [previewDepth(message.params.value)] })
     else if (message.method === "session/set_model" && ["preview_models", "digital_employee"].includes(SCENARIO)) void reply(message.id, {})

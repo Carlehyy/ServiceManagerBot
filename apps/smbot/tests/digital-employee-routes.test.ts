@@ -2588,3 +2588,53 @@ it.each(["zcode", "deepseek"])("synchronizes bound %s settings without sending m
     expect(server.store.messages(cid)).toEqual([])
   } finally { await server.close() }
 })
+
+describe("数字员工模型目录", () => {
+  for (const preset of ["codex", "zcode", "deepseek"]) it(preset + " 重开页面直接取同名模型各自的档位，刷新移除旧模型，不更改会话", async () => {
+    const agent = makeAgent(OWNER.id, { profile: { preset } as never })
+    const url = AGENTS + "/" + agent.id + "/models?directory=1"
+    const a = "alpha::same", b = "beta::same"
+    const probe = (level: string, models = [a, b]) => Object.assign(new FakeConnection(), {
+      models, initialModel: a, modelProviders: { [a]: "Alpha", [b]: "Beta" },
+      thought: { id: "level", current: level, values: [level] },
+    })
+    const dir = mkdtempSync(path.join(tmpdir(), "employee-directory-"))
+    dirs.push(dir)
+    const file = path.join(dir, "employee.db")
+    const f = await start({ agent, store: new DigitalEmployeeStore(file), connections: [probe("low"), probe("high")] })
+    try {
+      expect((await f.get(url)).json().choices).toMatchObject([{ id: a, provider: "Alpha", thought: { current: "low" } }, { id: b, provider: "Beta" }])
+      expect((await f.get(url + "&model=" + encodeURIComponent(b) + "&detail=1")).json().thought.current).toBe("high")
+    } finally { await f.close() }
+    const removed = probe("low", [a])
+    const g = await start({ agent, store: new DigitalEmployeeStore(file), connections: [removed] })
+    try {
+      const id = await g.createConversation()
+      const list = (await g.get(url)).json()
+      expect(list.choices[1].thought.current).toBe("high")
+      expect((await g.patch(CONVERSATIONS + "/" + id, { model: b, thought: "low" })).statusCode).toBe(400)
+      expect((await g.patch(CONVERSATIONS + "/" + id, { model: b, thought: "high" })).statusCode).toBe(200)
+      expect(removed.closed).toBe(false)
+      expect((await g.get(url + "&refresh=1")).json().ids).toEqual([a])
+      expect(g.store.get(id, OWNER.id)?.model).toBe(b)
+      expect((await g.patch(CONVERSATIONS + "/" + id, { model: b, thought: "high" })).statusCode).toBe(400)
+      await g.post(CONVERSATIONS + "/" + id + "/messages", { text: "模型已删除", clientMessageId: "removed-model" })
+      await g.waitForRun(id)
+      expect(g.store.messages(id).at(-1)?.status).toBe("failed")
+      expect(g.connection.prompts).toEqual([])
+      expect(g.connection.closed).toBe(false)
+    } finally { await g.close() }
+  })
+})
+
+it("桌面回执缓慢时先返回已保存的模型，设置不会自动重试", async () => {
+  const f = await start({ agent: makeAgent(OWNER.id, { profile: { preset: "codex" } as never }) })
+  const syncSettings = vi.fn(() => new Promise(() => {}))
+  try {
+    const id = await f.createConversation()
+    f.runtime.turns = { controls: () => true, syncSettings, close: () => {} } as never
+    const result = await f.patch(CONVERSATIONS + "/" + id, { model: "demo/fast", thought: "" })
+    expect(result.json()).toMatchObject({ sync: "pending", conversation: { model: "demo/fast" } })
+    expect(syncSettings).toHaveBeenCalledTimes(1)
+  } finally { await f.close() }
+})

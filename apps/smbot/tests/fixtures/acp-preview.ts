@@ -522,9 +522,11 @@ async function main(): Promise<void> {
       cwd: baseDir,
       sessionCwd: agent.profile.cwd,
       model: agent.profile.model,
+      ...(digital ? { preset: agent.profile.preset } : {}),
       env: {
         FAKE_ACP_LOG: path.join(baseDir, "logs", "fake-acp.jsonl"),
         ...(digital ? {
+          FAKE_ACP_DIRECTORY: "1",
           FAKE_ACP_LABEL: DIGITAL_AGENT_NAMES[agent.id] ?? agent.name,
           FAKE_ACP_RETRY_ONCE_MARKER: path.join(baseDir, "logs", "digital-retry-once.marker"),
         } : {}),

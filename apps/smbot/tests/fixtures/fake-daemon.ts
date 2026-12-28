@@ -32,6 +32,7 @@ export interface FakeDaemonOptions {
   os?: { name: DaemonOsName; release: string; arch: string }
   /** 是否自动发 hello；缺省 true。 */
   hello?: boolean
+  modelChanges?: true
   /**
    * stream.open 的处理：
    * - start（缺省）：启动本机假 agent；
@@ -64,8 +65,9 @@ export function windowsFixturePath(dir: string): string {
   return process.platform === "win32" ? dir : "C:/smbot-test" + dir
 }
 
-export function fakeHello(options: Pick<FakeDaemonOptions, "computerName" | "daemonVersion" | "os" | "maxStreams"> = {}): DaemonHelloFrame {
+export function fakeHello(options: Pick<FakeDaemonOptions, "computerName" | "daemonVersion" | "os" | "maxStreams" | "modelChanges"> = {}): DaemonHelloFrame {
   return {
+    ...(options.modelChanges ? { modelChanges: true } : {}),
     ...(options.maxStreams !== undefined ? { maxStreams: options.maxStreams } : {}),
     t: "hello", protocol: DAEMON_PROTOCOL_VERSION, daemonVersion: options.daemonVersion ?? "0.1.0",
     computerName: options.computerName ?? "FAKE-PC",

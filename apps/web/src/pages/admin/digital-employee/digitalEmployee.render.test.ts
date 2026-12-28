@@ -723,7 +723,23 @@ describe('对话区', () => {
     expect(html).toContain('用时 ' + label + '</span>')
   })
 
-  it('回复显示服务端耗时，只有真实用量显示圆环', () => {
+  it('新会话、未上报和不支持用量的助手都能打开上下文详情，未知用量不显示为零', () => {
+    const view = (description: string, messages: DigitalEmployeeMessage[], usage?: DigitalEmployeeConversation['usage']) =>
+      renderToStaticMarkup(createElement(ConversationView, {
+        ...base, agent: { ...agents[0], description }, conversation: { ...conversations[0], usage },
+        messages, asks: [], notice: null, askHistory: [], draft: '',
+      }))
+    for (const preset of ['codex', 'zcode', 'deepseek']) {
+      const html = view(preset, [])
+      expect(html.match(/<button[^>]*aria-label="上下文窗口，首次对话后[^>]*>/)?.[0]).toContain('aria-haspopup="dialog"')
+      expect(view(preset, messages)).toContain('上下文窗口，暂未收到上下文用量')
+      expect(view(preset, messages)).not.toContain('上下文已用 0%')
+      expect(view(preset, messages, { used: 0, size: 1000 })).toContain('上下文已用 0%')
+    }
+    expect(view('OpenBot', messages)).toContain('当前助手不支持上报上下文用量')
+  })
+
+  it('回复显示服务端耗时与上下文窗口的真实用量', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, {
       ...base, conversation: { ...conversations[0], usage: { used: 250, size: 1000 } },
       messages: [user, { ...reply, elapsedMs: 83000, text: '- 一级\n  - 二级\n\n[下载](结果.md)' }],
@@ -1107,4 +1123,22 @@ it('PDF 保留行内内容、嵌套编号、表格单元格和代码，忽略主
     { kind: 'text', text: '• 已通过', depth: 2 }, { kind: 'table', rows: [['项目','数量'],['A','10']] },
     { kind: 'code', text: 'let x = 1' },
   ])
+})
+
+it('多来源先选服务商，单来源直达模型，刷新期间仍可选择已同步的选项', () => {
+  const menu = (providers: string[]) => {
+    const choices = providers.map(provider => ({ id: provider + '::same', provider, verifiedAt: 1 }))
+    const state = { key: 'writer', started: 0, choices, ids: choices.map(c => c.id), refreshing: true }
+    return renderToStaticMarkup(createElement(EmployeeCatalogContext.Provider, { value: { state, refresh: noop } },
+      createElement(DropdownMenu.Root, { open: true }, createElement(DropdownMenu.Content, null,
+        createElement(ModelItems, { agent: agents[0], model: 'beta::same', disabled: false, onChange: async () => {} })))))
+  }
+  const multi = menu(['alpha', 'beta'])
+  expect(multi).toContain('模型服务商')
+  expect(multi.match(/<div[^>]*aria-current="true"[^>]*>/)?.[0]).toContain('title="beta"')
+  expect(multi).not.toContain('>same<')
+  const single = menu(['beta'])
+  expect(single).not.toContain('模型服务商')
+  expect(single).toContain('>same<')
+  expect(single.match(/<div[^>]*title="beta::same"[^>]*>/)?.[0]).not.toContain('aria-disabled="true"')
 })

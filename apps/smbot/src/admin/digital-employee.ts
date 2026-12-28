@@ -5,6 +5,7 @@ import { normalizeDirectoryPath } from "../agent/acp/directories.js"
 import { posixDirectory } from "../agent/acp/daemon-protocol.js"
 import { randomUUID } from "node:crypto"
 import { resolveModelId, sessionPolicy } from "../agent/acp/presets.js"
+import { EmployeeModelDirectory, hasDirectory, type ModelCatalog } from "./employee-model-directory.js"
 import { EmployeeTurns } from "./employee-turns.js"
 import { ACP_HOST_BUSY, ACP_HOST_BUSY_MESSAGE } from "../agent/acp/daemon-service.js"
 import { ACP_MODEL_ID } from "../agent/acp/launch.js"
@@ -92,6 +93,7 @@ export interface Delegate {
 export interface DigitalEmployeeRuntime {
   portraitMessages?: (owner: number) => ReturnType<DigitalEmployeeStore["portraitMessages"]>
   delegates?: (userId: number, username: string) => Delegate[]
+  directory?: EmployeeModelDirectory
   turns?: EmployeeTurns
   store: DigitalEmployeeStore
   runs: Map<string, ActiveRun>
@@ -130,6 +132,7 @@ export function createDigitalEmployeeRuntime(store: DigitalEmployeeStore, option
     async close() {
       clearInterval(reclaimTimer)
       this.turns?.close()
+      await this.directory?.close()
       for (const run of runs.values()) { run.insertNow = false; run.controller.abort(); run.connection?.close() }
       await Promise.allSettled([...runs.values()].flatMap(run => run.done ? [run.done] : []))
       for (const lease of leases.values()) lease.connection.close()
@@ -321,7 +324,6 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       (cid ? store.get(cid,user.id)?.cwd === agent.profile.cwd && store.sameHost(cid,current.host.id)
         : current.profile.cwd === agent.profile.cwd)
   })
-  type ModelCatalog = { thought?: AcpConnection["thought"]; compact?: boolean; ids: string[]; defaultModel?: string; skills: readonly string[] }
   const modelLists = new Map<string, ModelCatalog & { ownerId: number; fingerprint: string; fetchedAt: number }>()
   let lastSettingsRequest = 0
   type CatalogAgent = NonNullable<ReturnType<typeof owned>>
@@ -355,11 +357,12 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     activeProbes.set(host, { released, claimed: false })
     return () => { succeeded = true }
   }
-  async function readModels(agent: CatalogAgent, model: string | undefined, signal: AbortSignal) {
+  async function readModels(agent: CatalogAgent, model: string | undefined, signal: AbortSignal, fresh = false) {
+    let unavailable = false
     let probe: AcpConnection | null = null
     let markReady: (() => void) | undefined
     try {
-      const cached = model ? undefined : [...leases.values()].find(l => l.fingerprint === agent.fingerprint && l.connection.alive)
+      const cached = model || fresh ? undefined : [...leases.values()].find(l => l.fingerprint === agent.fingerprint && l.connection.alive)
       if (!cached) {
         const profile = { ...agent.profile }
         profile.model = model
@@ -372,25 +375,46 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         } catch (error) {
           // A removed model must not prevent switching back to an available one.
           if (!(error instanceof AcpError && error.code === ACP_ERROR.MODEL_UNAVAILABLE && probe.models.length)) throw error
+          unavailable = true
         }
       }
       const connection = (cached?.connection ?? probe)!
       // 临时探测结束即关闭连接，给异步命令通知留一个短窗口，不阻塞实际对话。
       if (probe && !connection.skillNames && connection.waitForSkills)
         await connection.waitForSkills(350)
-      connection.checkSelection?.()
+      if (!unavailable) connection.checkSelection?.()
       const ids = [...new Set(connection.models.filter(id => ACP_MODEL_ID.test(id)))]
       // Keep the user's identifier stable across the two ZCode catalog dialects.
       const resolved = model && resolveModelId(agent.profile.preset, ids, model)
       if (model && resolved && resolved !== model) ids[ids.indexOf(resolved)] = model
+      const source = connection.modelProviders
+      const providers = Object.fromEntries(ids.flatMap(id => {
+        const key = id === model && resolved ? resolved : id
+        return source && Object.hasOwn(source, key) ? [[id, source[key]!]] : []
+      }))
       const initial = connection.initialModel
       const defaultModel = initial && resolveModelId(agent.profile.preset, ids, initial)
-      const thought = model ? (ids.includes(model) ? connection.thought : undefined)
+      const thought = unavailable ? undefined : model ? (ids.includes(model) ? connection.thought : undefined)
         : cached ? connection.initialThought : connection.thought
       markReady?.()
-      return { ids, defaultModel, thought, compact: connection.compact || undefined, skills: agent.profile.preset === "deepseek" ? connection.skillNames ?? [] : [] }
+      return { ids, providers, defaultModel, thought, compact: connection.compact || undefined, skills: agent.profile.preset === "deepseek" ? connection.skillNames ?? [] : [] }
     } finally { probe?.close() }
   }
+
+  // Both HTTP listeners share a single scheduler and one set of per-host limits.
+  const directory = runtime.directory ??= new EmployeeModelDirectory(store.db, {
+    agents: () => registry.catalog().agents,
+    online: agent => {
+      if (deps.auth && !deps.auth.isAccountEnabled(agent.ownerId)) return
+      if (runtime.presence?.([agent.host])?.[agent.host.id]?.state !== "online") return
+      const daemon = deps.acpDaemon
+      if (!daemon?.hub) return 0
+      const node = daemon.nodes.byHost(agent.host.id)
+      return node ? daemon.hub.modelRevision(node.nodeId, agent.profile.preset) : undefined
+    },
+    busy: agent => activeProbes.has(probeHost(agent)) || [...runtime.runs.values()].some(run => run.hostId === agent.host.id),
+    probe: (agent, model, signal) => readModels(agent, model, signal, true),
+  })
 
   // 模型目录可缓存，但同一台电脑升级或回退后必须按当前连接决定是否开放会话控制。
   function visibleModels(agent: NonNullable<ReturnType<typeof owned>>, { ids, defaultModel, skills, thought, compact }: ModelCatalog) {
@@ -398,7 +422,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return { ids, defaultModel, skills, thought, compact }
   }
 
-  app.get<{ Params: { id: string }; Querystring: { model?: string; recover?: string; revision?: string } }>("/api/admin/digital-employee/agents/:id/models", async (req, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { model?: string; recover?: string; revision?: string; directory?: string; refresh?: string; detail?: string } }>("/api/admin/digital-employee/agents/:id/models", async (req, reply) => {
     const agent = owned(req, reply, req.params.id)
     if (!agent) return
     const model = req.query.model ?? agent.profile.model
@@ -408,6 +432,34 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       return reply.code(409).send({ error: "助手配置已变化，请重新读取模型" })
     const recover = req.query.recover === "1" && agent.profile.preset !== "codeagent"
     if (recover && hostOffline(agent)) return reply.code(409).send({ error: HOST_OFFLINE })
+    if (req.query.directory === "1" && hasDirectory(agent)) {
+      reply.header("Cache-Control", "no-store")
+      if (hostOffline(agent)) return reply.code(409).send({ error: HOST_OFFLINE })
+      const previous = directory.read(agent)
+      const detail = req.query.detail === "1" && model && previous?.choices.some(c => c.id === model && !c.verifiedAt)
+      try {
+        const data = !previous || req.query.refresh === "1" || detail
+          ? await directory.sync(agent, detail ? model : undefined) : previous
+        if (!currentAgent(agent)) return reply.code(404).send({ error: NO_AGENT })
+        const ids = data.choices.map(c => c.id)
+        const selected = model ?? data.defaultModel
+        const resolved = selected && resolveModelId(agent.profile.preset, ids, selected)
+        const alias = selected && resolved && resolved !== selected
+        if (alias) ids[ids.indexOf(resolved)] = selected
+        const enabled = runtime.turns?.controls(agent) !== false
+        const choices = data.choices.map(({ id, provider, verifiedAt, thought }, i) => ({
+          id: ids[i]!, provider, verifiedAt, thought: enabled ? thought : undefined,
+        }))
+        return { ids, choices, fetchedAt: data.fetchedAt, defaultModel: data.defaultModel, skills: data.skills,
+          thought: choices.find(c => c.id === selected)?.thought,
+          compact: enabled && data.compact, requiresControlUpdate: !enabled || undefined }
+      } catch (error) {
+        if (!currentAgent(agent)) return reply.code(404).send({ error: NO_AGENT })
+        if (recover && error instanceof AcpError && error.code === ACP_HOST_BUSY)
+          return reply.code(202).send({ pending: true, revision: agent.fingerprint, previousIds: previous?.choices.map(c => c.id) })
+        return reply.code(409).send({ error: publicRunError(error) })
+      }
+    }
     const catalog = await modelCatalog(agent, model, reply, recover)
     if (catalog) return visibleModels(agent, catalog)
   })
@@ -627,7 +679,10 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       const saveSettings = async (model: string, thought: string) => {
         const saved = store.modelPreference(conversation.id, who.userId, model, thought, modifiedAt)
         if (!saved) return reply.code(404).send({ error: NO_CONVERSATION })
-        const sync = await runtime.turns?.syncSettings(saved)
+        // A bound desktop may take seconds to acknowledge. Keep its per-scope
+        // serialization alive and recheck synchronization before sending a prompt.
+        const work = runtime.turns?.syncSettings(saved)
+        const sync = work && await Promise.race([work, delay(120, "pending" as const, { ref: false })])
         const updated = conversationScope(req, reply, saved.id)
         if (!updated) return
         return { conversation: updated.conversation, sync: (updated.conversation.settingsAt ?? 0) > modifiedAt ? "newer" : sync }
@@ -638,13 +693,18 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         if (agent.openbot || agent.ownerId !== who.userId || !scope.usable || typeof body.thought !== "string" ||
             body.model === null || typeof choice !== "string" || (choice && !ACP_MODEL_ID.test(choice)))
           return reply.code(400).send({ error: "请选择当前助手支持的模型和思考深度" })
+        if (hostOffline(agent)) return reply.code(409).send({ error: HOST_OFFLINE })
         const switching = choice !== (conversation.model ?? "")
         if (body.thought || switching) {
           if (body.thought && (!/^[a-zA-Z0-9_.:-]{1,100}$/.test(body.thought) || runtime.turns?.controls(agent) === false))
             return reply.code(400).send({ error: "请选择当前助手支持的思考深度" })
           // Only the target model can advertise its levels. Recheck the original selection after probing.
           const target = choice || agent.profile.model
-          const list = await modelCatalog(agent, target, reply)
+          const list = hasDirectory(agent) && directory.read(agent)
+            ? await directory.confirm(agent, target).catch(error => {
+                reply.code(409).send({ error: publicRunError(error) })
+              })
+            : await modelCatalog(agent, target, reply)
           if (!list) return
           const latest = conversationScope(req, reply, conversation.id)
           if (!latest) return
@@ -828,7 +888,12 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     activeRuns.set(conversation.id, active)
     auditSharedRun(username, agent, conversation.ownerId)
     let done: Promise<void>
-    if (
+    const selected = !agent.openbot && conversation.ownerId === agent.ownerId && conversation.model
+    const catalog = selected && !agent.openbot && hasDirectory(agent) ? directory.selection(agent, selected) : undefined
+    if (selected && catalog && !resolveModelId(agent.profile.preset, catalog.ids, selected)) {
+      store.finishRun(conversation.id, active.replyId, "所选模型已不可用，请重新选择模型", "failed")
+      done = Promise.resolve()
+    } else if (
       (binding && binding !== target?.scope) ||
       (!agent.openbot && deps.acpDaemon?.hub && agent.nodeGeneration !== deps.acpDaemon.generation(agent.host.id))
     ) {

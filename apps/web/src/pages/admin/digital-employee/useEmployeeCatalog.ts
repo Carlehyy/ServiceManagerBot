@@ -1,10 +1,14 @@
 import { createContext, useCallback, useEffect, useState } from 'react'
-import { employeeCatalog, type DigitalEmployeeAgent } from './digitalEmployeeApi'
+import { ApiError } from '@/lib/api'
+import { employeeCatalog, type DigitalEmployeeAgent, type ModelChoice } from './digitalEmployeeApi'
 
 type CatalogState = {
   key: string
   started: number
   ids?: string[]
+  choices?: ModelChoice[]
+  fetchedAt?: number
+  refreshError?: string
   defaultModel?: string
   skills?: string[]
   thought?: { values: string[]; current: string }
@@ -22,33 +26,45 @@ export function catalogKey(agent?: DigitalEmployeeAgent | null, model?: string) 
 }
 
 // 绑定到登录成员的页面，切换同一助手的会话不重新探测，离开页面即丢弃。
-export function useEmployeeCatalog(agent?: DigitalEmployeeAgent | null, model?: string) {
+export function useEmployeeCatalog(agent?: DigitalEmployeeAgent | null, model?: string, detail = false) {
   const key = catalogKey(agent, model)
   const id = key ? agent?.id : undefined
   const [state, setState] = useState<CatalogState>()
-  const [attempt, setAttempt] = useState(0)
-  const refresh = useCallback(() => setAttempt(value => value + 1), [])
+  const [attempt, setAttempt] = useState<{ key: string; force: boolean }>()
+  const refresh = useCallback(() => setAttempt({ key, force: true }), [key])
+  const directory = ['codex', 'zcode', 'deepseek'].includes(agent?.description ?? '')
   useEffect(() => {
     if (!id) { setState(undefined); return }
-    let current = true
     const controller = new AbortController()
+    // Time is captured in the effect for the cold-read progress indicator.
     const started = Date.now()
-    // 到期后只保留模型清单，档位等待本次探测结果。
+    const force = attempt?.key === key && attempt.force
+    let timer: number | undefined
     setState(previous => previous?.key === key && previous.ids?.length
-      ? { key, started, ids: previous.ids, refreshing: true }
+      ? { ...previous, started, refreshing: true, refreshError: undefined }
       : { key, started })
     void employeeCatalog(id, controller.signal, model, ids => {
-      if (current) setState({ key, started, ids, waiting: true, refreshing: true })
-    }).then(
-      data => { if (current) setState({ key, started: Date.now(), ...data }) },
+      if (!controller.signal.aborted) setState(previous => previous?.key === key && previous.choices
+        ? { ...previous, waiting: true } : { key, started, ids, waiting: true, refreshing: true })
+    }, directory ? { detail, refresh: !!force } : undefined).then(
+      data => {
+        if (controller.signal.aborted) return
+        setState({ key, started, ...data })
+        if (directory && !detail) timer = window.setInterval(() => {
+          if (!document.hidden) setAttempt({ key, force: false })
+        }, 30_000)
+      },
       reason => {
-        if (!current) return
+        if (controller.signal.aborted) return
         const error = reason instanceof Error ? reason.message : '读取失败'
-        setState({ key, started, error })
+        const forbidden = reason instanceof ApiError && [401, 403, 404].includes(reason.status)
+        setState(previous => !forbidden && previous?.key === key && previous.choices
+          ? { ...previous, refreshing: false, waiting: false, refreshError: error }
+          : { key, started, error })
       },
     )
-    return () => { current = false; controller.abort() }
-  }, [key, id, attempt, model])
+    return () => { window.clearInterval(timer); controller.abort() }
+  }, [key, id, attempt, model, directory, detail])
   return { state: state?.key === key ? state : undefined, refresh }
 }
 

@@ -313,6 +313,7 @@ export type DaemonStreamErrorCode = (typeof DAEMON_STREAM_ERROR)[keyof typeof DA
 // ---------------------------------------------------------------------------
 
 export interface DaemonHelloFrame {
+  modelChanges?: true
   /** 目标机的本地并发上限，缺省使用协议上限。 */
   maxStreams?: number
   /** 节点能让正式任务等待探测退出，且仍会限制实际并发。 */
@@ -346,12 +347,13 @@ export interface DaemonRpcResultFrame {
 }
 
 export type DaemonFrame =
+  | { t: "models.changed"; preset: "codex" | "zcode" | "deepseek" }
   | { t: "desktop.changed"; scope: string }
   | { t: "codex.changed"; scope: string }
   | import("./turn-protocol.js").TurnState
   | DaemonHelloFrame
   | DaemonRpcResultFrame
-  | { t: "stream.spawned"; streamId: string; pid: number }
+  | { t: "stream.spawned"; streamId: string; pid: number; modelProvider?: string }
   /**
    * agent stdout 的一行（不含换行符）。只送完整行：流结束时没有换行的残行直接丢弃，
    * 与 agent 直接接管道时的行为一致（半行不构成 ACP 帧）。
@@ -380,6 +382,7 @@ export interface DaemonPairedFrame {
 }
 
 export interface DaemonWelcomeFrame {
+  modelChanges?: true
   desktopSettings?: true
   codexSettings?: true
   turns?: true

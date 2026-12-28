@@ -59,3 +59,9 @@ export function resolveModelId(preset: string | undefined, ids: readonly string[
   const matches = [...new Set(ids.filter(id => zcodeRegistryId(id) === key))]
   if (matches.length === 1) return matches[0]
 }
+
+export function safeModelProvider(label: unknown): label is string {
+  return typeof label === "string" && /^[\p{L}\p{N}][\p{L}\p{N} ._():+-]{0,79}$/u.test(label) &&
+    label.trim() === label &&
+    !/sk-[\w-]{12}|bearer |password|secret|token|api[ _-]?key|口令|密码|密钥/i.test(label)
+}

@@ -121,6 +121,7 @@ interface Session {
   remote: string
   nodeId: string | null
   hello: DaemonHelloFrame | null
+  modelChanges?: Record<string, number>
   connectedAt: number
   lastSeenAt: number
   streams: Map<string, DaemonStreamTransport>
@@ -164,6 +165,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
   return {
     hello: {
       ...(limit === undefined ? {} : { maxStreams: limit }),
+      ...(frame.modelChanges === true ? { modelChanges: true } : {}),
       ...(frame.taskPriority === true ? { taskPriority: true } : {}),
       ...(frame.turns === true && frame.codexSettings === true && frame.personalSettings === true ? { personalSettings: true } : {}),
       ...(frame.turns === true && frame.codexSettings === true ? { codexSettings: true } : {}),
@@ -268,6 +270,10 @@ class DaemonStreamTransport implements AcpTransport {
 
   constructor(private readonly session: Session, readonly streamId: string, private readonly sink: AcpTransportSink, readonly probe: boolean) {}
 
+  modelProvider(value: string) {
+    if (this.probe) this.sink.modelProvider?.(value)
+  }
+
   get stderrBytes(): number { return this.stderr }
 
   write(data: string): boolean {
@@ -366,6 +372,11 @@ export class DaemonHub {
   sendTurn(nodeId: string, frame: TurnCommand): boolean {
     const s = this.sessions.get(nodeId)
     return !!s?.hello?.turns && s.ws.bufferedAmount < DAEMON_MAX_FRAME_BYTES && sendFrame(s, frame)
+  }
+
+  modelRevision(nodeId: string, preset: string) {
+    const session = this.sessions.get(nodeId)
+    return session?.modelChanges?.[preset] ?? session?.connectedAt
   }
 
   nodeStatus(nodeId: string): DaemonNodeStatus {
@@ -683,6 +694,7 @@ export class DaemonHub {
       ...(parsed.hello.desktopSettings ? { desktopSettings: true } : {}),
       ...(parsed.hello.codexSettings ? { codexSettings: true } : {}),
       ...(parsed.hello.turns ? { turns: true } : {}),
+      ...(parsed.hello.modelChanges ? { modelChanges: true } : {}),
       t: "welcome", protocol: DAEMON_PROTOCOL_VERSION, nodeId, generation: node.generation, serverTime: this.now(),
       updateKey, release: release === null ? null : { version: release.version, size: release.size, sha256: release.sha256 },
     })) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "send failed")
@@ -794,6 +806,15 @@ export class DaemonHub {
       if (frame.t !== "hello") return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "expected hello")
       return this.onHello(session, frame)
     }
+    if (frame.t === "models.changed") {
+      const preset = frame.preset
+      if (session.hello.modelChanges && session.nodeId && this.sessions.get(session.nodeId) === session &&
+          (preset === "codex" || preset === "zcode" || preset === "deepseek")) {
+        const revisions = session.modelChanges ??= {}
+        revisions[preset] = Math.max(this.now(), (revisions[preset] ?? session.connectedAt) + 1)
+      }
+      return
+    }
     if (frame.t === "codex.changed" || frame.t === "desktop.changed") {
       const enabled = frame.t === "codex.changed" ? session.hello.codexSettings : session.hello.desktopSettings
       if (session.nodeId && enabled && this.sessions.get(session.nodeId) === session &&
@@ -829,6 +850,7 @@ export class DaemonHub {
     if (transport === undefined) return
     switch (frame.t) {
       case "stream.spawned":
+        if (typeof frame.modelProvider === "string") transport.modelProvider(frame.modelProvider)
         if (!Number.isInteger(frame.pid)) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
         return
       case "stream.stdout":

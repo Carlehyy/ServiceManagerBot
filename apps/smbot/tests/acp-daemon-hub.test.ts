@@ -1074,3 +1074,18 @@ describe("离线回调与关闭", () => {
     }
   })
 })
+
+it("模型变化仅使对应节点和预设的目录失效，重连时重新取基准", async () => {
+  const h = await startHub()
+  try {
+    const { daemon, nodeId } = await pairDaemon(h, { modelChanges: true })
+    expect(daemon.welcome?.modelChanges).toBe(true)
+    const initial = h.hub.modelRevision(nodeId, "codex")
+    daemon.send({ t: "models.changed", preset: "codex" })
+    await waitUntil(() => h.hub.modelRevision(nodeId, "codex") !== initial)
+    expect(h.hub.modelRevision(nodeId, "zcode")).toBe(initial)
+    daemon.close()
+    await waitUntil(() => !h.hub.isOnline(nodeId))
+    expect(h.hub.modelRevision(nodeId, "codex")).toBeUndefined()
+  } finally { await h.close() }
+})

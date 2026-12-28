@@ -48,6 +48,7 @@ export interface StreamLaunch {
   macHome?: string
   harnessRunner?: string
   codexShell?: boolean
+  modelProvider?: string
   dshDesktopCli?: string
   /** Local ZCode application bundle only. Never taken from the ACP request. */
   zcodePackages?: string
@@ -59,7 +60,7 @@ export interface StreamLaunch {
 export type StreamLauncher = (preset: WindowsRuntimeId, request?: { probe: boolean; native: boolean; signal: AbortSignal }) => Promise<StreamLaunch>
 
 export interface StreamSink {
-  spawned(streamId: string, pid: number): void
+  spawned(streamId: string, pid: number, modelProvider?: string): void
   stdout(streamId: string, data: string): void
   stderr(streamId: string, bytes: number): void
   exit(streamId: string, code: number | null, signal: string | null): void
@@ -159,7 +160,7 @@ class AcpStream {
                 daemon: launch.macHome, home: prepared.home, cwd: this.cwd, probe, codexActive,
               })
             }
-            this.spawn(isolated?.launch ?? prepared.launch, !!isolated)
+            this.spawn(isolated?.launch ?? prepared.launch, !!isolated, prepared.launch.modelProvider)
           } finally {
             if (this.child) this.child.once("close", release)
             else release()
@@ -174,7 +175,7 @@ class AcpStream {
     )
   }
 
-  private spawn(launch: StreamLaunch, isolated: boolean): void {
+  private spawn(launch: StreamLaunch, isolated: boolean, modelProvider?: string): void {
     if (this.finished) return
     let child: ChildProcess
     try {
@@ -202,7 +203,7 @@ class AcpStream {
       if (this.pid !== null) {
         // Only lower the priority of our own child, never a discovered desktop PID.
         try { setPriority(this.pid, constants.priority.PRIORITY_BELOW_NORMAL) } catch { /* Unsupported or already exited. */ }
-        this.options.sink.spawned(this.streamId, this.pid)
+        this.options.sink.spawned(this.streamId, this.pid, modelProvider)
       }
       this.options.log.info("stream", `进程已启动 streamId=${this.streamId} preset=${this.preset} pid=${this.pid ?? "-"}`)
       this.startStderrTimer()
