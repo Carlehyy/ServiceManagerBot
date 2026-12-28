@@ -1776,6 +1776,69 @@ describe("个人会话归档、模型与工作空间", () => {
     } finally { await f.close() }
   })
 
+  it("前一份模型列表已返回但进程尚未退出时，不抢占名额", async () => {
+    const first = new FakeConnection(), busy = new FakeConnection(), retry = new FakeConnection()
+    const exited = first.close.bind(first)
+    first.close = vi.fn()
+    busy.initialize = async () => { throw new AcpError(ACP_ERROR.HOST_BUSY) }
+    retry.initialize = vi.fn(async () => {})
+    const f = await start({ connections: [first, busy, retry] })
+    const url = AGENTS + "/" + f.agent.id + "/models"
+    try {
+      expect((await f.get(url)).statusCode).toBe(200)
+      expect(first.close).toHaveBeenCalledOnce()
+      const second = f.get(url + "?model=demo%2Ffast").then(r => r.statusCode)
+      await vi.waitFor(() => expect(busy.closed).toBe(true))
+      expect(retry.initialize).not.toHaveBeenCalled()
+      exited()
+      expect(await second).toBe(200)
+      expect(retry.initialize).toHaveBeenCalledOnce()
+    } finally { exited(); await f.close() }
+  })
+
+  it.each(["正常", "仍忙", "登记已变", "其他电脑", "认证失败", "前次失败"] as const)(
+    "同机模型探测争用时只在前一个探测释放后补试一次，独立校验和缓存（%s）", async scenario => {
+      const first = new FakeConnection(), busy = new FakeConnection(), retry = new FakeConnection()
+      const a = makeAgent(OWNER.id)
+      const b = makeAgent(OWNER.id, { id: "second", fingerprint: "second-fp",
+        host: scenario === "其他电脑" ? { ...a.host, id: "other" } : a.host })
+      const f = await start({ agents: [a, b], connections: [first, busy, retry] })
+      const url = (id: string) => AGENTS + "/" + id + "/models"
+      let release!: () => void
+      const hold = new Promise<void>(resolve => { release = resolve })
+      first.initialize = vi.fn(async () => {
+        await hold
+        if (scenario === "前次失败") throw new AcpError(ACP_ERROR.HOST_BUSY)
+      })
+      busy.initialize = async () => {
+        throw new AcpError(scenario === "认证失败" ? ACP_ERROR.AUTH_REQUIRED : ACP_ERROR.HOST_BUSY)
+      }
+      retry.models.splice(0, retry.models.length, "second/only")
+      retry.initialize = vi.fn(async () => {
+        if (scenario === "仍忙") throw new AcpError(ACP_ERROR.HOST_BUSY)
+      })
+      try {
+        const previous = f.get(url(a.id)).then(res => res.statusCode)
+        await vi.waitFor(() => expect(first.initialize).toHaveBeenCalledOnce())
+        const next = f.get(url(b.id)).then(res => res)
+        await vi.waitFor(() => expect(busy.closed).toBe(true))
+        expect(retry.initialize).not.toHaveBeenCalled()
+        if (scenario === "登记已变") f.agents.delete(b.id)
+        release()
+        expect(await previous).toBe(scenario === "前次失败" ? 409 : 200)
+        const response = await next
+        expect(response.statusCode).toBe(scenario === "正常" ? 200 : scenario === "登记已变" ? 404 : 409)
+        expect(retry.initialize).toHaveBeenCalledTimes(scenario === "正常" || scenario === "仍忙" ? 1 : 0)
+        if (scenario === "正常") {
+          expect(response.json().ids).toEqual(["second/only"])
+          expect((await f.get(url(b.id))).json().ids).toEqual(["second/only"])
+          expect((await f.get(url(a.id))).json().ids).toEqual(first.models)
+        }
+        expect(f.connection.closed).toBe(false)
+      } finally { release(); await f.close() }
+    },
+  )
+
   it("重选当前模型或思考深度保留连接、深度和用量，切换到另一模型才清空", async () => {
     const connection = Object.assign(new FakeConnection(), {
       initialModel: "demo/test",

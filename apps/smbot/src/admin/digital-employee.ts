@@ -324,10 +324,38 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   type ModelCatalog = { thought?: AcpConnection["thought"]; compact?: boolean; ids: string[]; defaultModel?: string; skills: readonly string[] }
   const modelLists = new Map<string, ModelCatalog & { ownerId: number; fingerprint: string; expires: number }>()
   let lastSettingsRequest = 0
-  const pendingModels = new Map<string, Promise<ModelCatalog>>()
+  type CatalogAgent = NonNullable<ReturnType<typeof owned>>
+  const pendingModels = new Map<string, { result: Promise<ModelCatalog | undefined>; replies: Set<FastifyReply> }>()
+  const activeProbes = new Map<string, { released: Promise<boolean>; claimed: boolean }>()
+  const probeHost = (agent: CatalogAgent) => JSON.stringify([agent.ownerId, agent.host.id])
   const modelKey = (id: string, model?: string) => JSON.stringify([id, model])
-  async function readModels(agent: NonNullable<ReturnType<typeof owned>>, model?: string) {
+  function currentAgent(agent: CatalogAgent) {
+    const current = registry.catalog().agents.get(agent.id)
+    if (current && !current.offline && current.ownerId === agent.ownerId && current.host.id === agent.host.id &&
+        current.fingerprint === agent.fingerprint) return current
+  }
+  // close() 仅请求退出，onClose 才表示流已释放。只跟踪同机首条探测，不串行化正常并发。
+  function trackProbe(agent: CatalogAgent, connection: AcpConnection, signal: AbortSignal) {
+    const host = probeHost(agent)
+    if (activeProbes.has(host)) return
+    let succeeded = false
+    const released = new Promise<boolean>(resolve => {
+      const finish = () => {
+        if (activeProbes.get(host)?.released !== released) return
+        detach()
+        signal.removeEventListener("abort", finish)
+        activeProbes.delete(host)
+        resolve(succeeded && !signal.aborted)
+      }
+      const detach = connection.onClose(finish)
+      signal.addEventListener("abort", finish, { once: true })
+    })
+    activeProbes.set(host, { released, claimed: false })
+    return () => { succeeded = true }
+  }
+  async function readModels(agent: CatalogAgent, model: string | undefined, signal: AbortSignal) {
     let probe: AcpConnection | null = null
+    let markReady: (() => void) | undefined
     try {
       const cached = model ? undefined : [...leases.values()].find(l => l.fingerprint === agent.fingerprint && l.connection.alive)
       if (!cached) {
@@ -335,7 +363,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         profile.model = model
         probe = registry.open({ ...agent, profile }, { probe: true })
         if (!probe) throw Error()
-        const signal = AbortSignal.timeout(25000)
+        markReady = trackProbe(agent, probe, signal)
         await probe.initialize(signal)
         try {
           await probe.newSession(signal, sessionPolicy(agent.profile.preset)?.probe === "ephemeral")
@@ -357,6 +385,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       const defaultModel = initial && resolveModelId(agent.profile.preset, ids, initial)
       const thought = model ? (ids.includes(model) ? connection.thought : undefined)
         : cached ? connection.initialThought : connection.thought
+      markReady?.()
       return { ids, defaultModel, thought, compact: connection.compact || undefined, skills: agent.profile.preset === "deepseek" ? connection.skillNames ?? [] : [] }
     } finally { probe?.close() }
   }
@@ -377,7 +406,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     if (catalog) return visibleModels(agent, catalog)
   })
 
-  async function modelCatalog(agent: NonNullable<ReturnType<typeof owned>>, model: string | undefined, reply: FastifyReply) {
+  async function modelCatalog(agent: CatalogAgent, model: string | undefined, reply: FastifyReply) {
     const cacheKey = modelKey(agent.id, model)
     const previous = modelLists.get(cacheKey)
     if (previous?.ownerId === agent.ownerId && previous.fingerprint === agent.fingerprint && previous.expires > Date.now()) return previous
@@ -385,13 +414,25 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const key = JSON.stringify([agent.ownerId, cacheKey, agent.fingerprint])
     let pending = pendingModels.get(key)
     if (!pending) {
-      pending = readModels(agent, model).finally(() => pendingModels.delete(key))
+      // 只等请求开始前已在同一电脑上的探测，避免相互等待。正式任务不走这条路径。
+      const previousProbe = activeProbes.get(probeHost(agent))
+      const replies = new Set<FastifyReply>()
+      const signal = AbortSignal.timeout(25_000)
+      const result = readModels(agent, model, signal).catch(async error => {
+        if (!previousProbe || previousProbe.claimed || !(error instanceof AcpError && error.code === ACP_HOST_BUSY)) throw error
+        // 每次释放最多唤醒一个请求。等待和补试共用本次请求原有的截止时间。
+        previousProbe.claimed = true
+        if (!await previousProbe.released || signal.aborted || ![...replies].some(r => !r.raw.destroyed)) throw error
+        const current = currentAgent(agent)
+        if (current) return readModels(current, model, signal)
+      }).finally(() => pendingModels.delete(key))
+      pending = { result, replies }
       pendingModels.set(key, pending)
     }
+    pending.replies.add(reply)
     try {
-      const catalog = await pending
-      const current = registry.catalog().agents.get(agent.id)
-      if (!current || current.offline || current.ownerId !== agent.ownerId || current.fingerprint !== agent.fingerprint) {
+      const catalog = await pending.result
+      if (!catalog || !currentAgent(agent)) {
         reply.code(404).send({ error: NO_AGENT })
         return
       }
@@ -400,6 +441,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (catalog.ids.length) modelLists.set(cacheKey, entry)
       return entry
     } catch (error) { reply.code(409).send({ error: publicRunError(error) }) }
+    finally { pending.replies.delete(reply) }
   }
 
   app.get("/api/admin/digital-employee/agents", async (req, reply) => {
