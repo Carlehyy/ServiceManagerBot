@@ -68,6 +68,13 @@ export function employeeConversationFromSearch(search: string, remembered = ''):
   return params.get(EMPLOYEE_CONVERSATION_PARAM) ?? (params.has('agent') ? '' : remembered)
 }
 
+/** 明确指定的链接不能静默跳到其他会话，只有过期的本地记忆可以回退。 */
+export function resolveEmployeeEntry(id: string, explicit: boolean, conversations: DigitalEmployeeConversation[]) {
+  const conversation = conversations.find(item => item.id === id)
+  if (conversation) return { kind: 'found', conversation } as const
+  return id && explicit ? { kind: 'unavailable' } as const : { kind: 'fallback' } as const
+}
+
 /** 把会话 ID 写进地址（或去掉）：路径、其余查询参数与锚点原样保留，只改这一项。 */
 export function withEmployeeConversationParam(location: { pathname: string; search: string; hash: string }, conversationId: string): string {
   const params = new URLSearchParams(location.search)

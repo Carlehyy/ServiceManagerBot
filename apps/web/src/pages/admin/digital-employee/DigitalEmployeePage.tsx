@@ -49,6 +49,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     focusOnOpen, setFocusOnOpen, workspaceLoading, workspaceError, refreshError, reloadWorkspace, positions,
   } = workspace
   const { selectedConversationStatus } = stream
+  const switching = stream.displayedConversationId !== selectedConversationId
 
   useEffect(() => {
     if (!island) return
@@ -295,17 +296,17 @@ export function DigitalEmployeePage({ username }: { username: string }) {
           conversation={selectedConversation}
           agent={selectedAgent}
           positions={stream.conversationPositions}
-          messages={stream.messages}
-          hasOlder={stream.hasOlder}
-          asks={stream.asks}
-          askHistory={stream.askHistory}
-          notice={stream.notice}
+          messages={switching ? [] : stream.messages}
+          hasOlder={!switching && stream.hasOlder}
+          asks={switching ? [] : stream.asks}
+          askHistory={switching ? [] : stream.askHistory}
+          notice={switching ? null : stream.notice}
           continuations={stream.continuations}
-          loading={(stream.messagesLoading || stream.displayedConversationId !== selectedConversationId) && !stream.messagesError}
-          error={stream.messagesError}
+          loading={switching || (stream.messagesLoading && !stream.messagesError)}
+          error={switching ? null : stream.messagesError}
           pollingError={stream.snapshotRefreshError ?? (selectedConversationStatus && isConversationActive(selectedConversationStatus) ? stream.pollingError : null)}
           runtimeError={stream.runtimeError}
-          sendError={stream.sendError}
+          sendError={switching ? null : stream.sendError}
           draft={stream.draft}
           queue={stream.queue} onResumeQueue={stream.resumeQueue}
           sending={stream.sending}

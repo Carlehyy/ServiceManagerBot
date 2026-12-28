@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { island } from '@/lib/island'
 import { PAGE_ANCHOR_EVENT } from '@/lib/router'
 import { acknowledgeReply, digitalEmployeeErrorMessage, listDigitalEmployeeAgents, listDigitalEmployeeConversations, type DigitalEmployeeAgent, type DigitalEmployeeConversation, type DigitalEmployeeMessage, type EmployeeConversationStatus } from './digitalEmployeeApi'
 import {
   employeeConversationFromSearch,
+  resolveEmployeeEntry,
   employeeConversationNeedsSnapshot,
   employeeMessagePreview,
   employeeReadPositionsKey,
@@ -82,6 +84,7 @@ export function useEmployeeWorkspace(username: string) {
   // 地址栏里的会话只在挂载时读一次：之后的地址栏由本页维护，还没选出会话时会先去掉参数，等列表回来再读就晚了。
   const [initialAgent] = useState(() => typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('agent'))
   const selectionKey = `digital-employee:selection:${encodeURIComponent(username)}`
+  const [explicitLink] = useState(() => typeof window !== 'undefined' && !!employeeConversationFromSearch(window.location.search))
   const [initialConversationId] = useState(() => {
     if (typeof window === 'undefined') return ''
     let remembered = ''
@@ -234,8 +237,13 @@ export function useEmployeeWorkspace(username: string) {
           return { agentId: initialAgent, conversationId: nextConversations.find(item => !item.archived && item.agentId === initialAgent)?.id ?? '' }
         }
         const preferredId = current.conversationId || (hadSelection ? '' : initialConversationId)
-        const preferred = nextConversations.find(item => item.id === preferredId)
-        if (preferred) {
+        const entry = resolveEmployeeEntry(preferredId, !hadSelection && explicitLink, nextConversations)
+        if (entry.kind === 'unavailable') {
+          toast.error('当前账号无法打开这段会话，请核对登录账号和会话链接')
+          return EMPTY_EMPLOYEE_SELECTION
+        }
+        if (entry.kind === 'found') {
+          const preferred = entry.conversation
           // 地址栏点名的会话：首次进入时窄屏直接打开这段对话，不停在名册上。之后的手动刷新不算，
           // 否则在名册上点「刷新」会把人带回已经退出的对话。
           fromAddressBar = !hadSelection && preferred.id === initialConversationId

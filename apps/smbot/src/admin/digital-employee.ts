@@ -737,7 +737,9 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           return reply.code(400).send({ error: "请选择当前助手支持的模型和思考深度" })
         if (hostOffline(agent)) return reply.code(409).send({ error: HOST_OFFLINE })
         const switching = choice !== (conversation.model ?? "")
-        if (body.thought || switching) {
+        // Clearing both overrides leaves selection to the assistant, even if it no longer lists the old model.
+        const reset = body.model === "" && body.thought === ""
+        if (!reset && (body.thought || switching)) {
           if (body.thought && (!/^[a-zA-Z0-9_.:-]{1,100}$/.test(body.thought) || runtime.turns?.controls(agent) === false))
             return reply.code(400).send({ error: "请选择当前助手支持的思考深度" })
           // Only the target model can advertise its levels. Recheck the original selection after probing.

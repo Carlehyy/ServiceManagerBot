@@ -2,7 +2,7 @@ import { branchRows } from './EmployeeBranches'
 import { printBlocks } from './employeePdfBlocks'
 import { EmployeeMarkdown } from './EmployeeMarkdown'
 import { DropdownMenu } from 'radix-ui'
-import { ModelItems } from './EmployeeTools'
+import { ModelItems, ModelPicker } from './EmployeeTools'
 import { EmployeeCatalogContext } from './useEmployeeCatalog'
 import { createElement } from 'react'
 import { renderToStaticMarkup as render } from 'react-dom/server'
@@ -55,6 +55,14 @@ describe('数字员工页面静态结构', () => {
     }
   })
 
+  it('持续推理在模型按钮中使用中文，助手自定义档位仍保留原名', () => {
+    const picker = (thought: string) => render(createElement(ModelPicker, {
+      agent: { ...agents[0], description: 'codex' }, model: 'gpt-6.3-astra', thought, disabled: false, onChange: async () => {},
+    }))
+    expect(picker('persistent')).toContain('gpt-6.3-astra · 持续推理')
+    expect(picker('custom')).toContain('gpt-6.3-astra · custom')
+  })
+
   it('模型菜单只标识当前模型，未单独指定时跟随默认模型', () => {
     const menu = (model?: string) => renderToStaticMarkup(createElement(EmployeeCatalogContext.Provider, {
       value: { state: { key: 'writer', started: 0, ids: ['default', 'fast'], defaultModel: 'default' }, refresh: noop },
@@ -69,6 +77,8 @@ describe('数字员工页面静态结构', () => {
       expect(html).not.toContain('lucide-check')
     }
     expect(menu('removed')).not.toContain('aria-current="true"')
+    expect(menu('removed')).toContain('恢复助手默认')
+    expect(menu('fast')).not.toContain('恢复助手默认')
   })
 
   it('名册保留各助手：右栏只列当前助手的会话', () => {
@@ -405,6 +415,9 @@ describe('数字员工页面静态结构', () => {
       onSend: noop, onCancel: noop, onAnswerAsk: noop, onSuggestion: noop,
     }))
     expect(loading).toContain('aria-label="正在加载消息"')
+    expect(loading).toContain('data-slot="spinner"')
+    expect(loading).toContain('>正在加载消息…<')
+    expect(loading).not.toContain('aria-label="聊天消息"')
 
     const failed = renderToStaticMarkup(createElement(ConversationView, {
       conversation: conversations[0], agent: agents[0], messages: [], asks: [], notice: null, askHistory: [], loading: false, error: '记录暂不可用',

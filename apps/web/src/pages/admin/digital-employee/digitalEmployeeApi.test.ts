@@ -165,11 +165,18 @@ describe('数字员工 API', () => {
     expect(mockedApi).toHaveBeenLastCalledWith('POST', `${root}/cancel`)
   })
 
-  it('首次加载先定位最新事件游标，再单独读取消息和 pending asks，不回放历史事件', async () => {
+  it('切换会话只读取一次含游标的消息页，空会话的零游标也有效', async () => {
+    mockedApi.mockResolvedValueOnce({ messages: [], lastEventId: 0, status: 'idle' })
+    await expect(loadDigitalEmployeeConversationSnapshot('c1')).resolves.toMatchObject({ lastEventId: 0, status: 'idle' })
+    expect(mockedApi.mock.calls.map(call => call[1])).toEqual([`${DIGITAL_EMPLOYEE_PATH}/conversations/c1/messages?limit=100`])
+  })
+
+  it('旧端未返回游标时，先定位最新事件再重读消息和 pending asks，不回放历史事件', async () => {
     const root = `${DIGITAL_EMPLOYEE_PATH}/conversations/c1`
     const messages = [{ id: 'm1', conversationId: 'c1', role: 'user', text: '历史消息', status: 'complete', createdAt: 100 }]
     const asks = [{ id: 'pending-ask', questions: [{ id: 'q1', label: '当前问题' }] }]
     mockedApi
+      .mockResolvedValueOnce({ messages: [] })
       .mockResolvedValueOnce({
         // 即使旧服务误返回历史 ASK，快照加载也不能把它当作增量事件消费。
         events: [{ id: 99, type: 'ask', ask: { id: 'expired-ask', questions: [] } }],
@@ -181,6 +188,7 @@ describe('数字员工 API', () => {
       messages, asks, askHistory: [], lastEventId: 120, status: 'running',
     })
     expect(mockedApi.mock.calls.map(call => call[1])).toEqual([
+      `${root}/messages?limit=100`,
       `${root}/events?after=latest`,
       `${root}/messages?limit=100`,
     ])
