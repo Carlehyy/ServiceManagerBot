@@ -18,7 +18,8 @@ const safeName = (name: unknown): name is string => typeof name === "string" && 
 
 export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonService | undefined,
   owned: (req: FastifyRequest, reply: FastifyReply, id: string) => ManagedAgent | null,
-  env: NodeJS.Dict<string> = {}, authorized?: (token: string, agent: ManagedAgent, cid?: string) => boolean) {
+  env: NodeJS.Dict<string> = {}, authorized?: (token: string, agent: ManagedAgent, cid?: string) => boolean,
+  saved?: (cid: string, id: string) => {path: string; data: Buffer} | undefined) {
   const editor = registerEditor(app, daemon, env)
   let busy = 0
   const office = new OfficePreview()
@@ -59,10 +60,15 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
     } catch { return reply.code(409).send({ error: "上传失败，请检查目录写入权限及 Daemon 连接后重试" }) }
   })
 
-  app.get<{ Params: Params; Querystring: { editStatus?: string; directory?: string; path?: string; download?: string; preview?: string; offset?: string } }>(base, async (req, reply) => {
+  app.get<{ Params: Params; Querystring: { conversationId?: string; delivery?: string; editStatus?: string; directory?: string; path?: string; download?: string; preview?: string; offset?: string } }>(base, async (req, reply) => {
     const agent = owned(req, reply, req.params.id)
     if (!agent) return
-    const relative = req.query.path ?? ""
+    const { delivery, conversationId } = req.query
+    const cloud = delivery !== undefined && typeof delivery === "string" && typeof conversationId === "string" &&
+      req.query.directory === undefined && req.query.path === undefined && (req.query.preview === "1" || req.query.download === "1")
+      ? saved?.(conversationId,delivery) : undefined
+    if (delivery !== undefined && !cloud) return reply.code(404).send({error:"交付文件不存在或无权访问"})
+    const relative = cloud?.path ?? req.query.path ?? ""
     const offset = Number(req.query.offset ?? 0)
     if (typeof relative !== "string" || relative.length > 4096 || (relative && !relative.split("/").every(safeName)) || !Number.isSafeInteger(offset) || offset < 0) {
       return reply.code(400).send({ error: "文件路径无效" })
@@ -86,10 +92,11 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
     const current = fs.join(directory, relative)
     const parent = fs.dirname(current)
     try {
-      if (!daemon) throw Error()
+      if (!daemon && !cloud) throw Error()
       const archive = req.query.download === "zip"
       const call = (target: string, action: "list" | "read", offset: number) => {
         if (reply.raw.destroyed) throw Error()
+        if (!daemon || cloud) throw Error()
         return daemon.workspace(agent.host.id, { root, path: target, action, offset, ...(archive && action === "list" ? { skipGit: true } : {}) })
       }
       const list = async (target: string, start: number) => {
@@ -109,6 +116,7 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
       }
       if (!relative || (preview && archive)) return reply.code(400).send({ error: "请选择文件或子目录" })
       const read = async (target: string) => {
+        if (cloud) return { size: cloud.data.length, stream: Readable.from([cloud.data]) }
         const first = await call(target, "read", 0)
         const size = first.size
         if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || typeof first.data !== "string") throw Error()

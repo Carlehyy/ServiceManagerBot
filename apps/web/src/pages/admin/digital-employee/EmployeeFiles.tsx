@@ -26,18 +26,28 @@ type Row = Entry & { action?: () => void }
 const root = '/'
 const child = (path: string, name: string) => path === root ? name : path + '/' + name
 
-export function EmployeeFiles({ agent, revision, status, visible, conversationId, choose }: { conversationId?: string; choose?: (path: string) => void; visible: boolean; agent: DigitalEmployeeAgent; revision: number; status?: string | null }) {
+export function EmployeeFiles({ focus, cwd, agent, revision, status, visible, conversationId, choose }: { focus?: { path: string }; cwd?: string; conversationId?: string; choose?: (path: string) => void; visible: boolean; agent: DigitalEmployeeAgent; revision: number; status?: string | null }) {
+  const [highlight, setHighlight] = useState('')
   const [directory, setDirectory] = useState('')
   const [address, setAddress] = useState<string>()
   const [tick, setTick] = useState(0)
   const [location, setLocation] = useState<Pick<Page, 'current' | 'parent'>>()
   const refresh = useCallback(() => setTick(value => value + 1), [])
   const navigate = useCallback((next: string) => {
+    setHighlight('')
     setAddress(undefined)
     setDirectory(next)
     setLocation(undefined)
     refresh()
   }, [refresh])
+  useEffect(() => {
+    if (!focus || !cwd) return
+    const parts = focus.path.split('/')
+    const file = parts.pop()!
+    const separator = cwd.startsWith('/') ? '/' : '\\'
+    navigate(parts.length ? [cwd.replace(/[\\/]$/, ''), ...parts].join(separator) : '')
+    setHighlight(file)
+  }, [focus, cwd, navigate])
   useEffect(() => {
     if (!visible) return
     const onFocus = () => { if (!document.hidden) refresh() }
@@ -68,11 +78,11 @@ export function EmployeeFiles({ agent, revision, status, visible, conversationId
       <Button type="button" variant="outline" size="icon" title="回到工作目录" aria-label="回到工作目录" onClick={() => navigate('')}><FolderRoot /></Button>
       <Button type="button" variant="outline" size="icon" disabled={!location?.parent} aria-label="上一级" title="上一级" onClick={() => navigate(location!.parent!)}><ArrowUp /></Button>
     </form>
-    <FileTree choose={choose} visible={visible} key={base} base={base} revision={[tick, revision, status].join(':')} onPage={onPage} />
+    <FileTree highlight={highlight} choose={choose} visible={visible} key={base} base={base} revision={[tick, revision, status].join(':')} onPage={onPage} />
   </div>
 }
 
-function FileTree({ base, revision, onPage, visible, choose }: { choose?: (path:string) => void; visible: boolean; base: string; revision: string; onPage: (page: Page) => void }) {
+function FileTree({ highlight, base, revision, onPage, visible, choose }: { highlight: string; choose?: (path:string) => void; visible: boolean; base: string; revision: string; onPage: (page: Page) => void }) {
   const [pages, setPages] = useState(new Map<string, Page>())
   const [limits, setLimits] = useState(new Map<string, { limit: number; retry: number }>())
   const [preview, setPreview] = useState<{ path: string; edit: boolean }>()
@@ -134,6 +144,10 @@ function FileTree({ base, revision, onPage, visible, choose }: { choose?: (path:
   })
   useEffect(() => { tree.rebuildTree() }, [tree, children])
   const items = tree.getItems()
+  const highlighted = highlight && rows.has(highlight)
+  useEffect(() => {
+    if (highlighted) document.querySelector('[data-delivery-focus]')?.scrollIntoView({ block: 'nearest' })
+  }, [highlight, highlighted])
   const needsRenderer = visible && items.some(item => {
     const row = rows.get(item.getId())
     return row && !row.directory && !row.deleted && !editable(row.name) && usesPdf(row.name)
@@ -179,7 +193,7 @@ function FileTree({ base, revision, onPage, visible, choose }: { choose?: (path:
             </TreeItemLabel>
           </TreeItem>
         )
-        return <div key={path}>
+        return <div key={path} data-delivery-focus={path === highlight || undefined} className={path === highlight ? 'bg-accent' : undefined}>
           {directory ? <ContextMenu>
             <ContextMenuTrigger asChild><div>{row}</div></ContextMenuTrigger>
             <ContextMenuContent>

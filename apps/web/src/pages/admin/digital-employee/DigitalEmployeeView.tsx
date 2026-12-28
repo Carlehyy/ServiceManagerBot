@@ -1,3 +1,4 @@
+import { DeliveryContext, MessageDeliveries } from './Deliveries'
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
 import { useReplyText } from './useReplyText'
 import { useReplyScroll } from './useReplyScroll'
@@ -32,7 +33,7 @@ import { isImage, MessageFile } from './MessageFile'
 import type { DigitalEmployeeAgent, DigitalEmployeeAsk, DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 import { CONVERSATION_STATUS_LABELS, EMPLOYEE_INTERRUPT_NOTICES, conversationStatusVariant, employeeAnsweredEntries, isConversationActive, retryablePrompt } from './digitalEmployeeFlow'
 import { employeeAgentBlock, employeeAgentBlockText, type EmployeeAgentBlock } from './employeeRoster'
-import { deliveredFiles, splitAttachments, splitQuote, withAttachments } from './employeeAttachments'
+import { displayDeliveryText, splitAttachments, splitQuote, withAttachments } from './employeeAttachments'
 import { AttachFiles, ModelPicker, fileUrl } from './EmployeeTools'
 import { ContextRing } from './ContextRing'
 import { EmployeeCatalogContext } from './useEmployeeCatalog'
@@ -205,6 +206,9 @@ function ChatMessageRow({ agent, locate, quote, branch, regenerate, ownerAgent, 
   const shown = useReplyText(message, latest && !waiting, fresh)
   const elapsed = replyDuration(message.elapsedMs)
   const showFooter = message.status !== 'running' && shown === message.text
+  const desk = useContext(DeliveryContext)
+  const display = showFooter && !mine && desk && desk.cid === message.conversationId && desk.agent === ownerAgent && desk.files
+    ? displayDeliveryText(shown,desk.cwd,desk.files.filter(file => file.messageId === message.id).map(file => file.path)) : shown
   return <>
     <Message align={mine ? 'end' : 'start'}>
       {!mine && agent && <EmployeeAvatar agent={agent} size="sm" mood={message.status === 'running' ? waiting ? 'waiting' : 'working'
@@ -224,10 +228,10 @@ function ChatMessageRow({ agent, locate, quote, branch, regenerate, ownerAgent, 
             <Clock className="size-3" />用时 {elapsed}
           </span>}
           <EmployeeSteps message={message} />
-          <AssistantBody message={{ ...message, text: shown }} waiting={waiting} phase={phase} />
+          <AssistantBody message={{ ...message, text: display }} waiting={waiting} phase={phase} />
           {step && shown && message.status === 'running' && !waiting && <ThinkingStatus waiting={false} startedAt={message.createdAt} phase={phase} />}
-          {showFooter && ownerAgent && message.status === 'complete' && deliveredFiles(message.text).map(path =>
-            <MessageFile key={path} agent={ownerAgent} conversation={message.conversationId} path={path} />)}
+          {showFooter && ownerAgent && message.status === 'complete' && <MessageDeliveries
+            agent={ownerAgent} cid={message.conversationId} mid={message.id} text={message.text} />}
         </>}
         <MessageFooter aria-hidden={!showFooter} className={cn('gap-1', !showFooter && 'invisible')}>
           <time dateTime={new Date(message.createdAt * 1000).toISOString()}>{messageTime(message.createdAt)}</time>

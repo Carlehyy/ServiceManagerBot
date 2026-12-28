@@ -1,3 +1,4 @@
+import { beginDelivery } from "./deliveries.js"
 import { createHash, randomUUID } from "node:crypto"
 import { chmodSync } from "node:fs"
 import { join } from "node:path"
@@ -223,6 +224,10 @@ export class TurnRunner {
   private save(state: TurnState, publish = true) {
     state.seq++
     let data = JSON.stringify(state)
+    if (state.outputs && Buffer.byteLength(data) > DAEMON_MAX_FRAME_BYTES) {
+      delete state.outputs
+      data = JSON.stringify(state)
+    }
     if (Buffer.byteLength(data) > DAEMON_MAX_FRAME_BYTES) {
       Object.assign(state, { status: "failed", error: "too_large", text: "", ask: undefined })
       data = JSON.stringify(state)
@@ -325,6 +330,7 @@ export class TurnRunner {
     const { state, controller } = job
     const { scope, id } = frame
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(remaining)])
+    let collect: Awaited<ReturnType<typeof beginDelivery>> | undefined
     let history = ""
     let restoring = false
     const progress = () => {
@@ -348,6 +354,7 @@ export class TurnRunner {
       restoring = false
       authorize()
       state.bound = true
+      if (frame.reportFiles) collect = await beginDelivery(frame.cwd)
       state.text = await desktopTurn(this.options.desktop ?? openSharedDesktop, thread, { ...frame, text: history + frame.text }, signal, authorize, () => {
         state.desktop = true
         this.save(state)
@@ -439,6 +446,7 @@ export class TurnRunner {
       }
       if (linked && this.live?.inUse(scope)) throw new AcpError("desktop_in_use")
       this.save(state)
+      if (frame.reportFiles) collect = await beginDelivery(frame.cwd)
       const result = await connection.prompt(job.session, history + frame.text, signal, {
         onSteps: frame.reportSteps ? steps => {
           state.steps = steps
@@ -489,6 +497,10 @@ export class TurnRunner {
     } finally {
       delete state.queued
       clearTimeout(job.timer)
+      if (collect) {
+        const files = await collect(state.status === "complete" ? state.text : undefined, state.steps)
+        if (files.length) state.outputs = files
+      }
       this.jobs.delete(id)
       if (this.idle.get(scope)?.connection !== job.connection) job.connection?.close()
       state.ask = undefined

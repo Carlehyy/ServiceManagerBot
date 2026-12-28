@@ -1167,3 +1167,18 @@ it('多来源先选服务商，单来源直达模型，刷新期间仍可选择�
   expect(single).toContain('>same<')
   expect(single.match(/<div[^>]*title="beta::same"[^>]*>/)?.[0]).not.toContain('aria-disabled="true"')
 })
+
+it('离线聊天仅对已保存的文件提供云端下载，未同步文件不能误用本机链接', async () => {
+  const {DeliveryContext,MessageDeliveries} = await import('./Deliveries')
+  const file = {id:'file1',path:'周报.docx',messageId:'reply',size:2048,createdAt:1,cloud:true,syncing:false,failed:false}
+  const value = {cid:'c',agent:'test',online:false,files:[file,{...file,id:'file2',path:'报告.pdf',cloud:false},
+    {...file,id:'file3',messageId:'other',path:'另一轮.docx'}],save:vi.fn(),retry:vi.fn(),locate:vi.fn()}
+  const body = render(createElement(DeliveryContext.Provider,{value},createElement(MessageDeliveries,
+    {agent:'test',cid:'c',mid:'reply',text:'完成'})))
+  expect(body).toContain('已存云端')
+  expect(body).toContain('2.0 KB')
+  expect(body).toContain('delivery=file1')
+  expect(body).toContain('下载 周报.docx')
+  expect(body).toContain('电脑离线')
+  expect(body).not.toMatch(/另一轮|下载 报告.pdf|在工作空间中查看|path=/)
+})
