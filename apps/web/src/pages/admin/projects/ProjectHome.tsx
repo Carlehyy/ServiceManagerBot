@@ -5,7 +5,6 @@ import {
   Check,
   ChevronRight,
   CirclePlay,
-  Diamond,
   FolderKanban,
   HandHelping,
   Plus,
@@ -26,7 +25,6 @@ import { Person } from './MemberPicker'
 import { AgendaPanel } from './AgendaPanel'
 import { projectDay, summarize, taskRows, type Row, type Editor, type ProjectWorkspace } from './model'
 import { labels, portfolio, selection, type Filter, type Action } from './portfolio'
-import { completionRate } from './timeline'
 
 const CompletionTrend = lazy(() => import('./Overview').then((m) => ({ default: m.Overview })))
 type Props = {
@@ -85,19 +83,19 @@ function Metrics({ view }: { view: Portfolio }) {
 }
 
 export function Completion({ name, stats }: { name: string; stats: ReturnType<typeof summarize> }) {
-  const percent = completionRate(stats)
+  const percent = stats.progress
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs tabular-nums">
-        <span>{percent === null ? '暂无任务' : '已完成 ' + stats.completed + '/' + stats.total}</span>
+        <span>{percent === null ? '暂无任务' : '已完成 ' + stats.rootCompleted + '/' + stats.rootTotal}</span>
         {percent !== null && <span className="font-medium">{percent}%</span>}
       </div>
       {percent !== null && (
         <Progress
           value={percent}
-          aria-label={name + ' 任务完成率'}
+          aria-label={name + ' 项目进度'}
           aria-valuenow={percent}
-          aria-valuetext={'已完成 ' + stats.completed + '/' + stats.total}
+          aria-valuetext={'已完成 ' + stats.rootCompleted + '/' + stats.rootTotal}
         />
       )}
     </div>
@@ -113,7 +111,7 @@ function FollowUp({ action, go, edit }: { action: Action } & Open) {
         {overdue && <Badge variant="destructive-light">{task ? '逾期 ' + delay + ' 天' : '已过目标日'}</Badge>}
         {task?.blockedAt && <Badge variant="warning-light">受阻</Badge>}
         {beyond && <Badge variant="warning-light">排期超出目标日</Badge>}
-        <Person member={task?.assignee ?? project.owner} />
+        <Person member={task && !task.group ? task.assignee : project.owner} />
         {task?.due && <span>{task.due} 截止</span>}
       </div>
       <Button
@@ -123,8 +121,8 @@ function FollowUp({ action, go, edit }: { action: Action } & Open) {
         className="max-w-full"
         onClick={() => (task ? edit({ type: 'detail', task }) : go(project.id))}
       >
-        {task?.milestone && <Diamond aria-label="里程碑" />}
         <span className="truncate">{task?.title || project.name}</span>
+        {task?.milestone && <Badge variant="info-light">里程碑</Badge>}
         <ChevronRight />
       </Button>
       <div className="flex max-w-full flex-col gap-1 text-xs text-muted-foreground">

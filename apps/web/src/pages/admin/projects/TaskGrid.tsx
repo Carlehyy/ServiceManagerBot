@@ -1,6 +1,6 @@
 import { differenceInCalendarDays, parseISO } from 'date-fns'
-import { lazy, useMemo, useState } from 'react'
-import { ChartNoAxesGantt, ChevronDown, ChevronRight, Diamond, ListChecks, Plus, Search, X } from 'lucide-react'
+import { lazy, Suspense, useMemo, useState } from 'react'
+import { ChartNoAxesGantt, ChevronDown, ChevronRight, ListChecks, Plus, Search, X } from 'lucide-react'
 import { EmptyState } from '@/components/layout'
 import { TaskSummary } from './TaskSummary'
 import { FramePanel } from '@/components/reui/frame'
@@ -12,8 +12,8 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/in
 import { Progress } from '@/components/ui/progress'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { TaskMenu } from './TaskMenu'
-import { ProgressEditor, useTaskProgress } from './TaskProgress'
+import { Skeleton } from '@/components/ui/skeleton'
+import { TaskActions } from './TaskMenu'
 import { readView, ViewControls, type TaskView } from './TaskView'
 import { Person } from './MemberPicker'
 import { creationProject, taskList } from './taskList'
@@ -42,15 +42,6 @@ type Props = {
 }
 type Actions = Pick<Props, 'edit' | 'go' | 'refresh' | 'complete' | 'pending'> & { view: TaskView; today: string }
 
-function InlineProgress({ row, refresh, close }: { row: Row; refresh: Props['refresh']; close: () => void }) {
-  const editor = useTaskProgress(row, refresh, close)
-  return (
-    <div className="flex flex-col gap-2 bg-muted/40 p-3">
-      <ProgressEditor task={row} editor={editor} inline />
-    </div>
-  )
-}
-
 function Deadline({ row, today }: { row: Row; today: string }) {
   if (row.progress === 100)
     return <span>{row.completedAt ? projectDay(new Date(row.completedAt)) + ' 完成' : '已完成'}</span>
@@ -66,7 +57,6 @@ function Deadline({ row, today }: { row: Row; today: string }) {
 }
 
 function TaskItem({ row, go, edit, complete, pending, refresh, view, today }: { row: Row } & Actions) {
-  const [writing, setWriting] = useState<boolean>()
   const done = row.progress === 100
   const active = row.mine && editable(row.project)
   const manage = row.project.owned && editable(row.project)
@@ -78,7 +68,7 @@ function TaskItem({ row, go, edit, complete, pending, refresh, view, today }: { 
     <li className="min-w-0">
       <div
         className={
-          'grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 @min-[38rem]:grid-cols-[auto_minmax(0,1fr)_minmax(14rem,34%)_7rem] ' +
+          'grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 @min-[38rem]:grid-cols-[auto_minmax(0,1fr)_minmax(14rem,34%)_4rem] ' +
           (view.dense ? 'py-2' : 'py-4')
         }
       >
@@ -88,7 +78,7 @@ function TaskItem({ row, go, edit, complete, pending, refresh, view, today }: { 
               className="rounded-full"
               aria-label={(done ? '取消完成 ' : '完成 ') + row.title}
               checked={done}
-              disabled={pending || !!writing}
+              disabled={pending}
               onCheckedChange={() => complete(row)}
             />
           ) : (
@@ -97,8 +87,8 @@ function TaskItem({ row, go, edit, complete, pending, refresh, view, today }: { 
         </div>
         <div className="flex min-w-0 flex-col items-start">
           <Button type="button" size="sm" variant="ghost" className="max-w-full" title={row.title} onClick={details}>
-            {row.milestone && <Diamond aria-label="里程碑" className="text-primary" />}
             <span className={done ? 'truncate text-muted-foreground line-through' : 'truncate'}>{row.title}</span>
+            {row.milestone && <Badge variant="info-light">里程碑</Badge>}
           </Button>
           <div className="flex max-w-full flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground">
             {show('project') && (
@@ -137,7 +127,12 @@ function TaskItem({ row, go, edit, complete, pending, refresh, view, today }: { 
             {row.blockedAt ? (
               <Badge variant="warning-light">受阻</Badge>
             ) : (
-              show('state') && (done || !row.progress || !show('progress')) && <span>{status(row)}</span>
+              show('state') &&
+              (done || !row.progress || !show('progress')) && (
+                <Badge variant={done ? 'success-light' : row.ongoing || row.progress ? 'info-light' : 'secondary'}>
+                  {status(row)}
+                </Badge>
+              )
             )}
             {!done && row.progress > 0 && show('progress') && (
               <div className="flex items-center gap-1.5 tabular-nums">
@@ -148,42 +143,26 @@ function TaskItem({ row, go, edit, complete, pending, refresh, view, today }: { 
               </div>
             )}
           </div>
-          {show('due') && <Deadline row={row} today={today} />}
+          {show('due') &&
+            (schedule && !done ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="justify-self-start"
+                aria-label={'安排日期 ' + row.title}
+                onClick={() => edit({ type: 'task', task: row, project: row.project })}
+              >
+                安排日期
+              </Button>
+            ) : (
+              <Deadline row={row} today={today} />
+            ))}
         </div>
-        <div className="col-start-3 row-span-2 row-start-1 flex items-center justify-end gap-1 @min-[38rem]:col-start-auto @min-[38rem]:row-span-1 @min-[38rem]:row-start-auto">
-          {done || !active ? (
-            <Button type="button" variant="ghost" size="sm" onClick={details}>
-              查看
-            </Button>
-          ) : schedule ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => edit({ type: 'task', task: row, project: row.project })}
-            >
-              安排日期
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="text-primary"
-              aria-expanded={!!writing}
-              onClick={() => setWriting((v) => !v)}
-            >
-              {writing ? '收起' : row.blockedAt ? '跟进' : '记进展'}
-            </Button>
-          )}
-          <TaskMenu row={row} refresh={refresh} edit={edit} detail />
+        <div className="col-start-3 row-span-2 row-start-1 @min-[38rem]:col-start-auto @min-[38rem]:row-span-1 @min-[38rem]:row-start-auto">
+          <TaskActions row={row} refresh={refresh} edit={edit} />
         </div>
       </div>
-      {writing !== undefined && active && !done && !schedule && (
-        <div hidden={!writing}>
-          <InlineProgress row={row} refresh={refresh} close={() => setWriting(undefined)} />
-        </div>
-      )}
     </li>
   )
 }
@@ -267,115 +246,119 @@ export function TaskGrid({ username, rows, projects, ...actions }: Props) {
   return (
     <>
       <TaskSummary title="我的任务" rows={rows} />
-      <div className="@container flex flex-col gap-2 px-3 pb-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Tabs value={filter} onValueChange={setFilter}>
-            <TabsList aria-label="任务范围">
-              <TabsTrigger value="待办">待办 {open}</TabsTrigger>
-              <TabsTrigger value="已完成">已完成 {finished}</TabsTrigger>
-            </TabsList>
-          </Tabs>
-          <div className="order-last flex w-full items-center gap-2 @min-[44rem]:order-none @min-[44rem]:ms-auto @min-[44rem]:w-auto">
-            <InputGroup className="min-w-0 flex-1 @min-[44rem]:w-56 @min-[44rem]:flex-none">
-              <InputGroupInput
-                aria-label="搜索任务"
-                placeholder="搜索任务或项目"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
+      <FramePanel className="@container flex min-w-0 flex-1 flex-col p-0">
+        <div className="flex shrink-0 flex-col gap-2 border-b px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Tabs value={filter} onValueChange={setFilter}>
+              <TabsList aria-label="任务范围">
+                <TabsTrigger value="待办">待办 {open}</TabsTrigger>
+                <TabsTrigger value="已完成">已完成 {finished}</TabsTrigger>
+                {special && <TabsTrigger value={filter}>{filter}</TabsTrigger>}
+              </TabsList>
+            </Tabs>
+            <div className="order-last flex w-full items-center gap-2 @min-[44rem]:order-none @min-[44rem]:ms-auto @min-[44rem]:w-auto">
+              <InputGroup className="min-w-0 flex-1 @min-[44rem]:w-56 @min-[44rem]:flex-none">
+                <InputGroupInput
+                  aria-label="搜索任务"
+                  placeholder="搜索任务或项目"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+                <InputGroupAddon>
+                  <Search />
+                </InputGroupAddon>
+              </InputGroup>
+              <ViewControls
+                storageKey={storageKey}
+                view={view}
+                change={setView}
+                projects={projects}
+                projectId={projectId}
+                count={filters}
+                choose={(id) => setView((v) => ({ ...v, projectId: id }))}
               />
-              <InputGroupAddon>
-                <Search />
-              </InputGroupAddon>
-            </InputGroup>
-            <ViewControls
-              storageKey={storageKey}
-              view={view}
-              change={setView}
-              projects={projects}
-              projectId={projectId}
-              count={filters}
-              choose={(id) => setView((v) => ({ ...v, projectId: id }))}
-            />
-            <Button type="button" variant="ghost" aria-pressed={timeline} onClick={() => setTimeline((v) => !v)}>
-              {timeline ? <ListChecks /> : <ChartNoAxesGantt />}
-              {timeline ? '清单' : '时间轴'}
-            </Button>
+              <Button type="button" variant="ghost" aria-pressed={timeline} onClick={() => setTimeline((v) => !v)}>
+                {timeline ? <ListChecks /> : <ChartNoAxesGantt />}
+                {timeline ? '清单' : '时间轴'}
+              </Button>
+            </div>
+            {canCreate && (
+              <Button type="button" onClick={newTask}>
+                <Plus data-icon="inline-start" />
+                新建任务
+              </Button>
+            )}
           </div>
-          {canCreate && (
-            <Button type="button" onClick={newTask}>
-              <Plus />
-              新建任务
-            </Button>
+          {restricted && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {selected && (
+                <Badge variant="outline" className="max-w-full">
+                  <span className="truncate">{selected.name}</span>
+                </Badge>
+              )}
+              {priority !== 'all' && (
+                <Badge variant="outline">{priorities[priority as keyof typeof priorities]}优先级</Badge>
+              )}
+              <span aria-live="polite" className="text-muted-foreground">
+                匹配 {visible.length} 项
+              </span>
+              <Button type="button" size="xs" variant="ghost" onClick={clear}>
+                <X />
+                清除筛选
+              </Button>
+            </div>
           )}
         </div>
-        {restricted && (
-          <div className="flex flex-wrap items-center gap-2 pt-2 text-xs">
-            {selected && (
-              <Badge variant="outline" className="max-w-full">
-                <span className="truncate">{selected.name}</span>
-              </Badge>
-            )}
-            {priority !== 'all' && (
-              <Badge variant="outline">{priorities[priority as keyof typeof priorities]}优先级</Badge>
-            )}
-            {special && <Badge variant="secondary">{filter}</Badge>}
-            <span aria-live="polite" className="text-muted-foreground">
-              匹配 {visible.length} 项
-            </span>
-            <Button type="button" size="xs" variant="ghost" onClick={clear}>
-              <X />
-              清除筛选
-            </Button>
+        {!visible.length ? (
+          <EmptyState
+            title={
+              allDone
+                ? '待办已全部完成'
+                : restricted
+                  ? '没有匹配的任务'
+                  : !rows.length
+                    ? '暂时没有分给你的任务'
+                    : '暂无已完成任务'
+            }
+            desc={allDone ? '已完成 ' + finished + ' 项' : undefined}
+            action={
+              allDone ? (
+                <Button type="button" variant="outline" onClick={() => setFilter('已完成')}>
+                  查看已完成
+                </Button>
+              ) : restricted ? (
+                <Button type="button" variant="outline" onClick={clear}>
+                  查看全部待办
+                </Button>
+              ) : rows.length ? (
+                <Button type="button" variant="outline" onClick={clear}>
+                  返回待办
+                </Button>
+              ) : !canCreate ? (
+                <Button type="button" variant="outline" onClick={() => actions.edit({ type: 'project' })}>
+                  新建项目
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : timeline && !mobile ? (
+          <Suspense fallback={<Skeleton className="flex-1" />}>
+            <Timeline
+              projects={visibleProjects}
+              personal={visible}
+              edit={actions.edit}
+              refresh={actions.refresh}
+              go={actions.go}
+            />
+          </Suspense>
+        ) : (
+          <div className="min-w-0 flex-1 divide-y overflow-y-auto">
+            {listGroups.map((g) => (
+              <TaskGroup key={g.label} {...g} view={view} today={today} {...actions} />
+            ))}
           </div>
         )}
-      </div>
-      {!visible.length ? (
-        <EmptyState
-          title={
-            allDone
-              ? '待办已全部完成'
-              : restricted
-                ? '没有匹配的任务'
-                : !rows.length
-                  ? '暂时没有分给你的任务'
-                  : '暂无已完成任务'
-          }
-          desc={allDone ? '已完成 ' + finished + ' 项' : undefined}
-          action={
-            allDone ? (
-              <Button type="button" variant="outline" onClick={() => setFilter('已完成')}>
-                查看已完成
-              </Button>
-            ) : restricted ? (
-              <Button type="button" variant="outline" onClick={clear}>
-                查看全部待办
-              </Button>
-            ) : rows.length ? (
-              <Button type="button" variant="outline" onClick={clear}>
-                返回待办
-              </Button>
-            ) : !canCreate ? (
-              <Button type="button" variant="outline" onClick={() => actions.edit({ type: 'project' })}>
-                新建项目
-              </Button>
-            ) : undefined
-          }
-        />
-      ) : timeline && !mobile ? (
-        <Timeline
-          projects={visibleProjects}
-          personal={visible}
-          edit={actions.edit}
-          refresh={actions.refresh}
-          go={actions.go}
-        />
-      ) : (
-        <FramePanel className="@container min-w-0 flex-1 divide-y overflow-y-auto p-0">
-          {listGroups.map((g) => (
-            <TaskGroup key={g.label} {...g} view={view} today={today} {...actions} />
-          ))}
-        </FramePanel>
-      )}
+      </FramePanel>
     </>
   )
 }

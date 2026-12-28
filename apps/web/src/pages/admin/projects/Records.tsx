@@ -1,6 +1,8 @@
+import { ActionHint } from './ActionHint'
 import { AccountAvatar } from '@/components/account-avatar'
 import { projectRequest } from './request'
-import { useEffect, useRef, useState } from 'react'
+import { Textarea } from '@/components/ui/textarea'
+import { useId, useEffect, useRef, useState } from 'react'
 import { Download, Ellipsis, Paperclip, Link2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
@@ -25,6 +27,31 @@ import { editable, root, type Project, type ProjectFile, type ProjectEvent, type
 type Scope = { project: Project; task?: Row; openTask?: (id: string, title: string) => React.ReactNode }
 const when = (at: number) =>
   new Date(at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+export function ProgressNote({ note, setNote, busy, save, parent }: {
+  note: string
+  setNote: (text: string) => void
+  busy: boolean
+  save: () => Promise<void>
+  parent?: boolean
+}) {
+  const id = useId()
+  return (
+    <form className="flex flex-col gap-2" onSubmit={(e) => {
+      e.preventDefault()
+      if (!busy && note.trim()) void save()
+    }}>
+      <Field>
+        <FieldLabel htmlFor={id}>记录进展</FieldLabel>
+        <Textarea id={id} disabled={busy} value={note} maxLength={2000}
+          placeholder={parent ? '记录父任务进展，完成度由子任务自动汇总' : '记录项目进展、决定或需要协调的事'}
+          onChange={(e) => setNote(e.target.value)}
+        />
+      </Field>
+      <Button type="submit" className="self-end" size="sm" disabled={busy || !note.trim()}>保存进展</Button>
+    </form>
+  )
+}
+
 export function History({ project, task, openTask, change = 0 }: Scope & { change?: number }) {
   useEffect(() => setBefore(0), [project.activity, change])
   const [audit, setAudit] = useState(false)
@@ -90,7 +117,7 @@ export function History({ project, task, openTask, change = 0 }: Scope & { chang
           <div className="flex flex-wrap items-center gap-2">
             <AccountAvatar name={e.actor} avatarRef={e.avatarRef} size="sm" />
             <span className="font-medium">{e.actor}</span>
-            {e.action}
+            {e.action === '项目说明' ? '记录进展' : e.action}
             <span className="text-xs text-muted-foreground">
               {audit ? new Date(e.at).toLocaleString() : when(e.at)} · {e.source}
             </span>
@@ -370,6 +397,7 @@ export function Files({ change, project, task, openTask, changed, event: recent,
       ) : (
         visible.map((f) => {
           const ref = { id: f.id, version: f.version }
+          const canReplace = f.scope === scope && !f.url && !items.some((i) => i.id === f.id && i.version > f.version)
           const preview = /\.(txt|md|csv|json|png|jpe?g|webp|gif|pdf)$/i.test(f.name)
           return (
             <div key={f.task + f.id + f.version} className="flex min-w-0 flex-wrap items-center gap-2">
@@ -399,31 +427,35 @@ export function Files({ change, project, task, openTask, changed, event: recent,
               </div>
               {f.adopted && <Badge variant="success-light">交付物</Badge>}
               {!f.url && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={'下载 ' + f.name}
-                  disabled={busy}
-                  onClick={() => run(() => open(f, false))}
-                >
-                  <Download />
-                </Button>
+                <ActionHint label="下载附件">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={'下载 ' + f.name}
+                    disabled={busy}
+                    onClick={() => run(() => open(f, false))}
+                  >
+                    <Download aria-hidden />
+                  </Button>
+                </ActionHint>
               )}
-              {writable && f.task === scope && (
+              {writable && f.task === scope && (!f.adopted || canReplace) && (
                 <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button type="button" variant="ghost" size="icon-xs" aria-label={f.name + ' 操作'} disabled={busy}>
-                      <Ellipsis />
-                    </Button>
-                  </DropdownMenuTrigger>
+                  <ActionHint label="更多操作">
+                    <DropdownMenuTrigger asChild>
+                      <Button type="button" variant="ghost" size="icon-sm" aria-label={f.name + ' 操作'} disabled={busy}>
+                        <Ellipsis aria-hidden />
+                      </Button>
+                    </DropdownMenuTrigger>
+                  </ActionHint>
                   <DropdownMenuContent align="end">
                     {task?.mine && !f.adopted && (
                       <DropdownMenuItem onSelect={() => run(() => send({ action: 'adopt', ...ref }))}>
                         采纳为交付物
                       </DropdownMenuItem>
                     )}
-                    {f.scope === scope && !f.url && !items.some((i) => i.id === f.id && i.version > f.version) && (
+                    {canReplace && (
                       <DropdownMenuItem
                         onSelect={() => {
                           previous.current = f
@@ -433,7 +465,7 @@ export function Files({ change, project, task, openTask, changed, event: recent,
                         上传新版
                       </DropdownMenuItem>
                     )}
-                    {!f.adopted && <DropdownMenuItem onSelect={() => setRemove(f)}>移除引用</DropdownMenuItem>}
+                    {!f.adopted && <DropdownMenuItem variant="destructive" onSelect={() => setRemove(f)}>移除引用</DropdownMenuItem>}
                   </DropdownMenuContent>
                 </DropdownMenu>
               )}

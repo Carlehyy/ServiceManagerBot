@@ -1,3 +1,4 @@
+import { routeLabel } from '@/lib/router'
 import { useRef, useState } from 'react'
 import { ArrowRight, Moon, Sunrise, Waypoints } from 'lucide-react'
 import { AssistantCat } from '@/components/assistant-cat'
@@ -25,7 +26,7 @@ const examples = [
     label: '跟进项目',
     question: '滨江园区项目里，今天我还要跟进什么？',
     answer: '你负责的两项任务今天到期。11 点前收齐东门复测记录，下午 3 点和客户核对验收清单。第一项还没完成。',
-    source: '项目管理 · 滨江园区网络升级',
+    source: `${routeLabel('/todo')} · 滨江园区网络升级`,
   },
 ]
 

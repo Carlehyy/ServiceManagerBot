@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTable, type ColumnDef } from '@tanstack/react-table'
-import { CornerDownRight, Diamond, Plus, Search, SquarePen, X } from 'lucide-react'
+import { CornerDownRight, Plus, Search, X } from 'lucide-react'
 import { EmptyState } from '@/components/layout'
 import { Badge } from '@/components/reui/badge'
 import { DataGrid, dataGridFeatures, type DataGridFeatures } from '@/components/reui/data-grid/data-grid'
@@ -13,15 +13,12 @@ import { FramePanel } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Progress } from '@/components/ui/progress'
 import { Person } from './MemberPicker'
-import { ProgressEditor, useTaskProgress } from './TaskProgress'
-import { TaskMenu } from './TaskMenu'
+import { TaskActions } from './TaskMenu'
 import { ViewControls, readTableView } from './TaskView'
-import { creationProject, scopeTasks, taskOrder } from './taskList'
-import { taskTree, type TaskNode } from './taskWorkspace'
-import { completionRate } from './timeline'
+import { creationProject } from './taskList'
+import { tableRows, type TaskNode } from './taskWorkspace'
 import {
   editable,
   late,
@@ -30,8 +27,6 @@ import {
   projectDay,
   status,
   taskDate,
-  taskMatches,
-  taskRows,
   type Editor,
   type Project,
   type Row,
@@ -42,6 +37,7 @@ type Props = {
   projects: Project[]
   project?: Project
   views: ReactNode
+  alternative?: ReactNode
   edit: (editor: Editor) => void
   complete: (row: Row) => void
   refresh: () => Promise<void>
@@ -49,35 +45,22 @@ type Props = {
   go: (id: string) => void
 }
 
-function UpdateProgress({ task, refresh, compact }: { task: Row; refresh: Props['refresh']; compact: boolean }) {
-  const label = task.blockedAt ? '跟进' : '记进展'
-  const [open, setOpen] = useState(false)
-  const editor = useTaskProgress(task, refresh, () => setOpen(false))
-  return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        if (!editor.busy) setOpen(next)
-      }}
-    >
-      <PopoverTrigger asChild>
-        <Button type="button" variant="ghost" size={compact ? 'icon-xs' : 'sm'} aria-label={label} title={label}>
-          {compact ? <SquarePen /> : label}
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent
-        align="end"
-        className="w-80 max-w-[calc(100vw-2rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
-      >
-        <ProgressEditor task={task} editor={editor} inline />
-      </PopoverContent>
-    </Popover>
-  )
+// Keep the compact breakpoint in sync with the user's visible columns.
+const widths = {
+  control: 40,
+  title: 176,
+  assignee: 108,
+  priority: 62,
+  due: 100,
+  state: 68,
+  progress: 78,
+  createdAt: 100,
+  actions: 78,
 }
 
 function TaskState({ task, today }: { task: TaskNode; today: string }) {
-  if (task.group) return null
-  const overdue = editable(task.project) && late(task, today)
+  if (task.group && !task.totals?.total) return '—'
+  const overdue = (!task.group || task.milestone) && editable(task.project) && late(task, today)
   if (task.blockedAt || overdue)
     return (
       <div className="flex flex-wrap justify-center gap-1">
@@ -99,7 +82,7 @@ function TaskState({ task, today }: { task: TaskNode; today: string }) {
 }
 
 function TaskRate({ task }: { task: TaskNode }) {
-  const rate = task.totals ? completionRate(task.totals) : task.progress
+  const rate = task.totals?.total === 0 ? null : task.progress
   if (rate === null) return '—'
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_4.5ch] items-center gap-1 text-end text-xs tabular-nums">
@@ -109,34 +92,40 @@ function TaskRate({ task }: { task: TaskNode }) {
   )
 }
 
-export function ProjectTaskTable({ username, projects, project, views, edit, complete, refresh, pending, go }: Props) {
+export function ProjectTaskTable({
+  username,
+  projects,
+  project,
+  views,
+  alternative,
+  edit,
+  complete,
+  refresh,
+  pending,
+  go,
+}: Props) {
   const storageKey = (project ? 'projects.table.v1.' : 'projects.all.v1.') + username
   const [view, setView] = useState(() => readTableView(storageKey, !!project))
   const [query, setQuery] = useState('')
   const single = !!project
+  const list = !alternative
   const panel = useRef<HTMLDivElement>(null)
-  const [compact, setCompact] = useState(false)
+  const [width, setWidth] = useState<number>()
+  const required = Object.entries(widths).reduce((sum, [key, size]) => sum + (view.hidden.includes(key) ? 0 : size), 0)
+  const compact = width !== undefined && width < required + (view.dense ? 0 : 64)
   useEffect(() => {
     const element = panel.current
     if (!element) return
-    const observer = new ResizeObserver(() => setCompact(element.clientWidth < 704))
+    const observer = new ResizeObserver(() => setWidth(element.clientWidth))
     observer.observe(element)
     return () => observer.disconnect()
-  }, [])
+  }, [list])
   const today = projectDay()
   const selected = project ?? projects.find((p) => p.id === view.projectId)
   const scope = useMemo(() => (selected ? [selected] : projects), [projects, selected])
-  const rows = useMemo(() => taskRows(scope), [scope])
   const count = Number(view.filter !== '全部') + Number(view.priority !== 'all') + Number(!project && !!selected)
   const filtered = count > 0 || !!query.trim()
-  const data = useMemo(() => {
-    const leaves = scopeTasks(rows, view, query, '').filter((t) => taskMatches(t, view.filter, today))
-    if (view.sorting.length) leaves.sort((a, b) => taskOrder(a, b, view.sorting))
-    const tree = taskTree(scope, leaves, filtered)
-    // Show new work first while preserving the entered order within a split task.
-    if (!view.sorting.length) for (const root of tree) root.children?.reverse()
-    return tree
-  }, [rows, scope, view, query, filtered, today])
+  const data = useMemo(() => tableRows(scope, view, query, today), [scope, view, query, today])
   const columns = useMemo<ColumnDef<DataGridFeatures, TaskNode>[]>(() => {
     const show = (id: string) => !view.hidden.includes(id)
     const center = { headerClassName: 'text-center', cellClassName: 'text-center' }
@@ -144,7 +133,7 @@ export function ProjectTaskTable({ username, projects, project, views, edit, com
       {
         id: 'control',
         header: () => <span className="sr-only">展开或完成任务</span>,
-        size: 40,
+        size: widths.control,
         meta: { cellClassName: compact ? 'align-top' : undefined },
         cell: ({ row }) => {
           const t = row.original
@@ -170,7 +159,7 @@ export function ProjectTaskTable({ username, projects, project, views, edit, com
       {
         id: 'title',
         header: () => <span className="ps-2.5">任务名称</span>,
-        size: compact ? 190 : 150,
+        size: compact ? 150 : widths.title,
         cell: ({ row }) => {
           const t = row.original
           const done = !t.group && t.progress === 100
@@ -188,8 +177,7 @@ export function ProjectTaskTable({ username, projects, project, views, edit, com
                 size="sm"
                 className="max-w-full"
                 title={t.title}
-                disabled={t.group && !row.getCanExpand()}
-                onClick={() => (t.group ? row.toggleExpanded() : edit({ type: 'detail', task: t }))}
+                onClick={() => edit({ type: 'detail', task: t })}
               >
                 <span
                   className={
@@ -202,7 +190,7 @@ export function ProjectTaskTable({ username, projects, project, views, edit, com
                 >
                   {t.title}
                 </span>
-                {t.milestone && <Diamond aria-label="里程碑" />}
+                {t.milestone && !compact && <Badge variant="info-light">里程碑</Badge>}
                 {t.totals && (
                   <span className="ms-1 shrink-0 text-xs text-muted-foreground tabular-nums">
                     <span aria-hidden>{t.totals.total ? t.totals.completed + '/' + t.totals.total : '无子任务'}</span>
@@ -223,6 +211,7 @@ export function ProjectTaskTable({ username, projects, project, views, edit, com
               )}
               {compact && (
                 <div className="flex max-w-full flex-wrap items-center gap-2 ps-2.5 text-xs text-muted-foreground">
+                  {t.milestone && <Badge variant="info-light">里程碑</Badge>}
                   {show('assignee') && !t.group && <span className="truncate">{t.assignee.name}</span>}
                   {show('due') && (t.group ? t.due : taskDate(t))}
                   {show('priority') && !t.group && <span>{priorities[t.priority]}</span>}
@@ -245,14 +234,14 @@ export function ProjectTaskTable({ username, projects, project, views, edit, com
         result.push({
           id: 'assignee',
           header: '负责人',
-          size: 108,
+          size: widths.assignee,
           cell: ({ row: { original: t } }) => (t.group ? null : <Person member={t.assignee} />),
         })
       if (show('priority'))
         result.push({
           id: 'priority',
           header: '优先级',
-          size: 60,
+          size: widths.priority,
           meta: center,
           cell: ({ row: { original: t } }) =>
             t.group ? null : <span className="text-muted-foreground">{priorities[t.priority]}</span>,
@@ -261,17 +250,17 @@ export function ProjectTaskTable({ username, projects, project, views, edit, com
         result.push({
           id: 'due',
           header: '截止日期',
-          size: 94,
+          size: widths.due,
           meta: center,
           cell: ({ row: { original: t } }) => (
-            <span className="text-xs tabular-nums">{t.group ? t.due || '—' : taskDate(t)}</span>
+            <span className="text-xs whitespace-nowrap tabular-nums">{t.group ? t.due || '—' : taskDate(t)}</span>
           ),
         })
       if (show('state'))
         result.push({
           id: 'state',
           header: '状态',
-          size: 68,
+          size: widths.state,
           meta: center,
           cell: ({ row }) => <TaskState task={row.original} today={today} />,
         })
@@ -279,7 +268,7 @@ export function ProjectTaskTable({ username, projects, project, views, edit, com
         result.push({
           id: 'progress',
           header: '进度',
-          size: 84,
+          size: widths.progress,
           meta: { headerClassName: 'text-end', cellClassName: 'text-end' },
           cell: ({ row }) => <TaskRate task={row.original} />,
         })
@@ -287,25 +276,22 @@ export function ProjectTaskTable({ username, projects, project, views, edit, com
         result.push({
           id: 'createdAt',
           header: '创建日期',
-          size: 94,
+          size: widths.createdAt,
           meta: center,
           cell: ({ row }) => (
-            <span className="text-xs tabular-nums">{projectDay(new Date(row.original.createdAt))}</span>
+            <span className="text-xs whitespace-nowrap tabular-nums">
+              {projectDay(new Date(row.original.createdAt))}
+            </span>
           ),
         })
     }
     result.push({
       id: 'actions',
       header: '操作',
-      size: compact ? 72 : 100,
-      meta: { headerClassName: 'text-end', cellClassName: compact ? 'align-top' : undefined },
+      size: widths.actions,
+      meta: { headerClassName: 'text-center', cellClassName: compact ? 'align-top' : undefined },
       cell: ({ row: { original: t } }) => (
-        <div className="flex items-center justify-end">
-          {!t.group && t.mine && t.progress < 100 && editable(t.project) && (
-            <UpdateProgress task={t} refresh={refresh} compact={compact} />
-          )}
-          <TaskMenu row={t} edit={edit} refresh={refresh} detail={!t.group} />
-        </div>
+        <TaskActions row={t} edit={edit} refresh={refresh} emptyParent={t.totals?.total === 0} />
       ),
     })
     return result
@@ -333,61 +319,60 @@ export function ProjectTaskTable({ username, projects, project, views, edit, com
     setView((v) => ({ ...v, filter: '全部', projectId: '', priority: 'all', completed: true }))
   }
   const toolbar = (
-    <div
-      className={`flex min-w-0 flex-wrap items-center justify-between gap-2 px-3 ${project ? 'border-b py-2' : 'pb-3'}`}
-    >
+    <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
       {views}
-      <div className="flex min-w-0 flex-auto items-center justify-end gap-2">
-        <InputGroup className="min-w-0 flex-1 sm:max-w-48">
-          <InputGroupInput
-            aria-label="搜索任务"
-            placeholder="搜索任务"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
+      {list && (
+        <div className="flex min-w-0 flex-auto items-center justify-end gap-2">
+          <InputGroup className="min-w-0 flex-1 sm:max-w-48">
+            <InputGroupInput
+              aria-label="搜索任务"
+              placeholder={single ? '搜索任务' : '搜索任务或项目'}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <InputGroupAddon>
+              <Search />
+            </InputGroupAddon>
+          </InputGroup>
+          <ViewControls
+            single={!!project}
+            storageKey={storageKey}
+            projects={projects}
+            view={view}
+            change={setView}
+            projectId={project ? '' : (selected?.id ?? '')}
+            choose={(id) => setView((v) => ({ ...v, projectId: id }))}
+            count={count}
           />
-          <InputGroupAddon>
-            <Search />
-          </InputGroupAddon>
-        </InputGroup>
-        <ViewControls
-          single={!!project}
-          storageKey={storageKey}
-          projects={projects}
-          view={view}
-          change={setView}
-          projectId={project ? '' : (selected?.id ?? '')}
-          choose={(id) => setView((v) => ({ ...v, projectId: id }))}
-          count={count}
-        />
-        {filtered && (
-          <Button type="button" variant="ghost" size="icon" aria-label="清除筛选" onClick={clear}>
-            <X />
-          </Button>
-        )}
-        {canCreate && (
-          <Button
-            type="button"
-            onClick={() =>
-              edit({
-                type: 'task',
-                project: creationProject(projects, selected?.id ?? ''),
-                milestone: view.filter === '里程碑',
-                day: view.filter === '今天截止' ? today : undefined,
-              })
-            }
-          >
-            <Plus data-icon="inline-start" />
-            新建任务
-          </Button>
-        )}
-      </div>
+          {filtered && data.length > 0 && (
+            <Button type="button" variant="ghost" size="icon" title="清除筛选" aria-label="清除筛选" onClick={clear}>
+              <X />
+            </Button>
+          )}
+          {canCreate && (
+            <Button
+              type="button"
+              onClick={() =>
+                edit({
+                  type: 'task',
+                  project: creationProject(projects, selected?.id ?? ''),
+                  milestone: view.filter === '里程碑',
+                  day: view.filter === '今天截止' ? today : undefined,
+                })
+              }
+            >
+              <Plus data-icon="inline-start" />
+              新建任务
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   )
   return (
-    <>
-      {!project && toolbar}
-      <FramePanel className="flex min-w-0 flex-1 flex-col p-0">
-        {project && toolbar}
+    <FramePanel className="flex min-w-0 flex-1 flex-col p-0">
+      {toolbar}
+      {alternative || (
         <div ref={panel} className="min-w-0 flex-1 overflow-auto" role="region" aria-label="任务表格">
           {data.length ? (
             <DataGrid
@@ -412,7 +397,7 @@ export function ProjectTaskTable({ username, projects, project, views, edit, com
             />
           )}
         </div>
-      </FramePanel>
-    </>
+      )}
+    </FramePanel>
   )
 }

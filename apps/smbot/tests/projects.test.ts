@@ -262,7 +262,7 @@ it("真实旧表升级及重启保留数据，不推断原定日，重复请求�
     expect(migrated).toMatchObject({
       id: project,
       revision: 3,
-      phase: "active",
+      phase: "completed",
       tasks: [{ id: task, completedAt: 20, revision: 4, originalDue: "", startedAt: null }],
     })
     await restart()
@@ -319,4 +319,133 @@ it("先上传再提交进展时固定附件版本，错选其他任务或重复�
   expect((await send(1, "POST", p + "/files", { task, action: "link", ...second, event: history[0].id })).statusCode).toBe(
     404,
   )
+})
+
+it("一级任务等权汇总，父里程碑随最后一个子任务完成和返工，已完成仍可增加任务", async () => {
+  const { create, send, list, restart } = setup()
+  const p = await create()
+  const state = async () => (await list(1))[0]
+  const add = async (title: string) => (await send(1, "POST", p + "/tasks", { ...sample, title })).json().id
+  const mark = (id: string, revision: number, marked = true) =>
+    send(1, "POST", "/tasks/" + id + "/actions", { revision, action: "mark", marked, due: sample.due })
+  const progress = (owner: number, id: string, revision: number, value: number) =>
+    send(owner, "PATCH", "/tasks/" + id + "/progress", { revision, progress: value })
+  expect((await state()).summary).toMatchObject({ ready: false, progress: null })
+  const a = await add("准备")
+  const b = await add("验收")
+  await progress(2, a, 1, 100)
+  await send(1, "POST", "/tasks/" + b + "/actions", { revision: 1, action: "split", titles: ["甲", "乙", "丙"] })
+  const child = async (title: string) => (await state()).tasks.find((t: { title: string }) => t.title === title)
+  const first = (await child("甲")).id
+  expect((await mark(first, 1)).statusCode).toBe(400)
+  expect((await send(1, "PUT", "/tasks/" + first, { ...sample, revision: 1, milestone: true })).statusCode).toBe(400)
+  expect((await mark(b, 2)).statusCode).toBe(200)
+  expect((await mark(b, 2, false)).statusCode).toBe(409)
+  await progress(2, first, 1, 100)
+  expect(await child("验收")).toMatchObject({ progress: 33, milestone: true, mine: false })
+  expect((await state()).summary).toMatchObject({ progress: 67, nextMilestone: b, achieved: 0, ready: false })
+  await progress(1, (await child("乙")).id, 1, 100)
+  const last = (await child("丙")).id
+  await progress(1, last, 1, 99)
+  expect((await state()).summary).toMatchObject({ progress: 99, ready: false })
+  await progress(1, last, 2, 100)
+  await restart()
+  expect(await child("验收")).toMatchObject({ progress: 100, completedAt: expect.any(Number) })
+  expect(await state()).toMatchObject({ phase: "completed", summary: { progress: 100, ready: true, achieved: 1 } })
+  await send(1, "PATCH", "/tasks/" + last + "/progress", { revision: 3, action: "reopen" })
+  expect(await child("验收")).toMatchObject({ progress: 99, completedAt: null })
+  expect(await state()).toMatchObject({ phase: "active", summary: { ready: false, achieved: 0 } })
+  await progress(1, last, 4, 100)
+  await add("回访")
+  expect(await state()).toMatchObject({ phase: "active", summary: { progress: 67, ready: false, achieved: 1 } })
+})
+
+it("拆分保留一级里程碑，旧子任务标记只能取消，空父任务不能达成或结项", async () => {
+  const { create, send, list, file } = setup()
+  const p = await create()
+  const state = async () => (await list(1))[0]
+  const id = (await send(1, "POST", p + "/tasks", { ...sample, milestone: true })).json().id
+  const split = (revision: number) => send(1, "POST", "/tasks/" + id + "/actions", { revision, action: "split", titles: ["复测"] })
+  expect((await split(1)).statusCode).toBe(200)
+  const child = (await state()).tasks.find((t: { parent: string }) => t.parent === id)
+  expect(child.milestone).toBe(false)
+  const db = new DatabaseSync(file)
+  try {
+    db.prepare("UPDATE tasks SET milestone=1,originalDue=due WHERE id=?").run(child.id)
+  } finally {
+    db.close()
+  }
+  const path = "/tasks/" + child.id
+  await send(1, "PUT", path, { ...sample, revision: 1, milestone: true })
+  expect((await state()).summary.milestones).toBe(2)
+  await send(1, "POST", path + "/actions", { action: "mark", marked: false, revision: 2 })
+  expect((await send(1, "POST", path + "/actions", { action: "mark", marked: true, revision: 3 })).statusCode).toBe(400)
+  await send(1, "DELETE", path, { revision: 3 })
+  const other = (await send(1, "POST", p + "/tasks", sample)).json().id
+  await send(2, "PATCH", "/tasks/" + other + "/progress", { revision: 1, progress: 100 })
+  const project = await state()
+  expect(project.summary).toMatchObject({ ready: false, progress: 50, milestones: 1, achieved: 0 })
+  expect((await send(1, "POST", p + "/actions", { revision: project.revision, action: "close" })).statusCode).toBe(409)
+  expect((await split(2)).statusCode).toBe(200)
+})
+
+it("项目和父任务记录进展不改计算进度，父任务资料仅创建人可维护，添加子任务不丢资料", async () => {
+  const { create, send, list } = setup()
+  const p = await create()
+  const id = (await send(1, "POST", p + "/tasks", sample)).json().id
+  const path = "/tasks/" + id + "/actions"
+  const split = (revision: number) => send(1, "POST", path, { action: "split", revision, titles: ["初稿"] })
+  const note = { action: "note", revision: 2, text: "交付范围确认" }
+  expect((await send(1, "POST", path, { ...note, revision: 1 })).statusCode).toBe(400)
+  await split(1)
+  const project = (await list(1))[0]
+  expect((await send(1, "POST", p + "/actions", { ...note, revision: project.revision, text: "排期已定" })).statusCode).toBe(200)
+  expect((await send(1, "GET", p + "/history")).json()[0]).toMatchObject({ action: "记录进展", task: null, detail: "排期已定" })
+  expect((await send(2, "POST", path, note)).statusCode).toBe(404)
+  expect((await send(1, "POST", path, { ...note, text: " " })).statusCode).toBe(400)
+  expect((await send(1, "POST", path, { ...note, progress: 100 })).statusCode).toBe(400)
+  expect((await send(1, "POST", path, note)).statusCode).toBe(200)
+  expect((await send(1, "POST", path, note)).statusCode).toBe(409)
+  expect((await send(2, "GET", p + "/history?task=" + id)).json()[0]).toMatchObject({ action: "记录进展", detail: note.text })
+  const file = { task: id, action: "upload", name: "范围.txt", data: "YQ==" }
+  expect((await send(2, "POST", p + "/files", file)).statusCode).toBe(404)
+  expect((await send(1, "POST", p + "/files", file)).statusCode).toBe(200)
+  expect((await split(3)).statusCode).toBe(200)
+  expect((await send(2, "GET", p + "/files")).body).toContain(file.name)
+  expect((await list(1))[0].summary).toMatchObject({ progress: 0, total: 2 })
+})
+
+it("仅创建人能处理空父任务，恢复不重新授权旧负责人，取消后可结项，结项后锁定", async () => {
+  const { create, send, list } = setup()
+  const p = await create()
+  const state = async () => (await list(1))[0]
+  const add = async () => (await send(1, "POST", p + "/tasks", { ...sample, milestone: true })).json().id
+  const id = await add()
+  const action = (task: string, action: string, revision = 2, member = 1) =>
+    send(member, "POST", "/tasks/" + task + "/actions", { action, revision })
+  const split = (task: string) => send(1, "POST", "/tasks/" + task + "/actions", { action: "split", revision: 1, titles: ["复核"] })
+  const empty = async (task: string) => {
+    const child = (await state()).tasks.find((t: { parent: string }) => t.parent === task)
+    await send(1, "DELETE", "/tasks/" + child.id, { revision: 1 })
+  }
+  await split(id)
+  for (const name of ["restore", "cancel"]) {
+    expect((await action(id, name)).statusCode).toBe(400)
+    expect((await action(id, name, 2, 2)).statusCode).toBe(404)
+  }
+  await empty(id)
+  expect((await action(id, "restore", 1)).statusCode).toBe(409)
+  expect((await action(id, "restore")).statusCode).toBe(200)
+  expect(await list(2)).toEqual([])
+  expect((await state()).tasks.find((t: { id: string }) => t.id === id)).toMatchObject({ group: false, progress: 0, milestone: true, mine: true })
+  expect((await action(id, "cancel", 3)).statusCode).toBe(400)
+  await send(1, "PATCH", "/tasks/" + id + "/progress", { revision: 3, progress: 100 })
+  const next = await add()
+  await split(next)
+  await empty(next)
+  expect((await action(next, "cancel")).statusCode).toBe(200)
+  const done = await state()
+  expect(done.summary).toMatchObject({ ready: true, progress: 100, milestones: 1 })
+  expect((await send(1, "POST", p + "/actions", { revision: done.revision, action: "close" })).statusCode).toBe(200)
+  expect((await send(1, "POST", p + "/actions", { revision: done.revision + 1, action: "note", text: "补充" })).statusCode).toBe(409)
 })

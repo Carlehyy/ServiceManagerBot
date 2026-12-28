@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useTable, type ColumnDef } from '@tanstack/react-table'
-import { ChevronRight, Diamond } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
 import { DataGrid, dataGridFeatures, type DataGridFeatures } from '@/components/reui/data-grid/data-grid'
 import { DataGridPagination } from '@/components/reui/data-grid/data-grid-pagination'
@@ -12,7 +12,6 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { Person } from './MemberPicker'
 import { editable, phaseNames, type Editor } from './model'
 import type { portfolio } from './portfolio'
-import { completionRate } from './timeline'
 
 type Item = ReturnType<typeof portfolio>['items'][number]
 type Props = {
@@ -27,9 +26,9 @@ function Status({ item, risks }: { item: Item } & Pick<Props, 'risks'>) {
   const { project, stats, pastTarget, issues, overdue } = item
   if (!issues.length) {
     return editable(project) && stats.ready ? (
-      <Badge variant="success-light">待结项</Badge>
+      <Badge variant="success-light">已完成</Badge>
     ) : (
-      <span>{phaseNames[project.phase ?? 'planning']}</span>
+      <Badge variant="outline">{phaseNames[project.phase ?? 'planning']}</Badge>
     )
   }
   const label = pastTarget
@@ -74,19 +73,19 @@ function Milestone({ item, edit }: { item: Item } & Pick<Props, 'edit'>) {
       title={[task.title, task.due, '里程碑 ' + stats.achieved + '/' + stats.milestones].filter(Boolean).join(' · ')}
       onClick={() => edit({ type: 'detail', task: { ...task, project } })}
     >
-      <Diamond aria-label="里程碑" />
       <span className="truncate">{task.title}</span>
+      <Badge className="md:hidden" variant="info-light">里程碑</Badge>
     </Button>
   )
 }
 
 function Rate({ project, stats }: Item) {
-  const value = completionRate(stats)
+  const value = stats.progress
   if (value === null) return <span className="text-muted-foreground">暂无任务</span>
-  const label = '已完成 ' + stats.completed + '/' + stats.total
+  const label = value + '%，一级任务已完成 ' + stats.rootCompleted + '/' + stats.rootTotal
   return (
     <div className="flex min-w-0 items-center gap-2" title={label}>
-      <Progress value={value} aria-label={project.name + ' 任务完成率'} aria-valuenow={value} aria-valuetext={label} />
+      <Progress value={value} aria-label={project.name + ' 项目进度'} aria-valuenow={value} aria-valuetext={label} />
       <span className="min-w-10 text-end text-xs font-medium tabular-nums">{value}%</span>
     </div>
   )
@@ -148,12 +147,12 @@ export function ProjectGrid({ items, go, edit, risks, onPageChange }: Props) {
       { id: 'milestone', header: '下一里程碑', size: 190, cell: ({ row }) => <Milestone item={row.original} edit={edit} /> },
       {
         id: 'target',
-        header: '目标日',
+        header: '目标日期',
         meta: secondaryColumn,
         size: 115,
         cell: ({ row }) => <span className="tabular-nums">{row.original.project.target || '—'}</span>,
       },
-      { id: 'progress', header: '完成率', size: 155, cell: ({ row }) => <Rate {...row.original} /> },
+      { id: 'progress', header: '项目进度', size: 155, cell: ({ row }) => <Rate {...row.original} /> },
     ],
     [go, edit, risks],
   )

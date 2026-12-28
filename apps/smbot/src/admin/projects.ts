@@ -27,7 +27,7 @@ import {
   visibleSQL,
 } from "./project-state.js"
 import { changeFile, getFile, listFiles, visible } from "./project-files.js"
-import { summarize } from "./project-contract.js"
+import { editable, rollup } from "./project-contract.js"
 export { ProjectError }
 const ROOT = "/api/admin/projects"
 const projectInfo = {
@@ -175,7 +175,13 @@ function workspace(db: DatabaseSync, me: PlatformAccount, members: PlatformAccou
         mine: !isGroup && !task.cancelled && assignee === me.id,
       })
   }
-  for (const project of projects.values()) project.summary = summarize(project.tasks)
+  for (const project of projects.values()) {
+    const { rows, summary } = rollup(project.tasks)
+    project.tasks = rows
+    project.summary = summary
+    // Completion is derived. It never triggers a lifecycle transition or locks edits.
+    if (editable(project) && summary.ready) project.phase = "completed"
+  }
   return { me: member(me), projects: [...projects.values()] }
 }
 
@@ -646,6 +652,7 @@ export function projectService(auth: Pick<AuthService, "listPlatformAccounts">, 
           )
             conflict()
           const marked = q.milestone ?? !!old?.milestone
+          if (old?.parent && marked && !old.milestone) invalid("子任务不能设为里程碑")
           validateSchedule(q.start, q.due, marked)
           const matches = members.filter((m) => m.username === q.assignee)
           const who = matches[0]
@@ -707,31 +714,49 @@ export function projectService(auth: Pick<AuthService, "listPlatformAccounts">, 
                 revision,
                 titles: z.array(taskInput.shape.title).min(1).max(30),
               }),
+              z.strictObject({ action: z.literal("note"), revision, text: z.string().trim().min(1).max(2000) }),
+              z.strictObject({ action: z.literal("restore"), revision }),
+              z.strictObject({ action: z.literal("cancel"), revision }),
               z.strictObject({ action: z.literal("mark"), revision, marked: z.boolean(), due: date.optional() }),
               z.strictObject({ action: z.literal("schedule"), revision, start: date, due: date }),
             ]),
             body,
           )
           const row = db
-            .prepare(`SELECT * FROM tasks WHERE id=? AND cancelled=0 AND project IN (SELECT id FROM projects WHERE owner=?)`)
+            .prepare(`SELECT * FROM tasks WHERE id=? AND cancelled=0 AND eventArchived=0 AND project IN (SELECT id FROM projects WHERE owner=?)`)
             .get(id, me.id)
           if (!row) missing()
           if (row.revision !== q.revision) conflict()
           const project = String(row.project)
           checkPhase(db, project)
-          if (q.action === "split") {
+          if (q.action === "note") {
+            if (!row.isGroup) invalid("普通任务请由负责人记录进展")
+            db.prepare("UPDATE tasks SET revision=revision+1 WHERE id=?").run(id)
+            event(db, project, id, me.id, source, "记录进展", q.text)
+          } else if (q.action === "restore" || q.action === "cancel") {
+            if (!row.isGroup || row.parent ||
+              db.prepare("SELECT 1 FROM tasks WHERE project=? AND parent=? AND cancelled=0 AND eventArchived=0").get(project, id))
+              invalid("仅可处理没有有效子任务的父任务")
+            if (q.action === "restore") {
+              // Restoring a former assignee could grant access to the whole project again.
+              db.prepare("UPDATE tasks SET isGroup=0,assignee=?,revision=revision+1 WHERE id=?").run(me.id, id)
+              event(db, project, id, me.id, source, "恢复为普通任务", "由项目创建人负责")
+            } else {
+              db.prepare("UPDATE tasks SET cancelled=1,revision=revision+1 WHERE id=?").run(id)
+              event(db, project, id, me.id, source, "取消父任务")
+            }
+            db.prepare("UPDATE projects SET revision=revision+1 WHERE id=?").run(project)
+          } else if (q.action === "split") {
             if (
               row.parent ||
-              row.milestone ||
-              row.originalDue ||
               row.ongoing ||
               row.blockedAt ||
               row.cancelled ||
               db.prepare("SELECT 1 FROM project_events WHERE task=? AND action IN ('遇到困难','撤销完成')").get(id) ||
-              db.prepare("SELECT 1 FROM project_links WHERE task=?").get(id)
+              (!row.isGroup && db.prepare("SELECT 1 FROM project_links WHERE task=?").get(id))
             )
-              invalid("仅可拆分未开始且没有资料的普通任务")
-            db.prepare("UPDATE tasks SET isGroup=1,revision=revision+1 WHERE id=?").run(id)
+              invalid("仅可拆分未开始且没有资料的一级任务")
+            db.prepare("UPDATE tasks SET isGroup=1,start='',revision=revision+1 WHERE id=?").run(id)
             for (const [index, title] of q.titles.entries()) {
               const child = nextId()
               const inherit = !index && !row.isGroup
@@ -755,9 +780,11 @@ export function projectService(auth: Pick<AuthService, "listPlatformAccounts">, 
             db.prepare("UPDATE projects SET revision=revision+1 WHERE id=?").run(project)
             event(db, project, id, me.id, source, "添加子任务", q.titles.join("、"))
           } else {
-            if (row.isGroup) invalid("请在子任务中修改")
+            if (q.action === "schedule" && row.isGroup && (!row.milestone || q.start))
+              invalid("父任务仅可调整里程碑截止日")
+            if (q.action === "mark" && q.marked && row.parent) invalid("子任务不能设为里程碑")
             const marked = q.action === "mark" ? q.marked : !!row.milestone
-            const start = q.action === "schedule" ? q.start : String(row.start),
+            const start = row.isGroup ? "" : q.action === "schedule" ? q.start : String(row.start),
               due = q.due ?? String(row.due)
             validateSchedule(start, due, marked)
             db.prepare(

@@ -58,9 +58,9 @@ const inputs = {
 type Name = keyof typeof inputs
 const descriptions: Record<Name, string> = {
   list_projects: "列出当前成员可见项目、本人身份、项目版本、进度与逾期统计。可按名称 q、是否自己创建 owned 筛选。",
-  get_project: "查询项目的负责人、进度、任务数与排期摘要。任务明细请用 list_tasks。",
+  get_project: "查询项目负责人、任务数和排期。progress 为逐层等权进度，rootCompleted/rootTotal 为一级任务完成数与总数，completed/total 为执行项计数。任务明细请用 list_tasks。",
   list_tasks:
-    "默认查询可推进项目，传 projectId 可查历史项目。按截止日期升序列出任务与版本。mine=true 查本人，open 指未完成，overdue 指已逾期未完成。dueFrom 和 dueTo 包含当天。q 搜索标题与说明。",
+    "默认查询可推进项目，传 projectId 可查历史项目。按截止日期升序列出任务与版本。mine=true 查本人，open 指未完成，overdue 指已逾期未完成。dueFrom 和 dueTo 包含当天。q 搜索标题与说明。group=true 是汇总里程碑，进度由子任务决定，不可直接更新。",
   get_task: "查询可见任务详情、说明、负责人、进度、日期和版本。",
   search_project_members: "按姓名或账号搜索可分派的普通成员，不含本人。重名需向用户澄清，不猜测账号。",
   create_project: "创建本人项目，可附 tasks 一起排期，返回预览 ID 和版本。负责人默认本人。",
@@ -100,7 +100,7 @@ function findTask(space: ProjectWorkspace, taskId: string) {
 }
 
 function summary({ id, tasks, name, phase, owned, revision, owner, target }: Project, today: string) {
-  const leaves = tasks.filter((t) => !t.group && !t.cancelled)
+  const stats = summarize(tasks, today)
   return {
     name,
     phase,
@@ -109,8 +109,8 @@ function summary({ id, tasks, name, phase, owned, revision, owner, target }: Pro
     owner,
     target,
     projectId: id,
-    ...summarize(leaves, today),
-    averageProgress: leaves.length ? Math.round(leaves.reduce((n, t) => n + t.progress, 0) / leaves.length) : null,
+    ...stats,
+    averageProgress: stats.progress,
   }
 }
 
@@ -151,11 +151,11 @@ function readProject(store: Projects, name: Name, args: unknown) {
   const rows = projects
     .flatMap((p) =>
       p.tasks
-        .filter((t) => !t.cancelled && !t.group)
+        .filter((t) => !t.cancelled && (!t.group || t.milestone))
         .filter(
           (t) =>
             (f.mine === undefined || t.mine === f.mine) &&
-            (!f.assignee || t.assignee.username === f.assignee) &&
+            (!f.assignee || (!t.group && t.assignee.username === f.assignee)) &&
             (!f.q || (t.title + " " + t.description).toLowerCase().includes(f.q.toLowerCase())) &&
             (!f.priority || t.priority === f.priority) &&
             (!f.dueFrom || t.due >= f.dueFrom) &&
@@ -181,6 +181,7 @@ function readProject(store: Projects, name: Name, args: unknown) {
             priority,
             revision,
             milestone,
+            group,
             originalDue,
             blockedAt,
             parent,
@@ -191,13 +192,14 @@ function readProject(store: Projects, name: Name, args: unknown) {
             owned: p.owned,
             taskId: id,
             title,
-            assignee,
+            assignee: group ? undefined : assignee,
             mine,
             start,
             due,
             progress,
             priority,
             milestone,
+            group,
             originalDue,
             blockedAt,
             parent,
@@ -494,7 +496,7 @@ export async function projectProvider(store: Projects, check: () => void, signal
       instructions:
         "北京时间今天是" +
         projectToday() +
-        "。项目管理使用项目工具，先查目标、本人权限、ID 和版本。按目标拆分任务和排期，尊重空项目要求。可根据预览结果继续查询和修改，重名或目标不明确先询问。",
+        "。「日程管理」中的项目、任务和排期使用项目工具，先查目标、本人权限、ID 和版本。按目标拆分任务和排期，尊重空项目要求。可根据预览结果继续查询和修改，重名或目标不明确先询问。",
       allowed: (key) => names.includes(key as Name),
       close,
       receipt: (plan) => projectReceipt(store, plan),

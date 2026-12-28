@@ -91,7 +91,7 @@ export function DayItems({ day, close, open }: DayItemsProps) {
         {items.map(({ occurrence }) => {
           const { event } = occurrence
           const row = event.data
-          const context = row && row.project.name + ' · ' + row.assignee.name
+          const context = row && row.project.name + (row.group ? '' : ' · ' + row.assignee.name)
           return (
             <Button
               type="button"

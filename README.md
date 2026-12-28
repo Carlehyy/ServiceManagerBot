@@ -72,14 +72,14 @@
 <tr>
 <td valign="middle">
 
-### 项目管理
+### 日程管理
 
-用甘特图统筹排期，在任务清单中跟进负责人、截止日期和进度。
+用甘特图统筹排期，在任务清单中跟进负责人、截止日期和进度。一级任务可标为里程碑。进度按层级等权汇总，全部完成后仍可编辑，手动结项后锁定。
 
-[管理项目与任务](docs/guides/服务经理智能团队使用指南.md#7-项目管理)
+[管理项目与任务](docs/guides/服务经理智能团队使用指南.md#7-日程管理)
 
 </td>
-<td><a href="docs/assets/readme/projects.webp"><img src="docs/assets/readme/projects.webp" width="100%" alt="项目管理完整工作区，在同一项目的甘特图与九项任务清单之间切换"></a></td>
+<td><a href="docs/assets/readme/projects.webp"><img src="docs/assets/readme/projects.webp" width="100%" alt="日程管理完整工作区，在同一项目的甘特图与九项任务清单之间切换"></a></td>
 </tr>
 <tr>
 <td valign="middle">
@@ -158,7 +158,7 @@ npm run preview:assistant
 flowchart TB
   web["Web 工作区"] --> server["TypeScript 单进程 · API 与消息处理"]
   channels["工单、监控、审批"] -->|Webhook| hub["事件中枢"]
-  hub -->|任务登记与关联| tasks["项目管理"]
+  hub -->|任务登记与关联| tasks["日程管理"]
   hub -->|按策略判断| personal
   hub -->|规则直派| agents
   server -->|查看进展与提交决定| hub

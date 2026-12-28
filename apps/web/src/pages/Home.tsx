@@ -1,3 +1,4 @@
+import { routeLabel } from '@/lib/router'
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, Maximize2, Menu, Pause, Play, X } from 'lucide-react'
 import { PlatformMark } from '@/components/layout'
@@ -29,7 +30,7 @@ const sections = [
 const products = [
   { name: '数字员工', href: '/digital-employee', art: bloom, title: 'Agent', recording: agent, description: '用 AI 整理割接安排' },
   { name: '知识治理', href: '/knowledge', art: pages, title: 'Wiki', recording: wiki, description: '检索回退条件与原文' },
-  { name: '项目管理', href: '/todo', art: path, title: 'Plan', recording: plan, description: '用甘特图更新任务进度' },
+  { name: routeLabel('/todo'), href: '/todo', art: path, title: 'Plan', recording: plan, description: '用甘特图更新任务进度' },
   { name: '轻量应用', href: '/apps', art: blocks, title: 'Apps', recording: apps, description: '计算工单截止时间' },
 ]
 

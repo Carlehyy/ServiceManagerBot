@@ -243,10 +243,12 @@ export function ProjectDialog({
                 </>
               ) : (
                 <>
-                  <Field orientation="horizontal">
-                    <Checkbox id="milestone" checked={milestone} onCheckedChange={(v) => setMilestone(v === true)} />
-                    <FieldLabel htmlFor="milestone">设为里程碑</FieldLabel>
-                  </Field>
+                  {!task?.parent && (
+                    <Field orientation="horizontal">
+                      <Checkbox id="milestone" checked={milestone} onCheckedChange={(v) => setMilestone(v === true)} />
+                      <FieldLabel htmlFor="milestone">设为里程碑</FieldLabel>
+                    </Field>
+                  )}
                   {milestone && <FieldDescription>项目和日历会突出这项交付，勾选完成即达成。</FieldDescription>}
                   <Field>
                     <FieldLabel htmlFor="start">计划开始日</FieldLabel>

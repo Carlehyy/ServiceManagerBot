@@ -1,4 +1,4 @@
-import { dueOrder, editable, late, projectDay, summarize, taskRows, type Project, type Row } from './model'
+import { dueOrder, editable, late, projectDay, summarize, scheduleRows, type Project, type Row } from './model'
 
 export const labels = { all: '项目总数', active: '进行中', risk: '风险项目', late: '有逾期', follow: '需我介入' }
 export type Filter = keyof typeof labels
@@ -14,7 +14,7 @@ function snapshot(project: Project, today: string) {
   const pastTarget = !!(current && project.target && project.target < today && !stats.ready)
   const issues: Action[] = []
   if (current) {
-    for (const task of taskRows([project]).sort(dueOrder)) {
+    for (const task of scheduleRows([project]).sort(dueOrder)) {
       if (task.progress === 100) continue
       const overdue = late(task, today)
       const beyond = !!project.target && task.due > project.target
@@ -48,7 +48,7 @@ export function portfolio(projects: Project[], key = '', today = projectDay()) {
     )
   const groups = {
     all,
-    active: all.filter((p) => p.project.phase === 'active'),
+    active: all.filter((p) => p.project.phase === 'active' && !p.stats.ready),
     risk: all.filter((p) => p.issues.length),
     late: all.filter((p) => p.overdue),
     follow: all.filter((p) => p.actions.length),
