@@ -232,7 +232,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 ## 权限配置与旧书签
 
-助手管理的「我的通道」独立加载六种通道，不加载权限策略或员工目录。点已绑定的助手名时才按需读取其工作区并打开详情，关闭后保留通道筛选。来源列表与配置抽屉共用 `channels/ChannelLogo.tsx`，品牌标志及授权见 `apps/web/public/channel-logos/`。`channels/ChannelsPanel.tsx` 展示按异常排序的已配置通道、对应的排障入口与可展开的接入目录。`channels/channelOverview.ts` 区分当前连接与上次处理结果，`users/ComputerInsights.tsx` 按连接状态、助手启用状态与升级进度计算设备筛选结果。`ChannelSheet.tsx` 维护接入参数、测试、助手绑定、模型覆盖与移除。测试结果随表单参数变更清除。`users/DraftExit.tsx` 为助手、OpenBot 和通道表单提供退出确认，草稿仅在弹窗内持有。`WechatLogin.tsx` 负责扫码和验证码，`DiscordScope.tsx` 维护频道范围与私聊授权。管理面 `/api/admin/channels` 仅限普通成员本人会话，外部 Webhook 在 `/api/channel-hooks/:id` 单独鉴权。服务端见 `apps/smbot/src/channels/`，协议见 `docs/guides/message-channels.md`。
+助手管理的「我的通道」独立加载六种通道，不加载权限策略或员工目录。点已绑定的助手名时才按需读取其工作区并打开详情，关闭后保留通道筛选。来源列表与配置抽屉共用 `channels/ChannelLogo.tsx`，品牌标志及授权见 `apps/web/public/channel-logos/`。`channels/ChannelsPanel.tsx` 展示按异常排序的已配置通道、最近处理结果和对应的排障入口。卡片底部的近七天受理量定位到对应通道的 7 天消息量趋势。`channels/channelOverview.ts` 区分当前连接与上次处理结果，`users/ComputerInsights.tsx` 按连接状态、助手启用状态与升级进度计算设备筛选结果。`ChannelSheet.tsx` 维护接入参数、测试、助手绑定、模型覆盖与移除。测试结果随表单参数变更清除。`users/DraftExit.tsx` 为助手、OpenBot 和通道表单提供退出确认，草稿仅在弹窗内持有。`WechatLogin.tsx` 负责扫码和验证码，`DiscordScope.tsx` 维护频道范围与私聊授权。管理面 `/api/admin/channels` 仅限普通成员本人会话，外部 Webhook 在 `/api/channel-hooks/:id` 单独鉴权。服务端见 `apps/smbot/src/channels/`，协议见 `docs/guides/message-channels.md`。
 
 WeLink 入站权限保留在服务端。后台账号绑定（`adminBindings`）由机主经 `PUT /api/admin/access-policy` 维护，角色派发 MCP 令牌经管理接口 `/api/admin/mcp-tokens` 签发与撤销，界面不再提供这两张卡片。旧群名单键（群白 / 黑名单、群内成员名单）已退役：通用配置接口写入返回 400，磁盘旧值只读兼容。
 

@@ -64,6 +64,7 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle, 
   const testLabel = kind === 'webhook' ? '测试助手' : '测试连接'
   const testUnavailable = channelTestUnavailable(row, agent)
   const recovery = issue?.target
+  const trend = volume == null ? '近七天趋势' : `近七天 ${volume.toLocaleString('zh-CN')} 条`
   return <Card size="sm" aria-label={name + ' 通道'}>
     <CardContent className="flex flex-1 flex-col gap-3">
       <div className="flex items-center gap-2">
@@ -74,16 +75,19 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle, 
           <Switch id={'channel-toggle-' + kind} aria-label={'启用' + name} checked={row.enabled} disabled={!!pending} onCheckedChange={() => toggle(row)} />
         </div>
       </div>
+      <dl className="flex min-w-0 flex-col gap-1 border-b pb-3">
+        <dt className="text-xs font-medium text-muted-foreground">最近处理</dt>
+        <dd className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          {receipt ? <><Result outcome={receipt.outcome} /><Received time={receipt.time} /></>
+            : <span className="text-sm text-muted-foreground">暂无处理记录</span>}
+        </dd>
+      </dl>
       <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1">
         <dt className="text-xs text-muted-foreground">运行状态</dt>
         <dd><Badge variant={issue ? 'destructive-light' : ready ? 'success-light' : row.enabled ? 'info-light' : 'outline'}>{label}</Badge></dd>
         <dt className="text-xs text-muted-foreground">处理助手</dt>
         <dd className="min-w-0">
           {link && agent ? link(agent.id, agent.name) : <span className="break-words">{agent?.name ?? '无可用绑定'}</span>}
-        </dd>
-        <dt className="text-xs text-muted-foreground">上次处理</dt>
-        <dd className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          {receipt ? <><Result outcome={receipt.outcome} /><Received time={receipt.time} /></> : '暂无接收记录'}
         </dd>
       </dl>
       {issue && <div className="flex flex-wrap items-center justify-between gap-2">
@@ -97,11 +101,10 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle, 
       </div>}
     </CardContent>
     <CardFooter className="flex-wrap justify-between gap-1">
-      <Button type="button" variant="ghost" size="sm" className="min-w-0" aria-label={`查看${name}近七天趋势`}
+      <Button type="button" variant="link" size="sm" className="min-w-0 text-muted-foreground hover:text-foreground"
+        aria-label={volume == null ? `查看${name}近七天趋势` : `${trend}，查看${name}近七天趋势`}
         onClick={() => analyze(row.id)}>
-        <ChartSpline data-icon="inline-start" /><span className="truncate">
-          {volume == null ? '近七天趋势' : `近七天 ${volume.toLocaleString('zh-CN')} 条`}
-        </span>
+        <ChartSpline data-icon="inline-start" /><span className="truncate tabular-nums">{trend}</span>
       </Button>
       <div className="flex flex-wrap items-center justify-end gap-1">
         <Button type="button" size="sm" variant="ghost" aria-label={'配置' + name}

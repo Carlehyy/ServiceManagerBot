@@ -96,20 +96,22 @@ export function TrendChart({ metric, series }: { metric: HistoryMetric; series: 
   </ChartContainer>
 }
 
-function HistoryBody({ report, hosts, select, expanded, setExpanded, comparison }: {
+type ChannelMetric = Exclude<HistoryMetric, 'uptime'>
+
+function HistoryBody({ report, hosts, select, expanded, setExpanded, comparison, channelMetric, setChannelMetric }: {
   comparison: Operations['comparison']
   report: Summary; hosts: boolean; select?: (id: string) => void
   expanded: boolean; setExpanded: (value: boolean) => void
+  channelMetric: ChannelMetric; setChannelMetric: (value: ChannelMetric) => void
 }) {
   const mobile = useIsMobile()
-  const [selected, setSelected] = useState<HistoryMetric>('volume')
-  const metric = hosts ? 'uptime' : selected
+  const metric = hosts ? 'uptime' : channelMetric
   const { totals: t, series, observed, most } = report
   const change = comparison && periodChange(comparison, metric)
   const issue = hosts ? most?.offline : most?.failed
   const details = <div className="flex min-w-0 flex-col gap-3 max-md:pt-2">
-    {!hosts && <ToggleGroup type="single" value={selected} aria-label="趋势指标" size="sm" variant="outline" spacing={0}
-      onValueChange={value => { if (value === 'volume' || value === 'success' || value === 'avgSeconds') setSelected(value) }}>
+    {!hosts && <ToggleGroup type="single" value={channelMetric} aria-label="趋势指标" size="sm" variant="outline" spacing={0}
+      onValueChange={value => { if (value === 'volume' || value === 'success' || value === 'avgSeconds') setChannelMetric(value) }}>
       <ToggleGroupItem value="volume">消息量</ToggleGroupItem>
       <ToggleGroupItem value="success">成功率</ToggleGroupItem>
       <ToggleGroupItem value="avgSeconds">耗时</ToggleGroupItem>
@@ -152,6 +154,7 @@ export function useOperations(kind: HistoryKind, resources: Resource[], active =
   const [id, setId] = useState('')
   const target = useResultList()
   const [expanded, setExpanded] = useState(false)
+  const [channelMetric, setChannelMetric] = useState<ChannelMetric>('volume')
   const selected = resources.some(r => r.id === id) ? id : ''
   const scope = resources.length ? JSON.stringify(resources.map(r => r.id)) : ''
   const { data, updated, error, busy, reload } = useHistory(kind, scope, active)
@@ -161,10 +164,12 @@ export function useOperations(kind: HistoryKind, resources: Resource[], active =
   function analyze(id: string) {
     setId(id)
     setPeriod(7)
+    setChannelMetric('volume')
     setExpanded(true)
     target.reveal()
   }
-  return { kind, resources, period, setPeriod, selected, setId, weeks, report, comparison, busy, updated, error, reload, target: target.target, analyze, expanded, setExpanded }
+  return { kind, resources, period, setPeriod, selected, setId, weeks, report, comparison, busy, updated, error, reload,
+    target: target.target, analyze, expanded, setExpanded, channelMetric, setChannelMetric }
 }
 
 export type Operations = ReturnType<typeof useOperations>
@@ -228,6 +233,7 @@ export function OperationsTrend({ operations }: { operations: Operations }) {
         <p className="text-sm">近 {period} 天暂无{hosts ? '在线采样' : '通道记录'}</p>
         <p className="text-xs text-muted-foreground">{hosts ? '已配对的电脑每分钟采样一次，撤销配对或平台停机期间留空。' : '通道启用后开始记录，未采集的日期留空。'}</p>
       </div> : <HistoryBody comparison={operations.comparison} hosts={hosts} report={report} expanded={operations.expanded} setExpanded={operations.setExpanded}
+        channelMetric={operations.channelMetric} setChannelMetric={operations.setChannelMetric}
         select={!selected && resources.length > 1 ? setId : undefined} />}
     </OverviewPanel>
   </div>

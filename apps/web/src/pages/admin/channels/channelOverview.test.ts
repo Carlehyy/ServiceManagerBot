@@ -54,7 +54,10 @@ it('来源卡区分已连接但处理失败和授权失效，未观测时不显�
     }))
   }
   const failed = card(channel('dingtalk', { outcome: 'failed', last: 10 }), 2)
-  for (const text of ['运行状态', '已连接', '上次处理', '处理失败', '近七天 2 条', '配置钉钉', '测试连接 · 钉钉']) expect(failed).toContain(text)
+  for (const text of ['运行状态', '已连接', '最近处理', '处理失败', '近七天 2 条', '配置钉钉', '测试连接 · 钉钉']) expect(failed).toContain(text)
+  expect(failed.indexOf('最近处理')).toBeLessThan(failed.indexOf('运行状态'))
+  expect(failed).toMatch(/<dd[^>]*>.*?处理失败<\/span><time dateTime="1970-01-01T00:00:00\.010Z"/)
+  expect(failed).toContain('近七天 2 条，查看钉钉近七天趋势')
   const expired = card(channel('wechat', { state: 'expired' }), null)
   expect(expired).toContain('微信授权过期')
   expect(expired).toContain('重新扫码')
@@ -69,7 +72,9 @@ it('来源卡区分已连接但处理失败和授权失效，未观测时不显�
   expect(card(channel('feishu', { agentId: 'unknown' }), null)).toContain('更换助手')
   expect(card(channel('mqtt', { state: 'connecting' }), null)).toContain('连接中')
   expect(card(channel('mqtt', { enabled: false }), null)).toContain('已停用')
-  expect(card(channel('mqtt'), null)).toContain('暂无接收记录')
+  const empty = card(channel('mqtt'), null)
+  expect(empty).toContain('暂无处理记录')
+  expect(empty).not.toContain('<time')
 })
 
 it('恢复入口优先说明凭据失效，Webhook 的助手测试与密钥状态无关', () => {
