@@ -7,6 +7,7 @@
  *   编辑器产出的完整属性先收敛成它，保存后才能用字符串比较判断后端是否调整过内容；
  * - 上传占位（uploadPlaceholder）只存在于工作副本里，带占位的正文不能发布。
  */
+import { noteColor, noteAlign, type NoteAlign, type NoteColor } from '../../../../../../smbot/src/admin/note-contract'
 import type { NoteTable, NoteTaskList, NoteContents } from '../../../../../../smbot/src/admin/note-contract'
 export type MediaKind = 'image' | 'audio' | 'video'
 
@@ -27,6 +28,7 @@ const MEDIA_SRC_RE = new RegExp(`^${COMMUNITY_MEDIA_PREFIX.replaceAll('/', '\\/'
 
 export type PostTextMark =
   | { type: 'bold' | 'italic' | 'strike' | 'underline' | 'code' }
+  | { type: 'highlight', attrs: { color: NoteColor } }
   | { type: 'link', attrs: { href: string } }
 
 export interface PostText { type: 'text', text: string, marks?: PostTextMark[] }
@@ -38,8 +40,8 @@ export type PostBlock =
   | NoteTaskList<PostBlock>
   | NoteTable<PostBlock>
   | NoteContents
-  | { type: 'paragraph', content?: PostInline[] }
-  | { type: 'heading', attrs: { level: 1 | 2 | 3 }, content?: PostInline[] }
+  | { type: 'paragraph', attrs?: { textAlign: NoteAlign }, content?: PostInline[] }
+  | { type: 'heading', attrs: { level: 1 | 2 | 3, textAlign?: NoteAlign }, content?: PostInline[] }
   | { type: 'codeBlock', content?: Array<{ type: 'text', text: string }> }
   | { type: 'blockquote', content: PostBlock[] }
   | { type: 'bulletList', content: PostListItem[] }
@@ -117,9 +119,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 
 const SIMPLE_MARKS: ReadonlySet<string> = new Set(['bold', 'italic', 'strike', 'underline', 'code'])
 /** 样式按固定顺序输出：与服务端规范化后的顺序一致。 */
-const MARK_ORDER = ['link', 'bold', 'italic', 'strike', 'underline', 'code'] as const
+const MARK_ORDER = ['link', 'highlight', 'bold', 'italic', 'strike', 'underline', 'code'] as const
 
-function compactMarks(input: unknown): PostTextMark[] | undefined {
+function compactMarks(input: unknown, note: boolean): PostTextMark[] | undefined {
   if (!Array.isArray(input)) return undefined
   const byType = new Map<string, PostTextMark>()
   for (const mark of input) {
@@ -127,6 +129,9 @@ function compactMarks(input: unknown): PostTextMark[] | undefined {
     const type = str(mark.type)
     if (SIMPLE_MARKS.has(type)) {
       if (!byType.has(type)) byType.set(type, { type } as PostTextMark)
+    } else if (note && type === 'highlight') {
+      const color = isRecord(mark.attrs) && noteColor(mark.attrs.color)
+      if (color) byType.set(type, { type, attrs: { color } })
     } else if (type === 'link') {
       const href = isRecord(mark.attrs) ? mark.attrs.href : undefined
       if (isSafePostHref(href) && !byType.has(type)) byType.set(type, { type, attrs: { href } })
@@ -143,7 +148,8 @@ function compactMarks(input: unknown): PostTextMark[] | undefined {
 
 /** 节点上允许保留的属性键；不在表里的节点不带属性。 */
 const NODE_ATTRS: Readonly<Record<string, readonly string[]>> = {
-  heading: ['level'],
+  heading: ['level', 'textAlign'],
+  paragraph: ['textAlign'],
   taskItem: ['checked'],
   orderedList: ['start'],
   image: ['src', 'alt'],
@@ -156,34 +162,34 @@ const NODE_ATTRS: Readonly<Record<string, readonly string[]>> = {
  * 把编辑器产出的文档收敛成发给后端的紧凑格式。只认已知的节点与属性；
  * 不认识的节点原样透传类型、不带属性，由后端决定去留（后端是最终口径）。
  */
-export function compactPostDoc(value: unknown): PostDoc {
+export function compactPostDoc(value: unknown, mode: 'post' | 'note' = 'post'): PostDoc {
   const source = isRecord(value) ? value : {}
   const content = Array.isArray(source.content) ? source.content : []
-  const blocks = content.map(compactBlock).filter((block): block is PostBlock => block !== null)
+  const blocks = content.map(item => compactBlock(item, mode === 'note')).filter((block): block is PostBlock => block !== null)
   return { type: 'doc', content: blocks.length > 0 ? blocks : [{ type: 'paragraph' }] }
 }
 
-function compactBlock(value: unknown): PostBlock | null {
+function compactBlock(value: unknown, note: boolean): PostBlock | null {
   if (!isRecord(value)) return null
   const type = str(value.type)
   const out: Record<string, unknown> = { type }
-  const attrs = compactAttrs(type, isRecord(value.attrs) ? value.attrs : {})
+  const attrs = compactAttrs(type, isRecord(value.attrs) ? value.attrs : {}, note)
   if (attrs) out.attrs = attrs
   if (Array.isArray(value.content)) {
-    const content = value.content.map(compactBlock).filter((block): block is PostBlock => block !== null)
+    const content = value.content.map(item => compactBlock(item, note)).filter((block): block is PostBlock => block !== null)
     if (content.length > 0) out.content = content
   }
   if (type === 'text') {
     const text = str(value.text)
     if (!text) return null
     out.text = text
-    const marks = compactMarks(value.marks)
+    const marks = compactMarks(value.marks, note)
     if (marks) out.marks = marks
   }
   return out as PostBlock
 }
 
-function compactAttrs(type: string, attrs: Record<string, unknown>): Record<string, unknown> | undefined {
+function compactAttrs(type: string, attrs: Record<string, unknown>, note: boolean): Record<string, unknown> | undefined {
   const allowed = NODE_ATTRS[type]
   if (!allowed) return undefined
   const out: Record<string, unknown> = {}
@@ -191,6 +197,7 @@ function compactAttrs(type: string, attrs: Record<string, unknown>): Record<stri
     const value = attrs[key]
     if (value === undefined || value === null || value === '') continue
     if (key === 'start' && value === 1) continue
+    if (key === 'textAlign' && (!note || !noteAlign(value))) continue
     out[key] = value
   }
   return Object.keys(out).length > 0 ? out : undefined

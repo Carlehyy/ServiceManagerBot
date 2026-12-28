@@ -21,7 +21,7 @@ import { Frame } from '@/components/reui/frame'
 import { Command, CommandGroup, CommandItem, CommandList, CommandShortcut } from '@/components/ui/command'
 import { matchingBlocks, slashRange, type BlockCommand } from './documentEditing'
 
-const icons = {
+export const icons = {
   paragraph: Type,
   h1: Heading1,
   h2: Heading2,

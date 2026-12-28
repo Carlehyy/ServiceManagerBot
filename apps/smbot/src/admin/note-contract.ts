@@ -60,3 +60,16 @@ export interface NoteTaskList<B> {
   content: NoteTask<B>[]
 }
 export type NoteContents = { type: "noteContents" }
+
+/** 仅允许固定的笔记展示属性。左对齐为默认值，不写入正文。 */
+export const highlights = ["yellow", "green", "blue", "pink", "violet"] as const
+export type NoteColor = (typeof highlights)[number]
+export type NoteAlign = "center" | "right" | "justify"
+
+export function noteColor(value: unknown): NoteColor | undefined {
+  return highlights.find(color => color === value)
+}
+
+export function noteAlign(value: unknown): NoteAlign | undefined {
+  return value === "center" || value === "right" || value === "justify" ? value : undefined
+}

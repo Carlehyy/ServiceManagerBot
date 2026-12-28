@@ -1201,3 +1201,13 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
     radial-gradient(ellipse at 100% 100%,color-mix(in srgb,var(--banner-violet) 28%,transparent),transparent 72%),
     var(--muted);
 }
+
+/* 笔记荧光笔，正文与选色预览共用同一组标记色。 */
+[data-note-color="yellow"], [data-note-scroll] mark[data-color="yellow"] { background-color: var(--color-yellow-200); }
+[data-note-color="green"], [data-note-scroll] mark[data-color="green"] { background-color: var(--color-emerald-200); }
+[data-note-color="blue"], [data-note-scroll] mark[data-color="blue"] { background-color: var(--color-sky-200); }
+[data-note-color="pink"], [data-note-scroll] mark[data-color="pink"] { background-color: var(--color-pink-200); }
+[data-note-color="violet"], [data-note-scroll] mark[data-color="violet"] { background-color: var(--color-violet-200); }
+[data-note-color], [data-note-scroll] mark[data-color] { color: var(--color-zinc-950); }
+[data-note-scroll] [data-note-dragging] { opacity: 0.5; }
+[data-note-scroll] [data-note-selected] { background-color: var(--muted); }

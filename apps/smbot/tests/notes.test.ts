@@ -344,3 +344,22 @@ it("文档支持一级标题、勾选状态、表格与目录，跨重启可搜�
       (await send(1, path, { ...doc, revision: 1, content: { type: "doc", content: [invalid] } })).statusCode,
     ).toBe(400)
 })
+
+it("笔记保存对齐、标记色和链接，拒绝未知颜色、任意 CSS 与无效链接", async () => {
+  const { send, restart } = setup()
+  const path = "/" + randomUUID()
+  const data = (textAlign: string, color: string, href = "https://example.org/") => ({
+    ...doc, content: { type: "doc", content: [
+      { type: "heading", attrs: { level: 2, textAlign } },
+      { type: "paragraph", attrs: { textAlign }, content: [{ type: "text", text: "复盘", marks: [
+        { type: "link", attrs: { href } }, { type: "highlight", attrs: { color } },
+      ] }] },
+    ] },
+  })
+  for (const invalid of [data("right", "url(x)"), data("right;color:red", "blue"), data("justify", "yellow", "javascript:x")])
+    expect((await send(1, path, invalid)).statusCode).toBe(400)
+  const valid = data("center", "violet")
+  expect((await send(1, path, valid)).statusCode).toBe(200)
+  await restart()
+  expect((await send(1, path)).json().content).toEqual(valid.content)
+})
