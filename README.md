@@ -1,9 +1,8 @@
 # ServiceManagerBot（服务经理智能团队）
 
-作者：胡溢洋 / h00914276  
-基线版本：**1.0.0-rc.4**（2026-12-19）· GitHub 私有仓 `Carlehyy/ServiceManagerBot` · UNLICENSED（内部项目，不公开）
+基线版本 **1.0.0-rc.4**（2026-12-19） · 许可 `UNLICENSED`
 
-面向服务经理团队的企业智能协作平台，包含 WeLink 机器人与 Web 工作区。成员在 WeLink 里提问，问题交给**成员自己电脑上的 AI 助手**（ZCode、CodeAgent 3.x、DeepSeek、Codex）处理；平台负责账号、权限、电脑配对和会话记录。
+面向服务经理团队的智能协作平台，提供 Web 工作区、项目管理和数字员工。成员可在工作区使用运行于自己电脑上的 AI 助手（ZCode、CodeAgent 3.x、DeepSeek、Codex）。平台管理账号、权限、电脑配对和会话记录。
 
 数字员工配合 Daemon 0.28.0，本人使用自己的 ZCode、Codex、DeepSeek Harness 和 CodeAgent 3.x 时，工具权限由目标机账号和 Agent 决定，原生授权请求可在会话中回答。Codex、ZCode 和 DeepSeek Harness 默认分开保存后台会话，在 Mac 上共用执行名额，满载时排队。平台短暂重启后可以接收已开始的回复。在 Mac 上，后台进程自动沿用代理，正式提问优先于模型探测。平台在电脑空闲时同步模型目录和思考深度。已同步的选项可直接浏览，多来源时先选服务商。首次读取或选项过期时可能需要等待。本人使用 Codex 时直接使用原生终端，详见[后台运行设置](docs/guides/configuration.md#mac-后台读取模型)。Daemon 根据电脑负载限制新任务，机主可按应用选择是否开启[桌面联动](docs/guides/configuration.md#mac-桌面会话同步)。
 
@@ -17,7 +16,7 @@
 - 普通成员打开「外部集成」可从首张卡片上传仅本人可用的插件，管理版本并下载本人上传的 ZIP，或进入[插件市场](docs/guides/personal-plugins.md#浏览与管理)搜索、下载和安装[十一款 Octop 工具](docs/guides/personal-plugins.md#添加-octop-工具)，管理[个人插件](docs/guides/personal-plugins.md)、[HTTP 工具](docs/guides/personal-http-plugins.md)和 [GitHub 私库调试与调用记录](docs/guides/personal-plugin-activity.md)。管理员在「团队配置 → 插件市场」发布版本和管理上下架。
 - **后台外观**：首次访问默认浅色活力橙。右上角「切换主题」可分别选择明暗模式和配色皮肤，偏好保存在当前浏览器。
 - **运行形态**：TypeScript 单进程，一个 Node 进程负责消息处理、管理 API 和管理后台（`apps/smbot` + `apps/web`）。
-- **答疑后端**：WeLink 角色答疑使用 ACP。后台「数字员工」另支持通过 Daemon 0.5.0 连接目标电脑上的 OpenBot v2，同步已有 Bot 并按需启用，详见[使用指南](docs/guides/服务经理智能团队使用指南.md)。助手运行在目标机的用户级 Daemon（`apps/smbot-daemon`）上，Daemon 主动出站连接平台；平台不登录任何主机，目标机不需要开放入站端口。
+- **助手接入**：数字员工通过 ACP 使用目标电脑上的 AI 助手，也可通过 Daemon 连接 OpenBot v2。目标电脑上的用户级 Daemon（`apps/smbot-daemon`）主动连接平台。详见[使用指南](docs/guides/服务经理智能团队使用指南.md)。
 - **灵动岛**：点击左下角头像或三点 → 意见反馈下方的「灵动岛」。在能访问平台的电脑上安装数字员工桌面客户端，使用平台成员账号续聊，无需在聊天电脑上配对。同一账号可多端在线，消息、任务状态和已读位置同步，各端独立选择会话。安装包单独[构建与发布](docs/guides/runbook.md#灵动岛桌面客户端)。
 - **目标机**：支持 Windows 10 / 11、macOS 和 Linux。Mac 版 Daemon 0.17.0 起可自动识别标准目录中的 ZCode 和 DeepSeek Harness 桌面端，无需单独安装这两个 ACP 适配器。后两者使用 Node.js 22+ 运行 Daemon，见[使用指南](docs/guides/服务经理智能团队使用指南.md)。
 - **回退**：Python 版（`earobot.py` / `eabot/`）完整保留，只作回退，不要删除。
@@ -26,12 +25,9 @@
 
 | 能力 | 说明 |
 |---|---|
-| 私聊答疑 | 已准入的提问交给该角色绑定的 ACP 助手；未开通或未绑定只回固定提示 |
-| 业务工具 | `/codehub` 查 MR / CR / 流水线，`/onebox` 操作云空间文件，`/wiki` 读 WIKI，`/日志分析`，`/teamwork` 协作模式 |
-| 即时推送 | `/推送 <工号> <内容>` 预览后 `/确认推送`，按角色 `push` 授权裁定 |
+| 数字员工 | 与已连接的 AI 助手对话，管理会话、模型和交付文件 |
 | [事件中枢](docs/guides/smart-routing.md) | 按通道接收与预演，按规则指定助手、仅归档或交给超级助理。先登记项目任务，再调用助手。总览处理待决定事项和跨项目冲突，执行记录与项目任务互查，任务内可比对并采纳成果版本 |
-| 管理后台 | 团队账号、电脑与助手配对、个人消息通道、事件中枢、数字员工对话、意见反馈、消息推送、会话记录、个人模型配置、外部集成 |
-| Agent 通道 | 角色派发 MCP `send_message`；推送专用 MCP `/mcp/message-push` |
+| 管理后台 | 团队账号、电脑与助手配对、个人消息通道、事件中枢、意见反馈、会话记录、个人模型配置和外部集成 |
 | 开放社区 | 在「优秀实践」按场景找案例、下载配套资料、分别收藏案例和附件、点赞或评论。成员可以撰写图文案例，保存草稿并发布给同事 |
 | 知识治理 | 成员可按五种类型建库，创建者可在「更多操作」编辑或删除知识库，30 天内可从回收站恢复，协作者可从「更多操作」退出共享，在统一列表按权限、类型、星标与关键词筛选，星标、目录搜索词和排序随账号保存，可共享与协作编辑，支持逐层浏览、跨子目录筛选、文件夹上传、网页导入、在线文章、批量打标、文件夹改名、全文检索、Wiki 编辑与版本恢复、关系图谱和画廊跨批预览。管理员检查上游与模型登记、查看统计和管理平台共享库。文档可检索后显示「已可用」，Wiki 进度单独显示。双工作区部署需[分别配置个人库和平台共享库的摘要模型](docs/guides/configuration.md)。[真实 WeKnora 四页签联调记录](docs/releases/knowledge-weknora-2026-12-26.md)，Windows 真机与现网待验证，见 [知识治理指南](docs/guides/knowledge.md) |
 
@@ -40,39 +36,28 @@
 ## 架构
 
 ```text
-WeLinkBot.exe               第三方网关，WebSocket :4080（不改）
-        ↕                    仅在现网切换后连接
 Node  dist/smbot/index.js   TypeScript 单进程
-   ├─ 消息编排               入站治理（fail closed）、会话隔离、意图路由
-   ├─ Agent                  ACP 助手路由；角色显式绑定，未绑定不回落
+   ├─ 事件与会话             消息接入、会话隔离、任务编排
+   ├─ Agent                  ACP 助手路由
    ├─ Daemon 接入            独立监听（443 / TLS）、配对码与节点令牌、安装包下载与在线升级
-   ├─ 业务                   CodeHub / OneBox / WIKI 查询、日志分析、协作、即时推送
    ├─ 知识治理               候选：服务端经 HTTPS 调用 WeKnora，浏览器不直连
-   ├─ 管理 API               与后台页面同进程；另有角色派发与消息推送两个 MCP 入口
+   ├─ 管理 API               与后台页面同进程
    └─ 后台 UI                apps/web 的构建产物
         ↕                    Daemon 主动出站（wss）
 目标机  smbot-daemon.exe  →  ZCode / CodeAgent 3.x / DeepSeek / Codex
 ```
 
-未保存 `access_policy` 时全员静默；已准入但角色未绑定助手，只回固定提示。群聊在协议验证器落地前整体静默是预期。
+## 运行环境
 
-## 两套环境，一份代码
-
-| | 开发机 | 现网主机 | 目标机 |
-|---|---|---|---|
-| 系统 | macOS 或 Windows | Windows 10 / 11（内网） | Windows 10 / 11、macOS、Linux |
-| 用途 | 改代码、离线自测 | 正式实例，连 WeLink 网关 | Daemon 与 Agent |
-| 端口 | `4181` / `4182` / `3111` | `4081` / `4082` / `3111`，网关 `4080` | 只出站 |
-| 数据 | `data/smbot-dev/` | `data/`、`eabot_config/` | `%LOCALAPPDATA%\ServiceManagerBot\daemon\` |
-| 发送 | 只进发件箱 | 经网关发往 WeLink | — |
-
-- 开发机**不直接触达现网**：在开发机上做自测与文档，现网切换按运行手册在现网主机上进行。
-- 正式后台入口是 `http://127.0.0.1:3111`。现网绑定 `0.0.0.0`，内网其它设备用 `http://<本机内网 IP>:3111/` 访问。
-- macOS 没有 DPAPI，开发实例上的密钥是明文落盘：只做自测，不填真实凭据，不当现网。
+| 用途 | 环境 |
+|---|---|
+| 开发与自测 | macOS 或 Windows。隔离预览使用回环端口、临时目录和合成数据 |
+| 云端后台 | Linux Docker。后台、管理 API 和 Daemon 接入以部署配置为准 |
+| 助手电脑 | Windows 10 / 11、macOS 或 Linux。Daemon 主动连接平台 |
 
 ## 云端 Docker 部署
 
-私有 GitHub 仓库的 `main` 可通过 Actions 发布到独立的 Linux Docker 实例。云端运行后台和 DeepSeek Harness Daemon，后台支持 SSH 隧道访问和可选的独立公网端口。见[云端部署手册](docs/guides/cloud-docker.md)和[首屏加载排查](docs/guides/cloud-docker.md#首屏加载排查)。
+GitHub 仓库的 `main` 可通过 Actions 发布到独立的 Linux Docker 实例。云端运行后台和 DeepSeek Harness Daemon，后台支持 SSH 隧道访问和可选的独立公网端口。见[云端部署手册](docs/guides/cloud-docker.md)和[首屏加载排查](docs/guides/cloud-docker.md#首屏加载排查)。
 
 ## 快速开始（开发与自测）
 
@@ -89,14 +74,13 @@ npx tsx apps/smbot/tests/fixtures/knowledge-preview.ts   # 知识治理的隔离
 
 预览夹具用临时目录和空闲回环端口启动后台，不连接真实电脑。按终端提示用合成账号登录，自测后按 Ctrl+C 关闭。完整步骤与各开关见 `docs/guides/runbook.md`。
 
-| 用途 | 开发默认 | 现网 | 环境变量 |
-|---|---|---|---|
-| 回调 `/send` | http://127.0.0.1:4181/send | 4081 | `SMBOT_CALLBACK_PORT` |
-| 管理 API | http://127.0.0.1:4182/api/admin/health | 4082 | `SMBOT_ADMIN_PORT` |
-| 后台 UI | http://127.0.0.1:3111/ | 3111 | `SMBOT_UI_PORT` |
-| Daemon 接入 | 不启动 | 443 / TLS | `SMBOT_DAEMON_LISTEN_HOST` 等 |
+| 用途 | 开发默认 | 环境变量 |
+|---|---|---|
+| 管理 API | `http://127.0.0.1:4182` | `SMBOT_ADMIN_PORT` |
+| 后台 UI | `http://127.0.0.1:3111` | `SMBOT_UI_PORT` |
+| Daemon 接入 | 默认关闭 | `SMBOT_DAEMON_LISTEN_HOST` 等 |
 
-开发期默认**不**连接 WeLink 网关，发送只进 `data/smbot-dev/smbot-outbox.jsonl`。`4080` 永远不能监听；`4081` / `4082` 只有设置 `SMBOT_ALLOW_PROD_PORTS=1` 才允许占用。浏览器用账号和密码登录，`admin` 是保留的管理员账号。
+浏览器用平台账号和密码登录，`admin` 是保留的管理员账号。
 
 Web 登录页展示企业智能协作平台的通用能力，表单上方显示当前团队名称。登录后，侧栏左上角的「合光」标志旁显示同一团队名称。管理员可在「团队配置 → 登录页面」预览并保存名称。打开需要另一种角色的链接时，工作台会提示所需账号，点击「切换账号」可在重新登录后访问原链接。
 
@@ -137,7 +121,7 @@ ServiceManagerBot/
 
 ## 配置与后台
 
-- 配置目录是 `eabot_config/`，**不要改名为 `config/`**，它会和 WeLinkBot 自己的配置目录冲突。部署模板 `smbot.config.example.json` 复制为 `config.json`，活配置与密钥不入库。字段与环境变量见 `docs/guides/configuration.md`。
+- 将 `eabot_config/smbot.config.example.json` 复制为 `eabot_config/config.json` 后配置实例。活配置与密钥通过部署环境提供。字段与环境变量见[配置指南](docs/guides/configuration.md)。
 - 数字员工在回复下方和「工作空间 → 交付文件」提供成果预览与下载。四种 ACP 助手都支持跨目录交付，工作目录内本轮确认的文档自动保存云端副本。目录外原件和历史路径由本人手动保存。详见[使用指南](docs/guides/服务经理智能团队使用指南.md)。
 - 本人已启用的 ACP 助手在数字员工右栏显示「工作空间」，支持文件树、Git 标记、文件预览与文件夹 ZIP 下载。配置自托管 ONLYOFFICE Docs 并升级至 Daemon 0.4.4 后，可在会话工作目录内编辑 DOCX、XLSX、PPTX，版本冲突时另存副本。只读 Office 预览依赖平台本地 LibreOffice，安装位置见[配置指南](docs/guides/configuration.md#数字员工文件预览)。Git 标记和目录消失后自动回退需要 Daemon 0.4.3 或更新版本。
 - 数字员工名册只显示已启用的助手。数字员工支持个人助手分组、首问自动命名、跨助手及会话内搜索、引用消息和从指定消息创建分支。分支沿用原工作目录，文件仍共享。可导出 Markdown、PDF 和 JSON。可从引用跳回原消息，在会话分支树定位分叉点。桌面端可拖动聊天区两侧的分隔线，分别调整助手列表和会话栏宽度。使用 Daemon 0.14.0 且 Agent 上报工具事件时，所有者还能展开执行步骤和文件差异。
@@ -166,11 +150,10 @@ ServiceManagerBot/
 | `docs/architecture/local-acp.md` | ACP 助手与 Daemon：配对、鉴权、证书、角色绑定 |
 | `docs/guides/configuration.md` | 配置项与环境变量 |
 | `docs/guides/knowledge.md` | 知识治理：成员与管理员旅程、私人库与权限边界、WeKnora 工作区密钥、HTTP 与 HTTPS 入口、投产门槛（候选实现） |
-| `docs/guides/服务经理智能团队使用指南.md` | 面向成员的使用指南与聊天命令 |
+| `docs/guides/服务经理智能团队使用指南.md` | 成员工作区使用指南 |
 | `CHANGELOG.md`、`docs/releases/` | 按日期的变更与决策记录；各版本的自测与发布记录 |
 
 ## 安全
 
 - `eabot_config/` 下的活配置、令牌、密钥、节点登记、接入证书、团队账号文件一律不入库、不截图、不外发。代码、脚本和归档材料里不写真实凭据，提交前核对暂存改动。
-- 仓库保持私有。仓库里有内网地址、工号样例和内部产品名，公开之前先做脱敏审计。
 - 现网切换、迁移与回滚只按 `docs/guides/runbook.md` 执行，先约定维护窗口。
