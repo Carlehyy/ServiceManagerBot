@@ -1,5 +1,5 @@
 import { MessageCircle, MessagesSquare, Send, RadioTower, Webhook, Zap } from 'lucide-react'
-import { ApiError } from '@/lib/api'
+import { api, ApiError } from '@/lib/api'
 
 export const path = '/api/admin/channels'
 export const sources = {
@@ -24,14 +24,23 @@ export function errorText(error: unknown) {
   return error instanceof ApiError && error.code ? error.message : '操作未完成，请检查网络后重试'
 }
 
-export function status(channel?: Channel, agent?: Agent) {
-  if (!channel) return '未配置'
-  if (!channel.enabled) return '已停用'
-  if (channel.state === 'expired') return '需重新授权'
-  if (!agent) return '助手不可用'
-  if (!agent.online) return '电脑离线'
-  if (channel.state === 'connected') return channel.kind === 'webhook' ? '已启用' : '已连接'
-  return channel.state === 'connecting' ? '连接中' : '连接异常'
+type ProbeDraft = Pick<Channel, 'agentId' | 'model' | 'enabled' | 'config'> & {
+  revision: string | null
+  loginId?: string
+  rotate?: boolean
+}
+
+export async function probeChannel(kind: Kind, draft: ProbeDraft, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(35_000)
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+  try {
+    await api<{ ok: true }>('POST', path + '/' + kind + '/probe', draft, { signal: requestSignal })
+    return kind === 'webhook' ? '助手握手成功，未发送消息'
+      : draft.loginId ? '扫码授权和助手握手通过' : '通道检测和助手握手通过'
+  } catch (error) {
+    if (timeout.aborted) throw new ApiError('测试超时，请稍后再试', 408, 'timeout')
+    throw error
+  }
 }
 
 export function endpoint(channel: Channel) {

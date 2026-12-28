@@ -62,7 +62,7 @@ export function WechatLogin({ bot, disabled, onLogin }: { bot?: string; disabled
   return <Field>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <span className="break-all">{result?.appId ?? bot ?? '个人微信'}</span>
-      <Button type="button" variant="outline" disabled={disabled || busy} onClick={() => void begin()}>
+      <Button id="channel-wechat-login" type="button" variant="outline" disabled={disabled || busy} onClick={() => void begin()}>
         {busy ? <Spinner data-icon="inline-start" /> : <QrCode data-icon="inline-start" aria-hidden />}
         {bot || qr ? '重新扫码' : '获取二维码'}
       </Button>

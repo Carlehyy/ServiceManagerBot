@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useDraftExit } from '../users/DraftExit'
-import { channelDefaults, changedChannel, channelOverview } from './channelOverview'
+import { channelDefaults, changedChannel, channelOverview, type ChannelRecovery } from './channelOverview'
 import { Frame, FramePanel, FrameHeader, FrameTitle } from '@/components/reui/frame'
 import { Badge } from '@/components/reui/badge'
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/components/ui/collapsible'
@@ -23,7 +23,7 @@ import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
 import { copyText } from '@/lib/clipboard'
 import { employeeModels, modelLabel } from '../digital-employee/digitalEmployeeApi'
-import { endpoint, errorText, path, sources, type Channel, type Kind, type View } from './channelApi'
+import { endpoint, errorText, path, probeChannel, sources, type Channel, type Kind, type View } from './channelApi'
 import { DiscordScope } from './DiscordScope'
 import { ChannelLogo } from './ChannelLogo'
 import { WechatLogin } from './WechatLogin'
@@ -82,10 +82,17 @@ function HookInfo({ row, token }: { row: Channel; token?: string }) {
   </>
 }
 
-interface Props { kind: Kind; view: View; close(): void; onChange(view: View): void; focusBinding?: boolean; returnFocusTo?: () => HTMLElement | null }
+const recoveryTarget: Record<ChannelRecovery, string> = {
+  key: '#rotate',
+  wechat: '#channel-wechat-login',
+  credentials: '#channel-credentials',
+  assistant: '#channel-agent, #channel-no-assistant',
+}
 
-export function ChannelSheet({ kind, view, close, onChange, focusBinding, returnFocusTo }: Props) {
-  const { row, label, ready, problem, connecting } = channelOverview(view).items.find(item => item.kind === kind)!
+interface Props { kind: Kind; view: View; close(): void; onChange(view: View): void; recovery?: ChannelRecovery; returnFocusTo?: () => HTMLElement | null }
+
+export function ChannelSheet({ kind, view, close, onChange, recovery, returnFocusTo }: Props) {
+  const { row, label, ready, problem, connecting, issue } = channelOverview(view).items.find(item => item.kind === kind)!
   const [initial] = useState(() => channelDefaults(kind, row))
   const [agentId, setAgent] = useState(initial.agentId)
   const [model, setModel] = useState(initial.model)
@@ -100,7 +107,7 @@ export function ChannelSheet({ kind, view, close, onChange, focusBinding, return
   const [rotate, setRotate] = useState(initial.rotate)
   const [token, setToken] = useState<string>()
   const [pending, setPending] = useState<'save' | 'delete' | 'probe'>()
-  const [confirm, setConfirm] = useState<'delete' | 'rotate'>()
+  const [confirm, setConfirm] = useState<'delete' | 'rotate' | 'disable'>()
   const [error, setError] = useState('')
   const [agentError, setAgentError] = useState(false)
   const title = useRef<HTMLHeadingElement>(null)
@@ -110,6 +117,7 @@ export function ChannelSheet({ kind, view, close, onChange, focusBinding, return
   const isHook = kind === 'webhook'
   const needsScan = kind === 'wechat' && !loginId && (!row || scanning || row.state === 'expired')
   const name = sources[kind].name
+  const willDisable = !!row?.enabled && !enabled
   const dirty = !!loginId || changedChannel(initial, { config, agentId, model, enabled, rotate })
   const exit = useDraftExit(close, dirty, !!token)
 
@@ -139,7 +147,10 @@ export function ChannelSheet({ kind, view, close, onChange, focusBinding, return
         document.getElementById('channel-agent')?.focus()
         return
       }
-      if (action === 'save' && isHook && rotate && !confirmed) { setConfirm('rotate'); return }
+      if (action === 'save' && !confirmed) {
+        if (isHook && rotate) { setConfirm('rotate'); return }
+        if (willDisable) { setConfirm('disable'); return }
+      }
     }
     setTested('')
     setPending(action)
@@ -150,8 +161,7 @@ export function ChannelSheet({ kind, view, close, onChange, focusBinding, return
       loginId, rotate: isHook && rotate, config: kind === 'wechat' ? {} : values }
     try {
       if (action === 'probe') {
-        await api('POST', url + '/probe', draft)
-        setTested(kind === 'wechat' && loginId ? '扫码授权和助手握手通过' : isHook ? '助手握手成功，未发送消息' : '通道检测和助手握手通过')
+        setTested(await probeChannel(kind, draft))
         return
       }
       const { token: issued, ...next } = await api<View & { token?: string }>(action === 'delete' ? 'DELETE' : 'PUT', url,
@@ -168,8 +178,8 @@ export function ChannelSheet({ kind, view, close, onChange, focusBinding, return
       showCloseButton={!pending} onOpenAutoFocus={event => {
         trigger.current = document.activeElement as HTMLElement
         event.preventDefault()
-        const binding = focusBinding && form.current?.querySelector<HTMLElement>('#channel-agent')
-        const target = binding || title.current
+        const focusTarget = recovery && form.current?.querySelector<HTMLElement>(recoveryTarget[recovery])
+        const target = focusTarget || title.current
         target?.focus()
       }}
       onCloseAutoFocus={e => {
@@ -196,12 +206,15 @@ export function ChannelSheet({ kind, view, close, onChange, focusBinding, return
       </> : <>
         <form ref={form} className="min-h-0 flex-1 overflow-y-auto px-4 py-1" onSubmit={e => { e.preventDefault(); void submit('save') }}>
           <FieldGroup className="gap-4">
+            {recovery && issue && <Alert variant="warning" role="status">
+              <AlertTitle>{issue.label}</AlertTitle><AlertDescription>{issue.detail}</AlertDescription>
+            </Alert>}
             {!view.agents.length && <Alert variant="warning">
               <Bot /><AlertTitle>请先启用一位自己的 ACP 助手</AlertTitle>
-              <AlertDescription><a href="/assistants" target="_blank" rel="noopener noreferrer" className="underline">在新标签页打开我的助手</a>，启用后重新打开通道。</AlertDescription>
+              <AlertDescription><a id="channel-no-assistant" href="/assistants" target="_blank" rel="noopener noreferrer" className="underline">在新标签页打开我的助手</a>，启用后重新打开通道。</AlertDescription>
             </Alert>}
             <Frame spacing="sm">
-              <FrameHeader><FrameTitle className="flex items-center gap-2"><KeyRound aria-hidden className="size-4" />
+              <FrameHeader><FrameTitle id="channel-credentials" tabIndex={-1} className="flex items-center gap-2"><KeyRound aria-hidden className="size-4" />
                 {kind === 'wechat' ? '微信授权' : isHook ? '调用方式' : '接入凭据'}
               </FrameTitle></FrameHeader>
               <FramePanel className="flex flex-col gap-3">
@@ -287,7 +300,7 @@ export function ChannelSheet({ kind, view, close, onChange, focusBinding, return
           <div className="flex flex-wrap items-center justify-end gap-2">
             {row && <Button type="button" variant="ghost" className="mr-auto" title="移除通道" size="icon" aria-label="移除通道" disabled={!!pending} onClick={() => setConfirm('delete')}><Trash2 aria-hidden /></Button>}
             <Button type="button" variant="ghost" disabled={!!pending} onClick={exit.requestClose}>取消</Button>
-            <Button type="button" variant="outline" disabled={!!pending || !agent || needsScan} onClick={() => void submit('probe')}>
+            <Button type="button" variant="outline" disabled={!!pending || !agent?.online || needsScan} onClick={() => void submit('probe')}>
               {pending === 'probe' ? <Spinner data-icon="inline-start" /> : <Plug data-icon="inline-start" aria-hidden />}{isHook ? '测试助手' : '测试连接'}
             </Button>
             <Button type="button" disabled={!!pending || !view.agents.length || needsScan} onClick={() => void submit('save')}>
@@ -300,13 +313,16 @@ export function ChannelSheet({ kind, view, close, onChange, focusBinding, return
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
             <AlertDialogMedia className="bg-destructive/10 text-destructive">{confirm === 'rotate' ? <RefreshCw aria-hidden /> : <Trash2 aria-hidden />}</AlertDialogMedia>
-            <AlertDialogTitle>{confirm === 'delete' ? '移除' + name + '通道？' : '重新生成密钥？'}</AlertDialogTitle>
-            <AlertDialogDescription>{confirm === 'delete' ? '接入凭据和助手绑定将被删除，正在处理的消息会中断。' : '原密钥将立即失效，请同步更新调用方。'}</AlertDialogDescription>
+            <AlertDialogTitle>{confirm === 'delete' ? '移除' + name + '通道？'
+              : confirm === 'disable' ? '停用' + name + '通道？' : willDisable ? '重新生成密钥并停用通道？' : '重新生成密钥？'}</AlertDialogTitle>
+            <AlertDialogDescription>{confirm === 'delete' ? '接入凭据和助手绑定将被删除，正在处理的消息会中断。'
+              : confirm === 'disable' ? '停用后将暂停接收该来源的消息，正在处理的消息可能中断。接入配置会保留。'
+              : willDisable ? '原密钥将立即失效，请同步更新调用方。通道也将暂停接收消息。' : '原密钥将立即失效，请同步更新调用方。'}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel variant="ghost" disabled={!!pending}>取消</AlertDialogCancel>
             <AlertDialogAction variant="destructive" disabled={!!pending} onClick={e => { e.preventDefault(); void submit(confirm === 'delete' ? 'delete' : 'save', true) }}>
-              {pending && <Spinner data-icon="inline-start" />}{confirm === 'delete' ? '移除' : '重新生成'}
+              {pending && <Spinner data-icon="inline-start" />}{confirm === 'delete' ? '移除' : confirm === 'disable' ? '确认停用' : willDisable ? '重新生成并停用' : '重新生成'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

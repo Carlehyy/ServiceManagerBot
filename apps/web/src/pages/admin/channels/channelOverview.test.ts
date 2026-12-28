@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ConnectedSource } from './ChannelsPanel'
-import { channelOverview, channelDefaults, changedChannel } from './channelOverview'
+import { channelOverview, channelDefaults, channelTestUnavailable, changedChannel } from './channelOverview'
 import type { Channel, Kind } from './channelApi'
 
 const agents = [{ id: 'a', name: '在线助手', online: true, cwd: '' }, { id: 'b', name: '离线助手', hostId: 'offline-pc', online: false, cwd: '' }]
@@ -19,7 +19,7 @@ it('连接就绪与消息结果分别判断，主动停用、连接中和未接�
     channel('discord', { state: 'expired', agentId: 'gone' }),
     channel('feishu', { agentId: 'b', last: 20, outcome: 'sent' }),
   ] })
-  expect(report.groups.configured.slice(0, 3).map(item => item.label)).toEqual(['电脑离线', '需重新授权', '已启用'])
+  expect(report.groups.configured.slice(0, 3).map(item => item.label)).toEqual(['电脑离线', '接入凭据失效', '已启用'])
   expect(report.groups.attention.map(item => item.kind)).toEqual(['feishu', 'discord', 'webhook'])
   expect(report.available.map(item => item.kind)).toEqual(['dingtalk'])
   expect(report.groups.configured.find(item => item.kind === 'mqtt')?.connecting).toBe(true)
@@ -50,19 +50,37 @@ it('来源卡区分已连接但处理失败和授权失效，未观测时不显�
     const item = channelOverview({ agents, channels: [row] }).groups.configured[0]!
     return renderToStaticMarkup(createElement(ConnectedSource, {
       item, volume, analyze: vi.fn(), edit: vi.fn(), toggle: vi.fn(),
+      test: vi.fn(),
     }))
   }
   const failed = card(channel('dingtalk', { outcome: 'failed', last: 10 }), 2)
-  for (const text of ['当前连接', '已连接', '上次处理', '处理失败', '近七天 2 条', '配置钉钉']) expect(failed).toContain(text)
+  for (const text of ['运行状态', '已连接', '上次处理', '处理失败', '近七天 2 条', '配置钉钉', '测试连接 · 钉钉']) expect(failed).toContain(text)
   const expired = card(channel('wechat', { state: 'expired' }), null)
-  expect(expired).toContain('重新授权微信')
+  expect(expired).toContain('微信授权过期')
+  expect(expired).toContain('重新扫码')
+  expect(expired).toMatch(/<button[^>]+disabled[^>]+aria-label="测试连接 · 微信"|<button[^>]+aria-label="测试连接 · 微信"[^>]+disabled/)
   expect(expired).not.toContain('近七天 0 条')
   expect(card(channel('wechat'), 0)).toContain('近七天 0 条')
-  expect(card(channel('feishu', { agentId: 'b' }), null)).toContain('href="/assistants#computers/offline-pc"')
-  expect(card(channel('feishu', { agentId: 'unknown' }), null)).toContain('检查助手飞书')
+  expect(card(channel('webhook', { state: 'expired' }), null)).toContain('更新调用密钥')
+  expect(card(channel('webhook', { state: 'expired' }), null)).toContain('调用密钥失效')
+  const offline = card(channel('feishu', { agentId: 'b' }), null)
+  expect(offline).toContain('href="/assistants#computers/offline-pc"')
+  expect(offline).toContain('排查电脑')
+  expect(card(channel('feishu', { agentId: 'unknown' }), null)).toContain('更换助手')
   expect(card(channel('mqtt', { state: 'connecting' }), null)).toContain('连接中')
   expect(card(channel('mqtt', { enabled: false }), null)).toContain('已停用')
   expect(card(channel('mqtt'), null)).toContain('暂无接收记录')
+})
+
+it('恢复入口优先说明凭据失效，Webhook 的助手测试与密钥状态无关', () => {
+  const expiredHook = channel('webhook', { state: 'expired' })
+  const expiredWechat = channel('wechat', { state: 'expired' })
+  const report = channelOverview({ agents, channels: [expiredHook, { ...expiredWechat, agentId: 'gone' }] })
+  expect(report.groups.attention.map(item => item.issue?.target)).toEqual(['wechat', 'key'])
+  expect(channelTestUnavailable(expiredHook, agents[0])).toBeUndefined()
+  expect(channelTestUnavailable(expiredWechat, agents[0])).toContain('重新扫码')
+  expect(channelTestUnavailable(channel('feishu'), undefined)).toContain('处理助手')
+  expect(channelTestUnavailable(channel('feishu', { agentId: 'b' }), agents[1])).toContain('连接')
 })
 
 it('接入参数恢复原值后不拦截退出，清空原值、切换助手或轮换密钥仍算修改', () => {

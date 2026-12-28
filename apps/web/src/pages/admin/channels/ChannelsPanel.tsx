@@ -1,23 +1,28 @@
 import { useContext, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChartSpline, ChevronRight, MonitorOff, Plus, Search, Settings2 } from 'lucide-react'
+import { ChartSpline, ChevronRight, MonitorOff, Plug, Plus, Search, Settings2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertTitle, AlertDescription, AlertAction } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
+import { AlertDialogContent } from '@/components/dialog-content'
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Card, CardTitle, CardContent, CardFooter } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Spinner } from '@/components/ui/spinner'
 import { api, ApiError } from '@/lib/api'
-import { errorText, path, sources, type Channel, type Kind, type View } from './channelApi'
+import { errorText, path, probeChannel, sources, type Channel, type Kind, type View } from './channelApi'
 import { EmptyState } from '@/components/layout'
 import { AssistantLink, RefreshButton } from '../users/WorkspaceOverview'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { channelOverview, filters, kinds } from './channelOverview'
+import { channelOverview, channelTestUnavailable, filters, kinds, type ChannelRecovery } from './channelOverview'
 import { OperationsTrend, useOperations } from '../users/OperationsTrend'
 import { ChannelLogo } from './ChannelLogo'
 import { ChannelSheet } from './ChannelSheet'
+import { ChannelSourcePicker, ChannelTestDialog, type ChannelTest } from './ChannelActions'
 import { assistantTabHash } from '../users/assistantDeepLink'
 
 const outcomes = { processing: '处理中', sent: '已回复', busy: '队列已满', failed: '处理失败' }
@@ -43,22 +48,22 @@ function Received({ time }: Pick<Receipt, 'time'>) {
   </time>
 }
 
-export function ConnectedSource({ item, volume, analyze, pending, edit, toggle }: {
+export function ConnectedSource({ item, volume, analyze, pending, edit, toggle, test }: {
   item: Overview['groups']['configured'][number]
   volume?: number | null
   analyze: (id: string) => void
   pending?: Kind
-  edit: (kind: Kind, focusBinding?: boolean) => void
+  edit: (kind: Kind, recovery?: ChannelRecovery) => void
   toggle: (row: Channel) => void
+  test: (kind: Kind) => void
 }) {
   const link = useContext(AssistantLink)
-  const { kind, row, agent, label, ready, problem, receipt } = item
+  const { kind, row, agent, label, ready, issue, receipt } = item
   if (!row) return null
   const name = sources[kind].name
-  const reauthorize = row.enabled && row.state === 'expired'
-  const missingAssistant = row.enabled && !agent
-  const checkComputer = row.enabled && agent && !agent.online && !reauthorize
-  const action = reauthorize ? '重新授权' : missingAssistant ? '检查助手' : '配置'
+  const testLabel = kind === 'webhook' ? '测试助手' : '测试连接'
+  const testUnavailable = channelTestUnavailable(row, agent)
+  const recovery = issue?.target
   return <Card size="sm" aria-label={name + ' 通道'}>
     <CardContent className="flex flex-1 flex-col gap-3">
       <div className="flex items-center gap-2">
@@ -66,12 +71,12 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle }
         <CardTitle>{name}</CardTitle>
         <div className="ml-auto flex items-center gap-2">
           {pending === kind && <Spinner aria-label="切换中" />}
-          <Switch aria-label={'启用' + name} checked={row.enabled} disabled={!!pending} onCheckedChange={() => toggle(row)} />
+          <Switch id={'channel-toggle-' + kind} aria-label={'启用' + name} checked={row.enabled} disabled={!!pending} onCheckedChange={() => toggle(row)} />
         </div>
       </div>
       <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1">
-        <dt className="text-xs text-muted-foreground">当前连接</dt>
-        <dd><Badge variant={problem ? 'destructive-light' : ready ? 'success-light' : row.enabled ? 'info-light' : 'outline'}>{label}</Badge></dd>
+        <dt className="text-xs text-muted-foreground">运行状态</dt>
+        <dd><Badge variant={issue ? 'destructive-light' : ready ? 'success-light' : row.enabled ? 'info-light' : 'outline'}>{label}</Badge></dd>
         <dt className="text-xs text-muted-foreground">处理助手</dt>
         <dd className="min-w-0">
           {link && agent ? link(agent.id, agent.name) : <span className="break-words">{agent?.name ?? '无可用绑定'}</span>}
@@ -81,6 +86,15 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle }
           {receipt ? <><Result outcome={receipt.outcome} /><Received time={receipt.time} /></> : '暂无接收记录'}
         </dd>
       </dl>
+      {issue && <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="min-w-0 flex-1 basis-44 text-xs text-muted-foreground">{issue.detail}</p>
+        {recovery === 'computer' ? <Button asChild size="sm" variant="outline">
+          <a href={'/assistants' + assistantTabHash('hosts', agent?.hostId)}><MonitorOff data-icon="inline-start" />{issue.action}</a>
+        </Button> : <Button type="button" size="sm" variant="outline" disabled={!!pending}
+          onClick={() => edit(kind, recovery)}>
+          {issue.action}<ChevronRight data-icon="inline-end" />
+        </Button>}
+      </div>}
     </CardContent>
     <CardFooter className="flex-wrap justify-between gap-1">
       <Button type="button" variant="ghost" size="sm" className="min-w-0" aria-label={`查看${name}近七天趋势`}
@@ -90,13 +104,14 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle }
         </span>
       </Button>
       <div className="flex flex-wrap items-center justify-end gap-1">
-        <Button type="button" size="sm" variant={checkComputer ? 'ghost' : 'outline'} aria-label={action + name}
-          disabled={!!pending} onClick={() => edit(kind, missingAssistant && !reauthorize)}>
-          <Settings2 data-icon="inline-start" />{action}
+        <Button type="button" size="sm" variant="ghost" aria-label={'配置' + name}
+          disabled={!!pending} onClick={() => edit(kind)}>
+          <Settings2 data-icon="inline-start" />配置
         </Button>
-        {checkComputer && <Button asChild size="sm" variant="outline">
-          <a href={'/assistants' + assistantTabHash('hosts', agent.hostId)}><MonitorOff data-icon="inline-start" />查看电脑</a>
-        </Button>}
+        <Button id={'channel-test-' + kind} type="button" size="sm" variant="ghost" aria-label={testLabel + ' · ' + name}
+          title={testUnavailable} disabled={!!pending || !!testUnavailable} onClick={() => test(kind)}>
+          <Plug data-icon="inline-start" />{testLabel}
+        </Button>
       </div>
     </CardFooter>
   </Card>
@@ -105,10 +120,15 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle }
 export function ChannelsPanel({ active = true }: { active?: boolean }) {
   const [filter, setFilter] = useState<keyof typeof filters>('configured')
   const [view, setView] = useState<View>()
-  const [editing, setEditing] = useState<{ kind: Kind; focusBinding?: boolean }>()
-  const [showSources, setShowSources] = useState(false)
+  const [editing, setEditing] = useState<{ kind: Kind; recovery?: ChannelRecovery }>()
+  const [picking, setPicking] = useState(false)
+  const [disableTarget, setDisableTarget] = useState<Channel>()
+  const [test, setTest] = useState<ChannelTest>()
+  const picked = useRef<Kind | undefined>(undefined)
+  const probe = useRef<AbortController | undefined>(undefined)
+  const add = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
-  const edit = (kind: Kind, focusBinding?: boolean) => setEditing({ kind, focusBinding })
+  const edit = (kind: Kind, recovery?: ChannelRecovery) => setEditing({ kind, recovery })
   const [pending, setPending] = useState<Kind>()
   const [error, setError] = useState('')
   const [refreshing, setRefreshing] = useState(false)
@@ -133,7 +153,7 @@ export function ChannelsPanel({ active = true }: { active?: boolean }) {
     } finally { if (id === seq.current) setRefreshing(false) }
   }, [])
   useEffect(() => {
-    if (!active || editing || pending) return
+    if (!active || editing || picking || pending || disableTarget || test) return
     let timer: number
     let polling = true
     const schedule = () => {
@@ -144,17 +164,42 @@ export function ChannelsPanel({ active = true }: { active?: boolean }) {
     }
     void reload().then(schedule)
     return () => { polling = false; clearTimeout(timer); seq.current++ }
-  }, [active, editing, pending, reload])
-  useEffect(() => { if (!active) setEditing(undefined) }, [active])
+  }, [active, editing, picking, pending, disableTarget, test, reload])
+  useEffect(() => {
+    if (!active) {
+      picked.current = undefined
+      setPicking(false)
+      setEditing(undefined)
+      setDisableTarget(undefined)
+      setTest(undefined)
+    }
+    return () => probe.current?.abort()
+  }, [active])
 
-  async function toggle(channel: Channel) {
+  async function changeEnabled(channel: Channel, enabled: boolean) {
     setPending(channel.kind)
     try {
-      const next = await api<View>('PATCH', path + '/' + channel.kind, { enabled: !channel.enabled, revision: channel.revision })
+      const next = await api<View>('PATCH', path + '/' + channel.kind, { enabled, revision: channel.revision })
       setView(next)
-      toast.success(channel.enabled ? '通道已停用' : '通道已启用')
+      toast.success(enabled ? '通道已启用' : '通道已停用')
     } catch (err) { toast.error(errorText(err)) }
-    finally { setPending(undefined) }
+    finally { setPending(undefined); setDisableTarget(undefined) }
+  }
+
+  async function testSaved(kind: Kind) {
+    const row = view?.channels.find(channel => channel.kind === kind)
+    const agent = view?.agents.find(item => item.id === row?.agentId)
+    if (!row || channelTestUnavailable(row, agent)) return
+    probe.current?.abort()
+    const controller = probe.current = new AbortController()
+    setTest({ kind })
+    try {
+      const message = await probeChannel(kind, { revision: row.revision, agentId: row.agentId,
+        model: row.model, enabled: row.enabled, config: kind === 'wechat' ? {} : row.config }, controller.signal)
+      if (!controller.signal.aborted) setTest({ kind, result: { ok: true, message } })
+    } catch (err) {
+      if (!controller.signal.aborted) setTest({ kind, result: { ok: false, message: errorText(err) } })
+    }
   }
 
   if (!active) return null
@@ -190,48 +235,58 @@ export function ChannelsPanel({ active = true }: { active?: boolean }) {
         </a></Button>}
       </CardContent>
     </Card>}
-    <Collapsible open={first || showSources} onOpenChange={setShowSources} className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="font-medium" ref={heading} tabIndex={-1}>{first ? '可接入来源' : '通道列表'}</h2>
-          {!first && <ToggleGroup aria-label="筛选消息来源" type="single" value={filter}
-            size="sm" variant="outline" spacing={0} onValueChange={value => { if (Object.hasOwn(filters, value)) setFilter(value as keyof typeof filters) }}>
-            {(Object.keys(filters) as (keyof typeof filters)[]).map(key =>
-              <ToggleGroupItem key={key} value={key}>{filters[key]} {groups[key].length}</ToggleGroupItem>)}
-          </ToggleGroup>}
-        </div>
-        <div className="flex items-center gap-2">
-          <RefreshButton label="刷新通道状态" run={reload} disabled={!!pending || !!editing} busy={refreshing} />
-          {!first && !!available.length && <CollapsibleTrigger asChild>
-            <Button type="button" variant={showSources ? 'outline' : 'default'}><Plus data-icon="inline-start" />{showSources ? '收起来源' : '添加通道'}</Button>
-          </CollapsibleTrigger>}
-        </div>
+    <h2 className="sr-only" ref={heading} tabIndex={-1}>通道列表</h2>
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {!first && <ToggleGroup aria-label="筛选消息来源" type="single" value={filter}
+          size="sm" variant="outline" spacing={0} onValueChange={value => { if (Object.hasOwn(filters, value)) setFilter(value as keyof typeof filters) }}>
+          {(Object.keys(filters) as (keyof typeof filters)[]).map(key =>
+            <ToggleGroupItem key={key} value={key}>{filters[key]} {groups[key].length}</ToggleGroupItem>)}
+        </ToggleGroup>}
+        <RefreshButton label="刷新通道状态" run={reload} disabled={!!pending || !!editing} busy={refreshing} />
       </div>
-      {!first && (groups[filter].length ? <section aria-label="已配置通道" className={sourceGrid(groups[filter].length)}>
-        {groups[filter].map(item => <ConnectedSource key={item.kind} item={item} analyze={operations.analyze}
-          volume={item.row && operations.weeks?.get(item.row.id)?.totals.volume} pending={pending} edit={edit} toggle={toggle} />)}
-      </section> : <EmptyState icon={<Search />} title="暂无通道异常"
-        action={<Button type="button" size="sm" variant="outline" onClick={() => setFilter('configured')}>查看已配置</Button>} />)}
-      {!!available.length && <CollapsibleContent aria-label="可接入来源" className={sourceGrid(available.length)}>
-        {available.map(({ kind }) => <Card key={kind} size="sm" className="relative">
-          <CardContent className="flex flex-col gap-2">
-            <div className="flex items-center gap-2">
-              <ChannelLogo kind={kind} />
-              <CardTitle>{sources[kind].name}</CardTitle>
-              <Button type="button" size="sm" variant="outline" aria-label={'接入' + sources[kind].name}
-                className="ml-auto after:absolute after:inset-0" disabled={!!pending} onClick={() => edit(kind)}>
-                <Plus data-icon="inline-start" />接入
-              </Button>
-            </div>
-            <p className="text-xs text-muted-foreground">{sources[kind].description}</p>
-          </CardContent>
-        </Card>)}
-      </CollapsibleContent>}
-    </Collapsible>
+      {!!available.length && <Button ref={add} type="button" size="sm" aria-haspopup="dialog"
+        className="justify-self-end" disabled={!!pending} onClick={() => setPicking(true)}>
+        <Plus data-icon="inline-start" />添加通道
+      </Button>}
+    </div>
+    {!first && (groups[filter].length ? <section aria-label="已配置通道" className={sourceGrid(groups.configured.length)}>
+      {groups[filter].map(item => <ConnectedSource key={item.kind} item={item} analyze={operations.analyze}
+        volume={item.row && operations.weeks?.get(item.row.id)?.totals.volume} pending={pending} edit={edit} test={testSaved}
+        toggle={row => row.enabled ? setDisableTarget(row) : void changeEnabled(row, true)} />)}
+    </section> : <EmptyState icon={<Search />} title="暂无通道异常"
+      action={<Button type="button" size="sm" variant="outline" onClick={() => setFilter('configured')}>查看已配置</Button>} />)}
     {!first && <OperationsTrend operations={operations} />}
-    {editing && <ChannelSheet kind={editing.kind} focusBinding={editing.focusBinding} view={view} onChange={next => {
+    <ChannelSourcePicker open={picking} kinds={available.map(({ kind }) => kind)} onOpenChange={setPicking}
+      select={kind => { picked.current = kind; setPicking(false) }} afterClose={() => {
+        const kind = picked.current
+        picked.current = undefined
+        const focusTarget = add.current ?? heading.current
+        focusTarget?.focus({ preventScroll: true })
+        if (active && kind) edit(kind)
+      }} />
+    {editing && <ChannelSheet kind={editing.kind} recovery={editing.recovery} view={view} onChange={next => {
       setView(next)
-      if (next.channels.length !== view.channels.length) { setFilter('configured'); setShowSources(false) }
-    }} close={() => setEditing(undefined)} returnFocusTo={() => heading.current} />}
+      if (next.channels.length !== view.channels.length) setFilter('configured')
+    }} close={() => setEditing(undefined)} returnFocusTo={() => add.current ?? heading.current} />}
+    {test && <ChannelTestDialog state={test}
+      close={() => { probe.current?.abort(); setTest(undefined) }} retry={() => void testSaved(test.kind)}
+      returnFocusTo={() => document.getElementById('channel-test-' + test.kind) ?? heading.current} />}
+    <AlertDialog open={!!disableTarget} onOpenChange={open => { if (!open && !pending) setDisableTarget(undefined) }}>
+      {disableTarget && <AlertDialogContent size="sm"
+        returnFocusTo={() => document.getElementById('channel-toggle-' + disableTarget.kind) ?? heading.current}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>停用{sources[disableTarget.kind].name}通道？</AlertDialogTitle>
+          <AlertDialogDescription>停用后将暂停接收该来源的消息，正在处理的消息可能中断。接入配置会保留。</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel variant="ghost" disabled={!!pending}>取消</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" disabled={!!pending}
+            onClick={event => { event.preventDefault(); void changeEnabled(disableTarget, false) }}>
+            {pending && <Spinner data-icon="inline-start" />}确认停用
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>}
+    </AlertDialog>
   </div>
 }

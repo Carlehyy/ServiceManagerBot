@@ -460,6 +460,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     if (data) return {
       models: data.ids.map(id => ({ id, provider: data.providers && Object.hasOwn(data.providers, id) ? data.providers[id] : undefined })),
       defaultModel: agent.profile.model ?? data.defaultModel,
+      fetchedAt: data.fetchedAt,
       recorded: false,
     }
   })
@@ -604,7 +605,20 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     })
     const visible = [...openbot.catalog(who.userId).agents.values()].filter(agent => visibleTo(agent, who.userId))
     const activity = store.activity(who.userId, visible.map(agent => agent.id), range)
-    return activity ?? reply.code(400).send({ error: "统计日期不能晚于今天" })
+    if (!activity) return reply.code(400).send({ error: "统计日期不能晚于今天" })
+    // The list uses already reported models. Rendering it must never start a probe.
+    const modelCounts = visible.flatMap(agent => {
+      if (agent.openbot || (agent.ownerId !== who.userId && agent.offline)) return []
+      if (hasDirectory(agent)) {
+        const snapshot = directory.read(agent)
+        return snapshot ? [{ agentId: agent.id, total: snapshot.choices.length }] : []
+      }
+      if (agent.ownerId !== who.userId || agent.offline || hostOffline(agent)) return []
+      const cached = modelLists.get(modelKey(agent.id, agent.profile.model))
+      return cached?.ownerId === agent.ownerId && cached.fingerprint === agent.fingerprint &&
+        cached.fetchedAt + CATALOG_FRESH_MS > Date.now() ? [{ agentId: agent.id, total: cached.ids.length }] : []
+    })
+    return { ...activity, modelCounts }
   })
 
   app.get("/api/admin/digital-employee/conversations", async (req, reply) => {

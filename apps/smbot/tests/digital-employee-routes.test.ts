@@ -179,6 +179,7 @@ describe("数字员工路由：身份与归属", () => {
         ],
         waiting: [{ agentId: own.id, conversationId: waiting.id }],
         conversations: [{ agentId: own.id, total: 1 }, { agentId: shared.id, total: 2 }],
+        modelCounts: [],
       })
       f.agents.set(shared.id, makeAgent(OTHER.id))
       expect((await f.get(ACTIVITY)).json()).toMatchObject({ days: [], conversations: [{ agentId: own.id, total: 1 }] })
@@ -2601,18 +2602,23 @@ describe("数字员工模型目录", () => {
     const connection = Object.assign(new FakeConnection(), { initialModel: "demo/test", modelProviders: { "demo/test": "Demo" } })
     const owner = await start({ agent, connection, store: new DigitalEmployeeStore(file) })
     try {
+      expect((await owner.get(ACTIVITY)).json().modelCounts).toEqual([])
+      expect(connection.closed).toBe(false)
       const response = await owner.get(url)
       expect(response.statusCode).toBe(200)
       expect(response.json()).toMatchObject({ models: [{ id: "demo/test", provider: "Demo" }, { id: "demo/fast" }], defaultModel: "demo/test", recorded: false })
       expect(connection.closed).toBe(true)
       expect(connection.prompts).toEqual([])
+      expect((await owner.get(ACTIVITY)).json().modelCounts).toEqual([{ agentId: agent.id, total: 2 }])
     } finally { await owner.close() }
     const member = await start({ user: { ...OTHER, role: "user" }, agent, store: new DigitalEmployeeStore(file) })
     try {
       expect((await member.get(url)).json()).toMatchObject({ models: [{ id: "demo/test", provider: "Demo" }, { id: "demo/fast" }], recorded: true })
+      expect((await member.get(ACTIVITY)).json().modelCounts).toEqual([{ agentId: agent.id, total: 2 }])
       expect(member.connection.closed).toBe(false)
       member.agents.set(agent.id, { ...agent, offline: true })
       expect((await member.get(url)).json()).toEqual({ models: [], reason: "disabled" })
+      expect((await member.get(ACTIVITY)).json().modelCounts).toEqual([])
       member.agents.set(agent.id, { ...agent, profile: { ...agent.profile, shared: false } })
       expect((await member.get(url)).statusCode).toBe(404)
     } finally { await member.close() }

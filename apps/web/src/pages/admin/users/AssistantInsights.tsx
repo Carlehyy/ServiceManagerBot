@@ -58,7 +58,8 @@ export function useAssistantActivity(active: boolean, workspaceKey: string, assi
   }, [latest])
   const conversations = useMemo(() => latest?.data.conversations &&
     new Map(latest.data.conversations.map(({ agentId, total }) => [agentId, total])), [latest])
-  return { summary, period, setPeriod, waiting, conversations, today: latest?.data.today, error: errorPath === path, loading, retry: useCallback(() => setVersion(v => v + 1), []) }
+  const modelCounts = useMemo(() => new Map(latest?.data.modelCounts?.map(({ agentId, total }) => [agentId, total])), [latest])
+  return { summary, period, setPeriod, waiting, conversations, modelCounts, today: latest?.data.today, error: errorPath === path, loading, retry: useCallback(() => setVersion(v => v + 1), []) }
 }
 
 const chart = {

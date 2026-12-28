@@ -33,12 +33,14 @@ function render(workspace: AcpWorkspaceView, action: 'hosts' | null = null) {
 }
 
 describe('独立助手清单', () => {
-  it('显示六列并为各助手提供独立的模型抽屉入口', () => {
+  it('显示七列，执行引擎与模型入口均按助手展示', () => {
     const html = render({ ...workspace, profiles: [{ ...workspace.profiles[0]!, description: '整理文档与核对术语' }] })
     const header = html.match(/<thead\b.*?<\/thead>/s)?.[0]
-    expect(header).toMatch(/助手名称.*助手描述.*启用状态.*模型列表.*对话数量.*操作总览/s)
+    expect(header).toMatch(/助手名称.*助手描述.*执行引擎.*启用状态.*模型列表.*对话数量.*操作总览/s)
     expect(html).toContain('整理文档与核对术语')
-    expect(html).toContain('查看 写作助手 的模型列表')
+    expect(html).toContain('ZCode')
+    expect(html).toContain('DeepSeek Harness')
+    expect(html).toContain('待读取，查看 写作助手 的模型列表')
     expect(html).not.toContain('demo/model')
   })
 

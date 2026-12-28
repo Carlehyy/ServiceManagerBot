@@ -29,6 +29,7 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { Sheet, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { AssistantContent, AssistantSheet, AssistantDetail, AssistantInsights, useAssistantActivity } from './AssistantInsights'
 import { AssistantModelSheet, type AssistantModelTarget } from './AssistantModelList'
+import { AssistantEngine } from './AssistantEngine'
 import { assistantAvailability, connectionIssue, inSource, type ActivitySummary, type AgentActivity, type AssistantRow, type Source } from './assistantActivity'
 
 const ASSISTANT_GRID_I18N = { labels: { loading: '正在加载助手', empty: '暂无助手' } }
@@ -288,7 +289,7 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
   const [includeHidden, setIncludeHidden] = useState(false)
   const assistants = useMemo(() => assistantRows(workspace, '', 'all', bots), [workspace, bots])
   const activity = useAssistantActivity(tab === 'assistants' && assistants.length > 0, workspace.revision + ':' + (openbot.catalog?.revision ?? ''), assistants)
-  const { summary, period, waiting, conversations } = activity
+  const { summary, period, waiting, conversations, modelCounts } = activity
   const rows = useMemo(() => assistantRows(workspace, query, status, bots, includeHidden)
     .filter(row => inSource(row, source))
     .map(row => ({ ...row, usage: summary?.agents.get(row.id), series: summary?.series, waiting: waiting.get(row.id) ?? [] })),
@@ -322,11 +323,16 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
     }
     const enabled = (item: ListRow) => item.bot ? <OpenBotToggle bot={item.bot} />
       : <AcpEnableControl agentId={item.id} readOnly={!item.canManage} />
-    const models = (item: ListRow) => <Button type="button" id={'assistant-model-list-' + item.id} variant="ghost" size="sm"
-      aria-haspopup="dialog" aria-label={`查看 ${item.name} 的模型列表`}
-      onClick={() => { setModelTarget({ id: item.id, name: item.name, openBot: !!item.bot }); setModelOpen(true) }}>
-      查看模型<ChevronRight data-icon="inline-end" />
-    </Button>
+    const models = (item: ListRow) => {
+      const total = modelCounts.get(item.id)
+      const label = total === undefined ? item.bot ? '未提供' : '待读取' : `共${total}个模型`
+      return <Button type="button" id={'assistant-model-list-' + item.id} variant="ghost" size="sm"
+        aria-haspopup="dialog" aria-label={`${label}，查看 ${item.name} 的模型列表`}
+        onClick={() => { setModelTarget({ id: item.id, name: item.name, openBot: !!item.bot }); setModelOpen(true) }}>
+        <span className="tabular-nums">{label}</span><ChevronRight data-icon="inline-end" />
+      </Button>
+    }
+    const engine = (item: ListRow) => <AssistantEngine preset={item.profile?.preset ?? item.sharedProfile?.preset} fallback={item.preset} />
     const count = (item: ListRow) => conversations ? conversations.get(item.id) ?? 0 : '—'
     const actions = (item: ListRow) => {
       const { canChat } = assistantAvailability(item, workspace.nodes, workspace.sharingEnabled)
@@ -357,6 +363,12 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
         header: '助手描述',
         meta: { headerClassName: 'text-left', cellClassName: 'min-w-32 max-w-56 whitespace-normal' },
         cell: ({ row }) => <span className="line-clamp-2 wrap-anywhere text-muted-foreground" title={row.original.profile?.description}>{row.original.profile?.description || '—'}</span>,
+      },
+      {
+        id: 'engine',
+        header: '执行引擎',
+        meta: { headerClassName: 'text-left', cellClassName: 'max-w-48 whitespace-normal' },
+        cell: ({ row }) => engine(row.original),
       },
       {
         id: 'enabled',
@@ -392,14 +404,17 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
           <div className="shrink-0">{enabled(row.original)}</div>
         </div>
         {row.original.profile?.description && <p className="wrap-anywhere text-xs text-muted-foreground">{row.original.profile.description}</p>}
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground tabular-nums">对话数量 {count(row.original)}</span>
-          {models(row.original)}
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            {engine(row.original)}
+            <span className="text-xs text-muted-foreground tabular-nums">对话 {count(row.original)}</span>
+          </div>
+          <div className="ml-auto">{models(row.original)}</div>
         </div>
         {actions(row.original)}
       </div>,
     }]
-  }, [workspace, period, mobile, selectTab, activity.error, activity.retry, conversations])
+  }, [workspace, period, mobile, selectTab, activity.error, activity.retry, conversations, modelCounts])
   const table = useTable({
     features: dataGridFeatures,
     data: rows,
@@ -485,7 +500,7 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
           </FramePanel>
         </Frame>
         {!!assistants.length && <AssistantInsights activity={activity} mobile={mobile} />}
-        {modelTarget && <AssistantModelSheet target={modelTarget} open={modelOpen} onOpenChange={setModelOpen}
+        {modelTarget && <AssistantModelSheet target={modelTarget} open={modelOpen} onOpenChange={setModelOpen} onModelsRead={activity.retry}
           returnFocus={() => (document.getElementById('assistant-model-list-' + modelTarget.id) ?? list.target.current)?.focus({ preventScroll: true })} />}
       </div>
     </TabsContent>
