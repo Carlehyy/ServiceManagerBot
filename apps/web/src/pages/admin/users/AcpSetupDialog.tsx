@@ -16,7 +16,7 @@ import { ApiError } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { CodeWindow, EmptyState } from '@/components/layout'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
-import { HostFocus, useResultList } from './WorkspaceOverview'
+import { HostFocus, RowActionTooltip, useResultList, WorkspaceActionButton } from './WorkspaceOverview'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Badge } from '@/components/reui/badge'
 import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
@@ -176,11 +176,12 @@ function EnvironmentLoading() {
 
 export type AcpHostPendingAction = 'default' | 'autoUpgrade' | 'upgrade' | 'revoke'
 
-/** 「我的电脑」里的一行：名称、连接、关联助手和管理动作。 */
-function hostCells({ item, operations, daemon, disabled, pending, refresh, onInspect, onEdit, onSetDefault, onAutoUpgrade, onUpgrade, onRepair, onRevoke, onDelete }: {
+/** 「我的电脑」里的一行：名称、连接、自动升级、关联助手和管理动作。 */
+function hostCells({ item, operations, daemon, compact, disabled, pending, refresh, onInspect, onEdit, onSetDefault, onAutoUpgrade, onUpgrade, onRepair, onRevoke, onDelete }: {
   item: Computer
   operations?: Operations
   daemon: AcpDaemonInfo
+  compact: boolean
   disabled: boolean
   /** 正在执行的默认 / 升级 / 撤销动作；同一台电脑上的其他动作临时不可用。 */
   pending: AcpHostPendingAction | null
@@ -211,16 +212,6 @@ function hostCells({ item, operations, daemon, disabled, pending, refresh, onIns
           {host.default && <Badge variant="warning-light"><Star aria-hidden />默认</Badge>}
         </div>
         <span className="text-xs text-muted-foreground">{os} · Daemon {node?.daemonVersion ?? '版本未知'}{latest && ` · 平台 ${latest}`}</span>
-        {node?.state !== 'revoked' && <FieldLabel className="items-center">
-          <Switch size="sm" aria-label={`${host.name} 自动升级`} checked={host.autoUpgrade !== false}
-            disabled={disabled || !!pending || upgradeBusy} onCheckedChange={onAutoUpgrade} />
-          自动升级
-        </FieldLabel>}
-        {node?.state === 'online' && node.upgradeSupported === false &&
-          <span className="text-xs text-muted-foreground">此安装不支持推送，请先在本机更新 Daemon。</span>}
-        {item.available && !notice && <span className="text-xs text-muted-foreground">{host.autoUpgrade === false ? `可更新至 ${latest}` : '空闲时自动升级'}</span>}
-        {upgrade.busy && !notice && <p className="text-xs text-muted-foreground">升级中…{node?.update?.version ? `（${node.update.version}）` : ''}</p>}
-        {notice && <p role="status" aria-live="polite" className={cn('text-xs', UPGRADE_NOTICE_CLASS[notice.tone])}>{notice.text}</p>}
       </div>
     </div>,
     status: <div className="flex flex-col items-center gap-1">
@@ -230,20 +221,32 @@ function hostCells({ item, operations, daemon, disabled, pending, refresh, onIns
       {item.affected > 0 && <Badge variant="destructive-light">{item.affected} 个助手受影响</Badge>}
       <ComputerDetails {...details} diagnose />
     </div>,
+    autoUpgrade: <div className={cn('flex min-w-0 flex-col gap-1', compact ? 'items-start' : 'items-center')}>
+      {node?.state === 'revoked'
+        ? <span className="text-xs text-muted-foreground">{compact ? '自动升级不可用' : '不可用'}</span>
+        : <FieldLabel className="items-center">
+          {compact && '自动升级'}
+          <Switch size="sm" aria-label={`${host.name} 自动升级`} checked={host.autoUpgrade !== false}
+            disabled={disabled || !!pending || upgradeBusy} onCheckedChange={onAutoUpgrade} />
+        </FieldLabel>}
+      {node?.state === 'online' && node.upgradeSupported === false &&
+        <span className="text-xs text-muted-foreground">此安装不支持推送，请先在本机更新 Daemon。</span>}
+      {item.available && !notice && <span className="text-xs text-muted-foreground">{host.autoUpgrade === false ? `可更新至 ${latest}` : '空闲时自动升级'}</span>}
+      {upgrade.busy && !notice && <p className="text-xs text-muted-foreground">升级中…{node?.update?.version ? `（${node.update.version}）` : ''}</p>}
+      {notice && <p role="status" aria-live="polite" className={cn('text-xs', UPGRADE_NOTICE_CLASS[notice.tone])}>{notice.text}</p>}
+    </div>,
     usage: <ComputerDetails {...details} />,
     actions: <div className="flex flex-wrap items-center justify-center gap-1">
-      <Button type="button" size="sm" variant="ghost" aria-haspopup="dialog" disabled={disabled} onClick={onInspect}>
-        <ScanLine data-icon="inline-start" />环境检测
-      </Button>
-      <Button type="button" size="sm" variant="ghost" aria-haspopup="dialog" disabled={disabled} onClick={onEdit}>
-        <Pencil data-icon="inline-start" />编辑信息
-      </Button>
+      <WorkspaceActionButton label="环境检测" icon={ScanLine} aria-haspopup="dialog" disabled={disabled} onClick={onInspect} />
+      <WorkspaceActionButton label="编辑信息" icon={Pencil} aria-haspopup="dialog" disabled={disabled} onClick={onEdit} />
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button type="button" size="sm" variant="ghost" disabled={disabled} aria-label={`${host.name} 的更多操作`}>
-            <Ellipsis data-icon="inline-start" />更多操作
-          </Button>
-        </DropdownMenuTrigger>
+        <RowActionTooltip label="更多操作" disabled={disabled}>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" size="icon-sm" variant="ghost" disabled={disabled} aria-label={`${host.name} 的更多操作`}>
+              <Ellipsis aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+        </RowActionTooltip>
         <DropdownMenuContent align="end">
           <DropdownMenuItem disabled={disabled || pending === 'default'} onSelect={onSetDefault}>
             {host.default ? <StarOff /> : <Star />}{host.default ? '取消默认' : '设为默认'}
@@ -265,17 +268,19 @@ type ComputerRow = ReturnType<typeof hostCells>
 const hostColumns: ColumnDef<DataGridFeatures, ComputerRow>[] = [
   { id: 'name', header: '电脑名称', cell: ({ row }) => row.original.name, meta: { cellClassName: 'min-w-44 max-w-60 whitespace-normal wrap-anywhere' } },
   { id: 'status', header: '连接状态', cell: ({ row }) => row.original.status, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-28 max-w-44 whitespace-normal' } },
+  { id: 'autoUpgrade', header: '自动升级', cell: ({ row }) => row.original.autoUpgrade, meta: { headerClassName: 'text-center', cellClassName: 'min-w-28 max-w-44 whitespace-normal wrap-anywhere text-center' } },
   { id: 'usage', header: '关联助手', cell: ({ row }) => row.original.usage, meta: { headerClassName: 'text-center', cellClassName: 'text-center' } },
-  { id: 'actions', header: '操作', cell: ({ row }) => row.original.actions, meta: { headerClassName: 'text-center', cellClassName: 'text-center' } },
+  { id: 'actions', header: '操作总览', cell: ({ row }) => row.original.actions, meta: { headerClassName: 'text-center', cellClassName: 'text-center' } },
 ]
 
 const compactHostColumns: ColumnDef<DataGridFeatures, ComputerRow>[] = [
   { id: 'computer', header: '电脑与操作', meta: { cellClassName: 'whitespace-normal wrap-anywhere' }, cell: ({ row: { original: item } }) =>
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-col items-start gap-1">{item.name}{item.usage}</div>
+        {item.name}
         <div className="shrink-0">{item.status}</div>
       </div>
+      <div className="flex min-w-0 flex-col items-start gap-1">{item.autoUpgrade}{item.usage}</div>
       {item.actions}
     </div> },
 ]
@@ -339,7 +344,7 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds =
     .map(item => {
       const { host } = item
       return hostCells({
-        item, operations: refresh ? operations : undefined, daemon, disabled, refresh,
+        item, operations: refresh ? operations : undefined, daemon, compact, disabled, refresh,
         pending: pending?.hostId === host.id ? pending.kind : null,
         onAutoUpgrade: () => onAutoUpgrade?.(host), onInspect: () => onInspect(host), onEdit: () => onEdit(host), onSetDefault: () => onSetDefault(host),
         // 升级开始后该电脑不再符合「可升级」，清除筛选以保留进度和结果。
@@ -356,9 +361,6 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds =
     <Frame spacing="sm" dense ref={list.target} tabIndex={-1} aria-label={`电脑列表，显示 ${rows.length} 台电脑`}>
       <div className="p-2">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="hidden items-center gap-2 pl-2 @min-[49rem]:flex">
-            <span className="text-sm font-medium">电脑列表</span><Badge variant="outline">{rows.length}</Badge>
-          </div>
           <div className="contents @min-[40rem]:flex @min-[40rem]:min-w-0 @min-[40rem]:flex-1 @min-[40rem]:flex-wrap @min-[40rem]:items-center @min-[40rem]:gap-2">
             {target && <Button type="button" size="sm" variant="outline" className="max-w-full" onClick={reset}>
               <span className="truncate">{targetHost?.name ?? '关联电脑'}</span> · 查看全部

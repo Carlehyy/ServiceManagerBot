@@ -18,6 +18,7 @@ import { Spinner } from '@/components/spinner'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import type { AcpHost, AcpWorkspaceView, OpenBotAssistant } from './acpWorkspace'
+import { WorkspaceActionButton } from './WorkspaceOverview'
 
 interface Connection {
   hostId: string
@@ -238,7 +239,7 @@ export function OpenBotToggle({ bot }: { bot: OpenBotAssistant }) {
   </div>
 }
 
-export function OpenBotActions({ bot, online }: { bot: OpenBotAssistant; online: boolean }) {
+export function OpenBotActions({ bot, online, iconOnly = false }: { bot: OpenBotAssistant; online: boolean; iconOnly?: boolean }) {
   const state = useContext(OpenBotContext)
   const { hidden, missing, id, hostId } = bot
   const canTest = !hidden && !missing
@@ -247,10 +248,8 @@ export function OpenBotActions({ bot, online }: { bot: OpenBotAssistant; online:
   const hide = () => void state?.run({ op: 'hide', id, hostId, value: !hidden })
   const visibilityLabel = hidden ? '取消隐藏' : '隐藏'
   return <>
-    {canTest && <Button type="button" size="sm" variant="ghost" disabled={!online || !!state?.pending} onClick={test}><Plug data-icon="inline-start" />测试连接</Button>}
-    <Button type="button" size="sm" variant="ghost" disabled={!!state?.pending || mustDisable}
-      title={mustDisable ? '请先停用助手' : undefined} onClick={hide}>
-      {hidden ? <Eye data-icon="inline-start" /> : <EyeOff data-icon="inline-start" />}{visibilityLabel}
-    </Button>
+    {canTest && <WorkspaceActionButton label="测试连接" icon={Plug} iconOnly={iconOnly} disabled={!online || !!state?.pending} onClick={test} />}
+    <WorkspaceActionButton label={visibilityLabel} icon={hidden ? Eye : EyeOff} iconOnly={iconOnly} disabled={!!state?.pending || mustDisable}
+      tooltip={mustDisable ? '隐藏前请先停用助手' : visibilityLabel} title={!iconOnly && mustDisable ? '请先停用助手' : undefined} onClick={hide} />
   </>
 }

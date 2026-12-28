@@ -1,5 +1,6 @@
 import { createElement, type ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { describe, expect, it, vi } from 'vitest'
 import { AcpSetupDialog, EnvironmentChoices } from './AcpSetupDialog'
 import type { AcpWorkspaceView } from './acpWorkspace'
@@ -49,7 +50,7 @@ function render(patch: Partial<SetupProps> = {}) {
   const props: SetupProps = {
     initialMode: 'create', workspace, locked: false, saving: false, save: async () => 'success', reload: async () => {}, onClose: vi.fn(),
   }
-  return renderToStaticMarkup(createElement(AcpSetupDialog, { ...props, ...patch }))
+  return renderToStaticMarkup(createElement(TooltipProvider, null, createElement(AcpSetupDialog, { ...props, ...patch })))
 }
 
 function button(html: string, label: string) {

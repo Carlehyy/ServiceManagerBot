@@ -1,8 +1,9 @@
-import { createContext, useRef, useState, type ReactNode } from 'react'
+import { createContext, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react'
 import { Spinner } from '@/components/ui/spinner'
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw, type LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 // 仅从概览进入筛选时移动焦点，列表内搜索和后台轮询不打断用户。
 export function useResultList() {
@@ -56,6 +57,21 @@ export function RefreshButton({ label, run, busy, disabled }: {
     }}>
     {pending ? <Spinner aria-label="刷新中" /> : <RefreshCw />}
   </Button>
+}
+
+export function RowActionTooltip({ label, disabled, children }: { label: string; disabled?: boolean; children: ReactElement }) {
+  return <Tooltip>
+    <TooltipTrigger asChild>{disabled ? <span className="inline-flex">{children}</span> : children}</TooltipTrigger>
+    <TooltipContent sideOffset={4}>{label}</TooltipContent>
+  </Tooltip>
+}
+
+export function WorkspaceActionButton({ icon: Icon, label, iconOnly = true, tooltip = label, disabled, ...props }:
+  Omit<ComponentProps<typeof Button>, 'asChild' | 'children' | 'size'> & { icon: LucideIcon; label: string; iconOnly?: boolean; tooltip?: string }) {
+  const button = <Button type="button" size={iconOnly ? 'icon-sm' : 'sm'} variant="ghost" aria-label={label} disabled={disabled} {...props}>
+    <Icon aria-hidden data-icon={iconOnly ? undefined : 'inline-start'} />{!iconOnly && label}
+  </Button>
+  return iconOnly ? <RowActionTooltip label={tooltip} disabled={disabled}>{button}</RowActionTooltip> : button
 }
 
 // 只在内容变更时播放短淡入，轮询返回相同数值不会重播。

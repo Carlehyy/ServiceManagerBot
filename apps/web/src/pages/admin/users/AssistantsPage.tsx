@@ -16,7 +16,7 @@ import { DataGridColumnHeader } from '@/components/reui/data-grid/data-grid-colu
 import { Button } from '@/components/ui/button'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { AssistantLink, HostFocus, RefreshButton, useResultList } from './WorkspaceOverview'
+import { AssistantLink, HostFocus, RefreshButton, RowActionTooltip, useResultList } from './WorkspaceOverview'
 import { WorkspaceTabs } from '@/components/workspace-tabs'
 import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -338,15 +338,17 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
       const { canChat } = assistantAvailability(item, workspace.nodes, workspace.sharingEnabled)
       const href = item.waiting[0] ? '/digital-employee?c=' + encodeURIComponent(item.waiting[0])
         : canChat ? '/digital-employee?agent=' + encodeURIComponent(item.id) : undefined
-      return <div className={mobile ? 'grid grid-cols-2 items-center gap-1 min-[24rem]:grid-cols-4 min-[24rem]:[&_svg[data-icon]]:hidden'
-        : 'flex flex-wrap items-center justify-center gap-1'}>
-        {href ? <Button asChild size="sm" variant="ghost">
-          <a href={href} aria-label={item.waiting.length ? `继续 ${item.name} 的待答会话` : `与 ${item.name} 进行对话`}>
-            <MessageCircle data-icon="inline-start" />进行对话
-          </a>
-        </Button> : <Button type="button" size="sm" variant="ghost" disabled><MessageCircle data-icon="inline-start" />进行对话</Button>}
-        {item.bot ? <OpenBotActions bot={item.bot} online={workspace.nodes[item.bot.hostId]?.state === 'online'} />
-          : item.canManage && <AcpRowActions agentId={item.id} />}
+      const chatLabel = item.waiting.length ? '继续待答会话' : '进行对话'
+      return <div className="flex flex-wrap items-center justify-center gap-1">
+        <RowActionTooltip label={chatLabel} disabled={!href}>
+          {href ? <Button asChild size="icon-sm" variant="ghost">
+            <a href={href} aria-label={item.waiting.length ? `继续 ${item.name} 的待答会话` : `与 ${item.name} 进行对话`}>
+              <MessageCircle aria-hidden />
+            </a>
+          </Button> : <Button type="button" size="icon-sm" variant="ghost" aria-label="进行对话" disabled><MessageCircle aria-hidden /></Button>}
+        </RowActionTooltip>
+        {item.bot ? <OpenBotActions bot={item.bot} online={workspace.nodes[item.bot.hostId]?.state === 'online'} iconOnly />
+          : item.canManage && <AcpRowActions agentId={item.id} iconOnly />}
       </div>
     }
     const desktop: ColumnDef<DataGridFeatures, ListRow>[] = [

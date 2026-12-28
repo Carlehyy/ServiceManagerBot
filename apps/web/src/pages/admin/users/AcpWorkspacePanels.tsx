@@ -26,6 +26,7 @@ import { errorText } from './policyView'
 import { AcpPairingDialog } from './AcpPairingDialog'
 import { AcpSetupDialog, HostConnectionHint } from './AcpSetupDialog'
 import { AcpCwdInput } from './AcpCwdInput'
+import { WorkspaceActionButton } from './WorkspaceOverview'
 import {
   selectableModels, ACP_DESCRIPTION_MAX, ACP_NAME_MAX, acpNodeOnline, acpNodeState, acpNodeStatus, hostCwdError, hostsForAssistant,
   presetsForHost, profileFormError, profileFormFrom, putAssistantSharing, putWorkspace, sanitizeProfile,
@@ -417,7 +418,7 @@ export function TestConnectionActions({ testing, outcome, onClose, onRetry }: {
   </>
 }
 
-export function AcpRowActions({ agentId, onDismiss }: { agentId: string; onDismiss?: () => void }) {
+export function AcpRowActions({ agentId, onDismiss, iconOnly = false }: { agentId: string; onDismiss?: () => void; iconOnly?: boolean }) {
   const ctx = useContext(Context)
   const [dialog, setDialog] = useState<'config' | 'delete' | null>(onDismiss ? 'delete' : null)
   const [testOpen, setTestOpen] = useState(false)
@@ -460,13 +461,11 @@ export function AcpRowActions({ agentId, onDismiss }: { agentId: string; onDismi
   }
   return <>
     {!onDismiss && !readOnlyShared && <>
-      {profile && <Button ref={configTrigger} type="button" size="sm" variant="ghost" disabled={locked} onClick={() => setDialog('config')}>
-        <Pencil data-icon="inline-start" />配置助手
-      </Button>}
-      <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => void connect()}><Plug data-icon="inline-start" />测试连接</Button>
-      {profile && <Button type="button" size="sm" variant="ghost" className="text-destructive hover:text-destructive" disabled={locked} onClick={() => { setMessage(''); setDialog('delete') }}>
-        <Trash2 data-icon="inline-start" />删除助手
-      </Button>}
+      {profile && <WorkspaceActionButton ref={configTrigger} label="配置助手" icon={Pencil} iconOnly={iconOnly}
+        disabled={locked} onClick={() => setDialog('config')} />}
+      <WorkspaceActionButton label="测试连接" icon={Plug} iconOnly={iconOnly} disabled={locked} onClick={() => void connect()} />
+      {profile && <WorkspaceActionButton label="删除助手" icon={Trash2} iconOnly={iconOnly}
+        className="text-destructive hover:text-destructive" disabled={locked} onClick={() => { setMessage(''); setDialog('delete') }} />}
     </>}
     {profile && dialog === 'config' && <ConfigureDialog returnFocusTo={() => configTrigger.current} agent={agent} profile={profile} ctx={ctx} close={() => setDialog(null)} />}
     <Dialog open={testOpen} onOpenChange={open => { if (!open) closeTest() }}>

@@ -1,6 +1,7 @@
 import { computerAttention, computerInventory, matchesInventory } from './ComputerInsights'
 import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderToStaticMarkup as renderMarkup } from 'react-dom/server'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { describe, expect, it, vi } from 'vitest'
 import { AcpEnableControl, AcpRowActions, AcpWorkspaceActions, AcpWorkspaceProvider, ConfigureDialog, TestConnectionActions } from './AcpWorkspacePanels'
 import { AcpHostPanel, AcpRevokeConfirm, EnvironmentChoices, EnvironmentList, HostConnectionHint } from './AcpSetupDialog'
@@ -30,6 +31,9 @@ vi.mock('@/components/dialog-content', () => {
   return { DialogContent: Pass, AlertDialogContent: Pass }
 })
 vi.mock('sonner', () => ({ toast: {} }))
+
+const renderToStaticMarkup = (node: Parameters<typeof renderMarkup>[0]) =>
+  renderMarkup(createElement(TooltipProvider, null, node))
 
 const HOSTS: AcpHost[] = [
   { id: 'dev', kind: 'daemon', os: 'windows', name: 'Windows 开发机', ownerId: 1, default: true },
@@ -187,7 +191,15 @@ describe('我的电脑列表', () => {
     expect(html).toMatch(/<button[^>]*hidden=""[^>]*aria-label="排查 Windows 开发机 的连接"/)
     expect(html).not.toMatch(/DEV-PC|SSH/)
     expect(html).toContain('Daemon 1.2.0')
-    expect(html).toContain('自动升级')
+    const header = html.match(/<thead\b.*?<\/thead>/s)?.[0]
+    expect(header).toMatch(/电脑名称.*连接状态.*自动升级.*关联助手.*操作总览/s)
+    const cells = html.match(/<td\b[^>]*>.*?<\/td>/gs) ?? []
+    expect(cells).toHaveLength(5)
+    expect(cells[0]).not.toContain('role="switch"')
+    expect(cells[2]).toContain('aria-label="Windows 开发机 自动升级"')
+    expect(cells[4]).toContain('aria-label="环境检测"')
+    expect(cells[4]).toContain('data-slot="tooltip-trigger"')
+    expect(cells[4]).not.toMatch(/>(环境检测|编辑信息|更多操作)<\/button>/)
   })
 
   it('离线和从未连接的电脑均可排查，列表区分连接状态', () => {
@@ -198,7 +210,7 @@ describe('我的电脑列表', () => {
     expect(offline).toContain('排查连接')
     expect(never).toContain('未连接')
     expect(never).toContain('排查连接')
-    expect(offline).toContain('环境检测</button>')
+    expect(offline).toContain('aria-label="环境检测"')
   })
 
   it('撤销配对后仍保留排查与编辑信息，重新配对由更多操作或诊断进入', () => {
@@ -257,11 +269,12 @@ describe('我的电脑面板', () => {
       onAdd: vi.fn(), onInspect: vi.fn(), onEdit: vi.fn(), onSetDefault: vi.fn(), onUpgrade: vi.fn(), onRepair: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(),
     }))
 
-  it('列出电脑并提供添加入口，默认标记与状态徽标同时可见', () => {
+  it('列表工具栏提供搜索和添加入口，表格展示默认标记与状态', () => {
     const html = panel()
-    for (const text of ['电脑列表', '添加电脑', '电脑名称', '关联助手', '搜索电脑', '连接状态', 'Windows 开发机', '默认', '在线', '实验室电脑', '离线']) {
+    for (const text of ['添加电脑', '电脑名称', '关联助手', '搜索电脑', '连接状态', 'Windows 开发机', '默认', '在线', '实验室电脑', '离线']) {
       expect(html).toContain(text)
     }
+    expect(html).not.toContain('>电脑列表</span>')
     expect(html).not.toMatch(/刷新电脑状态|关联与诊断|电脑名称 \/ 系统|连接 \/ 最近通信|SSH|公钥|指纹|用户名@|近七天在线率/)
   })
 

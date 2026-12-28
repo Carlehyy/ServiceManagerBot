@@ -162,6 +162,8 @@ describe('独立助手清单', () => {
     for (const text of ['待绑定助手', '未绑定', '测试连接']) expect(rows[1]).toContain(text)
     for (const text of ['写作助手', '已停用', 'role="switch"', '配置助手', '测试连接', '删除助手', '查看 写作助手 详情']) expect(rows[2]).toContain(text)
     expect(rows[2]).not.toMatch(/demo\/model|Windows · 开发机|与 写作助手 进行对话|aria-haspopup="menu"/)
+    expect(rows[2]).toContain('data-slot="tooltip-trigger"')
+    expect(rows[2]).not.toMatch(/>(配置助手|测试连接|删除助手)<\/button>/)
     expect(rows[3]).toContain('aria-label="与 共享复核助手 进行对话"')
     expect(rows[3]).toContain('同事共享')
     expect(rows[3]).not.toMatch(/管理 共享复核助手|配置|测试连接|删除|role="switch"|>可对话</)
