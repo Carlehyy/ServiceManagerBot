@@ -11,7 +11,7 @@ export const sources = {
   discord: { logo: '/channel-logos/discord.svg', name: 'Discord', icon: MessageCircle, description: '接收授权私聊和频道内 @ 机器人的消息。' },
 }
 export type Kind = keyof typeof sources
-export type Agent = { id: string; name: string; online: boolean; cwd: string; model?: string }
+export type Agent = { id: string; name: string; online: boolean; cwd: string; model?: string; hostId?: string }
 export type Channel = {
   id: string; kind: Kind; revision: string; agentId: string; model?: string; enabled: boolean
   config: Record<string, string>; hasSecret: boolean

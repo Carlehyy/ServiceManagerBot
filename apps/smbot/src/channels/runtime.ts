@@ -132,7 +132,7 @@ export class Channels {
     const currentStamp = this.options.stamp(owner)
     const hosts = this.options.presence(agents.map(a => a.host))
     return {
-      agents: agents.map(a => ({ id: a.id, name: a.name, cwd: a.profile.cwd, model: a.profile.model, online: hosts[a.host.id]?.state === "online" })),
+      agents: agents.map(a => ({ id: a.id, name: a.name, hostId: a.host.id, cwd: a.profile.cwd, model: a.profile.model, online: hosts[a.host.id]?.state === "online" })),
       channels: this.read(owner).map(c => {
         const { stamp, ...row } = c
         const active = this.active.get(c.id)

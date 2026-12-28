@@ -1,13 +1,8 @@
-import { createContext, useId, useRef, useState, type ReactNode } from 'react'
+import { createContext, useRef, useState, type ReactNode } from 'react'
 import { Spinner } from '@/components/ui/spinner'
-import { RefreshCw, type LucideIcon } from 'lucide-react'
-import { Area, Bar, ComposedChart, Pie, PieChart, YAxis } from 'recharts'
-import { IconTile } from '@/components/reui/icon-tile'
+import { RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { ChartContainer } from '@/components/ui/chart'
-import { useIsMobile } from '@/hooks/use-mobile'
-import { Skeleton } from '@/components/ui/skeleton'
 
 // 仅从概览进入筛选时移动焦点，列表内搜索和后台轮询不打断用户。
 export function useResultList() {
@@ -35,71 +30,6 @@ export function OverviewPanel({ title, controls, children }: {
       </div>
     </CardHeader>
     <CardContent className="flex min-w-0 flex-1 flex-col gap-3">{children}</CardContent>
-  </Card>
-}
-
-type Tone = 'success' | 'info' | 'warning' | 'destructive' | 'muted'
-type Series = (number | null)[]
-
-function Sparkline({ values, tone, bars }: { values: Series; tone: Tone; bars?: boolean }) {
-  const id = useId()
-  const color = 'var(--' + tone + ')'
-  const samples = values.filter(v => v !== null)
-  if (!samples.length) return null
-  const low = Math.min(...samples)
-  const high = Math.max(...samples)
-  const range = high - low
-  const margin = Math.max(range * 0.1, high * 0.02, 0.01)
-  return <ChartContainer aria-hidden config={{}} className="aspect-auto h-10 w-full">
-    <ComposedChart accessibilityLayer={false} data={values.map(value => ({ value }))} margin={{ top: 4, bottom: 2, left: 3, right: 3 }}>
-      <defs>
-        <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={color} stopOpacity={0.28} />
-          <stop offset="100%" stopColor={color} stopOpacity={0} />
-        </linearGradient>
-      </defs>
-      <YAxis hide domain={bars ? [0, 'auto'] : [Math.max(0, low - margin), high + margin]} />
-      {bars ? <Bar dataKey="value" fill={color} radius={4} isAnimationActive={false} maxBarSize={12} />
-        : <Area type="monotone" dataKey="value" stroke={color} strokeWidth={1.6} fill={'url(#' + id + ')'}
-            dot={({ cx, cy, index }) => <circle key={index} cx={cx ?? 0} cy={cy ?? 0} fill={color}
-              r={values[index] !== null && values[index + 1] == null ? 2.5 : 0} />}
-            connectNulls={false} isAnimationActive={false} />}
-    </ComposedChart>
-  </ChartContainer>
-}
-
-type Segment = [Tone, number]
-export function Stat({ icon: Icon, label, value, total, period, hint, tone, values, segments, bars, loading }: {
-  icon: LucideIcon; label: string; value?: string | number; total?: number; period?: number; hint: string
-  tone: Tone; values?: Series; segments?: Segment[]; bars?: boolean; loading?: boolean
-}) {
-  const mobile = useIsMobile()
-  return <Card size="sm" className="min-w-0">
-    <CardContent className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <IconTile variant="elevated" size="sm"><Icon aria-hidden style={{ color: 'var(--' + tone + ')' }} /></IconTile>
-        <span className="font-medium">{label}</span>
-        <span className="ml-auto hidden text-xs text-muted-foreground @min-[55rem]:inline">{period ? period + ' 天' : '当前'}</span>
-      </div>
-      {loading ? <Skeleton className="h-12 w-full" /> : <div className="flex min-w-0 items-center justify-between gap-2">
-        <div className="min-w-0 tabular-nums">
-          <div className="font-numeric text-xl font-semibold tracking-tight wrap-anywhere @min-[45rem]:text-2xl">
-            <MetricValue value={value} />{total !== undefined && <span className="text-base font-normal text-muted-foreground"> / {total}</span>}
-          </div>
-          <div title={hint} className="truncate text-xs text-muted-foreground">{hint}</div>
-        </div>
-        {!mobile && segments && <ChartContainer aria-hidden config={{}} className="aspect-square w-12 shrink-0">
-          <PieChart accessibilityLayer={false}>
-            <Pie data={segments.filter(([, n]) => n).map(([key, value]) => ({ value, fill: 'var(--' + key + ')' }))}
-              dataKey="value" innerRadius="69%" outerRadius="100%" stroke="var(--card)" strokeWidth={2}
-              startAngle={90} endAngle={-270} isAnimationActive={false} />
-          </PieChart>
-        </ChartContainer>}
-        {!mobile && values && <div className="min-w-10 flex-1">
-          <Sparkline values={values} tone={tone} bars={bars} />
-        </div>}
-      </div>}
-    </CardContent>
   </Card>
 }
 

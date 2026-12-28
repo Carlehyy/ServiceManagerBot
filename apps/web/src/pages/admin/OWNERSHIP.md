@@ -24,7 +24,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | 共享 | 知识治理 | `/knowledge` | 知识库目录、个人建库与共享、文档管理、Wiki 协作、图谱、画廊与检索 | `knowledge/` |
 | 共享 | 轻量应用 | `/apps` | 「我的应用」仅展示本人创建的应用并管理网页版本，「应用市场」展示所有成员已共享的应用。普通成员先创建私人空应用，再上传网页、预览和发布。已有表单、清单和 AI Hot 保留访问和维护入口；表单应用由成员配置字段，已共享后成员提交并查看团队记录，私人应用仅创建者可见可用；AI Hot 应用在详情页直接展示 AI Hot 最近 7 天的热点（复用 `GET /api/admin/community/hot-topics` 官方开放接口与 `HotTopicsPanel`，点击条目在新标签页打开 AI Hot 详情），不配置字段、不读写记录，运行类型创建后不可更改，作者可调整用途分类；详情地址为 `/apps?app=<应用 ID>`，刷新、浏览器后退与侧栏返回都保持目录/详情一致；关闭共享后，创建者仍可私人使用，曾提交记录的成员可查看和管理自己的历史记录但不能新增记录 | `shared-apps/` |
 | 配置 | 事件中枢 | `/smart-routing` | 事件总览优先展示待办、收件摘要和跟进列表。按需打开「处理统计」查看指标、近 7 天、48 小时或 24 小时的处理动态。近期事项可直达进展，跟进列表支持状态筛选及跨页搜索。优先逐条显示本人待办，可采用方案或补充要求让助手续办，在「进展」中查看事项历程、复查时间、处理依据或关闭事项。「路由规则 → 编辑策略」与侧栏工作事项共用设置，由本人选择、启用超级助理，编辑处理原则与授权委派名单，接手未命中直接规则的消息，协助跟进受阻事项。规则和助理设置各自独立保存，带 revision。规则页可描述需求，核对后加入规则草稿或助理原则。旧语义规则只读，加入原则不自动授权。策略编辑器提供场景模板、AI 优化和模拟测试。预览先匹配规则草稿，未命中时可按助理草稿模拟，不写入事项或执行记录。事件通道列出收件量和近期来源，可直接查看对应规则。地址和示例在「接入说明」中。执行记录支持跨页搜索、按状态筛选并回看事项。侧栏显示待办数，只调用本人启用的助手，不改变 WeLink 收发。见 `docs/guides/smart-routing.md` | `smart-routing/` |
-| 配置 | 助手管理 | `/assistants` | 默认展示「我的助手」，可按名称和完成率排序、按来源筛选、直接对话或继续待答，表格下方查看本人数字员工对话趋势与异常。「我的电脑」从连接分布、受影响助手、可升级与未关联状态筛选设备，点关联数量查看名单，点七日在线率分析单台电脑。表格可搜索并查看 Daemon 最近通信、版本和升级结果，环境检测在独立弹窗内进行，保留底层列表；共享开关仅助手所有者本人的登录账号可操作（管理员不参与共享；纯 Bearer、管理员和他人名下的助手都不可），`/assistants#computers`、`/assistants#channels`、`/assistants#new` 分别打开电脑、通道页签和新增助手弹窗。页签返回保留清单状态，刷新保留当前页签。「我的通道」按来源卡片管理个人消息通道与助手绑定，分开已配置与可接入来源，点近七天受理量查看来源趋势 | `users/`、`channels/` |
+| 配置 | 助手管理 | `/assistants` | 「我的助手」先显示可用状态、待答和对话入口，详情内管理启停与共享，统计位于列表下方。「我的电脑」优先展示影响已启用助手的电脑，提供排查连接、重新配对和环境检测；详情有最近通信、版本、关联助手和七日在线率。「我的通道」先展示已配置通道的连接和处理异常，保留通道级操作和近七天趋势。共享开关仅助手所有者本人的普通成员账号可操作。`/assistants#computers`、`/assistants#channels`、`/assistants#new` 分别打开电脑、通道页签和新增助手弹窗。页签返回保留清单状态，刷新保留当前页签 | `users/`、`channels/` |
 | 配置 | 模型配置 | `/models` | 成员个人配置，`?tab=` 支持 chat、embedding、generation、voice、decision、search。预设与自定义服务、模型池和首选项由 `/api/models` 保存，`/api/models/probe` 仅供手动连接测试与获取模型列表。与助手上报的模型列表相互独立。 | `models/` |
 | 配置 | 外部集成 | `/integrations` | 直接显示「我的插件」，市场、清单、详情沿用同一款插件的图标，按用途筛选，管理弹窗显示来源和版本，首张卡片供本人上传及添加版本。从「插件市场」按分类、关键词、本人安装状态查找、下载并安装已上架插件。个人插件只有本人能下载。可手动切换版本、配置、启停或卸载本人的 Skill、MCP、声明式 HTTP 工具与组合包，按清单生成个人配置及调试表单，查询和清空个人调用记录，已安装小鲁班的成员从插件详情管理原有连接和 MCP 密钥，无分享入口。仅平台工作区可达（管理员访问时回到 `/admin/users`） | `integrations/` |
 | 不在侧栏 | 会话记录 | `/sessions` | 页面不变，经 Ctrl+K「更多页面」可达 | `sessions/` |
@@ -230,7 +230,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 ## 权限配置与旧书签
 
-助手管理的「我的通道」独立加载六种通道，不加载权限策略或员工目录。点已绑定的助手名时才按需读取其工作区并打开详情，关闭后保留通道筛选。来源列表与配置抽屉共用 `channels/ChannelLogo.tsx`，品牌标志及授权见 `apps/web/public/channel-logos/`。`channels/ChannelsPanel.tsx` 展示接入目录、连接概况、启停和最近处理结果。`channels/channelOverview.ts` 区分就绪与最近处理异常，`users/ComputerInsights.tsx` 按连接状态、助手启用状态与升级进度计算设备筛选结果。`ChannelSheet.tsx` 维护接入参数、测试、助手绑定、模型覆盖与移除。测试结果随表单参数变更清除。`users/DraftExit.tsx` 为助手、OpenBot 和通道表单提供退出确认，草稿仅在弹窗内持有。`WechatLogin.tsx` 负责扫码和验证码，`DiscordScope.tsx` 维护频道范围与私聊授权。管理面 `/api/admin/channels` 仅限普通成员本人会话，外部 Webhook 在 `/api/channel-hooks/:id` 单独鉴权。服务端见 `apps/smbot/src/channels/`，协议见 `docs/guides/message-channels.md`。
+助手管理的「我的通道」独立加载六种通道，不加载权限策略或员工目录。点已绑定的助手名时才按需读取其工作区并打开详情，关闭后保留通道筛选。来源列表与配置抽屉共用 `channels/ChannelLogo.tsx`，品牌标志及授权见 `apps/web/public/channel-logos/`。`channels/ChannelsPanel.tsx` 展示按异常排序的已配置通道、对应的排障入口与可展开的接入目录。`channels/channelOverview.ts` 区分当前连接与上次处理结果，`users/ComputerInsights.tsx` 按连接状态、助手启用状态与升级进度计算设备筛选结果。`ChannelSheet.tsx` 维护接入参数、测试、助手绑定、模型覆盖与移除。测试结果随表单参数变更清除。`users/DraftExit.tsx` 为助手、OpenBot 和通道表单提供退出确认，草稿仅在弹窗内持有。`WechatLogin.tsx` 负责扫码和验证码，`DiscordScope.tsx` 维护频道范围与私聊授权。管理面 `/api/admin/channels` 仅限普通成员本人会话，外部 Webhook 在 `/api/channel-hooks/:id` 单独鉴权。服务端见 `apps/smbot/src/channels/`，协议见 `docs/guides/message-channels.md`。
 
 WeLink 入站权限保留在服务端。后台账号绑定（`adminBindings`）由机主经 `PUT /api/admin/access-policy` 维护，角色派发 MCP 令牌经管理接口 `/api/admin/mcp-tokens` 签发与撤销，界面不再提供这两张卡片。旧群名单键（群白 / 黑名单、群内成员名单）已退役：通用配置接口写入返回 400，磁盘旧值只读兼容。
 
@@ -252,7 +252,7 @@ OpenBot 由「我的电脑」的「环境检测」弹窗接入。目标机 Daemo
 
 | 文件 | 职责 |
 |---|---|
-| `users/AssistantInsights.tsx`、`users/assistantActivity.ts` | 「我的助手」的周期统计、关注项、详情抽屉和来源筛选。只读 `GET /api/admin/digital-employee/activity`，按本人会话和当前可见助手汇总，不读取对话正文。电脑状态取自工作区，统计失败不阻断列表操作 |
+| `users/AssistantInsights.tsx`、`users/assistantActivity.ts` | 「我的助手」的可用状态、待答、关注项、列表下方统计和详情抽屉。只读 `GET /api/admin/digital-employee/activity`，按本人会话和当前可见助手汇总，不读取对话正文。电脑状态取自工作区，统计失败不阻断列表操作 |
 | `users/OpenBotControls.tsx` | 连接、同步、测试与启停隐藏操作，独立维护 OpenBot 服务的清单版本；凭据只在连接时提交 |
 | `users/AcpCwdInput.tsx` | 远程工作目录字段：手输输入框 + 「浏览」按钮 + 内嵌懒加载目录树，新增助手与「配置」两处共用。Enter 与「定位」跳到输入的目录。电脑离线时仍可手输，未选电脑时整项禁用 |
 | `users/acpDirectoryBrowser.ts` | 目录浏览纯逻辑：路径工具、状态机、按电脑串行的请求调度（429 退避）与 React hook；接口封装在 `users/acpWorkspace.ts` 的 `listHostDirectories` |

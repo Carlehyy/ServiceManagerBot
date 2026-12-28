@@ -3,10 +3,9 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { AssistantsBody, AssistantsPage } from './AssistantsPage'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { ReplyPerformance } from './AssistantInsights'
-import { activitySummary, type AssistantRow } from './assistantActivity'
+import { AssistantMetrics } from './AssistantInsights'
 import { WorkspaceTabs } from '@/components/workspace-tabs'
-import { AcpWorkspaceProvider, sharingImpact } from './AcpWorkspacePanels'
+import { AcpShareControl, AcpWorkspaceProvider, sharingImpact } from './AcpWorkspacePanels'
 import type { AcpWorkspaceView } from './acpWorkspace'
 import * as openbot from './OpenBotControls'
 import panelsSource from './AcpWorkspacePanels.tsx?raw'
@@ -49,15 +48,16 @@ describe('独立助手清单', () => {
       expect(bot).toContain('/digital-employee?agent=' + encodeURIComponent(id))
       expect(bot).toContain('aria-label="管理 技术支持"')
       expect(bot).toContain('aria-label="查看 技术支持 详情"')
-      expect(bot).toContain('停用助手 技术支持')
-      expect(bot).toContain('仅自己')
+      expect(bot).toContain('可对话')
+      expect(bot).not.toContain('role="switch"')
       expect(bot).not.toMatch(/配置|共享|删除/)
     } finally { hook.mockRestore() }
   })
 
   it('同事共享的助手标注「同事共享」，并说明可以在数字员工里与它对话', () => {
     const html = render(workspace)
-    expect(html).toMatch(/title="同事共享的助手：可以在「数字员工」里与它对话"[^>]*>同事共享<\//)
+    expect(html).toMatch(/>同事共享<\//)
+    expect(html).toContain('aria-label="与 共享复核助手 对话"')
   })
 
   it('开启共享前把后果说清楚：别人能和这台电脑上的助手对话（确认区只在待确认开启时出现）', () => {
@@ -74,13 +74,18 @@ describe('独立助手清单', () => {
     const own = { ...workspace.profiles[0]!, canShare: true }
     const foreign = { ...own, id: 'foreign', name: '他人助手', ownerId: 2, canShare: false }
     const ownerOnlyView = { ...workspace, sharingEnabled: false, agents: [{ id: own.id, name: own.name }, { id: foreign.id, name: foreign.name }], profiles: [own, foreign] }
-    const html = render(ownerOnlyView)
+    const controls = (view: AcpWorkspaceView) => renderToStaticMarkup(createElement(AcpWorkspaceProvider, {
+      workspace: view, disabled: false, onChange: async () => {},
+      children: createElement('div', null,
+        createElement(AcpShareControl, { agentId: own.id }), createElement(AcpShareControl, { agentId: foreign.id })),
+    }))
+    const html = controls(ownerOnlyView)
     expect(html).toContain('aria-label="开启共享 写作助手"')
     expect(html).toContain('仅所有者可共享')
     expect(html.match(/aria-label="开启共享 /g) ?? []).toHaveLength(1)
     expect(panelsSource).toContain('workspace.sharingEnabled !== true && profile.canShare !== true')
     // 管理员与纯 Bearer 的视图两个字段都不成立：名下有助手、看得到共享助手，也只有只读标签。
-    const bearerView = render({ ...workspace, sharingEnabled: false, profiles: [{ ...own, canShare: false }] })
+    const bearerView = controls({ ...ownerOnlyView, profiles: [foreign, { ...own, canShare: false }] })
     expect(bearerView).toContain('仅所有者可共享')
     expect(bearerView.match(/aria-label="开启共享 /g) ?? []).toHaveLength(0)
   })
@@ -91,7 +96,8 @@ describe('独立助手清单', () => {
     expect(page).toMatch(/我的助手.*我的电脑.*我的通道/s)
     expect(page).not.toContain('加载通道')
     const html = render(workspace, 'hosts')
-    expect(html).toContain('DEV-PC')
+    expect(html).toContain('开发机')
+    expect(html).not.toContain('DEV-PC')
     expect(html).toContain('最近通信')
     expect(html).not.toContain('搜索助手')
   })
@@ -118,62 +124,46 @@ describe('独立助手清单', () => {
     expect(html).not.toMatch(/本机|WSL|SSH|策略|角色|白名单|分配/)
   })
 
-  it('名称 ID 左对齐，其余主要列与操作居中，启用列使用 Switch', () => {
+  it('清单先显示操作，统计和周期放在清单下方', () => {
     const html = render(workspace)
     const header = html.match(/<thead\b.*?<\/thead>/s)![0]
-    expect(header).toContain('助手名称 / ID')
-    expect(header).toContain('text-left')
-    expect(header.match(/text-center/g)!.length).toBeGreaterThanOrEqual(4)
-    expect(html).toContain('role="switch"')
-    const presetHeader = header.match(/<th\b[^>]*data-col-id="preset"[^>]*>.*?<\/th>/s)?.[0]
-    const locationHeader = header.match(/<th\b[^>]*data-col-id="location"[^>]*>.*?<\/th>/s)?.[0]
-    const enabledHeader = header.match(/<th\b[^>]*data-col-id="enabled"[^>]*>.*?<\/th>/s)?.[0]
-    const sharingHeader = header.match(/<th\b[^>]*data-col-id="sharing"[^>]*>.*?<\/th>/s)?.[0]
-    expect(presetHeader).toContain('Agent')
-    expect(locationHeader).toContain('所属电脑')
-    expect(enabledHeader).toContain('启用')
-    expect(sharingHeader).toContain('共享')
+    expect(header).toContain('可用状态')
+    expect(header).toContain('操作')
+    expect(header).not.toMatch(/助手名称 \/ ID|Agent|所属电脑|完成率|启用|共享/)
+    expect(html.indexOf('对话统计')).toBeGreaterThan(html.indexOf('</table>'))
+    expect(html.indexOf('统计周期')).toBeGreaterThan(html.indexOf('</table>'))
   })
 
-  it('无对话、仅中断和全部失败的行可区分，缺少统计时不显示 0%', () => {
-    const today = '2026-03-31'
-    const row = (failed: number, interrupted: number) => {
-      const usage = activitySummary({ today, waiting: [], days: [
-        { date: today, complete: 0, elapsedMs: 0, timed: 0, agentId: 'a', failedConversation: null, failed, interrupted },
-      ] }, 7, [{ id: 'a' } as AssistantRow]).agents.get('a')
-      return renderToStaticMarkup(createElement(ReplyPerformance, { usage }))
-    }
-    expect(row(0, 0)).toContain('暂无对话')
-    expect(row(0, 2)).toContain('仅有中断')
-    expect(row(1, 2)).toContain('0.0%')
-    expect(renderToStaticMarkup(createElement(ReplyPerformance))).not.toContain('%')
+  it('完成率显示有效样本数，只有中断或没对话时显示暂无样本', () => {
+    const renderCounts = (failed: number, interrupted: number) =>
+      renderToStaticMarkup(createElement(AssistantMetrics, {
+        counts: { complete: 0, failed, interrupted, elapsedMs: 0, timed: 0 },
+      }))
+    expect(renderCounts(0, 0)).toContain('暂无样本')
+    expect(renderCounts(0, 2)).toContain('暂无样本')
+    expect(renderCounts(0, 2)).not.toContain('0.0%')
+    expect(renderCounts(1, 2)).toContain('0.0%')
+    expect(renderCounts(1, 2)).toContain('样本 1 轮')
   })
 
-  it('一行一个助手，展示一对一电脑、固定 Agent、启停和独立操作', () => {
+  it('一行一个助手，保留状态及对话权限，技术项和管理开关不占首屏', () => {
     const rows = render(workspace).match(/<tr\b[^>]*>.*?<\/tr>/gs)!
     expect(rows).toHaveLength(4)
-    for (const text of ['待绑定助手', 'reviewer-bot', '未绑定 Agent', '未绑定电脑', '已启用', '未共享', '管理 待绑定助手']) expect(rows[1]).toContain(text)
-    expect(rows[1]).not.toMatch(/上线|下线/)
-    for (const text of ['写作助手', 'writer', 'ZCode', 'demo/model', 'Windows · 开发机', '已停用', '管理 写作助手', '查看 写作助手 详情']) expect(rows[2]).toContain(text)
-    expect(rows[2]).not.toContain('C:\\work')
-    expect(rows[2]).not.toMatch(/连接成功|连接失败|与 写作助手 对话/)
+    for (const text of ['待绑定助手', '未绑定', '管理 待绑定助手']) expect(rows[1]).toContain(text)
+    for (const text of ['写作助手', '已停用', '管理 写作助手', '查看 写作助手 详情']) expect(rows[2]).toContain(text)
+    expect(rows[2]).not.toMatch(/demo\/model|Windows · 开发机|role="switch"|与 写作助手 对话/)
     expect(rows[3]).toContain('aria-label="与 共享复核助手 对话"')
-    for (const text of ['共享复核助手', 'shared-review', 'DeepSeek', 'demo/shared', '共享 · 同事电脑', '已启用', '同事共享']) expect(rows[3]).toContain(text)
-    expect(rows[3]).not.toMatch(/管理 共享复核助手|配置|测试连接|删除|role="switch"/)
+    expect(rows[3]).toContain('同事共享')
+    expect(rows[3]).not.toMatch(/管理 共享复核助手|配置|测试连接|删除|role="switch"|>可对话</)
   })
 
-  it('加载状态与资源表提供可访问名称，窄屏由表格容器横向滚动', () => {
+  it('加载状态与清单区域有可访问名称，表格移除技术列的宽度约束', () => {
     const loading = renderToStaticMarkup(createElement(AssistantsPage))
     expect(loading).toContain('role="status"')
     expect(loading).toContain('正在加载助手')
     const html = render(workspace)
-    expect(html).toContain('aria-label="助手资源列表"')
-    expect(html).toContain('min-w-[56rem]')
-    // 横向滚动由 data-grid 的滚动区负责，不靠页面再写一个 overflow 类。
+    expect(html).not.toContain('min-w-[56rem]')
     expect(html).toMatch(/data-slot="data-grid-scroll-area"[^>]*aria-label="助手资源列表"/)
-    const hint = html.match(/<p[^>]*>左右滑动查看电脑与操作<\/p>/)?.[0]
-    expect(hint).toContain('@min-[63rem]:hidden')
-    expect(hint).toContain('border-t')
   })
 
   it('关注筛选与搜索同在清单工具栏，状态暂不可读时不冒充零', () => {

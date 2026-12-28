@@ -1,4 +1,4 @@
-import { computerInventory, matchesInventory } from './ComputerInsights'
+import { computerAttention, computerInventory, matchesInventory } from './ComputerInsights'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
@@ -37,7 +37,7 @@ const HOSTS: AcpHost[] = [
 ]
 const NODES: Record<string, AcpNodeState> = {
   dev: { state: 'online', lastSeenAt: 1_700_000_000_000, daemonVersion: '1.2.0', computerName: 'DEV-PC', os: 'Windows 10.0.22631', update: null },
-  lab: { state: 'offline', lastSeenAt: null, daemonVersion: null, computerName: null, os: null, update: null },
+  lab: { state: 'offline', lastSeenAt: 1_700_000_000_000, daemonVersion: null, computerName: null, os: null, update: null },
 }
 const DAEMON: AcpDaemonInfo = { enabled: true, pairingEnabled: true, serverUrl: 'wss://platform:8443', release: { version: '1.3.0', sha256: 'a'.repeat(64), size: 1 }, disabledReason: null }
 const workspace: AcpWorkspaceView = {
@@ -179,28 +179,29 @@ describe('助手与电脑操作', () => {
 })
 
 describe('我的电脑列表', () => {
-  it('在线电脑显示名称、默认标记、计算机名与系统，不出现离线提示', () => {
+  it('在线电脑的主操作是环境检测，计算机名与版本留在详情', () => {
     const html = renderHostRow()
-    for (const text of ['Windows 开发机', '默认', '在线', 'DEV-PC', 'Windows 10.0.22631', 'Daemon 1.2.0', '已被 1 个助手使用', '环境检测', '更多']) {
+    for (const text of ['Windows 开发机', '默认', '在线', '1 个助手', '环境检测', '更多']) {
       expect(html).toContain(text)
     }
-    expect(html).not.toContain('未连接，请确认这台电脑上的 Daemon 正在运行')
-    expect(html).not.toContain('SSH')
+    expect(html).not.toMatch(/排查连接|DEV-PC|Daemon 1\.2\.0|SSH/)
   })
 
-  it('离线电脑给出 Daemon 提示，计算机名与版本缺失时给占位说明', () => {
-    const html = renderHostRow(HOSTS[1], NODES.lab)
-    expect(html).toContain('离线')
-    expect(html).toContain('未连接，请确认这台电脑上的 Daemon 正在运行')
-    expect(html).toContain('未登记计算机名')
-    expect(html).toContain('尚未上报 Daemon 版本')
-    expect(html).not.toContain('默认')
+  it('离线和从未连接的电脑均可排查，首屏显示不同连接和通信状态', () => {
+    const offline = renderHostRow(HOSTS[1], NODES.lab)
+    const never = renderHostRow(HOSTS[1], { ...NODES.lab!, lastSeenAt: null })
+    expect(offline).toContain('离线')
+    expect(offline).not.toContain('从未上线')
+    expect(offline).toContain('排查连接')
+    expect(never).toContain('未连接')
+    expect(never).toContain('从未上线')
+    expect(never).toContain('排查连接')
+    expect(offline).not.toContain('环境检测</button>')
   })
 
   it('已撤销电脑提示重新配对，最近在线时间显示从未上线', () => {
-    const html = renderHostRow(HOSTS[1], { ...NODES.lab!, state: 'revoked' })
+    const html = renderHostRow(HOSTS[1], { ...NODES.lab!, state: 'revoked', lastSeenAt: null })
     expect(html).toContain('已撤销')
-    expect(html).toContain('需重新配对后才能运行助手')
     expect(html).toMatch(/重新配对<\/button>/)
     expect(html).not.toContain('环境检测</button>')
     expect(html).toContain('从未上线')
@@ -255,10 +256,23 @@ describe('我的电脑面板', () => {
 
   it('列出电脑并提供添加入口，默认标记与状态徽标同时可见', () => {
     const html = panel()
-    for (const text of ['电脑列表', '添加电脑', '最近通信', 'Daemon 版本', '关联助手', '搜索电脑', '连接状态', 'Windows 开发机', '默认', '在线', '实验室电脑', '离线']) {
+    for (const text of ['电脑列表', '添加电脑', '最近通信', '关联与诊断', '搜索电脑', '连接状态', 'Windows 开发机', '默认', '在线', '实验室电脑', '离线']) {
       expect(html).toContain(text)
     }
-    expect(html).not.toMatch(/SSH|公钥|指纹|用户名@/)
+    expect(html).not.toMatch(/SSH|公钥|指纹|用户名@|Daemon 版本|近七天在线率/)
+  })
+
+  it('先列出有影响的设备，并区分受影响的助手数量和设备数量', () => {
+    const data = { ...workspace, offlineAgentIds: [], nodes: { ...NODES, dev: { ...NODES.dev!, state: 'offline' as const } } }
+    const profiles = [workspace.profiles[0]!, { ...workspace.profiles[0]!, id: 'extra', name: '另一个助手' }]
+    const inventory = computerInventory({ ...data, profiles })
+    expect(computerAttention(inventory)).toEqual({ assistants: 2, computers: 1 })
+    const html = renderToStaticMarkup(createElement(AcpHostPanel, {
+      ...data, profiles, refresh: vi.fn(), disabled: false, pending: null,
+      onAdd: vi.fn(), onInspect: vi.fn(), onSetDefault: vi.fn(), onUpgrade: vi.fn(), onRepair: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(),
+    }))
+    expect(html).toContain('2 个助手受影响，涉及 1 台电脑')
+    expect(html.indexOf('Windows 开发机')).toBeLessThan(html.indexOf('实验室电脑'))
   })
 
   it('没有电脑时给出空态与添加入口', () => {

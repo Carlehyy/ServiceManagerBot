@@ -38,6 +38,17 @@ export function connectionIssue(row: AssistantRow, nodes: AcpWorkspaceView['node
   return state === 'revoked' ? '配对已撤销' : state === 'offline' ? '电脑离线' : '未连接'
 }
 
+export function assistantAvailability(row: AssistantRow, nodes: AcpWorkspaceView['nodes'], canUseDigitalEmployee = false) {
+  if (row.bot?.hidden) return { label: '已隐藏', variant: 'outline', canChat: false } as const
+  if (row.bot?.missing) return { label: '已失效', variant: 'destructive-light', canChat: false } as const
+  if (row.offline) return { label: '已停用', variant: 'outline', canChat: false } as const
+  if (row.sharedProfile) return { label: '同事共享', variant: 'outline', canChat: canUseDigitalEmployee } as const
+  const issue = connectionIssue(row, nodes)
+  if (issue) return { label: issue, variant: 'destructive-light', canChat: false } as const
+  const canChat = canUseDigitalEmployee || !!row.bot
+  return { label: canChat ? '可对话' : '已启用', variant: canChat ? 'success-light' : 'outline', canChat } as const
+}
+
 export function assistantAttention(rows: AssistantRow[], nodes: AcpWorkspaceView['nodes'], usage?: ActivitySummary['agents']) {
   const groups = { connection: new Set<string>(), waiting: new Set<string>(), failed: new Set<string>() }
   for (const row of rows) {

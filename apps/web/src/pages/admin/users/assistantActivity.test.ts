@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activityRates, activitySummary, assistantAttention, connectionIssue, inSource, metrics, validActivity, type Activity, type AssistantRow } from './assistantActivity'
+import { activityRates, activitySummary, assistantAttention, assistantAvailability, connectionIssue, inSource, metrics, validActivity, type Activity, type AssistantRow } from './assistantActivity'
 import type { AcpWorkspaceView } from './acpWorkspace'
 
 const mine = { id: 'mine', canManage: true, profile: { hostId: 'pc', shared: true } } as AssistantRow
@@ -17,6 +17,15 @@ const data: Activity = {
 }
 
 describe('我的助手统计', () => {
+  it('只有确认可连接的自有助手才标记可对话，保留共享助手的访问入口', () => {
+    const node = { state: 'online', lastSeenAt: null, daemonVersion: null, computerName: null, os: null, update: null } as const
+    expect(assistantAvailability(mine, { pc: node }, true)).toMatchObject({ label: '可对话', canChat: true })
+    expect(assistantAvailability(mine, { pc: { ...node, state: 'offline' } }, true)).toMatchObject({ label: '电脑离线', canChat: false })
+    expect(assistantAvailability({ ...mine, offline: true }, { pc: node }, true)).toMatchObject({ label: '已停用', canChat: false })
+    expect(assistantAvailability(shared, {}, true)).toMatchObject({ label: '同事共享', canChat: true })
+    expect(assistantAvailability(mine, { pc: node }, false)).toMatchObject({ label: '已启用', canChat: false })
+  })
+
   it('关注项只统计其他条件筛选后仍在清单里的助手', () => {
     const usage = activitySummary(data, 7, [mine, shared]).agents
     const base = [mine, shared].filter(row => inSource(row, 'incoming'))

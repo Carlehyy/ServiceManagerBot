@@ -82,10 +82,10 @@ function HookInfo({ row, token }: { row: Channel; token?: string }) {
   </>
 }
 
-interface Props { kind: Kind; view: View; close(): void; onChange(view: View): void }
+interface Props { kind: Kind; view: View; close(): void; onChange(view: View): void; focusBinding?: boolean; returnFocusTo?: () => HTMLElement | null }
 
-export function ChannelSheet({ kind, view, close, onChange }: Props) {
-  const { row, label, ready, problem, connecting } = channelOverview(view).groups.all.find(item => item.kind === kind)!
+export function ChannelSheet({ kind, view, close, onChange, focusBinding, returnFocusTo }: Props) {
+  const { row, label, ready, problem, connecting } = channelOverview(view).items.find(item => item.kind === kind)!
   const [initial] = useState(() => channelDefaults(kind, row))
   const [agentId, setAgent] = useState(initial.agentId)
   const [model, setModel] = useState(initial.model)
@@ -168,9 +168,15 @@ export function ChannelSheet({ kind, view, close, onChange }: Props) {
       showCloseButton={!pending} onOpenAutoFocus={event => {
         trigger.current = document.activeElement as HTMLElement
         event.preventDefault()
-        title.current?.focus()
+        const binding = focusBinding && form.current?.querySelector<HTMLElement>('#channel-agent')
+        const target = binding || title.current
+        target?.focus()
       }}
-      onCloseAutoFocus={e => { e.preventDefault(); trigger.current?.focus() }}>
+      onCloseAutoFocus={e => {
+        e.preventDefault()
+        const target = trigger.current?.isConnected ? trigger.current : returnFocusTo?.()
+        target?.focus()
+      }}>
       <SheetHeader className="shrink-0 border-b">
         <div className="flex items-center gap-3 pe-7">
           <ChannelLogo kind={kind} />

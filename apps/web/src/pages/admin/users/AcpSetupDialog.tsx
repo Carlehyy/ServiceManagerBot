@@ -16,7 +16,7 @@ import { ApiError } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { CodeWindow, EmptyState } from '@/components/layout'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
-import { HostFocus, useResultList } from './WorkspaceOverview'
+import { HostFocus, RefreshButton, useResultList } from './WorkspaceOverview'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Badge } from '@/components/reui/badge'
 import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
@@ -36,13 +36,13 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Skeleton } from '@/components/ui/skeleton'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { OperationsTrend, useOperations, type Operations } from './OperationsTrend'
-import { ComputerInsights, ComputerWeek, ComputerMembers, computerInventory, matchesInventory, type Computer } from './ComputerInsights'
+import { ComputerAttention, ComputerDetails, computerConnectionAction, computerInventory, computerPriority, matchesInventory, type Computer } from './ComputerInsights'
 import { AcpPairingDialog } from './AcpPairingDialog'
 import { requestId } from '@/lib/request-id'
 import { AcpCwdInput } from './AcpCwdInput'
 import { AcpAgentConfigDialog } from './AcpAgentConfigDialog'
 import {
-  ACP_AGENT_PRESETS, agentNames, ACP_NAME_MAX, acpHostComputerText, recentContact, acpNodeOnline, acpNodeState, acpNodeStatus, acpUpgradeNotice,
+  ACP_AGENT_PRESETS, agentNames, ACP_NAME_MAX, recentContact, acpNodeOnline, acpNodeState, acpNodeStatus, acpUpgradeNotice,
   acpUpgradeSettled, assistantHostId, daemonErrorText, fixedAgentEnvironments, formatLastSeenAt,
   hostCwdError, hostEnvironments, newAssistantForm, runtimeDescription, profileFormError, profilesUsingHost, revokeAcpHost,
   sanitizeProfile, selectedAssistantEnvironment, setAcpDefaultHost, suggestedAssistantDirectory, upgradeAcpHost, UPGRADE_POLL_INTERVAL_MS, UPGRADE_POLL_TIMEOUT_MS,
@@ -172,7 +172,7 @@ function EnvironmentLoading() {
 export type AcpHostPendingAction = 'default' | 'upgrade' | 'revoke'
 
 /** 「我的电脑」里的一行：名称、默认标记、状态徽标、计算机名、系统与最近在线时间，以及行内操作。 */
-function hostCells({ item, operations, daemon, disabled, pending, now, onInspect, onSetDefault, onUpgrade, onRepair, onRevoke, onDelete }: {
+function hostCells({ item, operations, daemon, disabled, pending, now, refresh, onInspect, onSetDefault, onUpgrade, onRepair, onRevoke, onDelete }: {
   item: Computer
   operations?: Operations
   daemon: AcpDaemonInfo
@@ -180,6 +180,7 @@ function hostCells({ item, operations, daemon, disabled, pending, now, onInspect
   /** 正在执行的默认 / 升级 / 撤销动作；同一台电脑上的其他动作临时不可用。 */
   pending: AcpHostPendingAction | null
   now: number
+  refresh?: () => void | Promise<void>
   onInspect: () => void
   onSetDefault: () => void
   onUpgrade: () => void
@@ -189,8 +190,10 @@ function hostCells({ item, operations, daemon, disabled, pending, now, onInspect
 }) {
   const { host, node, upgrade, upgradeWait, busy: upgradeBusy } = item
   const status = acpNodeStatus(node)
+  const nextAction = computerConnectionAction(node)
+  const details = { ...item, operations, disabled, inspect: onInspect, repair: onRepair, refresh }
   const notice = acpUpgradeNotice(node, upgradeWait)
-  const os = node?.os || { windows: 'Windows', linux: 'Linux', macos: 'macOS' }[host.os]
+  const os = { windows: 'Windows', linux: 'Linux', macos: 'macOS' }[host.os]
   return {
     id: host.id,
     name: <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -201,9 +204,10 @@ function hostCells({ item, operations, daemon, disabled, pending, now, onInspect
         <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{host.name}</span>
           {host.default && <Badge variant="warning-light"><Star aria-hidden />默认</Badge>}
         </div>
-        <span className="text-xs text-muted-foreground">{acpHostComputerText(node)} · {os}</span>
-        {node?.state === 'offline' && <span className="text-xs text-balance text-muted-foreground">未连接，请确认这台电脑上的 Daemon 正在运行</span>}
-        {node?.state === 'revoked' && <span className="text-xs text-muted-foreground">需重新配对后才能运行助手</span>}
+        <span className="text-xs text-muted-foreground">{os}</span>
+        {item.available && <Badge variant="info-light">可更新至 {daemon.release?.version}</Badge>}
+        {upgrade.busy && !notice && <p className="text-xs text-muted-foreground">升级中…{node?.update?.version ? `（${node.update.version}）` : ''}</p>}
+        {notice && <p role="status" aria-live="polite" className={cn('text-xs', UPGRADE_NOTICE_CLASS[notice.tone])}>{notice.text}</p>}
       </div>
     </div>,
     status: <div className="flex flex-col items-center gap-1">
@@ -211,19 +215,13 @@ function hostCells({ item, operations, daemon, disabled, pending, now, onInspect
         <span aria-hidden className="size-1.5 rounded-full bg-current" />{status.label}
       </Badge>
       <span className="text-xs text-muted-foreground" title={formatLastSeenAt(node?.lastSeenAt)}>{recentContact(node?.lastSeenAt, now)}</span>
+      {item.affected > 0 && <Badge variant="destructive-light">{item.affected} 个助手受影响</Badge>}
     </div>,
-    week: operations && <ComputerWeek host={host} operations={operations} />,
-    version: <div className="flex flex-col items-center gap-1">
-      <span>{node?.daemonVersion ? `Daemon ${node.daemonVersion}` : '尚未上报 Daemon 版本'}</span>
-      {item.available && <Badge variant="info-light">可更新至 {daemon.release?.version}</Badge>}
-      {upgrade.busy && !notice && <p className="text-xs text-muted-foreground">升级中…{node?.update?.version ? `（${node.update.version}）` : ''}</p>}
-      {notice && <p role="status" aria-live="polite" className={cn('text-xs', UPGRADE_NOTICE_CLASS[notice.tone])}>{notice.text}</p>}
-    </div>,
-    usage: <ComputerMembers {...item} operations={operations} disabled={disabled} inspect={onInspect} repair={onRepair} />,
-    actions: <div className="flex flex-wrap items-center justify-center gap-1">
-      {node?.state === 'revoked'
+    usage: <ComputerDetails {...details} diagnose={nextAction === 'diagnose'} />,
+    actions: <div className="flex flex-wrap items-center justify-end gap-1">
+      {nextAction === 'repair'
         ? <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={onRepair}><RotateCcw data-icon="inline-start" />重新配对</Button>
-        : <Button type="button" size="sm" variant="outline" aria-haspopup="dialog" disabled={disabled} onClick={onInspect}><ScanLine data-icon="inline-start" />环境检测</Button>}
+        : nextAction === 'inspect' && <Button type="button" size="sm" variant="outline" aria-haspopup="dialog" disabled={disabled} onClick={onInspect}><ScanLine data-icon="inline-start" />环境检测</Button>}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button type="button" size="icon-sm" variant="ghost" disabled={disabled} title="更多操作" aria-label={`${host.name} 的更多操作`}>
@@ -237,9 +235,8 @@ function hostCells({ item, operations, daemon, disabled, pending, now, onInspect
           {host.os === 'windows' && upgrade.visible && <DropdownMenuItem disabled={disabled || upgradeBusy || pending === 'upgrade'} onSelect={onUpgrade}>
             <ArrowUpCircle />{upgradeBusy ? '升级中…' : upgrade.label}
           </DropdownMenuItem>}
-          {node?.state === 'revoked'
-            ? <DropdownMenuItem disabled={disabled} onSelect={onInspect}><ScanLine />环境检测</DropdownMenuItem>
-            : <DropdownMenuItem disabled={disabled} onSelect={onRepair}><RotateCcw />重新配对</DropdownMenuItem>}
+          {nextAction !== 'inspect' && <DropdownMenuItem disabled={disabled} onSelect={onInspect}><ScanLine />环境检测</DropdownMenuItem>}
+          {nextAction !== 'repair' && <DropdownMenuItem disabled={disabled} onSelect={onRepair}><RotateCcw />重新配对</DropdownMenuItem>}
           <DropdownMenuSeparator />
           <DropdownMenuItem disabled={disabled || pending === 'revoke'} onSelect={onRevoke}><ShieldOff />撤销连接</DropdownMenuItem>
           <DropdownMenuItem variant="destructive" disabled={disabled} onSelect={onDelete}><Trash2 />删除</DropdownMenuItem>
@@ -253,21 +250,14 @@ type ComputerRow = ReturnType<typeof hostCells>
 const hostColumns: ColumnDef<DataGridFeatures, ComputerRow>[] = [
   { id: 'name', header: '电脑名称 / 系统', cell: ({ row }) => row.original.name, meta: { cellClassName: 'min-w-44 max-w-60 whitespace-normal wrap-anywhere' } },
   { id: 'status', header: '连接 / 最近通信', cell: ({ row }) => row.original.status, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-28 max-w-44 whitespace-normal' } },
-  { id: 'week', header: '近七天在线率', cell: ({ row }) => row.original.week, meta: { headerClassName: 'text-center', cellClassName: 'text-center' } },
-  { id: 'version', header: 'Daemon 版本', cell: ({ row }) => row.original.version, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-40 max-w-56 whitespace-normal wrap-anywhere' } },
-  { id: 'usage', header: '关联助手', cell: ({ row }) => row.original.usage, meta: { headerClassName: 'text-center', cellClassName: 'text-center' } },
-  { id: 'actions', header: '操作', cell: ({ row }) => row.original.actions, meta: { headerClassName: 'text-center', cellClassName: 'text-center min-w-44' } },
+  { id: 'usage', header: '关联与诊断', cell: ({ row }) => row.original.usage, meta: { headerClassName: 'text-center', cellClassName: 'text-center' } },
+  { id: 'actions', header: '操作', cell: ({ row }) => row.original.actions, meta: { headerClassName: 'text-right', cellClassName: 'text-right' } },
 ]
-
-const setupHostColumns = hostColumns.filter(column => column.id !== 'week')
 
 const compactHostColumns: ColumnDef<DataGridFeatures, ComputerRow>[] = [
   { id: 'computer', header: '电脑与操作', meta: { cellClassName: 'whitespace-normal wrap-anywhere' }, cell: ({ row: { original: item } }) =>
     <div className="flex min-w-0 flex-col gap-3">
       <div className="flex items-start justify-between gap-2">{item.name}{item.status}</div>
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        {item.version}{item.week && <div className="flex items-center gap-2">近七天{item.week}</div>}
-      </div>
       <div className="flex flex-wrap items-center justify-between gap-1">{item.usage}{item.actions}</div>
     </div> },
 ]
@@ -325,11 +315,13 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds =
     list.reveal()
   }, [target, active])
   const inventory = computerInventory({ hosts, nodes, daemon, profiles, offlineAgentIds }, bots, upgradeWait)
-  const rows = inventory.filter(item => target ? item.host.id === target : matchesInventory(item, query, status))
+    .sort((a, b) => computerPriority(a) - computerPriority(b))
+  const searched = inventory.filter(item => matchesInventory(item, query, 'all'))
+  const rows = (target ? inventory.filter(item => item.host.id === target) : searched.filter(item => matchesInventory(item, '', status)))
     .map(item => {
       const { host } = item
       return hostCells({
-        item, operations: refresh ? operations : undefined, daemon, disabled, now,
+        item, operations: refresh ? operations : undefined, daemon, disabled, now, refresh,
         pending: pending?.hostId === host.id ? pending.kind : null,
         onInspect: () => onInspect(host), onSetDefault: () => onSetDefault(host),
         // 升级开始后该电脑不再符合「可升级」，清除筛选以保留进度和结果。
@@ -337,16 +329,12 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds =
         onRepair: () => onRepair(host), onRevoke: () => onRevoke(host), onDelete: () => onDelete(host),
       })
     })
-  const table = useTable({ features: dataGridFeatures, data: rows, columns: compact ? compactHostColumns : refresh ? hostColumns : setupHostColumns, getRowId: row => row.id,
+  const table = useTable({ features: dataGridFeatures, data: rows, columns: compact ? compactHostColumns : hostColumns, getRowId: row => row.id,
     enableSorting: false, manualPagination: true, autoResetPageIndex: false, rowCount: rows.length })
   if (!active) return null
   return <div className="flex min-w-0 flex-col gap-4" ref={container}>
-    {refresh && inventory.length > 0 && <ComputerInsights inventory={inventory} selected={status} refresh={refresh} disabled={disabled}
-      onFilter={key => {
-        clearTarget()
-        setStatus(status === key ? 'all' : key)
-        if (status !== key) list.reveal()
-      }} />}
+    {refresh && !target && <ComputerAttention inventory={searched} selected={status === 'affected'}
+      onFilter={() => { setStatus(status === 'affected' ? 'all' : 'affected'); list.reveal() }} />}
     <Frame spacing="sm" dense ref={list.target} tabIndex={-1} aria-label={`电脑列表，显示 ${rows.length} 台电脑`}>
       <div className="p-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -372,13 +360,14 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds =
               </SelectGroup></SelectContent>
             </Select>
           </div>
+          {refresh && <RefreshButton label="刷新电脑状态" disabled={disabled} run={refresh} />}
           <Button type="button" disabled={disabled} onClick={onAdd}><Plus data-icon="inline-start" />添加电脑</Button>
         </div>
       </div>
       <FramePanel className="p-0">
         <div key={status} className="motion-safe:animate-in motion-safe:fade-in duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]">
           <DataGrid table={table} recordCount={rows.length}
-            tableClassNames={rows.length && !compact ? { base: 'min-w-[54rem]' } : { header: 'hidden' }} tableLayout={{ width: compact ? 'fixed' : 'auto' }}
+            tableClassNames={rows.length ? {} : { header: 'hidden' }} tableLayout={{ width: compact ? 'fixed' : 'auto' }}
             emptyMessage={hosts.length || target ? <EmptyState icon={<Search />} title={target ? '关联电脑已不可用' : '没有匹配的电脑'} desc={target ? '请查看全部电脑，并核对助手配置。' : '调整搜索词或连接状态后再试。'}
               action={<Button size="sm" variant="outline" onClick={reset}>清除筛选</Button>} />
               : <EmptyState icon={<Server />} title="还没有电脑" desc="为电脑命名，生成安装命令，在目标电脑执行。连接成功后即可检测运行环境。"

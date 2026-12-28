@@ -114,6 +114,8 @@ describe("channel ownership and transport", () => {
     expect(saved.body).not.toContain(secret)
     const row = saved.json().channels[0]
     expect(row).toMatchObject({ kind: "discord", hasSecret: true, config: { channelIds: a + "," + b, allowAllChannels: "true" } })
+    expect(f.service.view(1).agents).toMatchObject([{ id: "mine", hostId: "mine" }])
+    expect(f.service.view(2).agents).toMatchObject([{ id: "other", hostId: "other" }])
     expect(f.service.view(2).channels).toEqual([])
     expect(f.contexts[0]?.config.secret).toBe(secret)
     const changed = await put({ ...row.config, allowAllChannels: "false", userIds: b }, row.revision)

@@ -1,7 +1,7 @@
 import { sources, status, type Channel, type Kind, type View } from './channelApi'
 
 export const kinds = Object.keys(sources) as Kind[]
-export const filters = { all: '全部', configured: '已配置', attention: '待关注', new: '未接入' }
+export const filters = { configured: '已配置', attention: '待关注' }
 
 export function channelOverview(view: View) {
   const rows = kinds.map(kind => {
@@ -11,21 +11,18 @@ export function channelOverview(view: View) {
     const connecting = !!(row?.enabled && agent?.online && row.state === 'connecting')
     const problem = !!row?.enabled && !ready && !connecting
     // 最近一次处理的结果与当前连接相互独立，通道重连后可能还没有记录。
-    const receipt = row?.enabled && row.last && Number.isFinite(new Date(row.last).getTime()) && row.outcome
+    const receipt = row && row.last && Number.isFinite(new Date(row.last).getTime()) && row.outcome
       ? { time: row.last, outcome: row.outcome } : undefined
-    const attention = problem || receipt?.outcome === 'failed' || receipt?.outcome === 'busy'
+    const attention = !!row?.enabled && (problem || receipt?.outcome === 'failed' || receipt?.outcome === 'busy')
     return { kind, row, agent, label: status(row, agent), ready, connecting, problem, receipt, attention }
   })
-  const configured = rows.filter(item => item.row)
-  const unconfigured = rows.filter(item => !item.row)
-  const enabled = configured.filter(item => item.row?.enabled)
-  const recent = enabled.flatMap(({ kind, receipt }) => receipt ? [{ kind, ...receipt }] : [])
-    .sort((a, b) => b.time - a.time).slice(0, 3)
+  // 当前连接异常优先于上次处理异常，非异常通道沿用来源顺序。
+  const priority = (item: typeof rows[number]) => item.problem ? 0 : item.attention ? 1 : 2
+  const configured = rows.filter(item => item.row).sort((a, b) => priority(a) - priority(b))
   return {
-    groups: { all: [...configured, ...unconfigured], configured, attention: enabled.filter(item => item.attention), new: unconfigured },
-    recent, enabled: enabled.length, ready: enabled.filter(item => item.ready).length,
-    connecting: enabled.filter(item => item.connecting).length,
-    issues: enabled.filter(item => item.problem).length,
+    items: rows,
+    groups: { configured, attention: configured.filter(item => item.attention) },
+    available: rows.filter(item => !item.row),
   }
 }
 

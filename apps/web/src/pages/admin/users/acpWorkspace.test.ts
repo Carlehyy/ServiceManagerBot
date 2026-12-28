@@ -247,7 +247,8 @@ describe('展示与筛选', () => {
 
   it('状态徽标只给离线和已撤销上色，在线保持中性', () => {
     expect(acpNodeStatus(NODES.dev)).toEqual({ label: '在线', variant: 'outline' })
-    expect(acpNodeStatus(NODES.lab)).toEqual({ label: '离线', variant: 'destructive-light' })
+    expect(acpNodeStatus({ ...NODES.lab!, lastSeenAt: 1_700_000_000_000 })).toEqual({ label: '离线', variant: 'destructive-light' })
+    expect(acpNodeStatus({ ...NODES.lab!, lastSeenAt: null })).toEqual({ label: '未连接', variant: 'outline' })
     expect(acpNodeStatus({ ...NODES.lab!, state: 'revoked' })).toEqual({ label: '已撤销', variant: 'warning-light' })
     expect(acpNodeStatus(undefined)).toEqual({ label: '未连接', variant: 'outline' })
     expect(acpNodeOnline(NODES.dev)).toBe(true)

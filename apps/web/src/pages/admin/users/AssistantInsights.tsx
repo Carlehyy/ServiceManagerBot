@@ -3,18 +3,20 @@ import { Badge } from '@/components/reui/badge'
 import { Frame, FrameHeader, FrameTitle, FramePanel } from '@/components/reui/frame'
 import { MessageCircle, Monitor, Cpu, BotMessageSquare } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Bot, Timer, MessagesSquare, CircleCheck, ChevronDown, ChevronRight, CircleAlert, MessageCircleQuestion, MonitorOff } from 'lucide-react'
-import { Pie, PieChart, Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
+import { Copy, ChevronDown, ChevronRight, CircleAlert, MessageCircleQuestion, MonitorOff } from 'lucide-react'
+import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
+import { toast } from 'sonner'
 import { botApi } from '@/lib/botApi'
+import { copyText } from '@/lib/clipboard'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
-import { RefreshButton, OverviewPanel, Stat, Stripe } from './WorkspaceOverview'
+import { OverviewPanel, Stripe } from './WorkspaceOverview'
 import { Button } from '@/components/ui/button'
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetFooter, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { activityRates, activitySummary, metrics, validActivity, type Activity, type ActivitySummary, type AgentActivity, type AssistantRow, type Attention, type Period } from './assistantActivity'
+import { activitySummary, metrics, validActivity, type assistantAvailability, type Activity, type ActivitySummary, type AgentActivity, type AssistantRow, type Attention, type Period } from './assistantActivity'
 
 export function useAssistantActivity(active: boolean, workspaceKey: string, assistants: AssistantRow[]) {
   const [period, setPeriod] = useState<Period>(7)
@@ -31,7 +33,7 @@ export function useAssistantActivity(active: boolean, workspaceKey: string, assi
     void botApi<Activity>('GET', '/digital-employee/activity').then(next => {
       if (!validActivity(next)) throw Error()
       if (!cancelled) setSnapshot({ key: workspaceKey, data: next })
-    }).catch(() => { if (!cancelled) { setError(true); setSnapshot(undefined) } })
+    }).catch(() => { if (!cancelled) setError(true) })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
   }, [active, workspaceKey, version])
@@ -54,13 +56,22 @@ function TrendLegend({ counts }: { counts: ActivitySummary['totals'] }) {
       </div>
 }
 
-function Metrics({ counts }: { counts: Parameters<typeof metrics>[0] }) {
+export function AssistantMetrics({ counts }: { counts: Parameters<typeof metrics>[0] }) {
+  const samples = counts.complete + counts.failed
   return <dl className="grid grid-cols-3 gap-2">
-    {metrics(counts).map(([label, value]) => <div key={label} className="flex min-w-0 flex-col gap-0.5">
+    {metrics(counts).map(([label, value], index) => <div key={label} className="flex min-w-0 flex-col gap-0.5">
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="font-numeric text-lg font-semibold tracking-tight tabular-nums sm:text-2xl">{value}</dd>
+      <dd className="font-numeric text-lg font-semibold tracking-tight tabular-nums sm:text-2xl">{index === 1 && !samples ? '暂无样本' : value}</dd>
+      {index === 1 && samples > 0 && <dd className="text-xs text-muted-foreground">样本 {samples} 轮</dd>}
     </div>)}
   </dl>
+}
+
+function StatisticsBasis() {
+  return <Collapsible>
+    <CollapsibleTrigger asChild><Button type="button" size="sm" variant="ghost">统计口径<ChevronDown data-icon="inline-end" /></Button></CollapsibleTrigger>
+    <CollapsibleContent><p className="text-xs text-muted-foreground">按北京时间发起日统计。完成率以完成与失败轮次为样本，中断单计。平均耗时只统计有时长的完成轮次，包含等待输入的时间。</p></CollapsibleContent>
+  </Collapsible>
 }
 
 function Trend({ series }: { series: Pick<ActivitySummary['series'][number], 'label' | 'complete' | 'failed' | 'interrupted'>[] }) {
@@ -113,54 +124,11 @@ export function ActivityPeriod({ activity }: { activity: ReturnType<typeof useAs
   )
 }
 
-export function AssistantStats({ activity, enabled, total }: {
-  activity: ReturnType<typeof useAssistantActivity>; enabled: number; total: number
-}) {
-  const { summary, period, error } = activity
-  const totals = summary?.totals
-  const rates = summary?.series.map(activityRates)
-  const results = totals && metrics(totals)
-  const history = { period, loading: !summary && !error }
-  const missing = error ? '加载失败' : '暂无数据'
-  return <section aria-label="助手概览" className="grid grid-cols-2 gap-3 @min-[45rem]:grid-cols-4">
-    <Stat icon={Bot} label="已启用助手" value={enabled} total={total} tone="success"
-      segments={[['success', enabled], ['muted', total - enabled]]} hint={`已停用 ${total - enabled} 个`} />
-    <Stat {...history} icon={MessagesSquare} label="已结束轮次" value={results?.[0][1]} tone="info" bars
-      values={rates?.map(d => d.total)} hint={totals ? `已完成 ${totals.complete} 轮` : missing} />
-    <Stat {...history} icon={CircleCheck} label="回复完成率" value={results?.[1][1]} tone="success"
-      values={rates?.map(d => d.completion)} hint={totals ? `失败 ${totals.failed} 轮` : missing} />
-    <Stat {...history} icon={Timer} label="平均耗时" value={results?.[2][1]} tone="warning"
-      values={rates?.map(d => d.seconds)} hint={totals ? `已计时 ${totals.timed} 轮` : missing} />
-  </section>
-}
-
-// 中断不参与完成率。未使用、仅有中断和全部失败是三个不同的状态。
-export function ReplyPerformance({ usage }: { usage?: AgentActivity }) {
-  if (!usage) return <span className="text-muted-foreground">—</span>
-  const { complete, failed, total } = usage
-  const rate = activityRates(usage).completion
-  return <div className="flex items-center gap-2 tabular-nums">
-    <ChartContainer aria-hidden config={chart} className="aspect-square w-10 shrink-0">
-      <PieChart accessibilityLayer={false}>
-        <Pie data={rate === null ? [{ value: 1, fill: 'var(--muted)' }] : [
-          { value: complete, fill: chart.complete.color }, { value: failed, fill: chart.failed.color },
-        ]} dataKey="value" startAngle={90} endAngle={-270} innerRadius="76%" outerRadius="100%"
-          stroke="none" isAnimationActive={false} />
-      </PieChart>
-    </ChartContainer>
-    <div className="flex flex-col gap-0.5">
-      <span className="font-medium">{rate === null ? total ? '仅有中断' : '暂无对话' : metrics(usage)[1][1]}</span>
-      <span className="text-xs whitespace-nowrap text-muted-foreground">{total} 轮{failed > 0 && ` · 失败 ${failed}`}</span>
-    </div>
-  </div>
-}
-
-export function AssistantInsights({ activity, mobile, refresh }: {
+export function AssistantInsights({ activity, mobile }: {
   activity: ReturnType<typeof useAssistantActivity>
   mobile: boolean
-  refresh: () => void
 }) {
-  const { summary, period, error, retry } = activity
+  const { summary, period, error, retry, loading } = activity
   const [expand, setExpand] = useState(false)
   const details = summary && <div key={period} className="flex min-w-0 flex-col gap-2 max-md:pt-2 motion-safe:animate-in motion-safe:fade-in duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]">
     {summary.totals.total ? <>
@@ -168,16 +136,14 @@ export function AssistantInsights({ activity, mobile, refresh }: {
       <TrendLegend counts={summary.totals} />
     </> : <p className="text-sm text-muted-foreground">近 {period} 天还没有结束的对话</p>}
   </div>
-  return <OverviewPanel title="我的对话 · 数字员工" controls={
-    <div className="ml-auto flex items-center gap-2">
-      <span className="text-xs text-muted-foreground">近 {period} 天</span>
-      <RefreshButton label="刷新助手和统计" run={refresh} busy={activity.loading} />
-    </div>
-  }>
-    {error ? <Alert variant="destructive"><AlertTitle>对话统计加载失败</AlertTitle>
-      <AlertAction><Button type="button" size="sm" variant="outline" onClick={retry}>重试</Button></AlertAction>
-    </Alert> : !summary ? <div role="status" aria-label="加载对话统计" className="flex flex-col gap-3"><Skeleton className="h-8 w-full md:h-44" /></div>
-      : summary.totals.total ? <>
+  return <OverviewPanel title="对话统计" controls={<div className="ml-auto"><ActivityPeriod activity={activity} /></div>}>
+    {error && <Alert variant={summary ? 'warning' : 'destructive'} role="status"><AlertTitle>{summary ? '统计刷新失败，显示上次结果' : '对话统计加载失败'}</AlertTitle>
+      <AlertAction><Button type="button" size="sm" variant="outline" onClick={retry} disabled={loading}>重试</Button></AlertAction>
+    </Alert>}
+    {!summary && !error && <div role="status" aria-label="加载对话统计" className="flex flex-col gap-3"><Skeleton className="h-8 w-full md:h-44" /></div>}
+    {summary && <>
+      <AssistantMetrics counts={summary.totals} />
+      {summary.totals.total ? <>
         {mobile ? <Collapsible open={expand} onOpenChange={setExpand}>
           <CollapsibleTrigger asChild><Button size="sm" className="w-full" variant="outline" type="button">{expand ? '收起趋势' : '查看趋势'}<ChevronDown data-icon="inline-end" /></Button></CollapsibleTrigger>
           <CollapsibleContent>{details}</CollapsibleContent>
@@ -186,12 +152,14 @@ export function AssistantInsights({ activity, mobile, refresh }: {
         {details}
         <Button asChild size="sm" variant="outline"><a href="/digital-employee">前往数字员工<ChevronRight data-icon="inline-end" /></a></Button>
       </div>}
+      <StatisticsBasis />
+    </>}
   </OverviewPanel>
 }
 
 type DetailProps = {
   actions?: ReactNode
-  canChat: boolean
+  availability: ReturnType<typeof assistantAvailability>
   error: boolean
   retry: () => void
   row: AssistantRow
@@ -228,7 +196,8 @@ export function AssistantSheet({ children }: { children: ReactNode }) {
   </SheetContent>
 }
 
-export function AssistantContent({ row, usage, period, series, issue, children, onHosts, actions, canChat, error, retry }: DetailProps) {
+export function AssistantContent({ row, usage, period, series, issue, children, onHosts, actions, availability, error, retry }: DetailProps) {
+  const { canChat, label, variant } = availability
   return <>
       <SheetHeader className="shrink-0 border-b">
         <div className="flex items-center gap-3 pe-7">
@@ -236,10 +205,10 @@ export function AssistantContent({ row, usage, period, series, issue, children, 
           <div className="flex min-w-0 flex-col gap-1">
             <div className="flex flex-wrap items-center gap-2">
               <SheetTitle className="wrap-anywhere">{row.name}</SheetTitle>
-              <Badge variant={row.offline ? 'outline' : 'success-light'}>{row.offline ? '已停用' : '已启用'}</Badge>
-              {row.shared && <Badge variant="info-light">{row.sharedProfile ? '同事共享' : '我共享的'}</Badge>}
+              <Badge variant={variant}>{label}</Badge>
+              {row.profile?.shared && <Badge variant="info-light">我共享的</Badge>}
             </div>
-            <SheetDescription className="truncate" title={row.id}>{row.id}</SheetDescription>
+            <SheetDescription className="sr-only">助手状态、运行信息和对话统计</SheetDescription>
           </div>
         </div>
       </SheetHeader>
@@ -260,21 +229,19 @@ export function AssistantContent({ row, usage, period, series, issue, children, 
             <Button asChild size="sm" variant="ghost" className="ml-auto"><a href={'/digital-employee?c=' + encodeURIComponent(usage.failedConversation)}>查看最近失败的会话<ChevronRight data-icon="inline-end" /></a></Button>
           </div>}
         </div>}
+        {children}
         {usage ? <Frame spacing="sm" aria-label="助手对话统计">
           <FrameHeader><FrameTitle>我的对话 · 近 {period} 天</FrameTitle></FrameHeader>
           <FramePanel className="flex min-w-0 flex-col gap-3">
+            <AssistantMetrics counts={usage} />
             {usage.total ? <>
-              <Metrics counts={usage} />
               {series && <Trend series={series.map(day => {
                 const values = usage.days.get(day.date)
                 return { label: day.label, complete: values?.complete ?? 0, failed: values?.failed ?? 0, interrupted: values?.interrupted ?? 0 }
               })} />}
               <TrendLegend counts={usage} />
-              <Collapsible>
-                <CollapsibleTrigger asChild><Button type="button" size="sm" variant="ghost">统计口径<ChevronDown data-icon="inline-end" /></Button></CollapsibleTrigger>
-                <CollapsibleContent><p className="text-xs text-muted-foreground">按北京时间发起日统计。完成率只计完成与失败的回复，平均耗时只计记录了时长的已完成回复，包含等待输入的时间。</p></CollapsibleContent>
-              </Collapsible>
             </> : <p className="text-muted-foreground">这段时间还没有结束的对话。</p>}
+            <StatisticsBasis />
           </FramePanel>
         </Frame> : error ? <Alert variant="destructive"><AlertTitle>对话统计加载失败</AlertTitle>
           <AlertAction><Button type="button" size="sm" variant="outline" onClick={retry}>重试</Button></AlertAction>
@@ -285,9 +252,15 @@ export function AssistantContent({ row, usage, period, series, issue, children, 
             : row.location}</dd>
           <dt className="flex items-center gap-2 text-muted-foreground"><BotMessageSquare aria-hidden className="size-4" />Agent</dt><dd>{row.preset}</dd>
           {!row.bot && <><dt className="flex items-center gap-2 text-muted-foreground"><Cpu aria-hidden className="size-4" />模型</dt><dd>{row.model || '跟随 Agent'}</dd></>}
+          <dt className="text-muted-foreground">助手 ID</dt><dd className="flex min-w-0 items-center gap-1">
+            <span className="min-w-0 break-all font-mono text-xs">{row.id}</span>
+            <Button type="button" size="icon-sm" variant="ghost" aria-label="复制助手 ID" title="复制助手 ID" onClick={async () => {
+              if (await copyText(row.id)) toast.success('已复制助手 ID')
+              else toast.error('复制失败，请选中 ID 后手动复制')
+            }}><Copy aria-hidden /></Button>
+          </dd>
         </dl>
         {row.sharedProfile && <p className="text-xs text-muted-foreground">同事共享，配置仅所有者可改</p>}
-        {children}
       </div>
       {(actions || canChat) && <SheetFooter className="shrink-0 border-t bg-muted/30">
         <div className="flex flex-wrap items-center justify-between gap-2">

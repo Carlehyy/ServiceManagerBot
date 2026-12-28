@@ -527,7 +527,7 @@ export function acpNodeStatus(node?: AcpNodeState | null): { label: string; vari
   if (!node) return { label: '未连接', variant: 'outline' }
   if (node.state === 'online') return { label: '在线', variant: 'outline' }
   if (node.state === 'revoked') return { label: '已撤销', variant: 'warning-light' }
-  return { label: '离线', variant: 'destructive-light' }
+  return node.lastSeenAt != null ? { label: '离线', variant: 'destructive-light' } : { label: '未连接', variant: 'outline' }
 }
 
 export function acpNodeOnline(node?: AcpNodeState | null): boolean {
