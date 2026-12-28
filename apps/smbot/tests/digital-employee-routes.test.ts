@@ -2146,6 +2146,13 @@ it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投
       return { t: "turn.state", id: start.id, scope: start.scope, seq: 3, text: "answer-" + i, status: "complete", bound: true }
     })
     const push = (i: number, patch: Partial<State> = {}) => hub.onTurn!("host-" + i, { ...states[i]!, ...patch })
+    push(4, { status: "running", queued: true, seq: 1, text: "", bound: false })
+    expect(server.runtime.runs.get(ids[4]!)?.notice).toContain("排队")
+    expect(sent.get("host-4")).toMatchObject({ t: "turn.sync", seq: 1 })
+    push(4, { status: "running", seq: 2, text: "", bound: false })
+    expect(server.runtime.runs.get(ids[4]!)?.notice).toBeUndefined()
+    push(4, { status: "running", queued: true, seq: 1, text: "", bound: false })
+    expect(server.runtime.runs.get(ids[4]!)?.notice).toBeUndefined()
     push(1, {
       status: "running",
       seq: 2,

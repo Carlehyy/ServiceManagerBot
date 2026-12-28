@@ -30,6 +30,7 @@ export function turnScope(c: EmployeeConversation, agent: ManagedAgent): string 
 
 const DESKTOP = "本轮交给 Codex 桌面端处理，可在原会话查看进度。已开始的任务需在桌面端停止。"
 const WAITING = "连接中断，正在等待电脑补发本轮回复"
+const QUEUED = "正在目标电脑上排队，空闲后会自动开始。可点「中断生成」取消。"
 const RECOVERY_MS = 23 * 3600_000
 
 export class EmployeeTurns {
@@ -304,7 +305,15 @@ export class EmployeeTurns {
       const record = this.store.recordAsk(conversationId, id, ask.id, { message: ask.message, fields: ask.fields })
       active.asks.set(record.id, { requestId: ask.id, sessionId: "" })
     }
-    if (state.desktop && active.notice !== DESKTOP) {
+    if (state.queued) {
+      // current(ticket) checked the owner, shared access and pairing above. Confirm
+      // this snapshot without sending the original prompt a second time.
+      this.hub.sendTurn(nodeId, { t: "turn.sync", id, scope, seq })
+      if (active.notice !== QUEUED) {
+        active.notice = QUEUED
+        this.store.appendEvent(conversationId, "status", { status: "running", notice: QUEUED })
+      }
+    } else if (state.desktop && active.notice !== DESKTOP) {
       active.notice = DESKTOP
       this.store.appendEvent(conversationId, "status", { status: "running", notice: DESKTOP })
     } else if ((state.denials ?? 0) > ticket.denials || active.notice === WAITING) {
@@ -313,6 +322,9 @@ export class EmployeeTurns {
         ? "已按安全设置拒绝助手的授权请求（共 " + ticket.denials + " 次）"
         : "已重新连接电脑，继续接收回复"
       this.store.appendEvent(conversationId, "status", { status: ask ? "waiting_input" : "running", notice: active.notice })
+    } else if (active.notice === QUEUED) {
+      active.notice = undefined
+      this.store.appendEvent(conversationId, "status", { status: "running" })
     }
     ticket.seq = seq
     ticket.last = Date.now()
@@ -320,6 +332,8 @@ export class EmployeeTurns {
 
   private reason(code?: string) {
     switch (code) {
+      case "queue_timeout":
+        return "等待目标电脑空闲超时，本次提问未发送给助手。"
       case "desktop_disabled":
         return "这条会话使用原客户端的存储，已暂停续聊。历史记录已保留，请新建独立后台会话。"
       case "desktop_in_use":

@@ -76,6 +76,7 @@ export const turnState = z.object({
   t: z.literal("turn.state"),
   seq,
   status: z.enum(["running", "complete", "failed", "interrupted", "missing"]),
+  queued: z.literal(true).optional(),
   text: z.string().max(ACP_MAX_REPLY_CHARS + 128),
   error: z.string().max(100).optional(),
   steps: employeeSteps.optional(),

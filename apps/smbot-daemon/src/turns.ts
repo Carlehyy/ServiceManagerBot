@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
 import { chmodSync } from "node:fs"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import type { DatabaseSync } from "node:sqlite"
 import { AcpConnection, AcpError, ACP_ERROR, type AcpTransportSink } from "../../smbot/src/agent/acp/stdio.js"
 import { DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS } from "../../smbot/src/agent/acp/daemon-protocol.js"
@@ -30,6 +31,7 @@ interface RunnerOptions {
   log: Logger
   launch: StreamLauncher
   capacity: () => number
+  available?: (signal: AbortSignal) => Promise<boolean>
   send: (s: TurnState) => void
 }
 
@@ -40,10 +42,12 @@ interface Job {
   session?: string
   timer?: NodeJS.Timeout
   cancelled?: boolean
+  confirmedAt?: number
 }
 
 type Row = { scope: string; snapshot: string | null }
 const RETENTION = 24 * 3600_000
+const MAX_WAITING = DAEMON_MAX_STREAMS
 
 /** The socket owns neither the ACP process nor its output. Never persist or replay a prompt. */
 export class TurnRunner {
@@ -61,6 +65,7 @@ export class TurnRunner {
   }
   private readonly db: DatabaseSync
   private readonly jobs = new Map<string, Job>()
+  private readonly waiting = new Set<Job>()
   private readonly streams: StreamManager
   private readonly sinks = new Map<string, AcpTransportSink>()
   private readonly idle = new Map<string, { connection: AcpConnection; session: string; model?: string; expires: number }>()
@@ -104,7 +109,7 @@ export class TurnRunner {
     for (const row of this.db.prepare("SELECT id FROM tasks WHERE snapshot IS NOT NULL").all()) {
       const state = this.read(String(row.id))
       if (state?.status === "running")
-        this.save({ ...state, status: "interrupted", ask: undefined, error: "process_lost" }, false)
+        this.save({ ...state, status: "interrupted", queued: undefined, ask: undefined, error: "process_lost" }, false)
     }
     const plugins = new ZcodePluginCache(options.home, options.log)
     void recoverAgentInputs(options.home, options.log).then(() => plugins.recover())
@@ -146,7 +151,45 @@ export class TurnRunner {
     return this.jobs.size
   }
   get size() {
-    return Math.max(this.streams.size, this.jobs.size + this.idle.size)
+    // Closing processes still count until the OS reports exit. Waiting jobs own no process.
+    return Math.max(this.streams.size, this.jobs.size - this.waiting.size + this.idle.size)
+  }
+  get queued() {
+    return this.waiting.size
+  }
+  disconnected() {
+    for (const job of this.waiting) job.confirmedAt = undefined
+  }
+
+  private async waitForSlot(job: Job, signal: AbortSignal, deadline: number) {
+    const confirmed = () => job.confirmedAt !== undefined && performance.now() - job.confirmedAt < 10_000
+    this.waiting.add(job)
+    try {
+      for (;;) {
+        signal.throwIfAborted()
+        const first = this.waiting.values().next().value === job
+        if (first && confirmed() && this.size < this.options.capacity() && await this.options.available!(signal)) {
+          signal.throwIfAborted()
+          if (Date.now() >= deadline) throw new AcpError(ACP_ERROR.TIMEOUT)
+          if (confirmed() && this.size < this.options.capacity()) {
+            if (job.state.queued) {
+              delete job.state.queued
+              this.save(job.state)
+            }
+            return
+          }
+        }
+        if (!job.state.queued) {
+          job.state.queued = true
+          // A matching sync follows the platform's ownership and cancellation checks.
+          job.confirmedAt = undefined
+          this.save(job.state)
+        }
+        await delay(500, undefined, { signal })
+      }
+    } finally {
+      this.waiting.delete(job)
+    }
   }
 
   private cleanup() {
@@ -221,6 +264,8 @@ export class TurnRunner {
       return
     }
     if (frame.t === "turn.sync" || row) {
+      if (frame.t === "turn.sync" && job?.state.queued && frame.seq === job.state.seq)
+        job.confirmedAt = performance.now()
       if (state && (frame.t === "turn.start" || state.seq > frame.seq)) this.options.send(state)
       if (!state && frame.t === "turn.sync")
         this.options.send({ t: "turn.state", id, scope, seq: 1, status: "missing", text: "" })
@@ -228,6 +273,7 @@ export class TurnRunner {
     }
     const initial: TurnState = { t: "turn.state", id, scope, seq: 1, status: "running", text: "" }
     const remaining = frame.deadline - Date.now()
+    const queueable = !!this.options.available && isAcpPresetId(frame.preset) && frame.preset !== "codeagent"
     // Reserve room for each live task to grow to a full frame. Avoid scanning stored reply bodies.
     const bytes = this.db.prepare("SELECT sum(bytes) AS bytes,count(*) AS n FROM tasks WHERE snapshot IS NOT NULL").get()!
     if (
@@ -236,7 +282,7 @@ export class TurnRunner {
       Number(bytes.n) >= 256 ||
       Number(bytes.bytes) + (this.jobs.size + 1) * DAEMON_MAX_FRAME_BYTES > 160 * 1024 * 1024 ||
       [...this.jobs.values()].some((j) => j.state.scope === scope) ||
-      (this.size >= this.options.capacity() && !this.idle.has(scope))
+      (queueable ? this.waiting.size >= MAX_WAITING : this.size >= this.options.capacity() && !this.idle.has(scope))
     ) {
       this.options.send({ ...initial, status: "failed", error: "acp_host_busy" })
       return
@@ -249,7 +295,7 @@ export class TurnRunner {
     const connection = warm ? lease.connection : undefined
     const task: Job = { state: initial, controller: new AbortController(), connection, session: warm ? lease.session : undefined }
     this.jobs.set(id, task)
-    void this.run(task, frame, remaining).catch(() => this.options.log.error("turns", "本轮本地存储失败，未重新执行"))
+    void this.run(task, frame, remaining, queueable).catch(() => this.options.log.error("turns", "本轮本地存储失败，未重新执行"))
   }
 
   private connect(frame: TurnStart, storage?: string) {
@@ -275,11 +321,10 @@ export class TurnRunner {
     return connection
   }
 
-  private async run(job: Job, frame: TurnStart, remaining: number) {
+  private async run(job: Job, frame: TurnStart, remaining: number, queueable: boolean) {
     const { state, controller } = job
     const { scope, id } = frame
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(remaining)])
-    const mode = this.mode(frame.preset)
     let history = ""
     let restoring = false
     const progress = () => {
@@ -311,6 +356,12 @@ export class TurnRunner {
       state.status = "complete"
     }
     try {
+      if (queueable && !job.connection) {
+        job.confirmedAt = performance.now()
+        await this.waitForSlot(job, signal, frame.deadline)
+        signal.throwIfAborted()
+      }
+      const mode = this.mode(frame.preset)
       const native = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
       const pinned = frame.preset === "codex" && native &&
         this.db.prepare("SELECT 1 FROM codex_owner_scopes WHERE scope=?").get(scope)
@@ -428,12 +479,15 @@ export class TurnRunner {
     } catch (error) {
       const code = error instanceof AcpError ? error.code : "failed"
       state.status = signal.aborted || code === ACP_ERROR.ABORTED ? "interrupted" : "failed"
-      state.error = signal.aborted
+      state.error = state.queued && (signal.aborted || code === ACP_ERROR.TIMEOUT)
+        ? "queue_timeout"
+        : signal.aborted
         ? ACP_ERROR.TIMEOUT
         : restoring && ![ACP_ERROR.HOST_BUSY, ACP_ERROR.SELECTION_MISMATCH, ACP_ERROR.MODEL_UNAVAILABLE, ACP_ERROR.SESSION_BUSY, "codex_session_busy", "zcode_binding_invalid"].includes(code)
           ? "session_restore_failed"
           : code
     } finally {
+      delete state.queued
       clearTimeout(job.timer)
       this.jobs.delete(id)
       if (this.idle.get(scope)?.connection !== job.connection) job.connection?.close()
@@ -450,7 +504,7 @@ export class TurnRunner {
       clearTimeout(job.timer)
       job.controller.abort()
       job.connection?.close()
-      if (!job.cancelled) this.save({ ...job.state, status: "interrupted", ask: undefined, error: "process_lost" }, false)
+      if (!job.cancelled) this.save({ ...job.state, status: "interrupted", queued: undefined, ask: undefined, error: "process_lost" }, false)
     }
     for (const lease of this.idle.values()) lease.connection.close()
     this.streams.closeAll("stop")
