@@ -12,6 +12,8 @@ export interface DigitalEmployeeAgent {
   group?: string
   pinned?: boolean
   cwd?: string
+  /** 仅所有者可见，用于打开自己的关联电脑。 */
+  hostId?: string
   avatar?: { shape: string; tone: string; revision: string; image?: boolean }
   defaultModel?: string
   id: string

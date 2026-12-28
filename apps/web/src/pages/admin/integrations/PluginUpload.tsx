@@ -81,10 +81,20 @@ export function Info({ entry }: { entry: Item | Preview }) {
 
 type Archive = { archive: string; digest: string }
 type Installed = { id: string; manifest: Summary; source: string }
+type MarketEntry = Pick<Summary, 'id' | 'version'> & { listed: boolean }
+
+export function marketReleaseImpact(entries: readonly MarketEntry[], id: string) {
+  const entry = entries.find(item => item.id === id)
+  return entry && {
+    currentVersion: entry.version,
+    relists: !entry.listed,
+  }
+}
 
 export function PluginUpload({
   session,
   items,
+  marketEntries,
   busy,
   error,
   close,
@@ -92,6 +102,7 @@ export function PluginUpload({
 }: {
   session: { page: string; revision: number }
   items?: Installed[]
+  marketEntries?: readonly MarketEntry[]
   busy: boolean
   error: string
   close: () => void
@@ -102,6 +113,7 @@ export function PluginUpload({
   const [problem, setProblem] = useState('')
   const admin = !items
   const existing = items?.find((i) => i.manifest.id === upload?.preview.manifest.id)
+  const impact = upload && marketEntries && marketReleaseImpact(marketEntries, upload.preview.manifest.id)
   const conflict =
     existing &&
     (existing.source !== 'personal' || existing.manifest.kind === 'octop' || upload?.preview.manifest.kind === 'octop')
@@ -165,6 +177,9 @@ export function PluginUpload({
           )}
         </Field>
         {upload && <Info entry={upload.preview} />}
+        {impact && <p className="text-sm text-muted-foreground">
+          当前市场版本 v{impact.currentVersion}。{impact.relists ? '此插件已下架，发布新版本会将它重新上架。' : '发布后，新版本会成为市场默认版本。'}
+        </p>}
         <DialogFooter>
           <Button type="button" variant="ghost" disabled={pending} onClick={close}>
             取消
@@ -175,7 +190,7 @@ export function PluginUpload({
             onClick={() => upload && save({ archive: upload.archive, digest: upload.preview.digest }, existing?.id)}
           >
             {pending && <Spinner data-icon="inline-start" />}
-            {admin ? '发布' : existing ? '添加版本' : '安装'}
+            {admin ? (impact?.relists ? '发布并上架' : '发布') : existing ? '添加版本' : '安装'}
           </Button>
         </DialogFooter>
       </DialogContent>

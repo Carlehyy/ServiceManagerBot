@@ -25,7 +25,7 @@ import { PairFirstComputer, ComputersTab, AcpEnableControl, AcpShareControl, Acp
 import { assistantRows, type AcpWorkspaceView, type AssistantStatus } from './acpWorkspace'
 import { PAGE_ANCHOR_EVENT } from '@/lib/router'
 import { ChannelsPanel } from '../channels/ChannelsPanel'
-import { assistantDeepLinkAction, type AssistantDeepLinkAction } from './assistantDeepLink'
+import { assistantDeepLinkAction, assistantDeepLinkHost, type AssistantDeepLinkAction } from './assistantDeepLink'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { Sheet, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { ActivityPeriod, AssistantContent, AssistantSheet, AssistantDetail, AssistantInsights, AssistantStats, ReplyPerformance, useAssistantActivity } from './AssistantInsights'
@@ -45,8 +45,8 @@ function AssistantsLoading() {
   </Frame>
 }
 
-function currentAction() {
-  return typeof window === 'undefined' ? null : assistantDeepLinkAction(window.location.hash)
+function currentHash() {
+  return typeof window === 'undefined' ? '' : window.location.hash
 }
 
 function updateHash(hash: string) {
@@ -55,14 +55,17 @@ function updateHash(hash: string) {
 }
 
 export function AssistantsPage() {
-  const [action, setAction] = useState(currentAction)
-  const [hostId, setHostId] = useState('')
+  const [action, setAction] = useState(() => assistantDeepLinkAction(currentHash()))
+  const [hostId, setHostId] = useState(() => assistantDeepLinkHost(currentHash()))
   const tab = action === 'hosts' || action === 'channels' ? action : 'assistants'
   useEffect(() => {
     const sync = () => {
-      setHostId('')
-      const next = currentAction()
-      if (next || !window.location.hash) setAction(next)
+      const hash = currentHash()
+      const next = assistantDeepLinkAction(hash)
+      if (next || !hash) {
+        setHostId(assistantDeepLinkHost(hash))
+        setAction(next)
+      }
     }
     window.addEventListener('hashchange', sync)
     window.addEventListener(PAGE_ANCHOR_EVENT, sync)
@@ -78,10 +81,15 @@ export function AssistantsPage() {
   const selectTab = useCallback((value: string, host = '') => {
     setHostId(value === 'hosts' ? host : '')
     setAction(value === 'hosts' || value === 'channels' ? value : null)
-    // 通道链接可收藏、刷新；电脑和新建助手仍是一次性入口。
+    // 手动切页时清除电脑定位；通道标签仍可收藏、刷新。
     if (value === 'channels') updateHash('#channels')
-    else if (currentAction()) updateHash('')
+    else if (assistantDeepLinkAction(currentHash())) updateHash('')
   }, [])
+
+  const clearHostFocus = () => {
+    setHostId('')
+    if (assistantDeepLinkHost(currentHash())) updateHash('#computers')
+  }
 
   return <div className="@container w-full min-w-0">
     <h1 className="sr-only">助手管理</h1>
@@ -101,7 +109,7 @@ export function AssistantsPage() {
           <ChannelsPanel />
         </AssistantLink.Provider>
       </TabsContent>
-      <HostFocus.Provider value={hostId ? { id: hostId, clear: () => setHostId('') } : null}>
+      <HostFocus.Provider value={hostId ? { id: hostId, clear: clearHostFocus } : null}>
         {action !== 'channels' && <AssistantResources action={action} selectTab={selectTab} />}
       </HostFocus.Provider>
     </WorkspaceTabs>

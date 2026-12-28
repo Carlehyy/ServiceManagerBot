@@ -6,12 +6,20 @@ import { describe, expect, it } from 'vitest'
 import type { SmartRoutingRule } from './smartRoutingApi'
 import {
   MAX_RULES, agentNameOf, attentionLabel, conditionParts, describeConditions, emptyRuleDraft, formatRoutingTime,
-  ingestExample, ingestUrl, previewRule, moveRule, assistantError, legacyPrinciple, ruleDraftError, runStatusView, sameRules,
+  ingestExample, ingestUrl, previewRule, moveRule, assistantError, legacyPrinciple, routingToggleIsCurrent, ruleDraftError, runStatusView, sameRules,
 } from './smartRoutingFlow'
 
 const rule = (patch: Partial<SmartRoutingRule> = {}): SmartRoutingRule => ({
   id: '11111111-1111-4111-8111-111111111111', name: '检查新工单', enabled: true, source: 'tickets', eventType: '', keyword: '',
   agentId: 'helper', attention: 'needed', ...patch,
+})
+
+it('只可确认对当前规则版本有效的开关变更', () => {
+  const change = { enabled: true, revision: 'reviewed' }
+  expect(routingToggleIsCurrent(change, { enabled: false, revision: 'reviewed' })).toBe(true)
+  expect(routingToggleIsCurrent(change, { enabled: false, revision: 'updated' })).toBe(false)
+  expect(routingToggleIsCurrent(change, { enabled: true, revision: 'reviewed' })).toBe(false)
+  expect(routingToggleIsCurrent(change, null)).toBe(false)
 })
 
 describe('规则草稿校验', () => {

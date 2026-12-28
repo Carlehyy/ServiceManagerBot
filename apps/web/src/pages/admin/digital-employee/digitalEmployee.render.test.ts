@@ -571,6 +571,22 @@ describe('对话区', () => {
     expect(shared).not.toContain('href="/assistants"')
   })
 
+  it('自己的离线助手直达关联电脑，共享助手只提示联系所有者', () => {
+    const chat = (agent: typeof agents[number] & { online?: boolean; hostId?: string; shared?: boolean }) =>
+      renderToStaticMarkup(createElement(ConversationView, {
+        ...base, conversation: conversations[0], agent, messages, asks: [], notice: null, askHistory: [], draft: '保留草稿',
+      }))
+    const offline = chat({ ...agents[0], online: false, hostId: 'my-computer' })
+    expect(offline).toContain('href="/assistants#computers/my-computer"')
+    expect(offline).toContain('查看电脑连接')
+    expect(offline).toContain('保留草稿')
+    const shared = chat({ ...agents[0], online: false, shared: true, hostId: 'other-computer' })
+    expect(shared).toContain('联系助手所有者')
+    expect(shared).not.toContain('other-computer')
+    expect(chat({ ...agents[0], online: false })).toContain('href="/assistants#computers"')
+    expect(chat({ ...agents[0], online: true, hostId: 'my-computer' })).not.toContain('查看电脑连接')
+  })
+
   it('空闲共享助手的顶栏只留共享徽章，连接状态由头像表示', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], agent: { ...agents[0], shared: true, enabled: true, online: true }, messages, asks: [], notice: null, askHistory: [], draft: '' }))
     const header = html.slice(html.indexOf('<header'), html.indexOf('</header>'))

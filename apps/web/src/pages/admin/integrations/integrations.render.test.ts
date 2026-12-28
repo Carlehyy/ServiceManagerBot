@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { matchesEntry, PluginMarket } from './PluginMarket'
 import { PluginDetails, PluginIcon, category } from './PluginDetails'
+import { marketReleaseImpact } from './PluginUpload'
 import { releases } from '../../../../../smbot/src/integrations/plugins/octop'
 import { IntegrationsPage } from './IntegrationsPage'
 import { IntegrationPanel, McpSection, TestSection, TokenSection } from './IntegrationPanel'
@@ -32,6 +33,13 @@ vi.mock('radix-ui', async importOriginal => {
 
 beforeAll(() => { vi.stubGlobal('HTMLElement', class HTMLElement {}) })
 afterAll(() => vi.unstubAllGlobals())
+
+it('市场插件预检按当前目录识别新插件、新版本及重新上架', () => {
+  const entries = [{ id: 'newspaper', version: '2.1.0', listed: false }, { id: 'checklist', version: '1.0.0', listed: true }]
+  expect(marketReleaseImpact(entries, 'first-draft')).toBeUndefined()
+  expect(marketReleaseImpact(entries, 'checklist')).toEqual({ currentVersion: '1.0.0', relists: false })
+  expect(marketReleaseImpact(entries, 'newspaper')).toEqual({ currentVersion: '2.1.0', relists: true })
+})
 
 const baseData: XiaolubanIntegrationState = {
   connection: { configured: false, savedAt: null, lastResult: null },

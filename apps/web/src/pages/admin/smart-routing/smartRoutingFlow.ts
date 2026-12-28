@@ -86,6 +86,13 @@ export function sameRules(left: readonly SmartRoutingRule[], right: readonly Sma
   return JSON.stringify(left) === JSON.stringify(right)
 }
 
+export function routingToggleIsCurrent(
+  request: { enabled: boolean; revision: string },
+  view: { enabled: boolean; revision: string } | null,
+): boolean {
+  return view?.revision === request.revision && view.enabled !== request.enabled
+}
+
 export function ingestUrl(endpoint: string, origin: string): string {
   try {
     return new URL(endpoint, origin).href

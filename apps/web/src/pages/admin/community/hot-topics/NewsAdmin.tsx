@@ -3,6 +3,9 @@ import { toast } from 'sonner'
 import { Library, Plus, RefreshCw } from 'lucide-react'
 import { Frame, FramePanel } from '@/components/reui/frame'
 import { Badge } from '@/components/reui/badge'
+import { AlertDialogContent } from '@/components/dialog-content'
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
+import { Spinner } from '@/components/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -40,6 +43,7 @@ export default function NewsAdmin() {
   const [library, openLibrary] = useState(false)
   const [article, manage] = useState<Article>()
   const [preview, show] = useState<{ id: string; value: Preview }>()
+  const [collection, setCollection] = useState<{ id: string; name: string; revision: number }>()
   const { data, error, refresh } = useNews<Dashboard>(path + '?' + new URLSearchParams({ page: String(page), q }), true)
   useEffect(() => {
     if (!data?.running) return
@@ -75,8 +79,13 @@ export default function NewsAdmin() {
   const { settings, articles, activity, running } = data
   const save = (s: Settings) => send(s, '已保存', true)
   const disabled = pending || running
-  function run(action: string, id: string) {
-    void send({ action, source: id, revision: settings.revision }, action === 'run' ? '采集已启动' : '预览已更新')
+  function previewSource(action: 'preview' | 'trial', id: string) {
+    void send({ action, source: id, revision: settings.revision }, '预览已更新')
+  }
+  async function collect() {
+    if (!collection || collection.revision !== settings.revision || disabled || !settings.hasKey) return
+    await send({ action: 'run', source: collection.id, revision: collection.revision }, '采集已启动，结果显示在信源下方')
+    setCollection(undefined)
   }
   return (
     <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col gap-4">
@@ -133,6 +142,9 @@ export default function NewsAdmin() {
               </Button>
             </div>
           </div>
+          {!!settings.sources.length && <p className="text-xs text-muted-foreground">
+            试抓预览信源，试跑用模型分析一条内容。两者都不发布到社区。
+          </p>}
           {!settings.sources.length ? (
             <HotTopicsEmpty title="还没有信源" desc="从预置信源库勾选，或自定义 RSS、Atom 和 JSON 接口。" />
           ) : (
@@ -172,7 +184,7 @@ export default function NewsAdmin() {
                           variant="ghost"
                           size="sm"
                           disabled={disabled}
-                          onClick={() => run('preview', s.id)}
+                          onClick={() => previewSource('preview', s.id)}
                         >
                           试抓
                         </Button>
@@ -181,7 +193,7 @@ export default function NewsAdmin() {
                           variant="ghost"
                           size="sm"
                           disabled={disabled || !settings.hasKey}
-                          onClick={() => run('trial', s.id)}
+                          onClick={() => previewSource('trial', s.id)}
                         >
                           试跑
                         </Button>
@@ -190,7 +202,7 @@ export default function NewsAdmin() {
                           variant="outline"
                           size="sm"
                           disabled={disabled || !settings.hasKey}
-                          onClick={() => run('run', s.id)}
+                          onClick={() => setCollection({ id: s.id, name: s.name, revision: settings.revision })}
                         >
                           立即采集
                         </Button>
@@ -234,6 +246,26 @@ export default function NewsAdmin() {
               })}
             </Frame>
           )}
+          <AlertDialog open={collection !== undefined} onOpenChange={open => { if (!open && !pending) setCollection(undefined) }}>
+            {collection && <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>立即采集？</AlertDialogTitle>
+                <AlertDialogDescription className="wrap-anywhere">
+                  将采集「{collection.name}」并使用平台模型额度。符合发布条件的内容可能出现在团队开放社区，采集结果显示在该信源下方。
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              {collection.revision !== settings.revision && <p role="status" className="text-sm text-muted-foreground">信源配置已更新，请关闭后重新确认。</p>}
+              <AlertDialogFooter>
+                <AlertDialogCancel variant="ghost" disabled={pending}>取消</AlertDialogCancel>
+                <AlertDialogAction disabled={disabled || !settings.hasKey || collection.revision !== settings.revision} onClick={event => {
+                  event.preventDefault()
+                  void collect()
+                }}>
+                  {pending && <Spinner data-icon="inline-start" />}确认采集
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>}
+          </AlertDialog>
         </TabsContent>
         <TabsContent value="model">
           <Models

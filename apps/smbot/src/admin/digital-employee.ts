@@ -406,11 +406,13 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return {
       agents: visible.map(agent => ({
         ...store.roster(who.userId, agent.id),
-        ...(agent.ownerId === who.userId ? { cwd: agent.profile?.cwd } : { avatar: store.roster(agent.ownerId, agent.id).avatar }),
+        ...(agent.ownerId === who.userId
+          ? { cwd: agent.profile?.cwd, hostId: agent.host.id }
+          : { avatar: store.roster(agent.ownerId, agent.id).avatar }),
         id: agent.id, name: agent.name, description: agent.profile?.preset ?? "OpenBot",
         ...(agent.ownerId === who.userId && agent.profile?.model ? { defaultModel: agent.profile.model } : {}),
         shared: agent.ownerId !== who.userId, enabled: !agent.offline,
-        // 电脑是否在线只给「在 / 不在」这一个事实，不带电脑名、目录或凭据状态。
+        // 对共享使用者只给在线状态；电脑标识仅供所有者定位自己的设备。
         online: presence?.[agent.host.id]?.state === "online",
       })),
     }

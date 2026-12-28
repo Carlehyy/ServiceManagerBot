@@ -777,6 +777,13 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
       </div>
       : <form className="flex shrink-0 flex-col gap-2 border-t border-border bg-background px-3 py-2 sm:px-4" onSubmit={submit} aria-label="发送消息">
       {welcome && <ConversationIntro welcome agent={agent} block={agentBlock} showStarters={false} disabled={composerLocked} onSuggestion={onSuggestion} />}
+      {!island && agent && offlineHint && <Alert variant="warning" role="status">
+        <AlertTitle>助手所在电脑未连接</AlertTitle>
+        <AlertDescription>{agent.shared ? '请联系助手所有者恢复连接。' : '电脑恢复连接后可在此继续对话。'}</AlertDescription>
+        {!agent.shared && <AlertAction><Button asChild variant="outline" size="sm">
+          <a href={agent.hostId ? '/assistants#computers/' + encodeURIComponent(agent.hostId) : '/assistants#computers'}>查看电脑连接</a>
+        </Button></AlertAction>}
+      </Alert>}
       {sendError && <Alert variant="destructive">
         <AlertTitle>消息发送失败</AlertTitle><AlertDescription>{sendError}</AlertDescription>
         <AlertAction><Button type="button" variant="outline" size="sm" disabled={!canSend} onClick={() => { composerRef.current?.focus(); onSend() }}>重试</Button></AlertAction>

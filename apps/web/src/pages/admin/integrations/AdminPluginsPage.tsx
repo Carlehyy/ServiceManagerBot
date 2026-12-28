@@ -130,6 +130,7 @@ export default function AdminPluginsPage() {
           {upload && (
             <PluginUpload
               session={catalog}
+              marketEntries={catalog.entries}
               busy={busy}
               error={error}
               close={() => {

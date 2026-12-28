@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Bot, FlaskConical, Settings2, LayoutDashboard, History, ListChecks, NotebookText, Webhook } from 'lucide-react'
 import { toast } from 'sonner'
 import { WorkspaceTabs } from '@/components/workspace-tabs'
-import { DialogContent } from '@/components/dialog-content'
+import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Badge } from '@/components/reui/badge'
@@ -11,13 +12,14 @@ import { Button } from '@/components/ui/button'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Spinner } from '@/components/spinner'
 import { Switch } from '@/components/ui/switch'
 import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   OPEN_ASSISTANT_BRIEFS_EVENT, SMART_ROUTING_CHANGED_EVENT, getSmartRouting, onAssistantSaved, saveAssistant, saveSmartRoutingEnabled, saveSmartRoutingRules, smartRoutingErrorMessage,
   type AssistantSettings, type SmartRoutingRule, type SmartRoutingView,
 } from './smartRoutingApi'
-import { sameRules } from './smartRoutingFlow'
+import { routingToggleIsCurrent, sameRules } from './smartRoutingFlow'
 import { AssistantPanel } from './AssistantPanel'
 import { Workbench } from './Workbench'
 import { RulesPanel } from './RulesPanel'
@@ -48,6 +50,7 @@ export function SmartRoutingPage() {
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState(false)
   const [pending, setPending] = useState<'save' | 'toggle' | 'assistant' | null>(null)
+  const [toggleRequest, setToggleRequest] = useState<{ enabled: boolean; revision: string } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [focusTest, setFocusTest] = useState(false)
   const openStrategy = (test = false) => { setFocusTest(test); setSettingsOpen(true) }
@@ -117,6 +120,7 @@ export function SmartRoutingPage() {
   const lead = fallback?.agentId === '@personal' ? view?.personal && { name: view.personal.name, online: view.personal.ready }
     : view?.agents.find(a => a.id === fallback?.agentId)
   const dirty = view !== null && !sameRules(draft, view.rules)
+  const toggleCurrent = toggleRequest !== null && routingToggleIsCurrent(toggleRequest, view)
 
   const onCount = useCallback((total: number) => {
     if (view?.pendingCount === total) return
@@ -175,11 +179,12 @@ export function SmartRoutingPage() {
     }
   }
 
-  const toggle = async (enabled: boolean) => {
-    if (!view) return
+  const toggle = async () => {
+    if (!toggleRequest || pending || !toggleCurrent) return
+    const { enabled, revision } = toggleRequest
     setPending('toggle')
     try {
-      const next = await saveSmartRoutingEnabled(enabled, view.revision)
+      const next = await saveSmartRoutingEnabled(enabled, revision)
       setView(current => current && { ...current, enabled: next.enabled, revision: next.revision })
       setError('')
       toast.success(enabled ? '事件中枢已启用' : '事件中枢已暂停')
@@ -187,10 +192,12 @@ export function SmartRoutingPage() {
     } catch (caught) {
       setRetryScope('rules')
       const message = smartRoutingErrorMessage(caught, '开关保存失败，请稍后重试')
+      setConflict(message.includes('刷新'))
       setError(message)
       toast.error(message)
     } finally {
       setPending(null)
+      setToggleRequest(null)
     }
   }
 
@@ -237,9 +244,32 @@ export function SmartRoutingPage() {
           <Badge variant={view.enabled ? 'success-light' : 'outline'}>{view.enabled ? '已启用' : '已暂停'}</Badge>
           <Label htmlFor="smart-routing-enabled">自动处理</Label>
           <Switch id="smart-routing-enabled" checked={view.enabled} disabled={pending !== null}
-            aria-label="事件中枢总开关" onCheckedChange={checked => void toggle(checked)} />
+            aria-label="事件中枢总开关" onCheckedChange={enabled => setToggleRequest({ enabled, revision: view.revision })} />
         </div>
       </div>
+      <AlertDialog open={toggleRequest !== null} onOpenChange={open => { if (!open && !pending) setToggleRequest(null) }}>
+        {toggleRequest && <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{toggleRequest.enabled ? '启用自动处理？' : '暂停自动处理？'}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {toggleRequest.enabled
+                ? '仅影响你的事件中枢。新收到的事件会按已保存的路由规则和处理策略交给助手。'
+                : '仅影响你的事件中枢。新事件仍会留档，但暂停自动派发和续办。已交给助手的工作可能继续，规则和历史记录会保留。'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {!toggleCurrent && <p role="status" className="text-sm text-muted-foreground">规则或开关状态已更新，请关闭后重新确认。</p>}
+          <AlertDialogFooter>
+            <AlertDialogCancel variant="ghost" disabled={pending !== null}>取消</AlertDialogCancel>
+            <AlertDialogAction disabled={pending !== null || !toggleCurrent} onClick={event => {
+              event.preventDefault()
+              void toggle()
+            }}>
+              {pending === 'toggle' && <Spinner data-icon="inline-start" />}
+              {toggleRequest.enabled ? '确认启用' : '确认暂停'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>}
+      </AlertDialog>
       {!view.personal && view.agents.length === 0 && tab === 'rules' && <Alert variant="info">
         <AlertTitle>还没有可用的助手</AlertTitle>
         <AlertDescription>事件中枢只能把事件交给你名下已启用的助手。先到助手管理启用一个，再回来配置。</AlertDescription>

@@ -1050,8 +1050,8 @@ describe("数字员工路由：名册与共享助手", () => {
     const theirs = await start({ user: OTHER, agents, agent: agents[3]!, runtimeOptions: { presence } })
     try {
       expect(await roster(mine)).toEqual([
-        { id: "agent-11", name: "测试助手", description: "通用", shared: false, enabled: true, online: true },
-        { id: "agent-11-off", name: "停用助手", description: "通用", shared: false, enabled: false, online: true },
+        { id: "agent-11", name: "测试助手", description: "通用", shared: false, enabled: true, online: true, hostId: "host-11-online" },
+        { id: "agent-11-off", name: "停用助手", description: "通用", shared: false, enabled: false, online: true, hostId: "host-11-online" },
         { id: "agent-22-shared", name: "共享助手", description: "zcode", shared: true, enabled: true, online: false },
       ])
       // 电脑状态只按名册里助手所在的主机查询，一次取齐。
