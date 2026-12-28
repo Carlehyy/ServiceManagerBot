@@ -240,3 +240,13 @@ describe('数字员工 API', () => {
     expect(digitalEmployeeErrorMessage({ message: ' ' }, '提交失败')).toBe('提交失败')
   })
 })
+
+it('目录按完整 ID 对齐，拒绝来源错位的列表，手动刷新与按需补齐互相独立', async () => {
+  const ids = ['a::same', 'b::same']
+  const choices = [{ id: ids[0], provider: 'a' }, { id: ids[1], provider: 'b' }]
+  mockedApi.mockResolvedValueOnce({ ids, choices }).mockResolvedValueOnce({ ids, choices: [...choices].reverse() })
+  expect((await employeeCatalog('a', undefined, undefined, undefined, { detail: false, refresh: true })).choices).toEqual(choices)
+  expect(mockedApi.mock.calls[0]?.[1]).toContain('directory=1&refresh=1')
+  await expect(employeeCatalog('a', undefined, ids[1], undefined, { detail: true, refresh: false })).rejects.toThrow('模型目录格式错误')
+  expect(mockedApi.mock.calls[1]?.[1]).toContain('model=b%3A%3Asame&directory=1&detail=1')
+})

@@ -1,12 +1,13 @@
 import { island } from '@/lib/island'
 import { EmployeeCatalogContext, useEmployeeCatalog } from './useEmployeeCatalog'
 import { useContext, useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, Paperclip, Plus, Shrink, Brain } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, Paperclip, Plus, Shrink, Brain, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem } from '@/components/ui/dropdown-menu'
-import { DIGITAL_EMPLOYEE_PATH, modelLabel, type DigitalEmployeeAgent } from './digitalEmployeeApi'
+import { choiceLabel, modelGroups } from './employeeModelMenu'
+import { DIGITAL_EMPLOYEE_PATH, type DigitalEmployeeAgent } from './digitalEmployeeApi'
 
 const agentPath = (id: string) => DIGITAL_EMPLOYEE_PATH + '/agents/' + encodeURIComponent(id)
 const errorText = (e: unknown) => e instanceof Error ? e.message : '操作失败，请重试'
@@ -20,7 +21,7 @@ type ModelProps = {
 }
 
 const depthLabels: Record<string, string> = {
-  minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', none: '关闭', off: '关闭', max: '最高', ultra: '超强',
+  default: '默认', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', none: '关闭', off: '关闭', max: '最高', ultra: '超强',
 }
 
 function ModelDepth({ agent, model, candidate, current, thought, disabled, onChange, back }: ModelProps & {
@@ -29,10 +30,12 @@ function ModelDepth({ agent, model, candidate, current, thought, disabled, onCha
   const backButton = useRef<HTMLDivElement>(null)
   useEffect(() => { backButton.current?.focus({ preventScroll: true }) }, [])
   const active = useContext(EmployeeCatalogContext)
-  const preview = useEmployeeCatalog(current ? undefined : agent, candidate)
-  const catalog = current ? active : preview
+  const choice = active?.state?.choices?.find(c => c.id === candidate)
+  const known = choice?.verifiedAt || (!active?.state?.choices && current)
+  const preview = useEmployeeCatalog(known ? undefined : agent, candidate, true)
+  const catalog = known ? active : preview
   const state = catalog?.state
-  const levels = state?.thought
+  const levels = choice?.verifiedAt ? choice.thought : state?.thought
   const selected = current ? thought ?? levels?.current : undefined
   const unavailable = state?.ids && !state.ids.includes(candidate)
   const save = (value: string) => {
@@ -43,15 +46,15 @@ function ModelDepth({ agent, model, candidate, current, thought, disabled, onCha
   return <>
     <DropdownMenuItem ref={backButton} aria-label="返回模型列表" onSelect={event => { event.preventDefault(); back() }}>
       <ChevronLeft aria-hidden />
-      <span className="min-w-0 truncate font-medium" title={candidate}>{modelLabel(candidate)}</span>
+      <span className="min-w-0 truncate font-medium" title={candidate}>{choiceLabel(candidate, choice?.provider)}</span>
     </DropdownMenuItem>
     <DropdownMenuSeparator />
-    {state?.waiting ? <DropdownMenuItem disabled>电脑正忙，空闲后自动更新</DropdownMenuItem>
+    {state?.waiting && !known ? <DropdownMenuItem disabled>电脑正忙，空闲后自动更新</DropdownMenuItem>
       : state?.error || unavailable
       ? <DropdownMenuItem onSelect={event => { event.preventDefault(); catalog?.refresh() }}>
           {unavailable ? '模型已不可用' : state?.error} · 重试
         </DropdownMenuItem>
-      : !state?.ids || state.refreshing ? <DropdownMenuItem disabled>读取思考深度…</DropdownMenuItem>
+      : !state?.ids || (state.refreshing && !known) ? <DropdownMenuItem disabled>读取思考深度…</DropdownMenuItem>
       : levels ? <>
         <DropdownMenuLabel className="flex items-center gap-1.5"><Brain className="size-3.5" aria-hidden />思考深度</DropdownMenuLabel>
         <DropdownMenuRadioGroup aria-label="思考深度" value={selected ?? ''} onValueChange={save}>
@@ -79,22 +82,29 @@ export function ModelItems({ agent, model, disabled, onChange, thought }: ModelP
   const selectedModel = model || defaultModel
   const refresh = catalog?.refresh
   const [elapsed, setElapsed] = useState(0)
+  const choices = catalog?.state?.choices
+  const groups = modelGroups(ids ?? [], choices)
+  const [source, setSource] = useState<string>()
+  const multi = groups.size > 1
+  const provider = multi ? source !== undefined && groups.has(source) ? source : undefined : groups.keys().next().value
   const [candidate, setCandidate] = useState<string>()
   const previous = useRef<string | undefined>(undefined)
+  const sourceBack = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (source !== undefined) sourceBack.current?.focus({ preventScroll: true }) }, [source])
   useEffect(() => {
     if (!started || error || refreshing) return
     // 只在菜单打开后的 effect 中读时钟，计算缓存有效期和已等待秒数。
     if (ids) {
-      if (Date.now() - started >= 60_000) refresh?.()
+      if (!choices && Date.now() - started >= 60_000) refresh?.()
       return
     }
     const update = () => setElapsed(Math.floor((Date.now() - started) / 1000))
     update()
     const timer = window.setInterval(update, 1000)
     return () => clearInterval(timer)
-  }, [started, ids, error, refresh, refreshing])
+  }, [started, ids, error, refresh, refreshing, choices])
   const back = () => { previous.current = candidate; setCandidate(undefined) }
-  if (candidate) return <DropdownMenuGroup onKeyDown={event => {
+  if (candidate && ids?.includes(candidate)) return <DropdownMenuGroup onKeyDown={event => {
     if (event.key === 'ArrowLeft') { event.preventDefault(); back() }
   }}>
     <ModelDepth agent={agent} model={model} candidate={candidate} current={candidate === selectedModel} thought={thought}
@@ -103,19 +113,44 @@ export function ModelItems({ agent, model, disabled, onChange, thought }: ModelP
   if (error) return <DropdownMenuItem onSelect={event => { event.preventDefault(); refresh?.() }}>{error} · 重试</DropdownMenuItem>
   if (waiting && !ids) return <DropdownMenuItem disabled>电脑正忙，空闲后自动更新</DropdownMenuItem>
   if (!ids) return <DropdownMenuItem disabled>读取模型中…{elapsed >= 2 && ` 已等待 ${elapsed} 秒，最多 30 秒`}</DropdownMenuItem>
-  if (!ids.length) return <DropdownMenuItem disabled>仅检测到默认模型，请检查电脑上的模型配置</DropdownMenuItem>
-  return <DropdownMenuGroup aria-label="模型">
+  const locked = disabled || (!choices && (refreshing || waiting))
+  const currentSource = choices?.find(c => c.id === selectedModel)?.provider ?? ''
+  const showSources = multi && provider === undefined
+  const goBack = () => { previous.current = provider; setSource(undefined) }
+  const entries = showSources ? [...groups.keys()] : groups.get(provider ?? '') ?? []
+  const fetchedAt = catalog?.state?.fetchedAt
+  const refreshError = catalog?.state?.refreshError
+  return <DropdownMenuGroup aria-label={showSources ? '模型服务商' : '模型'} onKeyDown={event => {
+    if (multi && !showSources && event.key === 'ArrowLeft') { event.preventDefault(); goBack() }
+  }}>
     {waiting && <DropdownMenuItem disabled>上次读取的模型，空闲后自动更新</DropdownMenuItem>}
-    {ids.map(id => <DropdownMenuItem key={id} title={id} disabled={disabled || refreshing || waiting}
-      aria-current={selectedModel === id || undefined}
-      className={selectedModel === id
-        ? 'bg-accent font-semibold text-accent-foreground focus-visible:inset-ring-2 focus-visible:inset-ring-ring'
-        : 'focus:bg-muted'}
-      ref={node => { if (node && previous.current === id) { previous.current = undefined; node.focus() } }}
-      onSelect={event => { event.preventDefault(); setCandidate(id) }}>
-      <span className="min-w-0 flex-1 truncate">{modelLabel(id)}</span>
-      <ChevronRight aria-hidden />
-    </DropdownMenuItem>)}
+    {showSources ? <DropdownMenuLabel>模型服务商</DropdownMenuLabel>
+      : multi ? <DropdownMenuItem aria-label="返回服务商列表" ref={sourceBack} onSelect={event => { event.preventDefault(); goBack() }}>
+        <ChevronLeft aria-hidden />{provider || '未上报服务商'}
+      </DropdownMenuItem> : provider && <DropdownMenuLabel>{provider}</DropdownMenuLabel>}
+    {!ids.length && <DropdownMenuItem disabled>仅检测到默认模型，请检查电脑上的模型配置</DropdownMenuItem>}
+    {entries.map(id => {
+      const current = showSources ? currentSource === id && ids.includes(selectedModel ?? '') : selectedModel === id
+      const label = showSources ? id || '未上报服务商' : choiceLabel(id, provider, false)
+      return <DropdownMenuItem key={(showSources ? 'provider:' : 'model:') + id} title={id || label} disabled={locked}
+        aria-current={current || undefined}
+        className={current
+          ? 'bg-accent font-semibold text-accent-foreground focus-visible:inset-ring-2 focus-visible:inset-ring-ring'
+          : 'focus:bg-muted'}
+        ref={node => { if (node && previous.current === id) { previous.current = undefined; node.focus() } }}
+        onSelect={event => { event.preventDefault(); if (showSources) setSource(id); else setCandidate(id) }}>
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+        <ChevronRight aria-hidden />
+      </DropdownMenuItem>
+    })}
+    {choices && <>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem disabled={refreshing} onSelect={event => { event.preventDefault(); refresh?.() }}>
+        <RefreshCw aria-hidden />
+        <span role="status">{refreshing ? '正在刷新…' : refreshError ? '刷新失败，重试' : '刷新模型'}</span>
+        {fetchedAt && <span className="flex-1 text-right text-xs text-muted-foreground">{new Date(fetchedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</span>}
+      </DropdownMenuItem>
+    </>}
   </DropdownMenuGroup>
 }
 
@@ -123,7 +158,9 @@ export function ModelPicker({ agent, model, disabled, onChange, thought }: Model
   const [saving, setSaving] = useState(false)
   const catalog = useContext(EmployeeCatalogContext)?.state
   const selected = model || agent.defaultModel || catalog?.defaultModel
-  const current = selected ? modelLabel(selected) : catalog && !catalog.ids && !catalog.error ? '读取模型中…' : '选择模型'
+  const choice = catalog?.choices?.find(c => c.id === selected)
+  const depth = thought || choice?.thought?.current
+  const current = selected ? choiceLabel(selected, choice?.provider) + (depth ? ' · ' + (depthLabels[depth] ?? depth) : '') : catalog && !catalog.ids && !catalog.error ? '读取模型中…' : '选择模型'
   const save = async (id: string, value: string) => {
     setSaving(true)
     try { await onChange(id, value) } finally { setSaving(false) }
@@ -232,15 +269,4 @@ export function AttachFiles({ agent, conversation, disabled, onBusy, onAttach, r
       <Button type="button" size="xs" variant="outline" disabled={disabled} onClick={() => setFailures([])}>移除</Button>
     </>}
   </>
-}
-
-export function ContextRing({ usage }: { usage: { used: number; size: number } }) {
-  const pct = Math.round(usage.used / usage.size * 100)
-  const label = '上下文已用 ' + pct + '% · ' + usage.used.toLocaleString() + ' / ' + usage.size.toLocaleString() + ' tokens'
-  return <span role="img" aria-label={label} title={label} className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
-    <svg aria-hidden="true" viewBox="0 0 24 24" className="size-5 -rotate-90" fill="none" strokeWidth="3">
-      <circle cx="12" cy="12" r="9" stroke="var(--border)" />
-      <circle cx="12" cy="12" r="9" pathLength="100" strokeDasharray={Math.min(100,pct) + ' 100'} stroke="currentColor" />
-    </svg>{pct}%
-  </span>
 }

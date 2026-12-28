@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { parseEnv } from "node:util"
 import { parse } from "yaml"
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml"
-import { type AcpPresetId } from "../../smbot/src/agent/acp/presets.js"
+import { safeModelProvider, type AcpPresetId } from "../../smbot/src/agent/acp/presets.js"
 import { AcpError, ACP_ERROR, type AcpConnection } from "../../smbot/src/agent/acp/stdio.js"
 import { harnessRunner } from "./mac-harness.js"
 import type { StreamLaunch } from "./streams.js"
@@ -306,6 +306,7 @@ export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, s
       env.DEFAULT_AUTH_REQUEST = ""
       const overrides = launch.env.CODEX_CONFIG ?? process.env.CODEX_CONFIG
       const override = overrides ? JSON.parse(overrides) : {}
+      let provider: unknown = override?.model_provider
       env.CODEX_CONFIG = overrides ? JSON.stringify(codexConfig(override)) : ""
       let shell = process.platform === "darwin" && !!launch.macHome && !probe && !!storage &&
         permitsWorkspaceShell(override)
@@ -313,10 +314,11 @@ export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, s
         local, codexInputs, (name, data) => {
           if (name !== "config.toml") return data
           const config = parseToml(data.toString())
+          provider ??= config.model_provider
           shell = shell && permitsWorkspaceShell(config)
           return stringifyToml(codexConfig(config))
         })
-      launch = { ...launch, codexShell: shell }
+      launch = { ...launch, codexShell: shell, modelProvider: probe && safeModelProvider(provider) ? provider : undefined }
     } else {
       const local = privateDirectory(dir, ".zcode")
       if (process.platform === "darwin") clearDefaults = prepareMacZcodeDefaults(local, launch.zcodePackages, probe)

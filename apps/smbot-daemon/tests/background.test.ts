@@ -277,3 +277,34 @@ it("ZCode ignores personal remote and push settings, DSH ignores storage redirec
     expect(config).not.toContain("/user")
   } finally { dsh.release() }
 })
+
+it("模型配置新增、变更、移除只报告预设名，忽略凭据与未改动的配置", async () => {
+  const { observeModelChanges } = await import("../src/model-changes.js")
+  const dir = temporary()
+  mkdirSync(join(dir, "v2"))
+  const changes = observeModelChanges({ CODEX_HOME: dir, DSH_HOME: dir, ZCODE_HOME: dir })
+  writeFileSync(join(dir, "auth.json"), "{}")
+  expect(changes()).toEqual([])
+  writeFileSync(join(dir, "config.toml"), "model='alpha'")
+  writeFileSync(join(dir, "v2", "provider_config.json"), "{}")
+  expect(changes()).toEqual(["codex", "zcode"])
+  expect(changes()).toEqual([])
+  writeFileSync(join(dir, "config.toml"), "model='b'")
+  writeFileSync(join(dir, "cordis.patch.yml"), "demo")
+  expect(changes()).toEqual(["codex", "deepseek"])
+  rmSync(join(dir, "config.toml"))
+  expect(changes()).toEqual(["codex"])
+})
+
+it("Codex 探测只携带当前服务商标识，遵循配置覆盖且过滤不安全值", async () => {
+  const dir = temporary()
+  writeFileSync(join(dir, "config.toml"), 'model_provider="alpha"')
+  for (const [probe, override, expected] of [[true, undefined, "alpha"], [true, "beta", "beta"],
+    [false, "beta", undefined], [true, "/private/path", undefined]] as const) {
+    const prepared = await prepareLaunch("codex", { file: "adapter", args: [], env: {
+      CODEX_HOME: dir, CODEX_CONFIG: JSON.stringify({ model_provider: override }),
+    } }, AbortSignal.timeout(3000), probe)
+    try { expect(prepared.launch.modelProvider).toBe(expected) }
+    finally { prepared.release() }
+  }
+})

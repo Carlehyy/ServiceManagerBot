@@ -14,7 +14,7 @@
  *
  * 同一连接同一时刻只允许一个在途操作；调用方负责超时（经 AbortSignal 传入）。
  */
-import { resolveModelId } from "./presets.js"
+import { resolveModelId, safeModelProvider } from "./presets.js"
 import { stepCollector, type EmployeeStep } from "./employee-steps.js"
 import { StringDecoder } from "node:string_decoder"
 import { log } from "../../logger.js"
@@ -174,6 +174,7 @@ export interface AcpTransport {
 
 /** 传输向连接报告的事件；每个事件至多表示一种迹象，定案顺序由连接决定。 */
 export interface AcpTransportSink {
+  modelProvider?(provider: string): void
   /** agent stdout 的一段数据，可能是半行。 */
   data(chunk: string): void
   /** stdout 结束，之后不会再有数据。 */
@@ -346,7 +347,45 @@ export function thoughtOption(result: unknown, harness = false) {
   if (values.includes(current)) return { id: String(item.id), current, values }
 }
 
-function validateSession(result: unknown, guarded = false, harness = false) {
+// Keep wire IDs for writes. Only the two known ID formats carry a provider;
+// in particular, "vendor/model" can just be a model slug in a Codex catalog.
+function modelChoices(entries: unknown[], configId: string, preset: string | undefined, harness: boolean) {
+  const directory = preset === "codex" || preset === "zcode" || preset === "deepseek"
+  const delimiter = preset === "deepseek" ? "::" : preset === "zcode" ? "\\" : undefined
+  const sources = new Map<string, unknown>()
+  const providers = new Map<string, string>()
+  const ambiguous = new Set<string>()
+  function add(item: unknown, group?: unknown) {
+    if (!isRecord(item)) return
+    const value = configId ? item.value : item.modelId
+    const id = harness ? harnessModel(value) : value
+    if (typeof id !== "string" || !id || id.length > 200 || /[\x00-\x1f\x7f]/.test(id)) return
+    const split = delimiter ? id.indexOf(delimiter) : -1
+    const encoded = split > 0 ? id.slice(0, split) : undefined
+    const source = item.providerId ?? item.provider ?? group ?? encoded
+    // A provider label can't disambiguate identical selection values on the wire.
+    if (sources.has(id)) {
+      if (directory && (!source || sources.get(id) !== source)) {
+        ambiguous.add(id)
+        providers.delete(id)
+      }
+      return
+    }
+    sources.set(id, source)
+    const label = encoded ?? source
+    if (directory && safeModelProvider(label))
+      providers.set(id, label)
+  }
+  for (const item of entries) {
+    if (configId && isRecord(item) && Array.isArray(item.options)) {
+      for (const choice of item.options) add(choice, item.providerId ?? item.provider ?? item.group)
+    } else add(item)
+  }
+  const ids = [...sources.keys()].filter(id => !ambiguous.has(id))
+  return { ids, providers: providers.size ? Object.fromEntries(providers) : undefined, ambiguous }
+}
+
+function validateSession(result: unknown, guarded: boolean, harness: boolean, preset: string | undefined) {
   if (!isRecord(result)) return null
   const { sessionId, configOptions, models } = result
   if (typeof sessionId !== "string" || !sessionId || sessionId.length > MAX_SESSION_ID_CHARS) return null
@@ -368,13 +407,12 @@ function validateSession(result: unknown, guarded = false, harness = false) {
   }
   const normalize = (value: unknown) => harness ? harnessModel(value) : value
   const current = configId ? normalize(option?.currentValue) : isRecord(models) ? models.currentModelId : undefined
-  const choices: unknown[] = configId && Array.isArray(option?.options)
-    ? option.options.flatMap((o: unknown) => isRecord(o) && Array.isArray(o.options) ? o.options : [o])
-    : isRecord(models) && Array.isArray(models.availableModels) ? models.availableModels : []
-  const ids = choices.filter(isRecord).map(o => configId ? normalize(o.value) : o.modelId)
-    .filter((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 200 && !/[\x00-\x1f\x7f]/.test(id))
-  if (harness && (typeof current !== "string" || !ids.includes(current))) return null
-  return { sessionId, configId, current, ids }
+  const entries: unknown[] | undefined = configId && Array.isArray(option?.options)
+    ? option.options
+    : isRecord(models) && Array.isArray(models.availableModels) ? models.availableModels : undefined
+  const catalog = modelChoices(entries ?? [], configId, preset, harness)
+  if (harness && (typeof current !== "string" || !catalog.ids.includes(current))) return null
+  return { sessionId, configId, current, hasCatalog: !!entries, ...catalog }
 }
 
 /** stopReason 原样交给调用方判断，这里只要求是非空短字符串。 */
@@ -665,14 +703,22 @@ export class AcpConnection {
         selection?.options.filter(o => isRecord(o) && o.value === value).length === 1
     }
     this.thought = thoughtOption(result, this.nativeHarness)
+    const session = initial ?? validateSession({ ...result as object, sessionId: this.commandSession }, this.guarded, this.nativeHarness, this.preset)
+    // Effort-only updates omit the catalog. An explicit empty list revokes all choices.
+    if (session && (initial || session.hasCatalog)) {
+      this.availableModels = session.ids
+      this.providers = session.providers
+      this.ambiguousModels = session.ambiguous
+    }
     if (!this.guarded) return
-    const session = initial ?? validateSession({ ...result as object, sessionId: this.commandSession }, true, this.nativeHarness)
     this.reportedModel = typeof session?.current === "string" && session.ids.includes(session.current) ? session.current : undefined
-    if (session?.ids.length) this.availableModels = session.ids
     if (!session) this.thought = undefined
   }
 
   checkSelection() {
+    if (this.expectedModel && (this.ambiguousModels.has(this.expectedModel) ||
+        (this.preset === "codex" && !this.availableModels.includes(this.expectedModel))))
+      throw new AcpError(ACP_ERROR.MODEL_UNAVAILABLE)
     if (!this.guarded) return
     if (this.expectedModel && (!this.reportedModel || resolveModelId(this.preset, this.availableModels, this.expectedModel) !== this.reportedModel))
       throw new AcpError(ACP_ERROR.SELECTION_MISMATCH)
@@ -685,6 +731,14 @@ export class AcpConnection {
   // Capture before applying a conversation override, including on reused connections.
   get initialModel(): string | undefined { return this.startupModel }
   private availableModels: string[] = []
+  private providers?: Readonly<Record<string, string>>
+  private ambiguousModels = new Set<string>()
+  private configuredProvider?: string
+  get modelProviders() {
+    const provider = this.configuredProvider
+    if (this.providers || !provider) return this.providers
+    return Object.fromEntries(this.availableModels.map(id => [id, provider]))
+  }
   private fullAccessOption = false
   private commandSession?: string
   private earlySkills?: { sessionId: string; names: string[]; compact: boolean }
@@ -761,6 +815,9 @@ export class AcpConnection {
       : ACP_ELICITATION_TIMEOUT_MS
     try {
       this.transport = open({
+        modelProvider: provider => {
+          if (this.preset === "codex" && options.probe && safeModelProvider(provider)) this.configuredProvider = provider
+        },
         data: chunk => this.onData(chunk),
         end: () => this.onStdoutEnd(),
         exit: (code, signal) => this.onExit(code, signal),
@@ -863,7 +920,7 @@ export class AcpConnection {
       ...(ephemeral ? { _meta: { codex: { ephemeral: true } } } : {}),
     }, signal, result => {
       if (resume && (!isRecord(result) || (result.sessionId !== undefined && result.sessionId !== resume))) return null
-      const session = validateSession(resume ? { ...result as object, sessionId: resume } : result, this.guarded, this.nativeHarness)
+      const session = validateSession(resume ? { ...result as object, sessionId: resume } : result, this.guarded, this.nativeHarness, this.preset)
       // 同一个输入块内可能紧跟命令通知，在处理下一帧之前绑定会话。
       this.commandSession = session?.sessionId
       this.fullAccessOption = codexFullAccessOption(result) !== undefined
@@ -875,13 +932,14 @@ export class AcpConnection {
       this.earlySkills = undefined
       return session
     })
-    const { sessionId, configId, current, ids } = value
+    const { sessionId, configId, current } = value
+    const ids = this.availableModels
     bind?.(sessionId)
-    this.availableModels = ids
     this.initialThought = this.thought
     this.startupModel = typeof current === "string" && ids.includes(current) ? current : undefined
     if (placeholder) return sessionId
     this.expectedModel = this.model || this.startupModel
+    if (this.model && this.ambiguousModels.has(this.model)) throw new AcpError(ACP_ERROR.MODEL_UNAVAILABLE)
     if (this.model && this.model !== current) {
       const target = resolveModelId(this.preset, ids, this.model)
       if (!target) throw new AcpError(ACP_ERROR.MODEL_UNAVAILABLE)

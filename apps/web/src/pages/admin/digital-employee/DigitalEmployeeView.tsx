@@ -6,7 +6,7 @@ import { QuestionRail } from './QuestionRail'
 import { island } from '@/lib/island'
 import { type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation, formats } from './employeeExport'
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
+import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
 import { Quote, GitBranch, Search, ArrowUp, FolderOpen, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MessageSquareText, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, ShieldAlert, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -33,7 +33,9 @@ import type { DigitalEmployeeAgent, DigitalEmployeeAsk, DigitalEmployeeConversat
 import { CONVERSATION_STATUS_LABELS, EMPLOYEE_INTERRUPT_NOTICES, conversationStatusVariant, employeeAnsweredEntries, isConversationActive, retryablePrompt } from './digitalEmployeeFlow'
 import { employeeAgentBlock, employeeAgentBlockText, type EmployeeAgentBlock } from './employeeRoster'
 import { deliveredFiles, splitAttachments, splitQuote, withAttachments } from './employeeAttachments'
-import { AttachFiles, ModelPicker, fileUrl, ContextRing } from './EmployeeTools'
+import { AttachFiles, ModelPicker, fileUrl } from './EmployeeTools'
+import { ContextRing } from './ContextRing'
+import { EmployeeCatalogContext } from './useEmployeeCatalog'
 import { type ReadPositions } from './employeeInbox'
 
 /** 新对话里放在空态中的起始建议，点一下直接发送。 */
@@ -624,6 +626,9 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
   const directory = conversation?.cwd ?? agent?.cwd
   const previousPrompt = [...liveMessages].reverse().find(m => m.role === 'user')?.text
   const compacting = active && previousPrompt === '/compact'
+  const compact = useContext(EmployeeCatalogContext)?.state?.compact
+  const compactDisabled = composerLocked || sending || !conversation || !liveMessages.length || active || !!queue.length
+  const onCompact = () => { if (!compactDisabled) onSuggestion('/compact') }
   return <section data-welcome={welcome}
     onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault() }}
     onDrop={event => {
@@ -829,8 +834,8 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
           onKeyDown={onComposerKeyDown}
         />
         <InputGroupAddon align="block-end">
-          {agent && !agent.shared && agent.description !== 'OpenBot' && onAttach && <AttachFiles receive={receive} conversation={conversation?.id} onCompact={() => onSuggestion('/compact')}
-            compactDisabled={!conversation || !liveMessages.length || active || !!queue.length} agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />}
+          {agent && !agent.shared && agent.description !== 'OpenBot' && onAttach && <AttachFiles receive={receive} conversation={conversation?.id} onCompact={onCompact}
+            compactDisabled={compactDisabled} agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />}
           {!island && onDirectory && <Button variant="outline" type="button" size="sm" className="min-w-0 max-w-[38%] shrink"
             title={directory ? '选择新会话的工作目录 · ' + directory : '选择新会话的工作目录'}
             aria-label="选择新会话的工作目录" aria-description={directory} disabled={createDisabled || sending} onClick={onDirectory}>
@@ -850,7 +855,9 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
               </DropdownMenuContent>
             </DropdownMenu>
           </>}
-          {compacting ? <span role="status" className="text-xs">正在压缩…</span> : conversation?.usage && <ContextRing usage={conversation.usage} />}
+          <ContextRing key={conversation?.id ?? agent?.id} usage={conversation?.usage} empty={!liveMessages.length && !loading && !error}
+            unsupported={agent?.description === 'OpenBot'} compacting={compacting} compactDisabled={compactDisabled}
+            onCompact={compact && agent?.shared === false && agent.description !== 'OpenBot' ? onCompact : undefined} />
           {active ? <Button className="rounded-full" type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling} onClick={onCancel}>
             {cancelling ? <Spinner /> : <Square aria-hidden />}
           </Button> : <Button className="rounded-full" type="submit" size="icon" aria-label="发送" title="发送"

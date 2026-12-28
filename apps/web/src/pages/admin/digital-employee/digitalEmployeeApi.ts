@@ -247,7 +247,16 @@ export async function employeeModels(id: string, signal?: AbortSignal): Promise<
   return (await employeeCatalog(id, signal)).ids
 }
 
+export type ModelChoice = {
+  id: string
+  provider?: string
+  verifiedAt?: number
+  thought?: { values: string[]; current: string }
+}
+
 type CatalogResponse = {
+  choices?: ModelChoice[]
+  fetchedAt?: number
   ids?: unknown; defaultModel?: unknown; skills?: unknown; requiresControlUpdate?: boolean
   thought?: { values: string[]; current: string }; compact?: boolean
   pending?: boolean; previousIds?: unknown; revision?: unknown
@@ -266,10 +275,16 @@ function waitForCatalog(ms: number, signal?: AbortSignal) {
   })
 }
 
-export async function employeeCatalog(id: string, signal?: AbortSignal, model?: string, waiting?: (previousIds?: string[]) => void) {
+export async function employeeCatalog(id: string, signal?: AbortSignal, model?: string, waiting?: (previousIds?: string[]) => void,
+  directory?: { refresh: boolean; detail: boolean }) {
   const params = new URLSearchParams()
   if (model) params.set('model', model)
   if (waiting) params.set('recover', '1')
+  if (directory) {
+    params.set('directory', '1')
+    if (directory.refresh) params.set('refresh', '1')
+    if (directory.detail) params.set('detail', '1')
+  }
   const deadline = Date.now() + 10 * 60_000
   let backoff = 1000
   let result: CatalogResponse
@@ -299,7 +314,11 @@ export async function employeeCatalog(id: string, signal?: AbortSignal, model?: 
   if (!modelIds(ids)) throw Error('模型列表格式错误')
   const skills: string[] = Array.isArray(result.skills) ? result.skills.filter(name => typeof name === 'string') : []
   const defaultModel = typeof result.defaultModel === 'string' && ids.includes(result.defaultModel) ? result.defaultModel : undefined
-  return { ids, skills, defaultModel, thought: result.thought, compact: result.compact, requiresControlUpdate: result.requiresControlUpdate }
+  const { choices, fetchedAt } = result
+  if (choices && (!Array.isArray(choices) || choices.length !== ids.length ||
+      choices.some((c, i) => c?.id !== ids[i] || (c.provider !== undefined && typeof c.provider !== 'string'))))
+    throw Error('模型目录格式错误')
+  return { ids, choices, fetchedAt, skills, defaultModel, thought: result.thought, compact: result.compact, requiresControlUpdate: result.requiresControlUpdate }
 }
 
 export function takeQueuedMessage(id: string, removeQueued: string) {

@@ -50,7 +50,9 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 |---|---|
 | `DigitalEmployeePage.tsx` | 页面壳：组合下面三个 hook，桌面三栏与窄屏单栏切换，右侧标签按当前助手统计未归档会话，仅本人启用的 ACP 助手显示工作空间，复用 EmployeeFiles 目录树，重命名 / 删除对话框的开关与提交 |
 | `EmployeeRail.tsx` | 桌面助手列表与会话栏的宽度约束、拖动与键盘调整、按侧保存和恢复默认值 |
-| `useEmployeeCatalog.ts` | 当前助手的模型预取、候选模型的独立探测、忙时只读回显、自动恢复和取消，提供模型、思考深度、压缩能力 |
+| `useEmployeeCatalog.ts` | 读取平台模型目录，手动刷新、补齐未知档位和取消等待，提供运行时技能与压缩能力 |
+| `EmployeeTools.tsx`、`employeeModelMenu.ts` | 服务商分组、模型和思考深度选择、附件与压缩入口 |
+| `ContextRing.tsx` | 发送按钮旁的上下文用量、悬停与点击详情、压缩操作 |
 | `EmployeeAvatar.tsx`、`EmployeeMenu.tsx` | 动态头像与上传、助手增改、个人偏好、移动到分组和行菜单 |
 | `EmployeeSearch.tsx`、`useMessageWindow.ts` | 全局和会话内搜索、结果翻页、历史窗口定位与高亮 |
 | `EmployeeBranches.tsx` | 构建当前会话的分支树，切换分支或跳回分叉点 |
