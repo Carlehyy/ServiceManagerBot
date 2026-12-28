@@ -18,7 +18,7 @@ import { createHash, createPublicKey, verify as verifySignature, type KeyObject 
 import type { ChildProcess } from "node:child_process"
 import { linkSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { daemonUpdatePayload, type DaemonFrame } from "../../smbot/src/agent/acp/daemon-protocol.js"
+import { newerRelease, daemonUpdatePayload, type DaemonFrame } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { createGuiCopy } from "./gui.js"
 import type { Logger } from "./log.js"
 import { DAEMON_EXE_NAME, DAEMON_RUN_EXE_NAME } from "./paths.js"
@@ -198,6 +198,33 @@ export class UpdateManager {
     return true
   }
 
+  // Bind HTTP bytes to this exact signed offer. A transport failure must leave
+  // the accepted WebSocket prefix intact so the server can resume from it.
+  downloadSize(id: string): number | undefined {
+    const t = this.transfer
+    if (!t || this.disposed || !id || (t.transferId !== null && t.transferId !== id) ||
+        !newerRelease(t.version, this.options.currentVersion) || !this.signed(t)) return
+    t.transferId = id
+    return t.size
+  }
+
+  supplyDownload(id: string, bytes: Buffer): boolean {
+    const t = this.transfer
+    if (!t || t.transferId !== id || this.downloadSize(id) !== bytes.length || sha256Hex(bytes) !== t.sha256) return false
+    t.chunks = new Map([[0, bytes]])
+    t.received = bytes.length
+    return true
+  }
+
+  get replacing() { return this.backup?.version }
+
+  private signed(t: Transfer): boolean {
+    if (this.updateKey?.asymmetricKeyType !== "ed25519") return false
+    try {
+      return verifySignature(null, daemonUpdatePayload(t.version, t.sha256, t.size), this.updateKey, Buffer.from(t.signature, "hex"))
+    } catch { return false }
+  }
+
   /** 收齐后校验并替换；返回 `update.applied` 表示已经切换到新版本并进入健康监督。 */
   async handleDone(transferId: string): Promise<void> {
     const transfer = this.transfer
@@ -222,13 +249,7 @@ export class UpdateManager {
       this.options.send({ t: "update.failed", version: transfer.version, reason: "no_update_key" })
       return
     }
-    let signed = false
-    try {
-      signed = verifySignature(null, daemonUpdatePayload(transfer.version, transfer.sha256, transfer.size), key, Buffer.from(transfer.signature, "hex"))
-    } catch {
-      signed = false
-    }
-    if (!signed) {
+    if (!this.signed(transfer)) {
       this.options.send({ t: "update.failed", version: transfer.version, reason: "signature_mismatch" })
       this.options.log.error("update", `升级包签名校验失败 version=${transfer.version}`)
       return
@@ -253,7 +274,7 @@ export class UpdateManager {
   }
 
   handleAbort(transferId: string): void {
-    if (this.transfer !== null && this.transfer.transferId === transferId) {
+    if (this.transfer !== null && (this.transfer.transferId === transferId || this.transfer.transferId === null)) {
       this.options.log.info("update", `平台中止升级 transferId=${transferId}`)
       this.transfer = null
     }
@@ -355,10 +376,10 @@ export class UpdateManager {
   }
 
   /**
-   * 只在进程生命周期内的第一条 welcome 上安排一次：`setUpdateKey` 每条 welcome 都会被调用，
+   * 在首次收到 welcome 或通过 HTTPS 确认连接后安排清理。两种通道可能重复连接，
    * 而残留只需要清一次。`unref()` 与 `rollbackTimer` 一致——这个定时器不该替进程撑住事件循环。
    */
-  private scheduleResidueCleanup(): void {
+  scheduleResidueCleanup(): void {
     if (this.residueScheduled) return
     this.residueScheduled = true
     this.residueTimer = setTimeout(() => {
@@ -557,5 +578,5 @@ function assemble(transfer: Transfer): Buffer | null {
     if (chunk === undefined) return null
     parts.push(chunk)
   }
-  return Buffer.concat(parts)
+  return parts.length === 1 ? parts[0]! : Buffer.concat(parts)
 }

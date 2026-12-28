@@ -70,12 +70,13 @@ afterEach(async () => {
   }
 })
 
-async function setup(options: { history?: OperationsHistory; daemon?: boolean; release?: { version: string; bytes: Buffer } | null; withoutAuth?: boolean } = {}): Promise<World> {
+async function setup(options: { proxy?: boolean; history?: OperationsHistory; daemon?: boolean; release?: { version: string; bytes: Buffer } | null; withoutAuth?: boolean } = {}): Promise<World> {
   const baseDir = mkdtempSync(path.join(tmpdir(), "smbot-daemon-admin-"))
   const configDir = path.join(baseDir, CONFIG_DIR_NAME)
   mkdirSync(configDir, { recursive: true })
   const clock = { at: new Date() }
   const harness = options.daemon === false ? null : await startDaemonHarness({
+    ...(options.proxy ? { proxy: { peer: "127.0.0.1", host: "site.example", origin: "https://site.example" } } : {}),
     configDir, now: () => clock.at, ...(options.release === undefined ? {} : { release: options.release }),
   })
   const registry = harness?.registry ?? new AcpRegistry(configDir)
@@ -583,4 +584,30 @@ it("电脑历史只返回可见电脑的采样，未配对和撤销后停止采�
     history.close()
     expect((await w.get(w.member, url)).statusCode).toBe(503)
   } finally { history.close() }
+})
+
+it("同域 HTTPS 升级只接受可信反代转发的节点令牌，不接受浏览器或后台令牌", async () => {
+  const bytes = Buffer.alloc(1600, 4)
+  const w = await setup({ proxy: true, release: { version: "0.30.0", bytes } })
+  const pair = w.daemon!.service.createPairing(w.memberId, { name: "合成离线电脑" })
+  const fake = await w.connect(pair.pairingCode)
+  fake.close()
+  await waitUntil(() => !w.daemon!.service.hub!.isOnline(fake.welcome!.nodeId))
+  const call = (extra: Record<string, string> = {}) => w.app.inject({
+    method: "POST", url: "/api/daemon/update", remoteAddress: "127.0.0.1",
+    headers: {
+      host: "site.example", "x-forwarded-proto": "https", "x-forwarded-for": "192.0.2.33",
+      "x-smbot-os": "windows", "x-smbot-phase": "check", "x-smbot-version": "0.29.0",
+      authorization: "Bearer " + fake.paired!.token, "content-length": "0", ...extra,
+    },
+  })
+  expect((await call({ "x-forwarded-proto": "http" })).statusCode).toBe(403)
+  expect((await call({ cookie: w.admin })).statusCode).toBe(403)
+  expect((await call({ origin: "https://site.example" })).statusCode).toBe(403)
+  expect((await call({ authorization: "Bearer " + TOKEN })).statusCode).toBe(403)
+  const check = await call()
+  expect(check.statusCode).toBe(200)
+  expect(check.json().offer).toMatchObject({ version: "0.30.0", size: bytes.length })
+  const response = await call({ "x-smbot-phase": "download", "x-smbot-transfer": check.json().transferId })
+  expect(response.rawPayload.equals(bytes)).toBe(true)
 })

@@ -364,7 +364,8 @@ export type DaemonFrame =
   | { t: "stream.stderr"; streamId: string; bytes: number }
   | { t: "stream.exit"; streamId: string; code: number | null; signal: string | null }
   | { t: "stream.failed"; streamId: string; error: DaemonRpcError }
-  | { t: "update.accept"; version: string }
+  | { t: "update.accept"; version: string; http?: true }
+  | { t: "update.ready" | "update.resume"; transferId: string }
   | { t: "update.decline"; version: string; reason: string }
   | { t: "update.progress"; transferId: string; received: number }
   | { t: "update.applied"; version: string }
@@ -422,10 +423,23 @@ export type PlatformFrame =
       signature: string
       chunkSize: number
     }
+  | { t: "update.pull"; transferId: string }
   | { t: "update.chunk"; transferId: string; seq: number; data: string }
   | { t: "update.done"; transferId: string }
   | { t: "update.abort"; transferId: string }
 
 export function daemonUpdatePayload(version: string, sha256: string, size: number): Buffer {
   return Buffer.from(`${version}\n${sha256}\n${size}`, "utf8")
+}
+
+export const DAEMON_UPDATE_PATH = "/api/daemon/update"
+
+// Only stable numeric releases participate. Never replace a newer local build.
+export function newerRelease(target: string, current: string): boolean {
+  const stable = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
+  if (!stable.test(target) || !stable.test(current)) return false
+  const before = current.split(".").map(Number)
+  for (const [i, n] of target.split(".").map(Number).entries())
+    if (n !== before[i]) return n > before[i]!
+  return false
 }

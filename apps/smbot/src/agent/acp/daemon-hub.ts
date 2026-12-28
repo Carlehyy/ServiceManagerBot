@@ -15,7 +15,7 @@ import { WebSocket, WebSocketServer, type RawData } from "ws"
 import { log } from "../../logger.js"
 import {
   DAEMON_CLOSE, DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS, DAEMON_PAIRING_CODE_RE, DAEMON_PROTOCOL_VERSION,
-  DAEMON_RPC_ERROR, DAEMON_STREAM_ERROR, DAEMON_WS_PATH, daemonUpdatePayload,
+  DAEMON_RPC_ERROR, DAEMON_STREAM_ERROR, DAEMON_WS_PATH, daemonUpdatePayload, newerRelease,
   type DaemonHelloFrame, type DaemonOsName, type DaemonRpcMethod, type DaemonRpcParams, type DaemonRpcResults, type PlatformFrame,
 } from "./daemon-protocol.js"
 import type { AcpNodeRecord, DaemonSigning } from "./nodes.js"
@@ -115,6 +115,7 @@ interface UpdateState {
   transferId: string
   received: number
   total: number
+  pulling?: boolean
   state: DaemonUpdateState
   reason?: string
   waiter: Waiter<Frame> | null
@@ -324,15 +325,7 @@ export interface DaemonNodeStatus {
   update: { state: DaemonUpdateState; version: string; reason?: string; received?: number; total?: number } | null
 }
 
-// Only stable numeric releases participate. Never replace a newer local build.
-export function newerRelease(target: string, current: string): boolean {
-  const stable = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
-  if (!stable.test(target) || !stable.test(current)) return false
-  const before = current.split(".").map(Number)
-  for (const [i, n] of target.split(".").map(Number).entries())
-    if (n !== before[i]) return n > before[i]!
-  return false
-}
+export { newerRelease } from "./daemon-protocol.js"
 
 export class DaemonHub {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: DAEMON_MAX_FRAME_BYTES, perMessageDeflate: false })
@@ -454,6 +447,11 @@ export class DaemonHub {
     return session.streams.size >= limit
   }
 
+  pulling(nodeId: string, transferId: string): boolean {
+    const update = this.sessions.get(nodeId)?.update
+    return update?.pulling === true && update.transferId === transferId && update.state === "transferring"
+  }
+
   isOnline(nodeId: string): boolean {
     return this.sessions.has(nodeId)
   }
@@ -547,13 +545,40 @@ export class DaemonHub {
       update.state = "transferring"
       const exe = session.hello?.os.name === "windows" ? this.options.releaseBytes() : this.options.posixReleaseBytes?.()
       if (!exe) throw new UpdateFailure("release_unavailable")
-      for (let seq = 0, offset = 0; offset < exe.length; seq++, offset += UPDATE_CHUNK_BYTES) {
+      let adaptive = answer.http === true
+      for (let seq = 0, offset = 0; offset < exe.length; seq++) {
         if (session.update !== update) throw new Error("offline")
-        if (!sendFrame(session, { t: "update.chunk", transferId, seq, data: exe.subarray(offset, offset + UPDATE_CHUNK_BYTES).toString("base64") })) {
+        const end = Math.min(offset + (adaptive && seq === 0 ? 32 * 1024 : UPDATE_CHUNK_BYTES), exe.length)
+        const started = performance.now()
+        if (!sendFrame(session, { t: "update.chunk", transferId, seq, data: exe.subarray(offset, end).toString("base64") })) {
           throw new Error("offline")
         }
-        await this.confirmChunk(session)
-        update.received = Math.min(offset + UPDATE_CHUNK_BYTES, exe.length)
+        let acknowledged = true
+        try {
+          await this.confirmChunk(session, adaptive ? 1500 : undefined)
+        } catch (error) {
+          if (!adaptive || !session.online) throw error
+          acknowledged = false
+        }
+        // Sample on the wire, never from the server's outbound queue. A slow
+        // control channel should not also carry the entire release as Base64.
+        const slow = performance.now() - started > (seq === 0 ? 250 : 750)
+        offset = end
+        if (acknowledged) update.received = offset
+        if (adaptive && (!acknowledged || (slow && offset < exe.length))) {
+          adaptive = false
+          update.pulling = true
+          if (!sendFrame(session, { t: "update.pull", transferId })) throw new Error("offline")
+          const result = await this.waitFor(session, update, 90_000)
+          update.pulling = false
+          if (result.t === "update.ready") {
+            offset = exe.length
+          } else if (result.t !== "update.resume") {
+            throw new UpdateFailure("failed", "incomplete")
+          }
+          // A resume also confirms all preceding chunks on this ordered socket.
+          update.received = offset
+        }
         // Let a file request already behind this chunk finish before sending more.
         const reading = session.rpc
         while (reading?.reading && session.rpc === reading && session.online) {
@@ -659,7 +684,7 @@ export class DaemonHub {
   // bufferedAmount only measures the local queue. A matching WebSocket pong
   // follows the data on the wire, including on older Windows and POSIX clients.
   // Keep at most one upgrade chunk ahead of an interactive workspace request.
-  private confirmChunk({ ws }: Session): Promise<void> {
+  private confirmChunk({ ws }: Session, timeout?: number): Promise<void> {
     return new Promise((resolve, reject) => {
       const marker = randomUUID()
       const finish = (error?: Error) => {
@@ -671,7 +696,7 @@ export class DaemonHub {
       }
       const pong = (data: Buffer) => { if (data.toString() === marker) finish() }
       const close = () => finish(new Error("offline"))
-      const timer = setTimeout(() => finish(new Error("timeout")), this.options.updateChunkTimeoutMs ?? 60_000)
+      const timer = setTimeout(() => finish(new Error("timeout")), this.options.updateChunkTimeoutMs ?? timeout ?? 60_000)
       timer.unref()
       ws.on("pong", pong)
       ws.once("close", close)
@@ -923,7 +948,7 @@ export class DaemonHub {
     switch (frame.t) {
       case "hello": return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "duplicate hello")
       case "rpc.result": return this.onRpcResult(session, frame)
-      case "update.accept": case "update.decline": case "update.applied": case "update.failed": case "update.progress":
+      case "update.accept": case "update.decline": case "update.applied": case "update.failed": case "update.progress": case "update.ready": case "update.resume":
         return this.onUpdateFrame(session, frame)
       default:
         // 未知帧类型按向前兼容忽略；已知类型的字段错误才断开。
@@ -996,7 +1021,18 @@ export class DaemonHub {
   private onUpdateFrame(session: Session, frame: Frame): void {
     const update = session.update
     if (update === null || update.waiter === null) return
-    if (typeof frame.t !== "string" || !UPDATE_ANSWERS.has(frame.t)) return
+    if (update.pulling) {
+      if (frame.transferId !== update.transferId) return
+      if (frame.t === "update.progress") {
+        const bytes = frame.received
+        if (typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes > update.received && bytes <= update.total) {
+          update.received = bytes
+          update.waiter.timer.refresh()
+        }
+        return
+      }
+      if (frame.t !== "update.ready" && frame.t !== "update.resume") return
+    } else if (typeof frame.t !== "string" || !UPDATE_ANSWERS.has(frame.t)) return
     const waiter = update.waiter
     update.waiter = null
     clearTimeout(waiter.timer)

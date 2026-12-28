@@ -448,6 +448,7 @@ async function runDaemon(context: Resolved): Promise<number> {
     status: () => ({
       paired: true,
       running: true,
+      updateTransportReady: client.updateTransportReady,
       server: config.server,
       computerName: config.computerName,
       version: DAEMON_VERSION,
@@ -468,6 +469,11 @@ async function runDaemon(context: Resolved): Promise<number> {
     runner: context.runner,
     launch: createRuntimeLauncher({ runner: context.runner, home: context.home, log: context.log }),
     // 升级交接：管道兼作单实例锁，拉起新进程前必须让出，回滚后再拿回来。
+    replacementReady: async version => {
+      const status = await requestControl(controlPipeName(context.env, context.platform), config.controlToken, "status")
+      const data = status.data as { version?: unknown; updateTransportReady?: unknown } | undefined
+      return status.ok && data?.version === version && data.updateTransportReady === true
+    },
     beforeSpawn: async () => {
       await control.close()
       context.log.info("daemon", "升级交接：已让出控制管道")

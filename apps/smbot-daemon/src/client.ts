@@ -1,3 +1,4 @@
+import { HttpUpdate } from "./http-update.js"
 import { managedScript, supervised, replaceWorker } from "./posix-supervisor.js"
 import { observeModelChanges } from "./model-changes.js"
 import { desktopMode } from "./background.js"
@@ -36,7 +37,7 @@ import {
   type BackoffOptions,
   type ServerEndpoint,
 } from "./transport.js"
-import { UpdateManager, DAEMON_TAKEOVER_ENV } from "./update.js"
+import { UpdateManager, DAEMON_TAKEOVER_ENV, type UpdateOfferFrame } from "./update.js"
 
 /** 心跳：每 20s 发一次 ping，60s 内没有任何 pong 或帧就判定断线。 */
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 20_000
@@ -80,12 +81,23 @@ export interface DaemonClientOptions {
   createUpdateManager?: (send: (frame: DaemonFrame) => void, hasActiveStreams: () => boolean, onRetire: () => void) => UpdateManager
   /** 升级交接：拉起新进程前让出控制管道（必须等关闭完成）。 */
   beforeSpawn?: () => Promise<void>
+  replacementReady?: (version: string) => Promise<boolean>
   /** 升级回滚后重新监听控制管道；失败只记日志。 */
   afterRollback?: (reason: string) => Promise<void>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function readOffer(frame: Record<string, unknown>): UpdateOfferFrame {
+  return {
+    version: typeof frame.version === "string" ? frame.version : "",
+    size: typeof frame.size === "number" ? frame.size : Number.NaN,
+    sha256: typeof frame.sha256 === "string" ? frame.sha256 : "",
+    signature: typeof frame.signature === "string" ? frame.signature : "",
+    chunkSize: typeof frame.chunkSize === "number" ? frame.chunkSize : Number.NaN,
+  }
 }
 
 function platformOsName(platform: NodeJS.Platform = process.platform): "windows" | "linux" | "macos" {
@@ -107,6 +119,10 @@ export class DaemonClient {
   /** RPC 方法登记表：分发只按方法名查表，未登记的一律回 daemon_not_supported。 */
   private readonly rpc: DaemonRpcDispatch
   private update: UpdateManager | null = null
+  private pull: AbortController | null = null
+  private httpConfirmed = false
+  private nextHttpCheck = 0
+  get updateTransportReady() { return this.online || this.httpConfirmed }
   private stopped = false
   private stopReason: StopReason | null = null
   private settle: ((reason: "retry" | StopReason) => void) | null = null
@@ -229,6 +245,10 @@ export class DaemonClient {
         return result
       }
       if (this.stopped) return this.stopReason ?? "stopped"
+      // Keep the old process off the network while its successor owns the lock.
+      if (this.update?.replacing) await this.awaitReplacement(this.update)
+      else if (this.canPull && Date.now() >= this.nextHttpCheck) await this.offlineUpdate()
+      if (this.stopped) return this.stopReason ?? "stopped"
       const delay = nextReconnectDelay(this.attempts, this.options.reconnect)
       this.attempts += 1
       this.options.log.warn("client", `连接断开，${delay}ms 后重连（第 ${this.attempts} 次）`)
@@ -243,6 +263,7 @@ export class DaemonClient {
     this.stopReason = reason
     this.online = false
     this.clearTimers()
+    this.pull?.abort()
     this.update?.dispose()
     this.turns?.close()
     this.streams.closeAll(`本地停止 reason=${reason}`)
@@ -346,6 +367,7 @@ export class DaemonClient {
       })
       socket.on("close", (code: number, reason: Buffer) => {
         this.online = false
+        this.pull?.abort()
         this.turns?.disconnected()
         this.clearTimers()
         this.streams.closeAll(`连接关闭 code=${code}`)
@@ -493,6 +515,10 @@ export class DaemonClient {
         if ((this.options.platform ?? process.platform) !== "win32" && !this.posixUpdate) return this.send({ t: "update.decline", version: String(frame.version), reason: "unsupported" })
         this.onUpdateOffer(frame)
         return
+      case "update.pull":
+        if (typeof frame.transferId === "string" && this.update && this.canPull)
+          void this.pullPackage(this.update, frame.transferId)
+        return
       case "update.chunk":
         this.update?.handleChunk(String(frame.transferId ?? ""), Number(frame.seq), typeof frame.data === "string" ? frame.data : "")
         return
@@ -500,6 +526,7 @@ export class DaemonClient {
         void this.update?.handleDone(String(frame.transferId ?? ""))
         return
       case "update.abort":
+        this.pull?.abort()
         this.update?.handleAbort(String(frame.transferId ?? ""))
         return
       default:
@@ -557,6 +584,24 @@ export class DaemonClient {
     this.online = true
     if (this.negotiated) this.turns?.replay()
     this.attempts = 0
+    this.nextHttpCheck = 0
+    this.manager().setUpdateKey(updateKey)
+    // 平台已经收到这条连接的 hello：回滚告知送达，不必再随之后的连接重发。
+    this.manager().acknowledgeRollback()
+    this.options.log.info("client", `握手完成 nodeId=${nodeId} generation=${generation} 平台时间=${serverTime}`)
+    this.options.onWelcome?.({ protocol, nodeId, generation, serverTime, updateKey })
+    if (this.options.singleShot === true) {
+      // 配对完成：不再进入常驻循环，交回给 CLI 启动后台进程。
+      this.stopped = true
+      this.stopReason = "stopped"
+      this.clearTimers()
+      this.settle?.("stopped")
+      this.settle = null
+      this.closeSocket()
+    }
+  }
+
+  private manager(): UpdateManager {
     if (this.update === null) {
       const update = this.options.createUpdateManager === undefined
         ? new UpdateManager({
@@ -578,33 +623,129 @@ export class DaemonClient {
         )
       this.update = update
     }
-    this.update.setUpdateKey(updateKey)
-    // 平台已经收到这条连接的 hello：回滚告知送达，不必再随之后的连接重发。
-    this.update.acknowledgeRollback()
-    this.options.log.info("client", `握手完成 nodeId=${nodeId} generation=${generation} 平台时间=${serverTime}`)
-    this.options.onWelcome?.({ protocol, nodeId, generation, serverTime, updateKey })
-    if (this.options.singleShot === true) {
-      // 配对完成：不再进入常驻循环，交回给 CLI 启动后台进程。
-      this.stopped = true
-      this.stopReason = "stopped"
-      this.clearTimers()
-      this.settle?.("stopped")
-      this.settle = null
-      this.closeSocket()
+    return this.update
+  }
+
+  private get canPull() {
+    return (
+      !!this.options.replacementReady &&
+      !!this.options.turns &&
+      !this.options.singleShot &&
+      ((this.options.platform ?? process.platform) === "win32" || this.posixUpdate)
+    )
+  }
+
+  private async pullPackage(update: UpdateManager, id: string) {
+    if (this.pull && !this.pull.signal.aborted) return
+    const controller = (this.pull = new AbortController())
+    try {
+      const size = update.downloadSize(id)
+      if (!size) throw Error("invalid_offer")
+      this.options.log.info("update", "WebSocket 传输较慢，正在通过 HTTPS 下载升级包")
+      const http = await HttpUpdate.connect(this.options, platformOsName(this.options.platform))
+      let last = 0
+      const body = await http.download(id, size, controller.signal, (received) => {
+        if (Date.now() - last < 500 && received < size) return
+        last = Date.now()
+        this.send({ t: "update.progress", transferId: id, received })
+      })
+      controller.signal.throwIfAborted()
+      if (!update.supplyDownload(id, body)) throw Error("verification_failed")
+      this.send({ t: "update.ready", transferId: id })
+    } catch {
+      if (!controller.signal.aborted) {
+        this.options.log.warn("update", "HTTPS 下载未完成，继续通过 WebSocket 传输")
+        this.send({ t: "update.resume", transferId: id })
+      }
+    } finally {
+      if (this.pull === controller) this.pull = null
+    }
+  }
+
+  // A healthy replacement must own our authenticated control socket AND
+  // have reached the paired server over WSS or HTTPS. Keep the normal
+  // rollback deadline and 30-second child liveness test for both paths.
+  private async awaitReplacement(update: UpdateManager) {
+    while (!this.stopped && update.replacing) {
+      const version = update.replacing
+      const ready = await this.options.replacementReady?.(version).catch(() => false)
+      if (ready && !this.stopped && update.replacing === version) return await update.handleReplaced()
+      await this.sleep(1000)
+    }
+    return false
+  }
+
+  private async offlineUpdate() {
+    if (this.streams.size || this.turns?.running || this.pendingRpc.size) return
+    this.nextHttpCheck = Date.now() + 60_000
+    const controller = (this.pull = new AbortController())
+    const { signal } = controller
+    const update = this.manager()
+    let id: string | undefined
+    let http: HttpUpdate | undefined
+    try {
+      http = await HttpUpdate.connect(this.options, platformOsName(this.options.platform))
+      const manifest = await http.control("check", signal)
+      if (manifest.nodeId !== this.options.turns?.nodeId) return
+      this.httpConfirmed = true
+      update.scheduleResidueCleanup()
+      if (
+        !isRecord(manifest.offer) ||
+        typeof manifest.updateKey !== "string" ||
+        typeof manifest.transferId !== "string"
+      )
+        return
+      const offer = readOffer(manifest.offer)
+      id = manifest.transferId
+      update.setUpdateKey(manifest.updateKey)
+      if (update.handleOffer(offer).t !== "accept") return
+      const size = update.downloadSize(id)
+      if (!size) throw Error("invalid_offer")
+      this.options.log.info("update", "WebSocket 不可用，正在通过 HTTPS 下载升级包")
+      let last = 0,
+        report: Promise<void> | undefined
+      const channel = http,
+        transfer = id
+      const body = await http.download(id, size, signal, (received) => {
+        if (report || Date.now() - last < 2000) return
+        last = Date.now()
+        report = channel
+          .control("progress", signal, transfer, received)
+          .then(
+            () => {},
+            () => {},
+          )
+          .finally(() => {
+            report = undefined
+          })
+      })
+      await report
+      if (!update.supplyDownload(id, body)) throw Error("verification_failed")
+      // Re-authorize after downloading. Revocation, changed package, disabled
+      // auto-upgrade or an existing live connection must veto installation.
+      const permit = await http.control("install", signal, id, size)
+      if (permit.nodeId !== this.options.turns?.nodeId) throw Error("stale")
+      signal.throwIfAborted()
+      await update.handleDone(id)
+      if (!(await this.awaitReplacement(update))) throw Error("replacement_failed")
+      await http.control("complete", AbortSignal.timeout(10_000), id, size, offer.version)
+    } catch {
+      if (http && id && !this.stopped) {
+        await http.control("failed", signal, id).catch(() => {})
+      }
+      if (!this.stopped) this.options.log.warn("update", "HTTPS 升级未完成，稍后重试")
+    } finally {
+      if (id) update.handleAbort(id)
+      this.pull = null
     }
   }
 
   private onUpdateOffer(frame: Record<string, unknown>): void {
     const update = this.update
     if (update === null) return
-    const decision = update.handleOffer({
-      version: typeof frame.version === "string" ? frame.version : "",
-      size: typeof frame.size === "number" ? frame.size : Number.NaN,
-      sha256: typeof frame.sha256 === "string" ? frame.sha256 : "",
-      signature: typeof frame.signature === "string" ? frame.signature : "",
-      chunkSize: typeof frame.chunkSize === "number" ? frame.chunkSize : Number.NaN,
-    })
-    if (decision.t === "accept") this.send({ t: "update.accept", version: String(frame.version) })
+    const decision = update.handleOffer(readOffer(frame))
+    if (decision.t === "accept")
+      this.send({ t: "update.accept", version: String(frame.version), ...(this.canPull ? { http: true } : {}) })
     else this.send({ t: "update.decline", version: String(frame.version), reason: decision.reason })
   }
 
