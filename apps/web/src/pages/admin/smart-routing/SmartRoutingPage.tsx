@@ -259,11 +259,11 @@ export function SmartRoutingPage() {
       </Frame>
     </>}
     {view && <HubAccount.Provider value={view.memberId}><WorkspaceTabs value={tab} onValueChange={value => setTab(value as TabId)} className="min-w-0 gap-4">
-      <div className="@container flex min-w-0 flex-wrap items-center justify-between gap-2 border-b">
-        <div className="flex min-w-0 items-center gap-1 overflow-x-auto pb-1">
-          <TabsList variant="line" aria-label="事件中枢视图">
+      <div className="@container flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div className="-m-1 flex min-w-0 items-center overflow-x-auto p-1">
+          <TabsList aria-label="事件中枢视图">
             {TABS.map(({ id, label, icon: Icon }) => <TabsTrigger key={id} value={id}>
-              <Icon data-icon="inline-start" aria-hidden className="hidden @min-[42rem]:block" />
+              <Icon data-icon="inline-start" aria-hidden className="hidden @min-[25rem]:block" />
               {label}
               {id === 'overview' && view.pendingCount > 0 && <Badge variant="warning-light" radius="full"
                 className="hidden tabular-nums @min-[42rem]:inline-flex">
@@ -273,7 +273,7 @@ export function SmartRoutingPage() {
             </TabsTrigger>)}
           </TabsList>
         </div>
-        <div className="flex flex-wrap items-center gap-2 pb-1">
+        <div className="flex flex-wrap items-center gap-2">
           {tab === 'overview' && view.personal && <Button type="button" variant="outline" size="sm"
             onClick={() => window.dispatchEvent(new Event(OPEN_ASSISTANT_BRIEFS_EVENT))}>
             <NotebookText data-icon="inline-start" aria-hidden />工作简报
