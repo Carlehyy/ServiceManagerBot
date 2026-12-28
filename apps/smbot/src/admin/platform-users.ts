@@ -61,6 +61,7 @@ export const MEMBER_ROUTE_TEMPLATES: readonly string[] = [
   "/api/admin/acp/assistants/:id/welink-identity",
   "/api/admin/digital-employee/agents",
   "/api/admin/digital-employee/agents/:id/models",
+  "/api/admin/digital-employee/agents/:id/model-list",
   "/api/admin/digital-employee/agents/:id/files",
   "/api/admin/digital-employee/conversations",
   "/api/admin/digital-employee/conversations/:id",

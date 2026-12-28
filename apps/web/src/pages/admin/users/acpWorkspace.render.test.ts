@@ -288,7 +288,6 @@ describe('助手配置对话框', () => {
   const ctx = {
     workspace, locked: false, saving: false,
     save: async () => 'success' as const,
-    saveIdentity: async () => 'success' as const,
     saveSharing: async () => 'success' as const,
     reload: async () => {},
   }
@@ -308,6 +307,7 @@ describe('助手配置对话框', () => {
     expect(browse).not.toContain('disabled=""')
     expect(html).not.toContain('assistant-cwd-hint')
     expect(html).not.toContain('此电脑')
+    expect(html).not.toMatch(/WeLink 身份|assistant-welink|Access Key|Secret Key/)
   })
 })
 

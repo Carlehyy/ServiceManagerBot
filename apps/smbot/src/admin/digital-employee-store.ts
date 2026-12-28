@@ -402,7 +402,12 @@ export class DigitalEmployeeStore {
       WHERE owner_id=? AND agent_id IN (SELECT value FROM json_each(?)) AND status='waiting_input'
       ORDER BY updated_at DESC, id
     `).all(ownerId, ids)
-    return { today, days, waiting, ...(range ? { range } : {}) }
+    const conversations = this.db.prepare(`
+      SELECT agent_id AS agentId, count(*) AS total FROM digital_employee_conversations
+      WHERE owner_id=? AND agent_id IN (SELECT value FROM json_each(?))
+      GROUP BY agent_id
+    `).all(ownerId, ids)
+    return { today, days, waiting, conversations, ...(range ? { range } : {}) }
   }
 
   get(id: string, ownerId: number): EmployeeConversation | null {

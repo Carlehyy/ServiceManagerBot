@@ -162,6 +162,7 @@ describe("数字员工路由：身份与归属", () => {
       expect(store.startTurn(id, "重放", "first").kind).toBe("replayed")
       const branch = store.branch(store.get(id, OWNER.id)!, anchor)!
       run(branch.id, "second", "failed")
+      store.preference(branch.id, OWNER.id, "archived", true)
       run(id, "third", "interrupted")
       run(store.create(OTHER.id, shared.id).id, "other", "complete")
       const waiting = store.create(OWNER.id, own.id)
@@ -177,9 +178,10 @@ describe("数字员工路由：身份与归属", () => {
           { agentId: shared.id, date: "2026-12-26", complete: 0, failed: 1, interrupted: 1, elapsedMs: 0, timed: 0, failedConversation: branch.id },
         ],
         waiting: [{ agentId: own.id, conversationId: waiting.id }],
+        conversations: [{ agentId: own.id, total: 1 }, { agentId: shared.id, total: 2 }],
       })
       f.agents.set(shared.id, makeAgent(OTHER.id))
-      expect((await f.get(ACTIVITY)).json().days).toEqual([])
+      expect((await f.get(ACTIVITY)).json()).toMatchObject({ days: [], conversations: [{ agentId: own.id, total: 1 }] })
       f.agents.set(shared.id, shared)
       now += 29 * 86400
       expect((await f.get(ACTIVITY)).json().days).toHaveLength(1)
@@ -189,7 +191,7 @@ describe("数字员工路由：身份与归属", () => {
       expect(custom.statusCode).toBe(200)
       expect(custom.json()).toMatchObject({
         range: { from: '2026-12-25', to: '2026-12-25' },
-        days: [res.json().days[0]], waiting: res.json().waiting,
+        days: [res.json().days[0]], waiting: res.json().waiting, conversations: res.json().conversations,
       })
       for (const query of [
         '?from=2026-12-25', '?from=2026-02-30&to=2026-12-25', '?from=2026-12-26&to=2026-12-25',
@@ -2590,6 +2592,32 @@ it.each(["zcode", "deepseek"])("synchronizes bound %s settings without sending m
 })
 
 describe("数字员工模型目录", () => {
+  it("管理页只读模型目录：机主按需探测，共享成员只读已有名称，取消共享即失去访问", async () => {
+    const agent = makeAgent(OWNER.id, { profile: { preset: "zcode", shared: true } as never })
+    const url = AGENTS + "/" + agent.id + "/model-list"
+    const dir = mkdtempSync(path.join(tmpdir(), "assistant-model-list-"))
+    dirs.push(dir)
+    const file = path.join(dir, "employee.db")
+    const connection = Object.assign(new FakeConnection(), { initialModel: "demo/test", modelProviders: { "demo/test": "Demo" } })
+    const owner = await start({ agent, connection, store: new DigitalEmployeeStore(file) })
+    try {
+      const response = await owner.get(url)
+      expect(response.statusCode).toBe(200)
+      expect(response.json()).toMatchObject({ models: [{ id: "demo/test", provider: "Demo" }, { id: "demo/fast" }], defaultModel: "demo/test", recorded: false })
+      expect(connection.closed).toBe(true)
+      expect(connection.prompts).toEqual([])
+    } finally { await owner.close() }
+    const member = await start({ user: { ...OTHER, role: "user" }, agent, store: new DigitalEmployeeStore(file) })
+    try {
+      expect((await member.get(url)).json()).toMatchObject({ models: [{ id: "demo/test", provider: "Demo" }, { id: "demo/fast" }], recorded: true })
+      expect(member.connection.closed).toBe(false)
+      member.agents.set(agent.id, { ...agent, offline: true })
+      expect((await member.get(url)).json()).toEqual({ models: [], reason: "disabled" })
+      member.agents.set(agent.id, { ...agent, profile: { ...agent.profile, shared: false } })
+      expect((await member.get(url)).statusCode).toBe(404)
+    } finally { await member.close() }
+  })
+
   for (const preset of ["codex", "zcode", "deepseek"]) it(preset + " 重开页面直接取同名模型各自的档位，刷新移除旧模型，不更改会话", async () => {
     const agent = makeAgent(OWNER.id, { profile: { preset } as never })
     const url = AGENTS + "/" + agent.id + "/models?directory=1"

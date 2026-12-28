@@ -1,5 +1,5 @@
 /**
- * 助手工作区管理接口验收（Daemon 版）：成员分区、管理员全量、WeLink 凭据与配置的原子保存、删除联动，
+ * 助手工作区管理接口验收（Daemon 版）：成员分区、管理员全量、退役的 WeLink 配置与历史密文删除联动，
  * 以及工作区视图里的 Daemon 状态与每台电脑的节点状态、连接测试。
  *
  * 请求全部经进程内注入完成：后台端口不监听、不联网。需要 Daemon 的用例在 127.0.0.1 的空闲端口上
@@ -8,7 +8,7 @@
  * 主密钥用环境变量注入合成值，测试里不生成也不读取真实密钥。
  */
 import Fastify, { type FastifyInstance, type InjectOptions } from "fastify"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
@@ -19,7 +19,7 @@ import { registerAdminRoutes } from "../src/admin/routes.js"
 import { DAEMON_UNAVAILABLE_INFO } from "../src/agent/acp/daemon-service.js"
 import { DAEMON_CLOSE, DAEMON_MAX_STREAMS } from "../src/agent/acp/daemon-protocol.js"
 import { AcpRegistry } from "../src/agent/acp/registry.js"
-import { ACP_SECRETS_FILE, ACP_SECRETS_KEY_FILE } from "../src/agent/acp/secrets.js"
+import { AcpSecretStore, ACP_SECRETS_FILE } from "../src/agent/acp/secrets.js"
 import { ACP_ERROR } from "../src/agent/acp/stdio.js"
 import { ACP_WORKSPACE_FILE, serializeWorkspace, WORKSPACE_MAX_BYTES, type WorkspaceData } from "../src/agent/acp/workspace.js"
 import { atomicWriteJson, ConfigLoader } from "../src/config/loader.js"
@@ -251,11 +251,6 @@ describe("身份与可见范围", () => {
     expect([probeTest.statusCode, probeTest.json()]).toEqual([404, { ok: false, error: NO_AGENT }])
     const probeShare = await w.put(w.other, URL_SHARE("helper"), { revision: latest.revision, shared: false })
     expect([probeShare.statusCode, probeShare.json()]).toEqual([404, { ok: false, error: NO_AGENT }])
-    const probeIdentity = await w.put(w.other, identityUrl("helper"), {
-      revision: latest.revision,
-      profile: { name: "越权尝试", preset: "zcode", hostId: "pc-a", cwd: "", shared: false }, ak: AK, sk: SK,
-    })
-    expect([probeIdentity.statusCode, probeIdentity.json()]).toEqual([404, { ok: false, error: NO_AGENT }])
     const owner = (await w.get(w.member)).json()
     const closed = await w.put(w.member, URL_SHARE("helper"), { revision: owner.revision, shared: false })
     expect(closed.statusCode).toBe(200)
@@ -550,83 +545,45 @@ describe("保存工作区", () => {
   })
 })
 
-describe("WeLink 凭据与助手配置的原子保存", () => {
-  const patch = () => ({ name: "带凭据的助手", preset: "zcode", hostId: "pc-a", cwd: "" })
+describe("历史 WeLink 凭据", () => {
+  function seedLegacyIdentity(w: World) {
+    const store = new AcpSecretStore(w.configDir)
+    const doc = store.put(store.load(), w.memberId, "helper", { ak: AK, sk: SK })
+    writeFileSync(w.secretsFile, store.bytes(doc)!)
+  }
 
-  it("新建并更新：路径补 ID 与归属，配置与密文一起落盘，响应和审计里没有 AK/SK", async () => {
+  it("已退役的凭据接口在现有和未知助手上都返回 410，普通配置更新保留原密文", async () => {
     const w = await setup()
     w.seed()
-    const body = { ...patch(), cwd: windowsFixturePath(w.configDir) }
-    const initial = (await w.get(w.member)).json()
-    const shared = await w.put(w.member, URL_SHARE("helper"), { revision: initial.revision, shared: true })
-    expect(shared.statusCode).toBe(200)
-    const revision = shared.json().revision
-    const created = await w.put(w.member, identityUrl("helper"), { revision, profile: body, ak: AK, sk: SK })
-    expect(created.statusCode).toBe(200)
-    expect(created.json()).toMatchObject({ ok: true, revision: expect.any(String), profile: { id: "helper", ownerId: w.memberId, welinkConfigured: true } })
-    const disk = JSON.parse(w.bytes(w.workspaceFile))
-    expect(disk.profiles.find((p: { id: string }) => p.id === "helper")).toEqual({ id: "helper", ownerId: w.memberId, name: "带凭据的助手", preset: "zcode", hostId: "pc-a", cwd: windowsFixturePath(w.configDir), shared: true })
-    expect(JSON.parse(w.bytes(w.secretsFile)).records.helper.ownerId).toBe(w.memberId)
-    const view = await w.get(w.member)
-    expect(view.json().profiles[0].welinkConfigured).toBe(true)
-    expect(view.json().revision).toBe(created.json().revision)
-    // 更新：凭据整条替换，仍然只有一份记录。
-    const updated = await w.put(w.member, identityUrl("helper"), { revision: view.json().revision, profile: { ...body, name: "新名字" }, ak: `${AK}-v2`, sk: `${SK}-v2` })
-    expect(updated.statusCode).toBe(200)
-    expect(Object.keys(JSON.parse(w.bytes(w.secretsFile)).records)).toEqual(["helper"])
-    expect(JSON.parse(w.bytes(w.workspaceFile)).profiles.find((p: { id: string }) => p.id === "helper").name).toBe("新名字")
-    for (const text of [JSON.stringify(created.json()), JSON.stringify(view.json()), w.bytes(w.secretsFile), readAdminAudit(path.dirname(w.configDir)).map((record) => JSON.stringify(record)).join("\n")]) {
-      expect(text).not.toContain(SK)
-      expect(text).not.toContain(`${SK}-v2`)
-    }
-    expect(readdirSync(w.configDir).filter((name) => name.endsWith(".tmp") || name.includes("journal"))).toEqual([])
-  })
-
-  it("凭据或配置校验不通过：两个文件都不变", async () => {
-    const w = await setup()
-    w.seed()
-    const before = w.bytes(w.workspaceFile)
-    const body = { ...patch(), cwd: windowsFixturePath(w.configDir) }
-    const revision = (await w.get(w.member)).json().revision
-    expect((await w.put(w.member, identityUrl("brand-new"), { revision, profile: body, ak: AK, sk: "" })).statusCode).toBe(400)
-    expect((await w.put(w.member, identityUrl("brand-new"), { revision, profile: { ...body, preset: "claude" }, ak: AK, sk: SK })).statusCode).toBe(400)
-    // 助手必须与主机同归属：成员不能把助手挂到他人电脑上。
-    expect((await w.put(w.member, identityUrl("brand-new"), { revision, profile: { ...body, hostId: "pc-b" }, ak: AK, sk: SK })).statusCode).toBe(400)
-    // 他人名下的助手 ID 与不存在的助手回同一个 404、同一句话；带 ID 的请求体不接受。
-    const foreign = await w.put(w.member, identityUrl("other-helper"), { revision, profile: body, ak: AK, sk: SK })
-    expect([foreign.statusCode, foreign.json()]).toEqual([404, { ok: false, error: NO_AGENT }])
-    expect((await w.put(w.member, identityUrl("brand-new"), { revision, profile: { ...body, id: "spoof" }, ak: AK, sk: SK })).statusCode).toBe(400)
-    expect((await w.put(w.member, identityUrl("brand-new"), { revision: "stale", profile: body, ak: AK, sk: SK })).statusCode).toBe(409)
-    expect(w.bytes(w.workspaceFile)).toBe(before)
-    expect(existsSync(w.secretsFile)).toBe(false)
-  })
-
-  it("密文文件损坏时整体拒绝：助手配置不被单独写入", async () => {
-    const w = await setup()
-    w.seed()
-    const before = w.bytes(w.workspaceFile)
-    writeFileSync(w.secretsFile, "{ broken", "utf8")
+    seedLegacyIdentity(w)
+    const view = (await w.get(w.member)).json()
+    const workspaceBefore = w.bytes(w.workspaceFile)
     const secretsBefore = w.bytes(w.secretsFile)
-    const revision = (await w.get(w.member)).json().revision
-    const response = await w.put(w.member, identityUrl("helper"), { revision, profile: { ...patch(), cwd: windowsFixturePath(w.configDir) }, ak: AK, sk: SK })
-    expect(response.statusCode).toBe(409)
-    expect(response.json()).toMatchObject({ ok: false })
-    expect(w.bytes(w.workspaceFile)).toBe(before)
+    for (const id of ["helper", "other-helper", "missing"]) {
+      const res = await w.put(w.member, identityUrl(id), { revision: view.revision, ak: AK, sk: SK })
+      expect(res.statusCode).toBe(410)
+      expect(JSON.stringify(res.json())).not.toMatch(new RegExp(AK + "|" + SK))
+    }
+    expect(w.bytes(w.workspaceFile)).toBe(workspaceBefore)
+    const updated = await w.put(w.member, URL_WORKSPACE, {
+      revision: view.revision, hosts: view.hosts.map(strip), profiles: [{ ...strip(view.profiles[0]), name: "更新后的助手" }],
+    })
+    expect(updated.statusCode).toBe(200)
     expect(w.bytes(w.secretsFile)).toBe(secretsBefore)
   })
 
   it("删除助手时同一事务清掉它的密文；密文写不了时删除整体拒绝", async () => {
     const w = await setup()
     w.seed()
-    const view = await w.get(w.member)
-    await w.put(w.member, identityUrl("helper"), { revision: view.json().revision, profile: { ...patch(), cwd: windowsFixturePath(w.configDir) }, ak: AK, sk: SK })
+    seedLegacyIdentity(w)
     expect(Object.keys(JSON.parse(w.bytes(w.secretsFile)).records)).toEqual(["helper"])
     const removed = await w.put(w.member, URL_WORKSPACE, { revision: (await w.get(w.member)).json().revision, hosts: [strip(w.hosts[0]!)], profiles: [] })
     expect(removed.statusCode).toBe(200)
     expect(JSON.parse(w.bytes(w.workspaceFile)).profiles.map((p: { id: string }) => p.id)).toEqual(["other-helper"])
     expect(existsSync(w.secretsFile)).toBe(false)
 
-    await w.put(w.member, identityUrl("helper"), { revision: (await w.get(w.member)).json().revision, profile: { ...patch(), cwd: windowsFixturePath(w.configDir) }, ak: AK, sk: SK })
+    w.seed()
+    seedLegacyIdentity(w)
     const before = w.bytes(w.workspaceFile)
     rmSync(w.secretsFile)
     mkdirSync(w.secretsFile)
@@ -652,7 +609,7 @@ describe("WeLink 凭据与助手配置的原子保存", () => {
 })
 
 describe("凭据密文不可用与大小上限", () => {
-  it("密文文件损坏：读取视图如实标记 unavailable（welinkConfigured 全为 null），凭据保存与删除助手被拒绝", async () => {
+  it("密文文件损坏：读取视图如实标记 unavailable（welinkConfigured 全为 null），删除助手被拒绝", async () => {
     const w = await setup()
     w.seed()
     writeFileSync(w.secretsFile, "{ broken", "utf8")
@@ -660,10 +617,6 @@ describe("凭据密文不可用与大小上限", () => {
     expect(member.json()).toMatchObject({ ok: true, secretsStatus: "unavailable", profiles: [{ welinkConfigured: null }] })
     expect((await w.get(w.other)).json()).toMatchObject({ secretsStatus: "unavailable", profiles: [{ welinkConfigured: null }] })
     const before = w.bytes(w.workspaceFile)
-    const denied = await w.put(w.member, identityUrl("helper"), { revision: member.json().revision, profile: { ...{ name: "带凭据的助手", preset: "zcode", hostId: "pc-a" }, cwd: windowsFixturePath(w.configDir) }, ak: AK, sk: SK })
-    expect(denied.statusCode).toBe(409)
-    expect(denied.json()).toMatchObject({ ok: false, code: "acp_secrets_invalid" })
-    expect(denied.json().error).toContain("不要删除或移走")
     // 删除助手必须重写密文：同样拒绝，不留下配置与密文不一致的状态。
     const removed = await w.put(w.member, URL_WORKSPACE, { revision: member.json().revision, hosts: [strip(w.hosts[0]!)], profiles: [] })
     expect(removed.statusCode).toBe(409)
@@ -676,28 +629,6 @@ describe("凭据密文不可用与大小上限", () => {
     })
     expect(renamed.statusCode).toBe(200)
     expect(renamed.json()).toMatchObject({ ok: true, secretsStatus: "unavailable" })
-  })
-
-  it("主密钥文件读不了：503 单独成码，提示检查服务账号，不建议移走密文或重新生成密钥", async () => {
-    const w = await setup()
-    w.seed()
-    const before = w.bytes(w.workspaceFile)
-    const revision = (await w.get(w.member)).json().revision
-    const previous = process.env.SMBOT_ACP_MASTER_KEY
-    delete process.env.SMBOT_ACP_MASTER_KEY
-    // 配置目录里的密钥文件位置被目录占住：读取失败但不是“不存在”。
-    mkdirSync(path.join(w.configDir, ACP_SECRETS_KEY_FILE))
-    try {
-      const response = await w.put(w.member, identityUrl("helper"), { revision, profile: { name: "带凭据的助手", preset: "zcode", hostId: "pc-a", cwd: windowsFixturePath(w.configDir) }, ak: AK, sk: SK })
-      expect(response.statusCode).toBe(503)
-      expect(response.json()).toMatchObject({ ok: false, code: "acp_master_key_unreadable" })
-      expect(response.json().error).toContain("服务账号")
-      expect(response.json().error).not.toMatch(/移走|重新生成/)
-    } finally {
-      if (previous !== undefined) process.env.SMBOT_ACP_MASTER_KEY = previous
-    }
-    expect(w.bytes(w.workspaceFile)).toBe(before)
-    expect(existsSync(w.secretsFile)).toBe(false)
   })
 
   it("成员分区合并后超过大小上限：400，磁盘字节不变", async () => {

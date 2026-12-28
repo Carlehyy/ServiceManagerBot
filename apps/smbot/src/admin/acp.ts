@@ -10,7 +10,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import { ACCESS_POLICY_KEY, readAccessPolicy } from "../acl/access-policy.js"
 import { acpPresets } from "../agent/acp/launch.js"
 import type { AcpRegistry } from "../agent/acp/registry.js"
-import { AcpSecretStore, hasWelinkIdentity, validateWelinkIdentity, withoutWelinkIdentities, type SecretDocument, type WelinkIdentity } from "../agent/acp/secrets.js"
+import { AcpSecretStore, hasWelinkIdentity, withoutWelinkIdentities, type SecretDocument } from "../agent/acp/secrets.js"
 import { AcpError, ACP_ERROR, type AcpConnection } from "../agent/acp/stdio.js"
 import { ACP_AGENT_ID, parseWorkspace, WORKSPACE_MAX_BYTES, WORKSPACE_VERSION, type AcpHost, type AcpProfile, type WorkspaceData, type WorkspaceSnapshot } from "../agent/acp/workspace.js"
 import { commitWorkspace } from "../agent/acp/workspace-commit.js"
@@ -37,7 +37,6 @@ const COMMIT_ERRORS: Record<string, string> = {
   acp_workspace_too_large: "助手配置保存后超过大小上限（256 KB），未保存任何改动。请精简主机、助手或工作目录等内容后重试",
   acp_secrets_invalid: "WeLink 凭据密文文件已损坏，未保存任何改动。请保留该文件并联系管理员从备份恢复，不要删除或移走它，否则已保存的凭据会丢失",
   acp_secrets_unreadable: "WeLink 凭据密文文件无法读取，未保存任何改动。请检查服务账号对配置目录的读取权限，或文件是否被占用；不要删除或移走它，否则已保存的凭据会丢失",
-  acp_welink_identity_invalid: "WeLink AK 和 SK 必须同时填写，且只能包含可打印 ASCII 字符（各不超过 256 位）",
   acp_master_key_unavailable: "凭据主密钥无法解开，未保存任何改动。请确认服务仍以保存凭据时的同一系统账号运行（主密钥由该账号保护），或联系管理员检查 SMBOT_ACP_MASTER_KEY 与密钥文件；不要删除密钥文件或凭据密文文件",
   acp_master_key_unreadable: "凭据主密钥文件无法读取，未保存任何改动。请检查服务账号对配置目录里密钥文件的读取权限；不要删除密钥文件或凭据密文文件，否则已保存的凭据会丢失",
   acp_master_key_invalid: "凭据主密钥不可用，未保存任何改动。请检查 SMBOT_ACP_MASTER_KEY（32 字节密钥的十六进制或 Base64）与密钥文件；不要重新生成密钥，也不要删除凭据密文文件",
@@ -216,21 +215,6 @@ function mergeWorkspace(current: WorkspaceSnapshot, operator: AcpOperator, deps:
   }
 }
 
-/** 把单个助手写进当前配置（同 ID 整条替换，否则追加），其余条目与顺序不动；字段由 parseWorkspace 校验。 */
-function mergeOneProfile(current: WorkspaceSnapshot, profile: Record<string, unknown>): Record<string, unknown> {
-  const existing = current.profiles.find((item) => item.id === profile.id)
-  const kept = { ...profile }
-  delete kept.shared
-  if (kept.description === undefined && existing?.description !== undefined) kept.description = existing.description
-  if (existing?.shared === true) kept.shared = true
-  return {
-    version: WORKSPACE_VERSION,
-    hosts: current.hosts,
-    profiles: existing ? current.profiles.map((item) => (item.id === profile.id ? kept as unknown as AcpProfile : item)) : [...current.profiles, kept as unknown as AcpProfile],
-    ...(current.offlineAgentIds.length ? { offlineAgentIds: current.offlineAgentIds } : {}),
-  }
-}
-
 /** 助手工作区只管理固定预设与已配对的电脑，不提供读取或改写启动参数的途径。 */
 export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
   const registry = deps.loader.acpRegistry
@@ -341,56 +325,10 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
     return { ok: true, revision: saved.revision, secretsStatus: saved.secretsStatus }
   })
 
-  /** 助手配置与 WeLink 凭据一次提交：路径给出助手 ID，归属由服务端补齐（新建即操作人，已存在则沿用）。 */
   app.put("/api/admin/acp/assistants/:id/welink-identity", { bodyLimit: ACP_IDENTITY_BODY_MAX }, async (req, reply) => {
     const access = acpAccess(req)
-    const reject = (status: number, error: string, extra: Record<string, unknown> = {}) => {
-      if (access.ok) audit(req, access.operator.label, "acp-welink-identity", false, `保存失败 ${status}`)
-      return reply.code(status).send({ ok: false, error, ...extra })
-    }
-    if (!access.ok) return reject(access.status, access.error)
-    const { operator } = access
-    const id = (req.params as { id?: unknown }).id
-    const body = req.body as Record<string, unknown> | null
-    const patch = body?.profile as Record<string, unknown> | undefined
-    const hasOnly = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every(k => keys.includes(k))
-    if (typeof id !== "string" || !ACP_AGENT_ID.test(id) || !body || typeof body.revision !== "string"
-      || !hasOnly(body, ["revision", "profile", "ak", "sk"])
-      || !patch || typeof patch !== "object" || Array.isArray(patch) || !hasOnly(patch, ["name", "description", "preset", "hostId", "cwd", "model", "shared"])) {
-      return reject(400, "请提交完整的助手配置及 WeLink AK 和 SK")
-    }
-    let identity: WelinkIdentity
-    try {
-      identity = validateWelinkIdentity({ ak: body.ak, sk: body.sk })
-    } catch {
-      return reject(400, COMMIT_ERRORS.acp_welink_identity_invalid!)
-    }
-    const current = registry.workspace.read()
-    if (current.status === "invalid") return reject(409, STALE)
-    if (current.revision !== body.revision) return reject(409, CHANGED)
-    const existing = current.profiles.find(p => p.id === id)
-    // 他人名下的助手与不存在的助手回同一个 404 和同一句话，不借接口探测别人有哪些助手。
-    if (existing !== undefined && !canAccess(operator, existing.ownerId)) return reject(404, NO_AGENT)
-    const ownerId = existing?.ownerId ?? creationOwner(operator, deps)
-    if (ownerId === null || ownerId === undefined) return reject(403, OWNER_UNRESOLVED)
-    const host = current.hosts.find(item => item.id === patch.hostId)
-    if (!host || !canAccess(operator, host.ownerId)) return reject(400, "所选电脑不存在或无权访问")
-    if (host.ownerId !== ownerId) return reject(403, "助手只能运行在归属账号自己的主机上")
-    let next: WorkspaceData
-    try {
-      // 路径上的 ID 与服务端补齐的归属优先于请求体；其余字段交给同一份持久化校验。
-      // WeLink 更新只改助手配置；共享状态由专用所有者接口管理，忽略该补丁里的 shared。
-      const { shared: _ignoredShared, ...identityPatch } = patch
-      next = parseWorkspace(mergeOneProfile(current, { ...identityPatch, id, ownerId }))
-    } catch (error) {
-      return reject(400, error instanceof Error ? error.message : "助手配置无效")
-    }
-    const savedProfile = next.profiles.find(item => item.id === id)!
-    const result = commitWorkspace(registry.configDir, next, (doc) => secrets.put(doc, savedProfile.ownerId, savedProfile.id, identity), secrets)
-    if (!result.ok) return reject(result.status, COMMIT_ERRORS[result.error] ?? "保存失败，未保存任何改动", { code: result.error, ...(result.partial ? { partial: true } : {}) })
-    registry.catalog()
-    audit(req, operator.label, "acp-welink-identity", true, `助手 ${id}`)
-    return { ok: true, revision: registry.workspace.read().revision, secretsStatus: "ready", profile: { ...savedProfile, welinkConfigured: true } }
+    if (!access.ok) return reply.code(access.status).send({ ok: false, error: access.error })
+    return reply.code(410).send({ ok: false, error: "助手的 WeLink 身份配置已停用，请刷新页面" })
   })
 
   app.post("/api/admin/acp/test", async (req, reply) => {

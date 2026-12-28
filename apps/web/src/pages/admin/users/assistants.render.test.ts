@@ -33,6 +33,15 @@ function render(workspace: AcpWorkspaceView, action: 'hosts' | null = null) {
 }
 
 describe('独立助手清单', () => {
+  it('显示六列并为各助手提供独立的模型抽屉入口', () => {
+    const html = render({ ...workspace, profiles: [{ ...workspace.profiles[0]!, description: '整理文档与核对术语' }] })
+    const header = html.match(/<thead\b.*?<\/thead>/s)?.[0]
+    expect(header).toMatch(/助手名称.*助手描述.*启用状态.*模型列表.*对话数量.*操作总览/s)
+    expect(html).toContain('整理文档与核对术语')
+    expect(html).toContain('查看 写作助手 的模型列表')
+    expect(html).not.toContain('demo/model')
+  })
+
   it('同步的 OpenBot 沿用名册链接，只允许本人测试、停用，不提供 ACP 配置和共享开关', () => {
     const id = 'ob:' + 'a'.repeat(32)
     const hook = vi.spyOn(openbot, 'useOpenBot').mockReturnValue({

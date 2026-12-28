@@ -1,7 +1,7 @@
 # ACP Agent（目标机 Daemon）：账号归属、配对、角色绑定与边界
 
 - 2026-12-10 初版；2026-12-11 将 ACP 设为唯一 Agent 后端；2026-12-17 改为「目标机用户级 Daemon 主动连接平台」：SSH 远程主机方式整体下线，目标机运行 `apps/smbot-daemon` 的 Windows 单文件 EXE，经平台独立接入监听上的双向 WebSocket 通道完成环境检测与 Agent 执行。当时仅保留 ZCode、CodeAgent 3.x、DeepSeek 三种预设。本机、WSL、其他预设和旧机主私有启动器继续退出现行入口。2026-12-18 新增工作目录的逐级浏览（Daemon 升到 `0.2.0`，待发布）：Daemon 增加只读 RPC `listDirs`，平台接口 `POST /api/admin/acp/directories`，新增助手与「配置」两处可点「浏览」逐级选择并回填，手输继续可用；协议版本仍为 `1`，旧 Daemon 回 `daemon_not_supported` 时提示先升级。
-- 范围：团队账号、电脑和助手的归属，Daemon 配对与接入鉴权，ACP 登记与角色绑定，WeLink AK/SK 加密登记，以及迁移和验收边界。协议、接入层与 Daemon 实现在 `apps/smbot/src/agent/acp/` 与 `apps/smbot-daemon/src/`，管理接口在 `apps/smbot/src/admin/`。
+- 范围：团队账号、电脑和助手的归属，Daemon 配对与接入鉴权，ACP 登记与角色绑定，历史 WeLink 密文保管，以及迁移和验收边界。协议、接入层与 Daemon 实现在 `apps/smbot/src/agent/acp/` 与 `apps/smbot-daemon/src/`，管理接口在 `apps/smbot/src/admin/`。
 - 本文区分支持设计、离线验证入口和真实环境结果。本次 Daemon 改造已完成**同一台 Windows 11 电脑上的真机验收**（真实 Daemon 安装包 + TLS，平台与目标机同机），已执行的范围与结果见第 13 节 13.1 第 6 条；现网 `3111` 已于 2026-12-19 完成两轮发布与验收（13.1 第 8 条），跨电脑、经 WeLink 网关的真实对话与登录后自启动仍待使用者确认。上一版 SSH 方式的专项实测记录随该方式下线一并作废，不再作为现行口径。
 
 ## 1. 模型
@@ -23,9 +23,8 @@ ACP 助手只有一个登记来源：后台「助手管理」维护的 `eabot_co
 2. 普通成员打开「助手管理」→「我的电脑」→「添加电脑」，填写一个只用于区分的电脑名称。管理员的服务端接口可以管理所有成员的电脑，但没有完整的全量电脑管理界面。普通成员不能读取或改动他人的电脑。
 3. 平台生成配对码与整条安装命令。成员在目标电脑上打开 PowerShell，粘贴执行：下载安装包、核对 SHA-256、以配对码完成配对，并注册「登录后自启动」。Daemon 主动连上平台后，电脑在列表里变为在线。
 4. 对这台电脑做「环境检测」，按固定说明安装并登录 CLI。选择已经检测到的预设创建助手；新助手默认停用。
-5. 如需登记 WeLink 身份，在助手「配置」窗口同时填写一组 AK/SK；已配置后两项留空表示保留，成对填写表示改绑。凭据不会回显。本期该登记不开启新的 WeLink 收发。
-6. 机主按现有权限流程经 `PUT /api/admin/access-policy` 或修改配置，为显式启用 Agent 的 legacy / 共享角色绑定**管理员名下**的助手 ID。一个助手同一时间只能绑定一个角色，一个角色最多绑定一个助手；普通成员的个人助手不用于这类共享绑定。
-7. 在行内「测试连接」独立窗口验证 ACP `initialize` 和 `session/new`；该测试不发送 prompt。需要投入消息路由时，再通过 Switch 的确认对话框启用助手。成员随后按既有私聊、群聊和话题命令使用。
+5. 机主按现有权限流程经 `PUT /api/admin/access-policy` 或修改配置，为显式启用 Agent 的 legacy / 共享角色绑定**管理员名下**的助手 ID。一个助手同一时间只能绑定一个角色，一个角色最多绑定一个助手；普通成员的个人助手不用于这类共享绑定。
+6. 在行内「测试连接」独立窗口验证 ACP `initialize` 和 `session/new`；该测试不发送 prompt。需要投入消息路由时，再通过 Switch 的确认对话框启用助手。成员随后按既有私聊、群聊和话题命令使用。
 
 ### 数字员工专用的 OpenBot 目录
 
@@ -328,7 +327,8 @@ $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $d=Join-P
 | ACP 测试 | `POST /api/admin/acp/test` | 只测调用方可管理的助手，不发 prompt |
 | 环境 | `POST /api/admin/acp/environments`、`POST .../environments/install` | 只能按已登记且有权限的 `hostId` 操作，经 Daemon 在这台电脑上执行，不能传目标或任意命令 |
 | 目录浏览 | `POST /api/admin/acp/directories` | 只能按已登记且有权限的 `hostId` 操作，经 Daemon 只列这台电脑上的文件夹名与完整路径；只读，不涉及文件内容，不接受 `limit` 等其它字段 |
-| WeLink 身份 | `PUT /api/admin/acp/assistants/:id/welink-identity` | 成员限自己的助手；配置和密文同一事务保存，只返回配置状态 |
+| 助手模型列表 | `GET /api/admin/digital-employee/agents/:id/model-list` | 本人可读取已登记助手的模型；共享成员仅能读取启用助手的同配置历史目录，不能触发探测 |
+| 旧 WeLink 身份入口 | `PUT /api/admin/acp/assistants/:id/welink-identity` | 已停用，授权请求返回 410 |
 
 失败响应统一为 `{ ok: false, error: <中文说明>, code: <机器码> }`。审计动作包括 `acp-host-pairing` / `acp-host-revoke` / `acp-host-default` / `acp-host-upgrade`、`acp-assistant-share` 与 `acp-environment-inspect` / `acp-environment-install`，以及目录浏览的 `acp-directory-list`（分类「本机执行」，成功与失败都记，范围字段只有路径与状态码）和数字员工的 `digital-employee-shared-run`（非所有者使用共享助手的每一轮记一次，范围字段只有助手 ID，不记对话内容）；共享状态仅由专用接口变更，因此单独审计；审计不记录令牌、配对码、证书内容或 AK/SK。
 
@@ -384,13 +384,13 @@ Switch 的两个方向都必须确认：启用表示允许接收请求，停用�
 
 连接测试是 7.2 节的独立 Dialog，不能由 Switch 隐式触发，也不能以测试成功替代启用确认。真实消息路由仍在每次请求和在途复核时检查停用状态。
 
-### 7.6 WeLink AK/SK：一助手一组，加密改绑，不回显
+### 7.6 历史 WeLink 凭据
 
-- 每个助手最多登记一组 AK/SK。新增或改绑必须两项同时填写并整条替换；两项都留空表示保留现有值，不能只更新其中一项。
+- 助手管理和数字员工的配置界面已撤下专用 WeLink 身份入口。既有密文继续按原方式保管，正常配置保存不会改写它。删除关联助手时按原事务规则清理记录。
 - 每条记录用 AES-256-GCM 独立加密，随机 IV，认证附加数据绑定 `ownerId + 助手 ID + generation`。换归属、删除后重建同名助手或复用旧密文都不能通过解密校验。
 - 默认主密钥文件为 `acp-secrets.key`。Windows 使用 DPAPI CurrentUser 加固定熵保护，只有同一 Windows 系统账号的服务进程能解封；其他平台使用 0600 主密钥文件。运维注入 `SMBOT_ACP_MASTER_KEY` 时也必须按主密钥保密，不写入页面、命令历史或工单。
-- 页面和接口只显示「已配置 / 未配置」，不回显原 AK/SK，不提供查看明文或导出主密钥的入口。日志、审计和错误消息不得包含凭据片段。
-- **本期只保存、不使用**：凭据不进入 Agent 进程、Daemon 帧或环境变量，不用于连接测试，不新增 WeLink 收发，不改变现有机器人网关、角色派发 MCP 或独立消息推送面。
+- 工作区接口只返回旧配置状态，不回显原 AK/SK，不提供查看明文或导出主密钥的入口。日志、审计和错误消息不得包含凭据片段。
+- 历史凭据不进入 Agent 进程、Daemon 帧或环境变量，不用于连接测试，不新增 WeLink 收发，不改变现有机器人网关、角色派发 MCP 或独立消息推送面。
 
 ### 7.7 工作目录浏览：经 Daemon 只读列文件夹
 
@@ -431,7 +431,7 @@ Switch 的两个方向都必须确认：启用表示允许接收请求，停用�
 
 数字员工数据库增加 `employee_model_directory` 表，按助手单行替换。账号、助手、电脑、配对代次、预设、工作目录与登记模型组成范围摘要。只存通过校验的可选 ID、来源、默认值、档位、压缩能力、技能名和读取时间。切换不改全局默认值。旧版可忽略该表，回滚无需迁移会话。Daemon 0.25.0 与平台通过 hello / welcome 协商 `modelChanges`，心跳检查本地配置的文件元数据，变化时只发 `models.changed` 和预设名。Codex 探测的 `stream.spawned` 可附带已校验的当前 `model_provider`，仅在 ACP 没有来源时补充显示。ZCode 保留完整计划和模型 ID，DeepSeek Harness 保留服务商与模型二元组。无法唯一选取的重复值不进入菜单。目录与会话设置分开，缺少上下文上报时只显示状态，不推算剩余额度。
 
-临时探测最多额外等待 350 毫秒接收命令清单。右键「编辑助手」和右栏「助手配置」共用本人 ACP 助手的配置表单。打开时校验工作区里的登记与归属，按预设能力读取 Skill 和 MCP，DeepSeek 合并运行时技能。保存使用读取时的 revision，变更 WeLink 身份走配置与凭据联合提交接口，头像单独提交。
+临时探测最多额外等待 350 毫秒接收命令清单。右键「编辑助手」和右栏「助手配置」共用本人 ACP 助手的配置表单。打开时校验工作区里的登记与归属，按预设能力读取 Skill 和 MCP，DeepSeek 合并运行时技能。保存使用读取时的 revision，头像单独提交。
 
 `POST /api/admin/digital-employee/search` 按登录账号和当前可见助手过滤，再按可选的会话 ID 限定范围。搜索包含归档记录，每页最多 30 条摘要。消息接口的 `around` 参数只接受当前会话的消息 ID。首条提问在本地提取标题，跳过引用和问候。后续回复和追问不改写标题，成员可手动重命名。旧库中的 `employee_roster.smart_title` 和 `auto_title_id` 字段保留但不再读写，取名不调用模型。
 
@@ -544,10 +544,6 @@ Daemon 只把协议帧交给平台，不上报浏览器 Cookie、WeLink 凭据�
 2. 在目标电脑上打开 PowerShell，粘贴执行该命令。安装完成后 Daemon 自动连接，页面在数秒内显示这台电脑已上线。
 3. 对这台电脑做「环境检测」，按说明安装并登录 CLI；然后选择已检测到的预设新增助手。新助手默认停用。
 4. 打开独立「测试连接」Dialog，验证握手、建会话和适用的模型选项，随后按需要经 Switch 确认启用。成员的个人助手不进入 legacy / 共享角色；共享角色需要绑定时，由机主选择处于启用状态的管理员账号名下的助手。
-
-**配置或改绑 WeLink 身份**
-
-在助手「配置」中同时填写新 AK/SK，与助手配置一次保存。两项留空则保留；保存后只能看到是否已配置。需要验证的是密文记录和无回显边界，不是新增 WeLink 收发。
 
 **执行旧工作区迁移**
 

@@ -1,9 +1,8 @@
-import { createContext, useContext, useEffect, useRef, useState, type Ref, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useDraftExit } from './DraftExit'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { ChevronDown, KeyRound, Monitor, Settings2, Users, CheckCircle2, Pencil, Plug, Plus, Trash2, XCircle } from 'lucide-react'
+import { Monitor, Settings2, Users, CheckCircle2, Pencil, Plug, Plus, Trash2, XCircle } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -29,8 +28,8 @@ import { AcpSetupDialog, HostConnectionHint } from './AcpSetupDialog'
 import { AcpCwdInput } from './AcpCwdInput'
 import {
   selectableModels, ACP_DESCRIPTION_MAX, ACP_NAME_MAX, acpNodeOnline, acpNodeState, acpNodeStatus, hostCwdError, hostsForAssistant,
-  presetsForHost, profileFormError, profileFormFrom, putAssistantSharing, putWelinkIdentity, putWorkspace, sanitizeProfile,
-  testAcpAgent, testModelsText, testOutcomeText, welinkCredentialsError, welinkCredentialsValue,
+  presetsForHost, profileFormError, profileFormFrom, putAssistantSharing, putWorkspace, sanitizeProfile,
+  testAcpAgent, testModelsText, testOutcomeText,
   type ProfileFormState, type AcpHostInput, type AcpProfile, type AcpProfileInput, type AcpTestOutcome, type AcpWorkspaceView,
 } from './acpWorkspace'
 
@@ -41,7 +40,6 @@ interface WorkspaceContext {
   locked: boolean
   saving: boolean
   save: (hosts: AcpHostInput[], profiles: AcpProfileInput[], toggleId?: string, enabled?: boolean) => Promise<AcpSaveResult>
-  saveIdentity: (agentId: string, profile: AcpProfileInput, ak: string, sk: string) => Promise<AcpSaveResult>
   saveSharing: (agentId: string, shared: boolean) => Promise<AcpSaveResult>
   reload: () => Promise<void>
 }
@@ -78,11 +76,9 @@ export function AcpWorkspaceProvider({ workspace, disabled, onChange, children }
   }
   const save: WorkspaceContext['save'] = (hosts, profiles, toggleId, enabled) =>
     execute(() => putWorkspace(workspace, hosts, profiles, toggleId, enabled))
-  const saveIdentity: WorkspaceContext['saveIdentity'] = (agentId, profile, ak, sk) =>
-    execute(() => putWelinkIdentity(workspace, agentId, profile, ak, sk))
   const saveSharing: WorkspaceContext['saveSharing'] = (agentId, shared) =>
     execute(() => putAssistantSharing(workspace, agentId, shared))
-  return <Context.Provider value={{ workspace, locked, saving, save, saveIdentity, saveSharing, reload: onChange }}>{children}</Context.Provider>
+  return <Context.Provider value={{ workspace, locked, saving, save, saveSharing, reload: onChange }}>{children}</Context.Provider>
 }
 
 export function PairFirstComputer() {
@@ -178,20 +174,17 @@ function AssistantModelSelect({ compact, offline, profile, workspace, changed, s
   </Field>
 }
 
-/** 助手管理弹窗与数字员工侧栏共用字段、电脑联动和凭据校验。 */
-export function assistantFields({ workspace, profile, saving, form, setForm, ak, sk, setAk, setSk, akInput, skInput, compact = false }: {
+/** 助手管理弹窗与数字员工侧栏共用运行环境、目录和模型字段。 */
+export function assistantFields({ workspace, profile, saving, form, setForm, compact = false }: {
   workspace: AcpWorkspaceView; profile: AcpProfile; saving: boolean
   form: ProfileFormState; setForm: (form: ProfileFormState) => void
-  ak: string; sk: string; setAk: (value: string) => void; setSk: (value: string) => void
-  akInput: Ref<HTMLInputElement>; skInput: Ref<HTMLInputElement>; compact?: boolean
+  compact?: boolean
 }) {
   const availableHosts = hostsForAssistant(workspace.hosts, profile)
   const selectedNode = acpNodeState(workspace.nodes, form.hostId)
   const connected = acpNodeOnline(acpNodeState(workspace.nodes, profile.hostId))
   const os = availableHosts.find(item => item.id === form.hostId)?.os ?? 'windows'
   const cwdError = hostCwdError(form.cwd, os)
-  const credentialsUnavailable = workspace.secretsStatus === 'unavailable' || profile.welinkConfigured === null
-  const credentialsError = credentialsUnavailable ? null : welinkCredentialsError(ak, sk)
   const options = presetsForHost(workspace.presets, form.hostId)
   const changeHost = (hostId: string) => {
     const preset = presetsForHost(workspace.presets, hostId).some(item => item.id === form.preset) ? form.preset : ''
@@ -236,27 +229,7 @@ export function assistantFields({ workspace, profile, saving, form, setForm, ak,
   const model = <AssistantModelSelect compact={compact} offline={compact && !connected} profile={profile} workspace={workspace} saving={saving}
     changed={form.hostId !== profile.hostId || form.preset !== profile.preset}
     value={form.model} onChange={model => setForm({ ...form, model })} />
-  const identity = <>
-    {credentialsUnavailable && <Alert variant="warning"><AlertTitle>WeLink 凭据状态不可读</AlertTitle>
-      <AlertDescription>服务端暂时无法确认凭据状态，因此不能更换 AK/SK。电脑、Agent、普通配置保存和测试连接仍可使用。请保留凭据文件并联系管理员从备份恢复，不要删除或移走，否则已保存的 WeLink 凭据会丢失。</AlertDescription></Alert>}
-    <FieldGroup>
-      <div className={compact ? 'grid min-w-0 gap-3' : 'grid min-w-0 gap-4 sm:grid-cols-2'}>
-        <Field data-disabled={saving || credentialsUnavailable || undefined} data-invalid={Boolean(sk.trim() && !ak.trim()) || undefined}><FieldLabel htmlFor="assistant-welink-ak">Access Key</FieldLabel>
-          <Input ref={akInput} id="assistant-welink-ak" type="password" autoComplete="off" spellCheck={false} disabled={saving || credentialsUnavailable} value={ak}
-            aria-invalid={Boolean(sk.trim() && !ak.trim()) || undefined} aria-describedby={credentialsError ? 'assistant-welink-description assistant-welink-error' : 'assistant-welink-description'}
-            onChange={event => setAk(event.target.value)} placeholder={credentialsUnavailable ? '凭据状态不可读' : profile.welinkConfigured ? '留空保留现有 AK' : '输入 AK'} />
-        </Field>
-        <Field data-disabled={saving || credentialsUnavailable || undefined} data-invalid={Boolean(ak.trim() && !sk.trim()) || undefined}><FieldLabel htmlFor="assistant-welink-sk">Secret Key</FieldLabel>
-          <Input ref={skInput} id="assistant-welink-sk" type="password" autoComplete="new-password" spellCheck={false} disabled={saving || credentialsUnavailable} value={sk}
-            aria-invalid={Boolean(ak.trim() && !sk.trim()) || undefined} aria-describedby={credentialsError ? 'assistant-welink-description assistant-welink-error' : 'assistant-welink-description'}
-            onChange={event => setSk(event.target.value)} placeholder={credentialsUnavailable ? '凭据状态不可读' : profile.welinkConfigured ? '留空保留现有 SK' : '输入 SK'} />
-        </Field>
-      </div>
-      <FieldDescription id="assistant-welink-description">凭据不会回显。两项都留空则不修改；更换时必须同时填写，并与上述配置一次性保存。</FieldDescription>
-      {credentialsError && <FieldError id="assistant-welink-error">{credentialsError}</FieldError>}
-    </FieldGroup>
-  </>
-  return { environment, directory, model, identity, credentialsUnavailable, credentialsError, connected }
+  return { environment, directory, model, connected }
 }
 
 /** 助手配置对话框：导出供静态渲染测试直接断言表单文案与字段。 */
@@ -267,45 +240,23 @@ export function ConfigureDialog({ agent, profile, ctx, close, returnFocusTo }: {
   ctx: WorkspaceContext
   close: () => void
 }) {
-  const { workspace, locked, saving, save, saveIdentity } = ctx
+  const { workspace, locked, saving, save } = ctx
   const [form, setForm] = useState(() => profileFormFrom(profile))
-  const [ak, setAk] = useState('')
-  const [sk, setSk] = useState('')
-  const akInput = useRef<HTMLInputElement>(null)
-  const skInput = useRef<HTMLInputElement>(null)
   const [error, setError] = useState('')
-  const [identityOpen, setIdentityOpen] = useState(false)
   const original = profileFormFrom(profile)
-  const dirty = Boolean(ak || sk || (Object.keys(form) as (keyof typeof form)[]).some(key => form[key] !== original[key]))
+  const dirty = (Object.keys(form) as (keyof typeof form)[]).some(key => form[key] !== original[key])
   const exit = useDraftExit(close, dirty)
-  const fields = assistantFields({ workspace, profile, saving, form, setForm: next => { setForm(next); setError('') }, ak, sk, setAk, setSk, akInput, skInput })
-  const { credentialsUnavailable, credentialsError } = fields
-  useEffect(() => {
-    if (credentialsUnavailable) { setAk(''); setSk('') }
-  }, [credentialsUnavailable])
+  const fields = assistantFields({ workspace, profile, saving, form, setForm: next => { setForm(next); setError('') } })
   const submit = async () => {
     const profileError = profileFormError(form, workspace, agent.id)
     if (profileError) return setError(profileError)
-    if (credentialsError) {
-      setError('')
-      const missingInput = ak.trim() ? skInput : akInput
-      setIdentityOpen(true)
-      requestAnimationFrame(() => missingInput.current?.focus())
-      return
-    }
     const next = sanitizeProfile(form)
-    const credentials = welinkCredentialsValue(ak, sk)
-    if (credentials && credentialsUnavailable) return setError('WeLink 凭据状态不可读，暂不能更换凭据；其他配置仍可保存。')
-    const result = credentials
-      ? await saveIdentity(agent.id, next, credentials.ak, credentials.sk)
-      : await save(workspace.hosts, workspace.profiles.map(item => item.id === agent.id ? next : item))
+    const result = await save(workspace.hosts, workspace.profiles.map(item => item.id === agent.id ? next : item))
     if (result === 'success') {
       toast.success(`「${next.name}」配置已保存`)
       close()
     } else if (result === 'conflict') {
-      setError('工作区已刷新。请核对最新配置，再重新保存；WeLink 凭据需重新填写。')
-      setAk('')
-      setSk('')
+      setError('工作区已刷新。请核对最新配置，再重新保存。')
     }
   }
   return <Dialog open onOpenChange={open => { if (!open && !saving) exit.requestClose() }}>
@@ -341,21 +292,6 @@ export function ConfigureDialog({ agent, profile, ctx, close, returnFocusTo }: {
               </FieldGroup>
             </FramePanel>
           </Frame>
-          <Collapsible open={identityOpen || credentialsUnavailable} onOpenChange={setIdentityOpen}>
-            <div className="flex flex-wrap items-center gap-2">
-              <KeyRound aria-hidden className="size-4 text-muted-foreground" />
-              <span className="font-medium">WeLink 身份</span>
-              <Badge variant={credentialsUnavailable ? 'warning-light' : profile.welinkConfigured ? 'success-light' : 'outline'}>{credentialsUnavailable ? '状态不可读' : profile.welinkConfigured ? '已配置' : '未配置'}</Badge>
-              {!credentialsUnavailable && <CollapsibleTrigger asChild>
-                <Button type="button" size="sm" variant="ghost" className="ml-auto">
-                  {identityOpen ? '收起' : ak || sk ? '继续填写' : profile.welinkConfigured ? '更换凭据' : '填写凭据'}<ChevronDown data-icon="inline-end" />
-                </Button>
-              </CollapsibleTrigger>}
-            </div>
-            <CollapsibleContent><div className="flex flex-col gap-3 pt-3">
-              {fields.identity}
-            </div></CollapsibleContent>
-          </Collapsible>
         </FieldGroup>
         {error && <FieldError>{error}</FieldError>}
         <DialogFooter>
@@ -556,7 +492,6 @@ export function AcpRowActions({ agentId, onDismiss }: { agentId: string; onDismi
           <AlertDialogTitle>删除助手</AlertDialogTitle>
           <AlertDialogDescription className="wrap-anywhere">确定删除「{name}」？助手登记会移除，电脑和运行环境会保留。
             {profile?.shared && ' 同事将无法再使用这个共享助手。'}
-            {profile?.welinkConfigured && ' 此助手的 WeLink 身份配置也会删除。'}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {message && <Alert variant="warning"><AlertDescription>{message}</AlertDescription></Alert>}

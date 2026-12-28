@@ -422,6 +422,48 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return { ids, defaultModel, skills, thought, compact }
   }
 
+  app.get<{ Params: { id: string } }>("/api/admin/digital-employee/agents/:id/model-list", async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return
+    reply.header("Cache-Control", "private, no-store")
+    const agent = registry.catalog().agents.get(req.params.id)
+    if (!visibleTo(agent, who.userId))
+      return reply.code(404).send({ error: NO_AGENT })
+
+    const own = agent.ownerId === who.userId
+    if (!own && agent.offline) return { models: [], reason: "disabled" }
+    const available = !agent.offline && !hostOffline(agent)
+    const previous = hasDirectory(agent) ? directory.read(agent) : undefined
+    const publicList = (data: NonNullable<typeof previous>, recorded: boolean) => {
+      const models = data.choices.map(({ id, provider }) => ({ id, provider }))
+      const ids = models.map(model => model.id)
+      const configured = agent.profile.model ?? data.defaultModel
+      const defaultModel = configured ? resolveModelId(agent.profile.preset, ids, configured) : undefined
+      return { models, defaultModel, fetchedAt: data.fetchedAt, recorded }
+    }
+    // Consumers of shared assistants can view a recorded list only. They never start a probe on the owner's computer.
+    if (!own || !available) return previous
+      ? publicList(previous, true)
+      : { models: [], reason: !own ? "shared" : agent.offline ? "disabled" : "offline" }
+
+    if (hasDirectory(agent)) {
+      if (previous) return publicList(previous, false)
+      try {
+        const data = await directory.sync(agent)
+        if (!currentAgent(agent)) return reply.code(404).send({ error: NO_AGENT })
+        return publicList(data, false)
+      } catch (error) {
+        return reply.code(409).send({ error: publicRunError(error) })
+      }
+    }
+    const data = await modelCatalog(agent, agent.profile.model, reply)
+    if (data) return {
+      models: data.ids.map(id => ({ id, provider: data.providers && Object.hasOwn(data.providers, id) ? data.providers[id] : undefined })),
+      defaultModel: agent.profile.model ?? data.defaultModel,
+      recorded: false,
+    }
+  })
+
   app.get<{ Params: { id: string }; Querystring: { model?: string; recover?: string; revision?: string; directory?: string; refresh?: string; detail?: string } }>("/api/admin/digital-employee/agents/:id/models", async (req, reply) => {
     const agent = owned(req, reply, req.params.id)
     if (!agent) return

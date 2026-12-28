@@ -1,7 +1,7 @@
 import { OpenBotActions, OpenBotContext, OpenBotFailure, OpenBotToggle, useOpenBot } from './OpenBotControls'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTable, type ColumnDef } from '@tanstack/react-table'
-import { Bot, Search, X, MessageCircle } from 'lucide-react'
+import { Bot, Search, X, MessageCircle, ChevronRight } from 'lucide-react'
 import { ApiError } from '@/lib/api'
 import { botApi } from '@/lib/botApi'
 import { EmptyState } from '@/components/layout'
@@ -28,6 +28,7 @@ import { assistantDeepLinkAction, assistantDeepLinkHost, assistantTab, assistant
 import { useIsMobile } from '@/hooks/use-mobile'
 import { Sheet, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { AssistantContent, AssistantSheet, AssistantDetail, AssistantInsights, useAssistantActivity } from './AssistantInsights'
+import { AssistantModelSheet, type AssistantModelTarget } from './AssistantModelList'
 import { assistantAvailability, connectionIssue, inSource, type ActivitySummary, type AgentActivity, type AssistantRow, type Source } from './assistantActivity'
 
 const ASSISTANT_GRID_I18N = { labels: { loading: '正在加载助手', empty: '暂无助手' } }
@@ -254,8 +255,8 @@ function AssistantResources({ action, selectTab, visited, children }: ResourcePr
     </Alert>}
     {!workspace && !error && <AssistantsLoading />}
     {workspace && !invalid && workspace.secretsStatus === 'unavailable' && <Alert variant="warning">
-      <AlertTitle>WeLink 凭据状态暂不可读</AlertTitle>
-      <AlertDescription>电脑、Agent、普通配置保存和测试连接仍可使用，但暂不能更换凭据，删除助手也可能被拒绝。请保留凭据文件并联系管理员从备份恢复，不要删除或移走，否则已保存的 WeLink 凭据会丢失。</AlertDescription>
+      <AlertTitle>历史凭据暂不可读</AlertTitle>
+      <AlertDescription>删除助手前，请联系管理员恢复历史凭据文件。</AlertDescription>
     </Alert>}
     {workspace && !invalid && <AcpWorkspaceProvider workspace={workspace} disabled={Boolean(error)} onChange={reload}>
       {children ? children(workspace) : <AssistantsBody workspace={workspace} action={action} selectTab={selectTab} visited={visited} reload={reload} />}
@@ -277,6 +278,8 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
   const mobile = useIsMobile()
   const tab = assistantTab(action)
   const list = useResultList()
+  const [modelTarget, setModelTarget] = useState<AssistantModelTarget>()
+  const [modelOpen, setModelOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<AssistantStatus>('all')
   const [source, setSource] = useState<Source>('all')
@@ -285,7 +288,7 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
   const [includeHidden, setIncludeHidden] = useState(false)
   const assistants = useMemo(() => assistantRows(workspace, '', 'all', bots), [workspace, bots])
   const activity = useAssistantActivity(tab === 'assistants' && assistants.length > 0, workspace.revision + ':' + (openbot.catalog?.revision ?? ''), assistants)
-  const { summary, period, waiting } = activity
+  const { summary, period, waiting, conversations } = activity
   const rows = useMemo(() => assistantRows(workspace, query, status, bots, includeHidden)
     .filter(row => inSource(row, source))
     .map(row => ({ ...row, usage: summary?.agents.get(row.id), series: summary?.series, waiting: waiting.get(row.id) ?? [] })),
@@ -308,7 +311,6 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
             {item.canManage && !item.bot && <AcpShareControl agentId={item.id} />}
           </AssistantDetail>
           <div className="flex min-w-0 flex-col gap-1 pl-2.5">
-            {item.profile?.description && <p className="truncate text-xs text-muted-foreground" title={item.profile.description}>{item.profile.description}</p>}
             {(item.sharedProfile || issue || item.waiting.length > 0) && <div className="flex min-w-0 flex-wrap items-center gap-1">
               {item.sharedProfile && <Badge variant="outline">同事共享</Badge>}
               {issue && <Badge variant="destructive-light">{issue}</Badge>}
@@ -320,6 +322,12 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
     }
     const enabled = (item: ListRow) => item.bot ? <OpenBotToggle bot={item.bot} />
       : <AcpEnableControl agentId={item.id} readOnly={!item.canManage} />
+    const models = (item: ListRow) => <Button type="button" id={'assistant-model-list-' + item.id} variant="ghost" size="sm"
+      aria-haspopup="dialog" aria-label={`查看 ${item.name} 的模型列表`}
+      onClick={() => { setModelTarget({ id: item.id, name: item.name, openBot: !!item.bot }); setModelOpen(true) }}>
+      查看模型<ChevronRight data-icon="inline-end" />
+    </Button>
+    const count = (item: ListRow) => conversations ? conversations.get(item.id) ?? 0 : '—'
     const actions = (item: ListRow) => {
       const { canChat } = assistantAvailability(item, workspace.nodes, workspace.sharingEnabled)
       const href = item.waiting[0] ? '/digital-employee?c=' + encodeURIComponent(item.waiting[0])
@@ -340,19 +348,37 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
         id: 'assistant',
         accessorFn: item => item.name,
         sortFn: (a, b) => a.original.name.localeCompare(b.original.name, 'zh-CN'),
-        header: ({ column }) => <DataGridColumnHeader column={column} title="助手" />,
+        header: ({ column }) => <DataGridColumnHeader column={column} title="助手名称" />,
         meta: { headerClassName: 'text-left', cellClassName: 'whitespace-normal wrap-anywhere' },
         cell: ({ row }) => identity(row.original),
       },
       {
+        id: 'description',
+        header: '助手描述',
+        meta: { headerClassName: 'text-left', cellClassName: 'min-w-32 max-w-56 whitespace-normal' },
+        cell: ({ row }) => <span className="line-clamp-2 wrap-anywhere text-muted-foreground" title={row.original.profile?.description}>{row.original.profile?.description || '—'}</span>,
+      },
+      {
         id: 'enabled',
-        header: '启用',
+        header: '启用状态',
         meta: { headerClassName: 'text-center', cellClassName: 'text-center' },
         cell: ({ row }) => enabled(row.original),
       },
       {
+        id: 'models',
+        header: '模型列表',
+        meta: { headerClassName: 'text-center', cellClassName: 'text-center' },
+        cell: ({ row }) => models(row.original),
+      },
+      {
+        id: 'conversations',
+        header: '对话数量',
+        meta: { headerClassName: 'text-center', cellClassName: 'text-center tabular-nums' },
+        cell: ({ row }) => count(row.original),
+      },
+      {
         id: 'actions',
-        header: '操作',
+        header: '操作总览',
         meta: { headerClassName: 'text-center', cellClassName: 'text-center whitespace-normal' },
         cell: ({ row }) => actions(row.original),
       },
@@ -365,10 +391,15 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
           {identity(row.original)}
           <div className="shrink-0">{enabled(row.original)}</div>
         </div>
+        {row.original.profile?.description && <p className="wrap-anywhere text-xs text-muted-foreground">{row.original.profile.description}</p>}
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground tabular-nums">对话数量 {count(row.original)}</span>
+          {models(row.original)}
+        </div>
         {actions(row.original)}
       </div>,
     }]
-  }, [workspace, period, mobile, selectTab, activity.error, activity.retry])
+  }, [workspace, period, mobile, selectTab, activity.error, activity.retry, conversations])
   const table = useTable({
     features: dataGridFeatures,
     data: rows,
@@ -407,15 +438,15 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
         </Alert>}
         <Frame spacing="sm" dense ref={list.target} tabIndex={-1} aria-label={`助手列表，显示 ${rows.length} 个助手`}>
           <div className="flex flex-col gap-2 p-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-2 pl-2">
-                <Bot className="size-4 text-muted-foreground" aria-hidden /><span className="text-sm font-medium">助手列表</span><Badge variant="outline">{rows.length}</Badge>
-              </div>
-              <div className="contents @min-[40rem]:flex @min-[40rem]:min-w-0 @min-[40rem]:flex-1 @min-[40rem]:flex-wrap @min-[40rem]:justify-end @min-[40rem]:items-center @min-[40rem]:gap-2">
-                <InputGroup className="min-w-0 flex-1 basis-full @min-[40rem]:max-w-64 @min-[40rem]:basis-60">
-                  <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
-                  <InputGroupInput type="search" aria-label="搜索助手" placeholder="搜索助手" value={query} onChange={event => setQuery(event.target.value)} />
-                </InputGroup>
+            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2 @min-[40rem]:flex @min-[40rem]:items-center">
+              <InputGroup className="col-span-2 min-w-0 @min-[40rem]:w-60">
+                <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
+                <InputGroupInput type="search" aria-label="搜索助手" placeholder="搜索助手" value={query} onChange={event => setQuery(event.target.value)} />
+                <InputGroupAddon align="inline-end">
+                  <RefreshButton label="刷新助手和统计" busy={activity.loading} run={async () => { activity.retry(); await reload?.() }} />
+                </InputGroupAddon>
+              </InputGroup>
+              <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[40rem]:flex-1">
                 <Select value={status} onValueChange={value => setStatus(value as AssistantStatus)}>
                   <SelectTrigger className="shrink-0" aria-label="启用状态"><SelectValue /></SelectTrigger>
                   <SelectContent position="popper"><SelectGroup>
@@ -429,13 +460,14 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
                     <SelectItem value="outgoing">我共享的</SelectItem><SelectItem value="incoming">同事共享</SelectItem>
                   </SelectGroup></SelectContent>
                 </Select>
+                {bots?.some(bot => bot.hidden) && <Button type="button" variant="outline" aria-pressed={includeHidden}
+                  onClick={() => setIncludeHidden(value => !value)}>{includeHidden ? '收起已隐藏' : '显示已隐藏'}</Button>}
+                {rows.length > 0 && (query || status !== 'all' || source !== 'all') &&
+                  <Button type="button" size="sm" variant="ghost" onClick={clear}>清除筛选</Button>}
               </div>
-              {bots?.some(bot => bot.hidden) && <Button type="button" variant="outline" aria-pressed={includeHidden}
-                onClick={() => setIncludeHidden(value => !value)}>{includeHidden ? '收起已隐藏' : '显示已隐藏'}</Button>}
-              {rows.length > 0 && (query || status !== 'all' || source !== 'all') &&
-                <Button type="button" size="sm" variant="ghost" onClick={clear}>清除筛选</Button>}
-              <RefreshButton label="刷新助手和统计" busy={activity.loading} run={async () => { activity.retry(); await reload?.() }} />
-              <AcpWorkspaceActions onCreated={clear} initialMode={action === 'create' ? 'create' : null} onInitialModeHandled={() => selectTab('assistants')} />
+              <div className="shrink-0 justify-self-end">
+                <AcpWorkspaceActions onCreated={clear} initialMode={action === 'create' ? 'create' : null} onInitialModeHandled={() => selectTab('assistants')} />
+              </div>
             </div>
           </div>
           <FramePanel className="p-0">
@@ -453,6 +485,8 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
           </FramePanel>
         </Frame>
         {!!assistants.length && <AssistantInsights activity={activity} mobile={mobile} />}
+        {modelTarget && <AssistantModelSheet target={modelTarget} open={modelOpen} onOpenChange={setModelOpen}
+          returnFocus={() => (document.getElementById('assistant-model-list-' + modelTarget.id) ?? list.target.current)?.focus({ preventScroll: true })} />}
       </div>
     </TabsContent>
   </OpenBotContext.Provider>

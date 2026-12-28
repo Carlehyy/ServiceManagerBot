@@ -63,17 +63,9 @@ it('只改头像时不重写工作区，配置保存冲突时不继续写头像'
   await expect(persistSettings(agent, editor)).resolves.toBe('partial')
 })
 
-it('无效目录、单项凭据不写入，成对填写后与配置一次提交', async () => {
+it('无效工作目录不发保存请求', async () => {
   const editor = await readSettings(agent)
   editor.draft.form.cwd = 'relative'
   await expect(persistSettings(agent, editor)).rejects.toThrow('工作目录')
-  editor.draft.form.cwd = profile.cwd
-  editor.draft.ak = 'synthetic-access'
-  await expect(persistSettings(agent, editor)).rejects.toThrow('同时填写')
-  editor.draft.sk = 'synthetic-secret'
-  editor.draft.form.name = '更名'
-  await persistSettings(agent, editor)
-  expect(botApi).toHaveBeenCalledTimes(2)
-  expect(botApi).toHaveBeenLastCalledWith('PUT', '/acp/assistants/writer/welink-identity',
-    expect.objectContaining({ revision: 'r1', profile: expect.objectContaining({ name: '更名' }) }))
+  expect(botApi).toHaveBeenCalledTimes(1)
 })

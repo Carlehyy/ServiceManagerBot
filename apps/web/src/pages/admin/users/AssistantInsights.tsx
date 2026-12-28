@@ -56,7 +56,9 @@ export function useAssistantActivity(active: boolean, workspaceKey: string, assi
     }
     return result
   }, [latest])
-  return { summary, period, setPeriod, waiting, today: latest?.data.today, error: errorPath === path, loading, retry: useCallback(() => setVersion(v => v + 1), []) }
+  const conversations = useMemo(() => latest?.data.conversations &&
+    new Map(latest.data.conversations.map(({ agentId, total }) => [agentId, total])), [latest])
+  return { summary, period, setPeriod, waiting, conversations, today: latest?.data.today, error: errorPath === path, loading, retry: useCallback(() => setVersion(v => v + 1), []) }
 }
 
 const chart = {

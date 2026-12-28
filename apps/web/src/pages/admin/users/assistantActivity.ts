@@ -6,7 +6,13 @@ export type Period = 7 | 30 | EmployeeActivityRange
 export type Source = 'all' | 'own' | 'outgoing' | 'incoming'
 type Counts = { complete: number; failed: number; interrupted: number; elapsedMs: number; timed: number }
 type Day = Counts & { date: string; agentId: string; failedConversation: string | null }
-export type Activity = { today: string; days: Day[]; waiting: { agentId: string; conversationId: string }[]; range?: EmployeeActivityRange }
+export type Activity = {
+  today: string
+  days: Day[]
+  waiting: { agentId: string; conversationId: string }[]
+  conversations?: { agentId: string; total: number }[]
+  range?: EmployeeActivityRange
+}
 
 export function validActivity(data: Activity) {
   const count = (v: number) => Number.isSafeInteger(v) && v >= 0
@@ -16,6 +22,8 @@ export function validActivity(data: Activity) {
       && [d.complete, d.failed, d.interrupted, d.elapsedMs, d.timed].every(count) && d.timed <= d.complete
       && (d.failedConversation === null || typeof d.failedConversation === 'string'))
     && data.waiting.every(w => typeof w.agentId === 'string' && typeof w.conversationId === 'string')
+    && (data.conversations === undefined || (Array.isArray(data.conversations)
+      && data.conversations.every(row => row && typeof row.agentId === 'string' && count(row.total))))
 }
 
 export function inSource(row: AssistantRow, source: Source) {

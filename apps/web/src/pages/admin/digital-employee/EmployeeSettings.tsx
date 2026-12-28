@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react'
-import { KeyRound, Monitor, Pencil, SlidersHorizontal } from 'lucide-react'
+import { useState } from 'react'
+import { Monitor, Pencil, SlidersHorizontal } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
@@ -18,9 +18,6 @@ export function EmployeeSettings({ agent, settings }: {
 }) {
   const [details, setDetails] = useState(false)
   const [environment, setEnvironment] = useState(false)
-  const [identity, setIdentity] = useState(false)
-  const akInput = useRef<HTMLInputElement>(null)
-  const skInput = useRef<HTMLInputElement>(null)
   const { current, edit, saving, error, dirty, retry, cancel, save } = settings
   if (!current) return <div className="flex flex-col gap-3 p-4">
     {error ? <><FieldError role="alert">{error}</FieldError>
@@ -29,10 +26,9 @@ export function EmployeeSettings({ agent, settings }: {
         <Skeleton className="h-12" /><Skeleton className="h-24" /><Skeleton className="h-16" />
       </div>}
   </div>
-  const { workspace, profile, draft: { form, avatar, ak, sk } } = current
+  const { workspace, profile, draft: { form, avatar } } = current
   const fields = assistantFields({
     compact: true, workspace, profile, saving, form, setForm: form => edit({ form }),
-    ak, sk, setAk: ak => edit({ ak }), setSk: sk => edit({ sk }), akInput, skInput,
   })
   const host = workspace.hosts.find(item => item.id === form.hostId)
   const preset = workspace.presets.find(item => item.id === form.preset)
@@ -44,11 +40,6 @@ export function EmployeeSettings({ agent, settings }: {
   return <form className="flex min-h-0 min-w-0 flex-1 flex-col text-sm wrap-anywhere"
     onSubmit={event => {
       event.preventDefault()
-      if (fields.credentialsError) {
-        setIdentity(true)
-        requestAnimationFrame(() => (ak.trim() ? skInput : akInput).current?.focus())
-        return
-      }
       void save()
     }}>
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-4">
@@ -89,12 +80,6 @@ export function EmployeeSettings({ agent, settings }: {
         </Button>
       </ConfigSection>
       {canViewConfig(agent) && !changedRuntime && <EmployeeConfig agent={contact} workspace={workspace} />}
-      <ConfigSection title="WeLink 身份" icon={KeyRound} open={identity} onOpenChange={setIdentity}
-        detail={<Badge variant={fields.credentialsUnavailable ? 'warning-light' : profile.welinkConfigured ? 'success-light' : 'outline'}>
-          {fields.credentialsUnavailable ? '状态不可读' : ak || sk ? '待保存' : profile.welinkConfigured ? '已配置' : '未配置'}
-        </Badge>}>
-        {fields.identity}
-      </ConfigSection>
     </div>
     {dirty && <div className="flex shrink-0 flex-col gap-2 border-t p-3">
       {error && <FieldError role="alert">{error}</FieldError>}
@@ -103,7 +88,6 @@ export function EmployeeSettings({ agent, settings }: {
           cancel()
           setDetails(false)
           setEnvironment(false)
-          setIdentity(false)
         }}>取消</Button>
         <Button type="submit" size="sm" disabled={saving}>{saving ? '保存中…' : '保存配置'}</Button>
       </div>

@@ -510,19 +510,6 @@ export function testModelsText(models: readonly string[]): string {
   return models.join('、')
 }
 
-export function welinkCredentialsValue(ak: string, sk: string): { ak: string; sk: string } | null {
-  const accessKey = ak.trim()
-  const secretKey = sk.trim()
-  if (!accessKey && !secretKey) return null
-  return { ak: accessKey, sk: secretKey }
-}
-
-export function welinkCredentialsError(ak: string, sk: string): string | null {
-  const credentials = welinkCredentialsValue(ak, sk)
-  if (credentials && (!credentials.ak || !credentials.sk)) return 'WeLink AK 和 SK 必须同时填写；留空两项则保留现有凭据。'
-  return null
-}
-
 /** 主机运行态：只有 daemon 主机有条目，缺失时按未连接处理。 */
 export function acpNodeState(nodes: Record<string, AcpNodeState>, hostId: string): AcpNodeState | undefined {
   return nodes[hostId]
@@ -731,19 +718,6 @@ export function putWorkspace(
 
 export function putAssistantSharing(workspace: AcpWorkspaceView, agentId: string, shared: boolean): Promise<{ ok: boolean; revision: string }> {
   return botApi('PUT', `/acp/assistants/${encodeURIComponent(agentId)}/share`, { revision: workspace.revision, shared })
-}
-
-/** 凭据与助手配置由后端在同一事务保存；调用方不得降级为两次 HTTP。 */
-export function putWelinkIdentity(workspace: AcpWorkspaceView, agentId: string, profile: AcpProfileInput, ak: string, sk: string): Promise<{ ok: boolean }> {
-  const credentials = welinkCredentialsValue(ak, sk)
-  if (!credentials || welinkCredentialsError(ak, sk)) return Promise.reject(new Error('WeLink AK 和 SK 必须同时填写。'))
-  if (workspace.secretsStatus === 'unavailable') return Promise.reject(new Error('WeLink 凭据状态不可读，暂不能更换凭据。'))
-  const { id: _id, ...profilePatch } = profileInput(profile)
-  return botApi('PUT', `/acp/assistants/${encodeURIComponent(agentId)}/welink-identity`, {
-    revision: workspace.revision,
-    profile: profilePatch,
-    ...credentials,
-  })
 }
 
 function isNodeMap(value: unknown): value is Record<string, AcpNodeState> {

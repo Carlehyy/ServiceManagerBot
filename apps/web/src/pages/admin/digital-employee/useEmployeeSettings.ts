@@ -3,8 +3,8 @@ import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
 import { botApi } from '@/lib/botApi'
 import {
-  profileFormError, profileFormFrom, putWelinkIdentity, putWorkspace, sanitizeProfile,
-  welinkCredentialsError, welinkCredentialsValue, type AcpProfile, type AcpWorkspaceView, type ProfileFormState,
+  profileFormError, profileFormFrom, putWorkspace, sanitizeProfile,
+  type AcpProfile, type AcpWorkspaceView, type ProfileFormState,
 } from '../users/acpWorkspace'
 import { useDraftExit } from '../users/DraftExit'
 import { updateAvatar, type AvatarDraft } from './EmployeeAvatar'
@@ -13,12 +13,10 @@ import type { DigitalEmployeeAgent } from './digitalEmployeeApi'
 export interface SettingsDraft {
   form: ProfileFormState
   avatar?: AvatarDraft
-  ak: string
-  sk: string
 }
 
 function initialDraft(profile: AcpProfile): SettingsDraft {
-  return { form: profileFormFrom(profile), ak: '', sk: '' }
+  return { form: profileFormFrom(profile) }
 }
 
 type AgentRef = Pick<DigitalEmployeeAgent, 'id' | 'shared' | 'description'>
@@ -48,20 +46,14 @@ type Editor = Awaited<ReturnType<typeof readSettings>>
 
 export async function persistSettings(agent: DigitalEmployeeAgent, { workspace, draft }: Editor) {
   const profile = ownedProfile(agent, workspace)
-  const { form, ak, sk, avatar } = draft
-  const credentials = welinkCredentialsValue(ak, sk)
-  const updateProfile = changed(profile, form) || !!credentials
+  const { form, avatar } = draft
+  const updateProfile = changed(profile, form)
   if (form.id !== agent.id) throw Error('助手已切换，请刷新后重试')
   if (updateProfile) {
-    const error = profileFormError(form, workspace, agent.id) || welinkCredentialsError(ak, sk)
+    const error = profileFormError(form, workspace, agent.id)
     if (error) throw Error(error)
     const next = sanitizeProfile(form)
-    if (credentials) {
-      if (profile.welinkConfigured === null) throw Error('无法读取 WeLink 身份，请稍后重试')
-      await putWelinkIdentity(workspace, agent.id, next, credentials.ak, credentials.sk)
-    } else {
-      await putWorkspace(workspace, workspace.hosts, workspace.profiles.map(item => item.id === agent.id ? next : item))
-    }
+    await putWorkspace(workspace, workspace.hosts, workspace.profiles.map(item => item.id === agent.id ? next : item))
   }
   if (avatar) {
     try { await updateAvatar(agent.id, avatar) }
@@ -73,7 +65,7 @@ export async function persistSettings(agent: DigitalEmployeeAgent, { workspace, 
   return 'success'
 }
 
-// 编辑状态归页面所有，跨桌面侧栏和窄屏抽屉切换时保留，凭据不写入浏览器存储。
+// 编辑状态归页面所有，跨桌面侧栏和窄屏抽屉切换时保留。
 export function useEmployeeSettings(agent: DigitalEmployeeAgent | undefined, active: boolean, reload: () => void) {
   const [editor, setEditor] = useState<Editor>()
   const [error, setError] = useState('')
@@ -96,7 +88,7 @@ export function useEmployeeSettings(agent: DigitalEmployeeAgent | undefined, act
   }, [id, preset, shared, attempt])
   const current = editor && editor.profile.id === id && editor.profile.preset === preset ? editor : undefined
   const draft = current?.draft
-  const dirty = !!(current && draft && (draft.avatar || draft.ak || draft.sk || changed(current.profile, draft.form)))
+  const dirty = !!(current && draft && (draft.avatar || changed(current.profile, draft.form)))
   const pending = useRef<() => void>(() => {})
   const exit = useDraftExit(() => pending.current(), dirty)
   const leave = (action: () => void) => {

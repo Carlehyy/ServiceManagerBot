@@ -34,7 +34,6 @@ import {
   profileFormFrom,
   profilesUsingHost,
   putAssistantSharing,
-  putWelinkIdentity,
   putWorkspace,
   revokeAcpHost,
   sanitizeProfile,
@@ -49,8 +48,6 @@ import {
   UPGRADE_TIMEOUT_TEXT,
   UPGRADE_UNKNOWN_REASON_TEXT,
   UPGRADE_WAITING_TEXT,
-  welinkCredentialsError,
-  welinkCredentialsValue,
   workspacePutBody,
   type AcpDaemonInfo,
   type AcpHost,
@@ -416,38 +413,18 @@ describe('workspace 与 WeLink 保存契约', () => {
     expect(botApi).toHaveBeenCalledWith('PUT', '/acp/workspace', { revision: 'r1', hosts: [], profiles: [], offlineAgentIds: ['agent'] })
   })
 
-  it('WeLink 双项整体替换时配置和凭据在同一 PUT 原子提交，不含 profile.id', async () => {
-    vi.mocked(botApi).mockResolvedValue({ ok: true })
-    await putWelinkIdentity(WORKSPACE, 'writer', { ...PROFILES[0]!, shared: true }, ' new-ak ', ' new-sk ')
-    expect(botApi).toHaveBeenCalledWith('PUT', '/acp/assistants/writer/welink-identity', {
-      revision: 'r1',
-      profile: { name: '写作助手', preset: 'zcode', hostId: 'dev', cwd: 'C:\\acp\\writer', shared: true },
-      ak: 'new-ak', sk: 'new-sk',
-    })
-  })
-
-  it('凭据不可读时专用 PUT 被拦截，但留空凭据的普通 workspace 保存仍可执行', async () => {
+  it('历史凭据不可读时，普通工作区保存仍可执行', async () => {
     const unavailable: AcpWorkspaceView = {
       ...WORKSPACE,
       secretsStatus: 'unavailable',
       profiles: PROFILES.map(profile => ({ ...profile, welinkConfigured: null })),
     }
-    await expect(putWelinkIdentity(unavailable, 'writer', PROFILES[0]!, 'ak', 'sk')).rejects.toThrow('状态不可读')
-    expect(botApi).not.toHaveBeenCalled()
-    expect(welinkCredentialsValue('', '')).toBeNull()
     vi.mocked(botApi).mockResolvedValue({ ok: true, revision: 'r2', secretsStatus: 'unavailable' })
     await putWorkspace(unavailable, HOSTS, unavailable.profiles)
     expect(botApi).toHaveBeenCalledWith('PUT', '/acp/workspace', expect.objectContaining({ revision: 'r1' }))
   })
 
-  it('两项留空表示不写入，单填在发请求前拦截', async () => {
-    expect(welinkCredentialsValue(' ', '')).toBeNull()
-    expect(welinkCredentialsError('', '')).toBeNull()
-    expect(welinkCredentialsError('ak', '')).toContain('同时填写')
-    expect(welinkCredentialsError('', 'sk')).toContain('同时填写')
-    await expect(putWelinkIdentity(WORKSPACE, 'writer', PROFILES[0]!, 'ak', '')).rejects.toThrow('同时填写')
-    expect(botApi).not.toHaveBeenCalled()
-  })
+
 })
 
 describe('配对与电脑连接契约', () => {
