@@ -143,11 +143,13 @@ export function DigitalEmployeePage({ username }: { username: string }) {
       else toast.success('pinned' in patch ? (patch.pinned ? '会话已置顶' : '已取消置顶') : 'model' in patch ? '会话模型设置已更新' : patch.archived ? '会话已归档' : '会话已恢复')
     } catch (err) { toast.error(err instanceof Error ? err.message : '操作失败，请重试') }
   }
-  const historyCount = conversations.filter(item => item.agentId === selectedAgent?.id && !item.archived).length
+  const agentHistory = conversations.filter(item => item.agentId === selectedAgent?.id)
+  const archiveCount = agentHistory.filter(item => item.archived).length
+  const historyCount = agentHistory.length - archiveCount
   const catalog = useEmployeeCatalog(selectedAgent, selectedConversation?.model)
   const configAgent = selectedAgent?.shared === false && selectedAgent.description !== 'OpenBot' ? selectedAgent : undefined
   const workspaceAgent = employeeAgentBlock(configAgent) === 'disabled' ? undefined : configAgent
-  const [panel, setPanel] = useState<{ id: string; tab: string; focus?: { cid: string; path: string } }>({ id: '', tab: 'history' })
+  const [panel, setPanel] = useState<{ id: string; tab: string; archived?: boolean; focus?: { cid: string; path: string } }>({ id: '', tab: 'history' })
   const focus = panel.focus?.cid === selectedConversationId ? panel.focus : undefined
   const tab = panel.id !== selectedAgent?.id || (panel.tab === 'files' && !workspaceAgent) ||
     (panel.tab === 'config' && !configAgent) ? 'history' : panel.tab
@@ -171,6 +173,12 @@ export function DigitalEmployeePage({ username }: { username: string }) {
     stream.selectAgent(id)
     setFocusOnOpen(false)
     setPanel({ id, tab: 'config' })
+    if (wide) setCollapsed(false)
+    else setHistoryOpen(true)
+  })
+  const showArchives = (id: string) => settings.leave(() => {
+    if (id !== selectedAgent?.id) stream.selectAgent(id)
+    setPanel({ id, tab: 'history', archived: true })
     if (wide) setCollapsed(false)
     else setHistoryOpen(true)
   })
@@ -205,6 +213,8 @@ export function DigitalEmployeePage({ username }: { username: string }) {
       </TabsList>
       <TabsContent value="history" className="employee-history flex min-h-0 flex-col">
         <EmployeeHistory agent={selectedAgent} conversations={conversations}
+          archived={panel.id === selectedAgent?.id && panel.archived}
+          onBack={() => setPanel({ id: selection.agentId, tab: 'history' })}
           selectedConversationId={selectedConversationId ?? ''} positions={positions}
           onPin={(id, pinned) => void preference(id, { pinned })}
           onRename={c => { setRenameError(null); setRenameTarget({ id: c.id, title: c.title }) }}
@@ -219,7 +229,9 @@ export function DigitalEmployeePage({ username }: { username: string }) {
             choose={chooseDirectory} visible={!wide || !collapsed} revision={fileRevision} status={selectedConversationStatus} agent={workspaceAgent} />}
       </TabsContent>}
       {configAgent && <TabsContent value="config" className="flex min-h-0 flex-col">
-        <EmployeeSettings key={configAgent.id} agent={configAgent} settings={settings} />
+        <EmployeeSettings key={configAgent.id} agent={configAgent} settings={settings}
+          archiveCount={archiveCount}
+          onArchives={() => showArchives(configAgent.id)} />
       </TabsContent>}
     </Tabs>
   </Frame>
@@ -290,6 +302,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
         <DigitalEmployeeSidebar
           onSearch={initial => setSearch({ initial })}
           onEditAgent={editAgent}
+          onArchives={showArchives}
           onCreateConversation={id => navigate(id, () => { void stream.createConversation(id) })}
           agents={agents}
           conversations={conversations}

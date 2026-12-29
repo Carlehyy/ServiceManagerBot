@@ -16,6 +16,7 @@ type ModelProps = {
   agent: DigitalEmployeeAgent
   model?: string
   thought?: string
+  forDefaults?: boolean
   disabled: boolean
   onChange: (model: string, thought: string) => Promise<void>
 }
@@ -25,7 +26,7 @@ const depthLabels: Record<string, string> = {
   persistent: '持续推理',
 }
 
-function ModelDepth({ agent, model, candidate, current, thought, disabled, onChange, back }: ModelProps & {
+function ModelDepth({ agent, model, candidate, current, thought, forDefaults, disabled, onChange, back }: ModelProps & {
   candidate: string; current: boolean; back: () => void
 }) {
   const backButton = useRef<HTMLDivElement>(null)
@@ -37,10 +38,10 @@ function ModelDepth({ agent, model, candidate, current, thought, disabled, onCha
   const catalog = known ? active : preview
   const state = catalog?.state
   const levels = choice?.verifiedAt ? choice.thought : state?.thought
-  const selected = current ? thought ?? levels?.current : undefined
+  const selected = current ? thought ?? (forDefaults ? undefined : levels?.current) : undefined
   const unavailable = state?.ids && !state.ids.includes(candidate)
   const save = (value: string) => {
-    const explicit = (agent.description === 'zcode' || agent.description === 'deepseek') && (!model || !thought)
+    const explicit = forDefaults || ((agent.description === 'zcode' || agent.description === 'deepseek') && (!model || !thought))
     if (!disabled && (explicit || !current || value !== (selected ?? ''))) void onChange(candidate, value)
   }
 
@@ -77,11 +78,11 @@ function ModelDepth({ agent, model, candidate, current, thought, disabled, onCha
   </>
 }
 
-export function ModelItems({ agent, model, disabled, onChange, thought }: ModelProps) {
+export function ModelItems({ agent, model, disabled, onChange, thought, forDefaults }: ModelProps) {
   const catalog = useContext(EmployeeCatalogContext)
   const { ids, error, started, waiting, refreshing } = catalog?.state ?? {}
   const defaultModel = agent.defaultModel || catalog?.state?.defaultModel
-  const selectedModel = model || defaultModel
+  const selectedModel = model || (forDefaults ? undefined : defaultModel)
   const refresh = catalog?.refresh
   const [elapsed, setElapsed] = useState(0)
   const choices = catalog?.state?.choices
@@ -109,8 +110,8 @@ export function ModelItems({ agent, model, disabled, onChange, thought }: ModelP
   if (candidate && ids?.includes(candidate)) return <DropdownMenuGroup onKeyDown={event => {
     if (event.key === 'ArrowLeft') { event.preventDefault(); back() }
   }}>
-    <ModelDepth agent={agent} model={model} candidate={candidate} current={candidate === selectedModel} thought={thought}
-      disabled={disabled} back={back} onChange={(id, value) => onChange(id === defaultModel && agent.description === 'codeagent' ? '' : id, value)} />
+    <ModelDepth forDefaults={forDefaults} agent={agent} model={model} candidate={candidate} current={candidate === selectedModel} thought={thought}
+      disabled={disabled} back={back} onChange={(id, value) => onChange(!forDefaults && id === defaultModel && agent.description === 'codeagent' ? '' : id, value)} />
   </DropdownMenuGroup>
   if (error) return <DropdownMenuItem onSelect={event => { event.preventDefault(); refresh?.() }}>{error} · 重试</DropdownMenuItem>
   if (waiting && !ids) return <DropdownMenuItem disabled>电脑正忙，空闲后自动更新</DropdownMenuItem>
@@ -132,7 +133,7 @@ export function ModelItems({ agent, model, disabled, onChange, thought }: ModelP
       </DropdownMenuItem> : provider && <DropdownMenuLabel>{provider}</DropdownMenuLabel>}
     {model && !ids.includes(model) && !waiting && !refreshing ? <>
       <DropdownMenuItem disabled>当前模型未在列表中</DropdownMenuItem>
-      <DropdownMenuItem disabled={disabled} onSelect={() => void onChange('', '')}>恢复助手默认</DropdownMenuItem>
+      {!forDefaults && <DropdownMenuItem disabled={disabled} onSelect={() => void onChange('', '')}>恢复助手默认</DropdownMenuItem>}
       <DropdownMenuSeparator />
     </> : !ids.length && <DropdownMenuItem disabled>助手未报告可选模型</DropdownMenuItem>}
     {entries.map(id => {
@@ -160,26 +161,35 @@ export function ModelItems({ agent, model, disabled, onChange, thought }: ModelP
   </DropdownMenuGroup>
 }
 
-export function ModelPicker({ agent, model, disabled, onChange, thought }: ModelProps) {
+export function ModelPicker({ agent, model, disabled, onChange, thought, forDefaults }: ModelProps) {
   const [saving, setSaving] = useState(false)
   const catalog = useContext(EmployeeCatalogContext)?.state
-  const selected = model || agent.defaultModel || catalog?.defaultModel
+  const selected = model || (forDefaults ? undefined : agent.defaultModel || catalog?.defaultModel)
   const choice = catalog?.choices?.find(c => c.id === selected)
-  const depth = thought || choice?.thought?.current
-  const current = selected ? choiceLabel(selected, choice?.provider) + (depth ? ' · ' + (depthLabels[depth] ?? depth) : '') : catalog && !catalog.ids && !catalog.error ? '读取模型中…' : '选择模型'
+  const depth = thought || (forDefaults ? undefined : choice?.thought?.current)
+  const placeholder = catalog && !catalog.ids && !catalog.error ? '读取模型中…' : '选择模型'
+  const current = selected
+    ? choiceLabel(selected, choice?.provider) + (depth ? ' · ' + (depthLabels[depth] ?? depth) : '')
+    : forDefaults ? '助手默认' : placeholder
   const save = async (id: string, value: string) => {
     setSaving(true)
     try { await onChange(id, value) } finally { setSaving(false) }
   }
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <Button type="button" variant={island ? 'ghost' : 'secondary'} size="sm" disabled={disabled || saving} aria-label={'切换模型，当前 ' + current} className="max-w-full" title={current}>
-        <span className={island ? 'truncate' : 'max-w-[min(11rem,32vw)] truncate @min-[640px]:max-w-56'}>{current}</span><ChevronDown />
+      <Button type="button" id={forDefaults ? 'assistant-model' : undefined} variant={forDefaults ? 'outline' : island ? 'ghost' : 'secondary'}
+        size="sm" disabled={disabled || saving} aria-label={(forDefaults ? '默认模型，当前 ' : '切换模型，当前 ') + current}
+        className={forDefaults ? 'w-full min-w-0 justify-between' : 'max-w-full'} title={current}>
+        <span className={forDefaults || island ? 'truncate' : 'max-w-[min(11rem,32vw)] truncate @min-[640px]:max-w-56'}>{current}</span><ChevronDown />
       </Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" collisionPadding={12}
       className="w-max min-w-[min(14rem,85vw)] max-w-[min(26rem,calc(100vw-24px))] max-h-[min(24rem,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto">
-      <ModelItems key={agent.id} agent={agent} model={model} thought={thought} disabled={disabled || saving} onChange={save} />
+      {forDefaults && model && <>
+        <DropdownMenuItem onSelect={() => void save('', '')}>恢复助手默认</DropdownMenuItem>
+        <DropdownMenuSeparator />
+      </>}
+      <ModelItems forDefaults={forDefaults} key={agent.id} agent={agent} model={model} thought={thought} disabled={disabled || saving} onChange={save} />
     </DropdownMenuContent>
   </DropdownMenu>
 }

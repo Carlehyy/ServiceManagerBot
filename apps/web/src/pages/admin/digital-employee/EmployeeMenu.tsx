@@ -3,7 +3,7 @@ import { toast } from 'sonner'
 import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
 import { Input } from '@/components/ui/input'
-import { Check, Folder, FolderInput, FolderOutput, Mail, Pencil, Pin, PinOff, Plus, Power, Settings, Trash2 } from 'lucide-react'
+import { Archive, Check, Folder, FolderInput, FolderOutput, Mail, Pencil, Pin, PinOff, Plus, Power, Settings, Trash2 } from 'lucide-react'
 import { employeeAgentBlock } from './employeeRoster'
 import { RowMenu } from '@/components/row-menu'
 import { ContextMenuItem, ContextMenuSeparator,
@@ -16,7 +16,8 @@ import { AcpWorkspaceProvider, AssistantShortcut } from '../users/AcpWorkspacePa
 import { DIGITAL_EMPLOYEE_PATH, type DigitalEmployeeAgent } from './digitalEmployeeApi'
 
 type Action = 'enable' | 'disable' | 'delete' | 'create'
-export function AgentMenu({ agent, children, create, reload, edit, target, groups = [] }: {
+export function AgentMenu({ agent, children, create, reload, edit, archives, target, groups = [] }: {
+  archives?: (id: string) => void
   edit?: (id: string) => void; groups?: string[]; agent?: DigitalEmployeeAgent; children?: ReactNode; create?: (id: string) => void; reload: () => void; target?: string
 }) {
   const [group, setGroup] = useState<string>()
@@ -40,6 +41,7 @@ export function AgentMenu({ agent, children, create, reload, edit, target, group
     <RowMenu label={agent.name + ' 的助手操作'} items={<>
       {create && employeeAgentBlock(agent) !== 'disabled' && <ContextMenuItem disabled={agent.online === false} onSelect={() => create(agent.id)}><Plus />新建会话</ContextMenuItem>}
       {target && <ContextMenuItem onSelect={() => void change('/conversations/' + encodeURIComponent(target), { manualUnread: true })}><Mail />标为未读</ContextMenuItem>}
+      {!owner && archives && <ContextMenuItem onSelect={() => archives(agent.id)}><Archive />已归档</ContextMenuItem>}
       {owner && edit && <ContextMenuItem onSelect={() => edit(agent.id)}><Pencil />编辑助手</ContextMenuItem>}
       <ContextMenuItem onSelect={() => void change('/agents/' + encodeURIComponent(agent.id), { pinned: !agent.pinned })}>
         {agent.pinned ? <PinOff /> : <Pin />}{agent.pinned ? '取消置顶' : '置顶助手'}

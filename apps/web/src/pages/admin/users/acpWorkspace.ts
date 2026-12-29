@@ -97,6 +97,7 @@ export type AcpProfileInput = {
   hostId: string
   cwd: string
   model?: string
+  thought?: string
   shared?: boolean
 }
 export type AcpProfile = AcpProfileInput & { ownerId: number; welinkConfigured: boolean | null; canShare: boolean }
@@ -149,7 +150,7 @@ export type AcpPairingStatus = { ok: true; state: AcpPairingState; hostId: strin
 export type AcpRevokeResult = { ok: true; revision: string; nodes: Record<string, AcpNodeState> }
 export type AcpDefaultResult = { ok: true; revision: string; hosts: AcpHost[] }
 
-export interface ProfileFormState { id: string; name: string; description?: string; hostId: string; preset: string; cwd: string; model: string }
+export interface ProfileFormState { id: string; name: string; description?: string; hostId: string; preset: string; cwd: string; model: string; thought?: string }
 
 export function slugifyAcpId(raw: string): string {
   const slug = raw.trim().toLowerCase().normalize('NFKD')
@@ -191,6 +192,7 @@ export function profileFormFrom(profile: AcpProfile | null): ProfileFormState {
     preset: profile.preset,
     cwd: profile.cwd,
     model: profile.model ?? '',
+    ...(profile.thought && { thought: profile.thought }),
   }
 }
 
@@ -208,6 +210,7 @@ export function profileInput(profile: AcpProfileInput): AcpProfileInput {
     cwd: profile.cwd,
   }
   if (profile.model !== undefined) input.model = profile.model
+  if (profile.model && profile.thought) input.thought = profile.thought
   if (profile.description !== undefined) input.description = profile.description
   if (profile.shared !== undefined) input.shared = profile.shared
   return input
@@ -224,6 +227,7 @@ export function sanitizeProfile(form: ProfileFormState): AcpProfileInput {
   const model = form.model.trim()
   if (form.description !== undefined) profile.description = form.description.trim()
   if (model) profile.model = model
+  if (model && form.thought) profile.thought = form.thought
   return profile
 }
 

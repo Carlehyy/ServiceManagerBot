@@ -102,9 +102,9 @@ export class AcpRegistry {
         const isOffline = offline.has(profile.id)
         const generation = this.daemon?.generation(host.id) ?? 0
         const before = previous?.get(profile.id)
-        const runtimeProfile = { ...profile, shared: undefined, description: undefined }
-        const beforeRuntimeProfile = before ? { ...before.profile, shared: undefined, description: undefined } : undefined
-        // 共享和描述只影响展示，不改变运行配置或在途会话代次。
+        const runtimeProfile = { ...profile, shared: undefined, description: undefined, thought: undefined }
+        const beforeRuntimeProfile = before ? { ...before.profile, shared: undefined, description: undefined, thought: undefined } : undefined
+        // 共享和描述只影响展示。默认思考深度只在新建会话时写入，不改变在途任务。
         const unchanged = before !== undefined && before.offline === isOffline && before.nodeGeneration === generation
           && JSON.stringify([beforeRuntimeProfile, hostIdentity(before.host)]) === JSON.stringify([runtimeProfile, hostIdentity(host)])
         const fingerprint = unchanged ? before.fingerprint

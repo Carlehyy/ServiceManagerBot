@@ -2884,3 +2884,23 @@ it("只有本人能看升级进度，传输期允许预览，切换时返回可�
     expect((await f.get(url)).body).toBe("abc")
   } finally { await f.close(); await other.close() }
 })
+
+it("默认模型档位只初始化本人新会话，历史选择和共享成员不被改写", async () => {
+  const agent = makeAgent(OWNER.id, { profile: { preset: "deepseek", model: "demo/fast", thought: "high", shared: true } as never })
+  const s = await start({ agent })
+  try {
+    expect((await s.get(AGENTS)).json().agents[0]).toMatchObject({ defaultModel: "demo/fast", defaultThought: "high" })
+    const first = await s.createConversation()
+    expect(s.store.get(first, OWNER.id)).toMatchObject({ model: "demo/fast", thought: "high" })
+    agent.profile.thought = "low"
+    expect(await s.createConversation()).toBe(first)
+    const next = await s.createConversation(agent.id, "另一会话")
+    expect(s.store.get(next, OWNER.id)).toMatchObject({ model: "demo/fast", thought: "low" })
+    expect(s.store.get(first, OWNER.id)?.thought).toBe("high")
+    const shared = await start({ agent: makeAgent(OTHER.id, { profile: agent.profile }) })
+    try {
+      expect((await shared.get(AGENTS)).json().agents[0]).not.toHaveProperty("defaultThought")
+      expect(shared.store.get(await shared.createConversation(), OWNER.id)?.thought).toBeUndefined()
+    } finally { await shared.close() }
+  } finally { await s.close() }
+})

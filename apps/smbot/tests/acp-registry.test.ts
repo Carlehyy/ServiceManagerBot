@@ -201,6 +201,16 @@ describe("代次与共享能力", () => {
     expect(fingerprint()).not.toBe(offline)
   })
 
+  it("只修改新会话的默认思考深度不打断运行中的任务", () => {
+    const { configDir, write } = fixture()
+    const registry = new AcpRegistry(configDir)
+    const first = registry.catalog().agents.get("helper")!
+    write({ version: 3, hosts: [HOST], profiles: [{ ...PROFILE, thought: "high" }] })
+    const next = registry.catalog().agents.get("helper")!
+    expect(next.profile.thought).toBe("high")
+    expect(next.fingerprint).toBe(first.fingerprint)
+  })
+
   it("修改电脑显示名称和默认标记不换代", () => {
     const { configDir, write } = fixture()
     const registry = new AcpRegistry(configDir)

@@ -367,11 +367,12 @@ export class DigitalEmployeeStore {
       .run(usage?.used ?? null,usage?.size ?? null,id)
   }
 
-  create(ownerId: number, agentId: string, title = "新会话", cwd?: string, host?: string): EmployeeConversation {
+  create(ownerId: number, agentId: string, title = "新会话", cwd?: string, host?: string, defaults?: { model: string; thought: string }): EmployeeConversation {
     const id = randomUUID()
     const now = this.now()
-    this.db.prepare("INSERT INTO digital_employee_conversations(id,owner_id,agent_id,title,status,created_at,updated_at,cwd,cwd_host) VALUES(?,?,?,?,?,?,?,?,?)")
-      .run(id, ownerId, agentId, title.slice(0, 120), "idle", now, now, cwd ?? null, host ?? null)
+    this.db.prepare("INSERT INTO digital_employee_conversations(id,owner_id,agent_id,title,status,created_at,updated_at,cwd,cwd_host,model,thought,settings_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(id, ownerId, agentId, title.slice(0, 120), "idle", now, now, cwd ?? null, host ?? null,
+        defaults?.model ?? null, defaults?.thought ?? null, defaults ? Date.now() : 0)
     this.publish(ownerId)
     return this.get(id, ownerId)!
   }

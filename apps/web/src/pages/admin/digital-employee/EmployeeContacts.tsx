@@ -98,11 +98,12 @@ function RosterStatus({ item }: { item: EmployeeRosterItem }) {
 }
 
 /** 一位助手：主行打开它最该处理的一段会话。 */
-function RosterAgentRow({ groups, reload, create, edit, item, target, selectedAgent, onSelectAgent, onSelectConversation }: {
+function RosterAgentRow({ groups, reload, create, edit, archives, item, target, selectedAgent, onSelectAgent, onSelectConversation }: {
   groups: string[]
   reload: () => void
   create?: (id: string) => void
   edit?: (id: string) => void
+  archives?: (id: string) => void
   item: EmployeeRosterItem
   target?: DigitalEmployeeConversation
   selectedAgent: boolean
@@ -114,7 +115,7 @@ function RosterAgentRow({ groups, reload, create, edit, item, target, selectedAg
   const preview = target?.lastFailed || target?.status === 'interrupted' ? '' : target?.preview
   const summary = target ? contactPreviewText(target.replyPreview ?? preview ?? '') || target.title || '新会话' : '尚未开始会话'
   return <li>
-      <AgentMenu groups={groups} target={target?.id} agent={agent} edit={edit} create={create} reload={reload}>
+      <AgentMenu groups={groups} target={target?.id} agent={agent} edit={edit} archives={archives} create={create} reload={reload}>
         <Button
           type="button"
           variant={selectedAgent ? 'secondary' : 'ghost'}
@@ -160,7 +161,9 @@ function HistoryStatus({ conversation, unread }: { conversation: DigitalEmployee
   return unread ? <Badge variant="primary-light" aria-hidden>未读</Badge> : null
 }
 
-export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversations, selectedConversationId, positions, onSelectConversation }: {
+export function EmployeeHistory({ archived = false, onBack, onPin, onRename, onArchive, agent, conversations, selectedConversationId, positions, onSelectConversation }: {
+  archived?: boolean
+  onBack?: () => void
   onPin?: (id: string, pinned: boolean) => void
   onRename?: (c: DigitalEmployeeConversation) => void
   onArchive?: (id: string, archived: boolean) => void
@@ -171,17 +174,11 @@ export function EmployeeHistory({ onPin, onRename, onArchive, agent, conversatio
   onSelectConversation: (id: string) => void
 }) {
   const all = conversations.filter(item => item.agentId === agent?.id)
-  const archiveCount = all.filter(item => item.archived).length
-  const selectedArchived = Boolean(all.find(c => c.id === selectedConversationId)?.archived)
-  const [archived, setArchived] = useState(selectedArchived)
-  useEffect(() => { setArchived(selectedArchived) }, [selectedConversationId, selectedArchived])
   const history = all.filter(item => Boolean(item.archived) === archived).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-3">
-    {(archived || archiveCount > 0) && <div className="flex items-center justify-end gap-2">
-      {archived && <h2 className="min-w-0 flex-1 text-sm font-medium">已归档</h2>}
-      <Button type="button" variant="outline" size="sm" onClick={() => setArchived(!archived)}>
-        {archived ? <><ArrowLeft />返回列表</> : <><Archive />已归档（{archiveCount}）</>}
-      </Button>
+    {archived && <div className="flex items-center justify-end gap-2">
+      <h2 className="min-w-0 flex-1 text-sm font-medium">已归档</h2>
+      <Button type="button" variant="outline" size="sm" onClick={onBack}><ArrowLeft />返回列表</Button>
     </div>}
     {history.length ? <ul className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto" aria-label={agent?.name + ' 的会话'}>
           {history.map(conversation => {
@@ -233,6 +230,7 @@ export function DigitalEmployeeSidebar({
   selectedAgentId,
   onCreateConversation,
   onEditAgent,
+  onArchives,
   loading,
   error,
   onRetry,
@@ -245,6 +243,7 @@ export function DigitalEmployeeSidebar({
   agents: DigitalEmployeeAgent[]
   conversations: DigitalEmployeeConversation[]
   onEditAgent?: (id: string) => void
+  onArchives?: (id: string) => void
   onCreateConversation?: (id: string) => void
   selectedAgentId: string
   loading: boolean
@@ -290,7 +289,7 @@ export function DigitalEmployeeSidebar({
   const groups = [...new Set(roster.flatMap(({ agent }) => agent.group ? [agent.group] : []))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
   const grouped = !searching && visible.some(({ item }) => item.agent.group && !item.agent.pinned)
   const row = ({ item, target }: typeof visible[number]) => <RosterAgentRow key={item.agent.id}
-    groups={groups} reload={onRetry} create={onCreateConversation} edit={onEditAgent} item={item} target={target}
+    groups={groups} reload={onRetry} create={onCreateConversation} edit={onEditAgent} archives={onArchives} item={item} target={target}
     selectedAgent={item.agent.id === selectedAgentId} onSelectAgent={onSelectAgent} onSelectConversation={onSelectConversation} />
 
   return <aside className="flex h-full min-h-0 w-full min-w-0 flex-col gap-3 p-3" aria-label="数字员工名册">

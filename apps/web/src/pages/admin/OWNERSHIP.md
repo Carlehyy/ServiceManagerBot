@@ -62,7 +62,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | `../daemonProgress.ts` | 数字员工会话和「我的电脑」共用的 Daemon 升级阶段与传输百分比。预览遇到升级切换时由 `workspaceRead.ts` 等待并重试只读请求。 |
 | `Deliveries.tsx` | 本人会话回复下的交付文件卡片，读取云端状态、触发保存、定位到工作空间。与工作空间共用只读预览。 |
 | `QuestionRail.tsx` | 按提问轮次显示刻度、预览和滚动定位 |
-| `EmployeeSettings.tsx`、`useEmployeeSettings.ts` | 本人助手的配置侧栏与抽屉，复用管理页字段，处理配置草稿、放弃确认、带版本的工作区或身份提交与头像更新 |
+| `EmployeeSettings.tsx`、`useEmployeeSettings.ts` | 本人助手的配置侧栏与抽屉、默认模型和思考深度、运行环境下方的归档入口，处理配置草稿、放弃确认、带版本的工作区或身份提交与头像更新 |
 | `EmployeeConfig.tsx` | 只读展示目标电脑上的 Skills 和 MCP 服务，按预设能力显示，合并 DeepSeek 运行时技能 |
 | `useEmployeeWorkspace.ts` | 名册、会话列表、当前选中、已读位置、首次加载与低频刷新；地址栏 `?c=<会话 id>` 同步（挂载时读一次，首次加载完成前不改地址栏），再次点侧栏入口回到名册首页 |
 | `useReplyScroll.ts` | 正文增长时跟随底部、用户上翻时暂停、实时窗口裁剪时保持位置 |
@@ -73,7 +73,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | `employeeInbox.ts` | 已读位置、未读判定、摘要文本与时间分组的纯函数 |
 | `employeeSetup.ts` | 空名册「开始使用」清单纯函数：只由工作区视图推导三步状态与直达动作，不触发环境检测或任何目标机 RPC |
 | `EmployeeContacts.tsx` | 名册和历史分栏：搜索、助手行、右侧当前助手的独立会话列表（隐藏滚动条，摘要旁显示状态）；助手全部停用时显示「去助手管理」，没有任何助手时显示「开始使用」清单（链接 `/assistants#computers`、`/assistants#new`），取不到工作区视图时回退原空态。文件名沿用约定守卫白名单，不改名 |
-| `DigitalEmployeeView.tsx` | 对话区：会话头（状态、上下文说明、「会话操作」菜单含复制对话、新建会话）、消息流、引用、从消息创建分支、最后一条失败 / 停止回复下的重试、单条复制（`copyText`）、只读横幅、排队卡、发送框及各数据区三态 |
+| `DigitalEmployeeView.tsx` | 对话区：会话头（状态、模型和新建会话）、聊天区右键或长按菜单（灵动岛沿用顶栏菜单）、消息流、引用、从消息创建分支、最后一条失败 / 停止回复下的重试、单条复制（`copyText`）、只读横幅、排队卡、发送框及各数据区三态 |
 | `ConversationDialogs.tsx` | 重命名会话的 `Dialog` 与删除会话的 `AlertDialog` |
 | `AskForm.tsx` | 多问题 ASK：文本、单行字符串、数字、布尔、单选与多选；必填和有限数值校验，统一提交 `answers: string[][]` |
 | `digitalEmployeeApi.ts` | 全部接口路径、请求体与响应类型；路径 ID 编码和中文错误归一 |

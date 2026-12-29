@@ -32,6 +32,8 @@ export interface AcpProfile {
   /** 主机上的绝对路径。 */
   cwd: string
   model?: string
+  /** 本人数字员工新会话的默认思考深度，与模型配对保存。 */
+  thought?: string
   /** 是否允许其他普通平台用户在助手列表中发现；不授予运行或管理权限。缺省为 false。 */
   shared?: boolean
 }

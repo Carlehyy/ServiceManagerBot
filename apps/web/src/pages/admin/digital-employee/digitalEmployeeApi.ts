@@ -19,6 +19,7 @@ export interface DigitalEmployeeAgent {
   selectionDaemon?: string
   controlsDaemon?: string
   defaultModel?: string
+  defaultThought?: string
   id: string
   name: string
   description?: string

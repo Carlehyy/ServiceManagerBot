@@ -6,8 +6,8 @@ import { QuestionRail } from './QuestionRail'
 import { island } from '@/lib/island'
 import { type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation, formats } from './employeeExport'
-import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
-import { Quote, GitBranch, Search, ArrowUp, FolderOpen, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MessageSquareText, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, Square, Trash2 } from 'lucide-react'
+import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type RefObject } from 'react'
+import { Quote, GitBranch, Search, ArrowUp, FolderOpen, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { daemonProgressText } from '../daemonProgress'
@@ -16,6 +16,7 @@ import { Spinner } from '@/components/spinner'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { DropdownMenu, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group'
@@ -460,7 +461,7 @@ interface ConversationViewProps {
   focusOnOpen?: boolean
   mobileChatOpen?: boolean
   runtimeError?: string | null
-  /** 会话头「会话操作」菜单里的三项；一个都不传时不显示菜单。 */
+  /** 聊天区右键菜单与灵动岛下拉菜单共用会话操作。 */
   onCopyConversation?: () => void
   onRename?: () => void
   onDelete?: () => void
@@ -592,9 +593,13 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
 
   // Let the dropdown release its focus trap before a modal takes keyboard focus.
   const afterMenu = useRef<(() => void) | null>(null)
-  const openDialog = (action: () => void) => {
-    if (island) afterMenu.current = action
-    else action()
+  const openDialog = (action: () => void) => { afterMenu.current = action }
+  const releaseMenu = (event: Event) => {
+    const action = afterMenu.current
+    if (!action) return
+    event.preventDefault()
+    afterMenu.current = null
+    action()
   }
   const quote = (message: DigitalEmployeeMessage) => {
     const source = splitAttachments(message.text)
@@ -614,7 +619,50 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
   const canPick = agent && !agent.shared && agent.description !== 'OpenBot' && onModel
   const modelDisabled = composerLocked || sending || active || creating || !!conversation?.archived
   const createDisabled = !agent || agentBlock !== null || creating || uploading
-  const actions = conversation && (onCopyConversation || onRename || onDelete)
+  const actions = conversation && (onCopyConversation || onSearch || onBranches || onRename || onDelete)
+  const contextEnabled = !island && !!actions && !managing
+  const MenuItem = island ? DropdownMenuItem : ContextMenuItem
+  const MenuSeparator = island ? DropdownMenuSeparator : ContextMenuSeparator
+  const MenuSub = island ? DropdownMenuSub : ContextMenuSub
+  const MenuSubTrigger = island ? DropdownMenuSubTrigger : ContextMenuSubTrigger
+  const MenuSubContent = island ? DropdownMenuSubContent : ContextMenuSubContent
+  const menuItems = actions && <>
+    {onCopyConversation && <MenuItem disabled={loading} onSelect={onCopyConversation}><Copy />复制对话</MenuItem>}
+    {onSearch && <MenuItem onSelect={() => openDialog(onSearch)}><Search />搜索当前会话</MenuItem>}
+    {onBranches && <MenuItem onSelect={() => openDialog(onBranches)}><GitBranch />会话分支</MenuItem>}
+    <MenuSub>
+      <MenuSubTrigger><Download />导出会话</MenuSubTrigger>
+      <MenuSubContent>
+        {formats.map(([key, title]) => <MenuItem key={key} onSelect={() => void exportConversation(conversation.id, key)}>{title}</MenuItem>)}
+      </MenuSubContent>
+    </MenuSub>
+    {onRename && <MenuItem disabled={managing} onSelect={() => openDialog(onRename)}><Pencil />重命名会话</MenuItem>}
+    {onDelete && <MenuSeparator />}
+    {onDelete && <MenuItem variant="destructive" disabled={managing} onSelect={() => openDialog(onDelete)}><Trash2 />删除会话</MenuItem>}
+  </>
+  const withMenu = (area: ReactElement, enabled: boolean) => (
+    <ContextMenu>
+      <ContextMenuTrigger asChild disabled={!enabled}
+        tabIndex={enabled ? 0 : undefined} aria-keyshortcuts={enabled ? 'Shift+F10' : undefined} className="select-text"
+        onContextMenuCapture={event => {
+          // Keep native text, link and form actions available.
+          if (enabled && event.target instanceof Element && (event.target.closest('a, input, textarea, [contenteditable=true]') ||
+              window.getSelection()?.toString())) event.stopPropagation()
+        }}
+        onKeyDown={event => {
+          if (!enabled || !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return
+          if (event.target instanceof Element && event.target.closest('a, input, textarea, [contenteditable=true]')) return
+          event.preventDefault()
+          const rect = (event.target as Element).getBoundingClientRect()
+          event.currentTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left + 12, clientY: rect.top + 12 }))
+        }}>
+        {area}
+      </ContextMenuTrigger>
+      {enabled && <ContextMenuContent aria-label="会话操作" collisionPadding={8} onCloseAutoFocus={releaseMenu}>
+        {menuItems}
+      </ContextMenuContent>}
+    </ContextMenu>
+  )
   const backButton = onBack && (
     <Button type="button" variant="ghost" size={island ? 'icon-sm' : 'icon-lg'} className="lg:hidden"
       aria-label="返回助手列表" title="返回助手列表" onClick={onBack}><ArrowLeft aria-hidden /></Button>
@@ -660,44 +708,22 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
       </div>
       <div className={cn('flex max-w-full shrink-0 items-center gap-1', !island && !stacked && '@max-[480px]:self-end', !island && stacked && '@max-[560px]:self-end')}>
         {island && backButton}
-        {(island || actions) && <DropdownMenu>
+        {island && <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" variant={island ? 'ghost' : 'outline'} size="icon-sm" aria-label="会话操作" title="会话操作" disabled={managing}>
-              {island ? <MoreHorizontal aria-hidden /> : <MessageSquareText aria-hidden />}
+            <Button type="button" variant="ghost" size="icon-sm" aria-label="会话操作" title="会话操作" disabled={managing}>
+              <MoreHorizontal aria-hidden />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className={island ? 'w-60 max-w-[85vw]' : undefined} collisionPadding={12}
-            onCloseAutoFocus={event => {
-              const action = afterMenu.current
-              if (!action) return
-              event.preventDefault()
-              afterMenu.current = null
-              action()
-            }}>
-            {island && <>
-              {onCreate && <DropdownMenuItem disabled={createDisabled} onSelect={onCreate}><Plus />新建会话</DropdownMenuItem>}
-              {onHistory && <DropdownMenuItem onSelect={() => openDialog(onHistory)}><Clock />会话记录</DropdownMenuItem>}
-              {actions && <DropdownMenuSeparator />}
-            </>}
-            {actions && <>
-              {onCopyConversation && <DropdownMenuItem disabled={loading} onSelect={onCopyConversation}><Copy />复制对话</DropdownMenuItem>}
-              {onSearch && <DropdownMenuItem onSelect={() => { afterMenu.current = onSearch }}><Search />搜索当前会话</DropdownMenuItem>}
-              {onBranches && <DropdownMenuItem onSelect={() => { afterMenu.current = onBranches }}><GitBranch />会话分支</DropdownMenuItem>}
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger><Download />导出会话</DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>
-                  {formats.map(([key, title]) => <DropdownMenuItem key={key} onSelect={() => void exportConversation(conversation.id, key)}>{title}</DropdownMenuItem>)}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-              {onRename && <DropdownMenuItem disabled={managing} onSelect={() => openDialog(onRename)}><Pencil />重命名会话</DropdownMenuItem>}
-              {onDelete && <DropdownMenuSeparator />}
-              {onDelete && <DropdownMenuItem variant="destructive" disabled={managing} onSelect={() => openDialog(onDelete)}><Trash2 />删除会话</DropdownMenuItem>}
-            </>}
+          <DropdownMenuContent align="end" className="w-60 max-w-[85vw]" collisionPadding={12} onCloseAutoFocus={releaseMenu}>
+            {onCreate && <DropdownMenuItem disabled={createDisabled} onSelect={onCreate}><Plus />新建会话</DropdownMenuItem>}
+            {onHistory && <DropdownMenuItem onSelect={() => openDialog(onHistory)}><Clock />会话记录</DropdownMenuItem>}
+            {actions && <DropdownMenuSeparator />}
+            {menuItems}
           </DropdownMenuContent>
         </DropdownMenu>}
         {!island && <>
           {canPick && <div className="min-w-0 overflow-hidden">
-            <ModelPicker key={conversation?.id ?? agent.id} thought={conversation?.thought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
+            <ModelPicker key={conversation?.id ?? agent.id} thought={conversation ? conversation.thought : agent.defaultThought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
           </div>}
           {onCreate && <Button type="button" variant="secondary" size="sm" aria-label="新建会话" title="新建会话" disabled={createDisabled} onClick={onCreate}>
             {creating ? <Spinner data-icon="inline-start" /> : <Plus data-icon="inline-start" aria-hidden />}
@@ -719,7 +745,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
         <span className="text-muted-foreground">本机预览将自动恢复，云端文件可用</span>}
     </div>}
 
-    <div ref={messageAreaRef} inert={welcome} className="employee-stream relative flex min-h-0 min-w-0 flex-1 flex-col">
+    {withMenu(<div ref={messageAreaRef} inert={welcome} className="employee-stream relative flex min-h-0 min-w-0 flex-1 flex-col">
       {loading || (!error && !initialScrollAreaMeasurable) ? <MessageSkeleton /> : error ? <div className="p-3 sm:p-4"><RetryAlert title="消息加载失败" error={error} onRetry={onRetry} /></div>
         : <MessageScrollerProvider autoScroll={false} defaultScrollPosition={initialScrollPositionRef.current ?? 'end'}>
           {!island && messages.some(m => m.role === 'user') &&
@@ -772,7 +798,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
             </MessageScrollerButton>}
           </MessageScroller>
         </MessageScrollerProvider>}
-    </div>
+    </div>, contextEnabled && !welcome)}
 
     {conversation?.archived ? <div className="flex items-center justify-center gap-2 border-t p-3 text-sm">
       此会话已归档<Button size="sm" variant="outline" onClick={onRestore}>恢复会话</Button>
@@ -786,7 +812,9 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
         </Alert>
       </div>
       : <form className="flex shrink-0 flex-col gap-2 border-t border-border bg-background px-3 py-2 sm:px-4" onSubmit={submit} aria-label="发送消息">
-      {welcome && <ConversationIntro welcome agent={agent} block={agentBlock} showStarters={false} disabled={composerLocked} onSuggestion={onSuggestion} />}
+      {welcome && withMenu(<div>
+        <ConversationIntro welcome agent={agent} block={agentBlock} showStarters={false} disabled={composerLocked} onSuggestion={onSuggestion} />
+      </div>, contextEnabled)}
       {!island && agent && offlineHint && <Alert variant="warning" role="status">
         <AlertTitle>助手所在电脑未连接</AlertTitle>
         <AlertDescription>{agent.shared ? '请联系助手所有者恢复连接。' : '电脑恢复连接后可在此继续对话。'}</AlertDescription>
@@ -859,7 +887,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
             <FolderOpen /><span className="truncate">{directory?.split(/[\\/]/).filter(Boolean).at(-1) || directory || '工作目录'}</span>
           </Button>}
           {island && canPick && <div className="min-w-0">
-            <ModelPicker key={conversation?.id ?? agent.id} thought={conversation?.thought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
+            <ModelPicker key={conversation?.id ?? agent.id} thought={conversation ? conversation.thought : agent.defaultThought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
           </div>}
           <span className="flex-1" />
           {active && hasInput && <>

@@ -22,7 +22,7 @@ type CatalogState = {
 export function catalogKey(agent?: DigitalEmployeeAgent | null, model?: string) {
   if (!agent || agent.shared !== false || agent.description === 'OpenBot' || agent.enabled === false ||
       agent.offline || agent.online === false) return ''
-  return JSON.stringify([agent.id, agent.description, agent.defaultModel, model])
+  return JSON.stringify([agent.id, agent.description, agent.defaultModel, agent.defaultThought, model])
 }
 
 // 绑定到登录成员的页面，切换同一助手的会话不重新探测，离开页面即丢弃。

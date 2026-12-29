@@ -39,7 +39,7 @@ export async function readSettings(agent: AgentRef) {
 
 function changed(profile: AcpProfile, form: ProfileFormState) {
   const original = profileFormFrom(profile)
-  return (Object.keys(original) as (keyof ProfileFormState)[]).some(key => original[key] !== form[key])
+  return original.thought !== form.thought || (Object.keys(original) as (keyof ProfileFormState)[]).some(key => original[key] !== form[key])
 }
 
 type Editor = Awaited<ReturnType<typeof readSettings>>

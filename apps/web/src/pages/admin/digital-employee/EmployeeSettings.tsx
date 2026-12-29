@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Monitor, Pencil, SlidersHorizontal } from 'lucide-react'
+import { Archive, Monitor, Pencil, SlidersHorizontal } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
@@ -9,19 +9,24 @@ import { assistantFields } from '../users/AcpWorkspacePanels'
 import { ACP_NAME_MAX } from '../users/acpWorkspace'
 import { AvatarField, EmployeeAvatar } from './EmployeeAvatar'
 import { canViewConfig, ConfigSection, EmployeeConfig } from './EmployeeConfig'
+import { ModelPicker } from './EmployeeTools'
 import { employeeAgentBlock } from './employeeRoster'
 import type { DigitalEmployeeAgent } from './digitalEmployeeApi'
 import type { useEmployeeSettings } from './useEmployeeSettings'
 
-export function EmployeeSettings({ agent, settings }: {
+export function EmployeeSettings({ agent, settings, archiveCount, onArchives }: {
+  archiveCount: number; onArchives: () => void
   agent: DigitalEmployeeAgent; settings: ReturnType<typeof useEmployeeSettings>
 }) {
   const [details, setDetails] = useState(false)
   const [environment, setEnvironment] = useState(false)
   const { current, edit, saving, error, dirty, retry, cancel, save } = settings
+  const archives = <Button type="button" variant="outline" size="sm" onClick={onArchives} disabled={saving}>
+    <Archive />已归档（{archiveCount}）
+  </Button>
   if (!current) return <div className="flex flex-col gap-3 p-4">
     {error ? <><FieldError role="alert">{error}</FieldError>
-      <Button type="button" variant="outline" size="sm" onClick={retry}>重试</Button></>
+      <Button type="button" variant="outline" size="sm" onClick={retry}>重试</Button>{archives}</>
       : <div role="status" aria-label="正在读取助手配置" className="grid gap-4">
         <Skeleton className="h-12" /><Skeleton className="h-24" /><Skeleton className="h-16" />
       </div>}
@@ -67,7 +72,11 @@ export function EmployeeSettings({ agent, settings }: {
         <p className="text-xs text-muted-foreground">助手 ID　{profile.id}</p>
       </>}
       <ConfigSection title="基本配置" icon={SlidersHorizontal} defaultOpen>
-        {fields.model}
+        {block || changedRuntime ? fields.model : <Field>
+          <FieldLabel htmlFor="assistant-model">默认模型</FieldLabel>
+          <ModelPicker forDefaults agent={agent} model={form.model} thought={form.thought} disabled={saving}
+            onChange={async (model, thought) => edit({ form: { ...form, model, thought: thought || undefined } })} />
+        </Field>}
         {fields.directory}
       </ConfigSection>
       <ConfigSection title="运行环境" icon={Monitor} defaultOpen detail={changedRuntime && <Badge variant="outline">待保存</Badge>}>
@@ -78,6 +87,7 @@ export function EmployeeSettings({ agent, settings }: {
         <Button type="button" variant="outline" size="sm" aria-expanded={environment} onClick={() => setEnvironment(value => !value)}>
           {environment ? '收起编辑' : <><Pencil />编辑运行环境</>}
         </Button>
+        {archives}
       </ConfigSection>
       {canViewConfig(agent) && !changedRuntime && <EmployeeConfig agent={contact} workspace={workspace} />}
     </div>

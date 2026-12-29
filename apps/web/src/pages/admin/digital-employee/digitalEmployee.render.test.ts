@@ -63,6 +63,16 @@ describe('数字员工页面静态结构', () => {
     expect(picker('custom')).toContain('gpt-6.3-astra · custom')
   })
 
+  it('默认模型显示已保存档位，无显式选择时不把当前会话的设置当成默认值', () => {
+    const html = (model?: string, thought?: string) => render(createElement(EmployeeCatalogContext.Provider, {
+      value: { state: { key: 'writer', started: 0, ids: ['fast'], defaultModel: 'fast',
+        choices: [{ id: 'fast', provider: 'alpha', thought: { current: 'low', values: ['low','high'] } }] }, refresh: noop },
+    }, createElement(ModelPicker, { agent: agents[0], forDefaults: true, model, thought, disabled: false, onChange: async () => {} })))
+    expect(html()).toContain('默认模型，当前 助手默认')
+    expect(html('fast')).not.toContain('· 低')
+    expect(html('fast','high')).toContain('· 高')
+  })
+
   it('模型菜单只标识当前模型，未单独指定时跟随默认模型', () => {
     const menu = (model?: string) => renderToStaticMarkup(createElement(EmployeeCatalogContext.Provider, {
       value: { state: { key: 'writer', started: 0, ids: ['default', 'fast'], defaultModel: 'default' }, refresh: noop },
@@ -651,13 +661,27 @@ describe('对话区', () => {
     expect(header).not.toContain('@max-[560px]:flex-col')
   })
 
-  it('有会话时顶栏提供「会话操作」菜单入口；没有会话或没传操作时不出现', () => {
+  it('会话记录不展示已归档入口，归档视图只显示已归档会话并提供返回入口', () => {
+    const history = (archived: boolean) => renderToStaticMarkup(createElement(EmployeeHistory, {
+      agent: agents[0], selectedConversationId: 'c1', positions: {}, onSelectConversation: noop,
+      conversations: [conversations[0], { ...conversations[0], id: 'old', title: '旧记录', archived: true }],
+      archived, onBack: noop,
+    }))
+    expect(history(false)).not.toContain('已归档')
+    expect(history(false)).not.toContain('旧记录')
+    expect(history(true)).toContain('旧记录')
+    expect(history(true)).toContain('返回列表')
+    expect(history(true)).not.toContain('本周总结')
+  })
+
+  it('会话操作由聊天区触发，顶栏移除按钮，空会话和管理中不拦截右键', () => {
     const withMenu = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], messages, asks: [], notice: null, askHistory: [], draft: '', onRename: noop, onDelete: noop }))
-    expect(withMenu).toContain('aria-label="会话操作"')
+    expect(withMenu).not.toContain('aria-label="会话操作"')
+    expect(withMenu).toContain('aria-keyshortcuts="Shift+F10"')
     const withoutConversation = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: null, messages: [], asks: [], notice: null, askHistory: [], draft: '', onRename: noop, onDelete: noop }))
-    expect(withoutConversation).not.toContain('aria-label="会话操作"')
+    expect(withoutConversation).not.toContain('aria-keyshortcuts="Shift+F10"')
     const busy = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], messages, asks: [], notice: null, askHistory: [], draft: '', onRename: noop, onDelete: noop, managing: true }))
-    expect(busy).toMatch(/<button[^>]*aria-label="会话操作"[^>]*disabled=""/)
+    expect(busy).not.toContain('aria-keyshortcuts="Shift+F10"')
   })
 
   it('复制走带回退的 copyText：同事用局域网 IP 打开时 navigator.clipboard 不存在，照样能复制', () => {
@@ -715,8 +739,8 @@ describe('对话区', () => {
 
   it('「会话操作」菜单第一项是复制对话；只传复制时也出现菜单', () => {
     const onlyCopy = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], messages, asks: [], notice: null, askHistory: [], draft: '', onCopyConversation: noop }))
-    expect(onlyCopy).toContain('aria-label="会话操作"')
-    const menu = viewSource.slice(viewSource.indexOf('<DropdownMenuContent align="end"'), viewSource.indexOf('</DropdownMenuContent>'))
+    expect(onlyCopy).toContain('aria-keyshortcuts="Shift+F10"')
+    const menu = viewSource.slice(viewSource.indexOf('const menuItems ='), viewSource.indexOf('const backButton ='))
     expect(menu).toContain('<Copy />复制对话')
     expect(menu.indexOf('复制对话')).toBeLessThan(menu.indexOf('重命名'))
     expect(menu.indexOf('重命名')).toBeLessThan(menu.indexOf('删除会话'))
@@ -810,7 +834,7 @@ describe('对话区', () => {
     expect(html).toContain('h-14')
     expect(html).toContain('aria-label="返回助手列表"')
     expect(html).toContain('lg:hidden')
-    expect(html).toContain('aria-label="会话操作"')
+    expect(html).toContain('aria-keyshortcuts="Shift+F10"')
     expect(html).toContain('aria-label="新建会话"')
     expect(html).not.toContain('aria-label="对话上下文说明"')
     expect(html).toContain('@container')
@@ -870,7 +894,7 @@ describe('对话区', () => {
       expect(header).toContain('@max-[560px]:flex-col')
       expect(header).toContain('@max-[560px]:flex-none')
       expect(header).toContain('@max-[560px]:self-end')
-      for (const label of ['返回助手列表', '会话操作', '新建会话']) expect(header).toContain(`aria-label="${label}"`)
+      for (const label of ['返回助手列表', '新建会话']) expect(header).toContain(`aria-label="${label}"`)
     }
   })
 

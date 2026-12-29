@@ -190,7 +190,7 @@ export function assistantFields({ workspace, profile, saving, form, setForm, com
   const changeHost = (hostId: string) => {
     const preset = presetsForHost(workspace.presets, hostId).some(item => item.id === form.preset) ? form.preset : ''
     const original = profile.hostId === hostId
-    setForm({ ...form, hostId, preset, cwd: original ? profile.cwd : '', model: original ? profile.model ?? '' : '' })
+    setForm({ ...form, hostId, preset, cwd: original ? profile.cwd : '', model: original ? profile.model ?? '' : '', thought: original ? profile.thought : undefined })
   }
   const environment = <div className={compact ? 'grid min-w-0 gap-3' : 'grid min-w-0 gap-4 sm:grid-cols-2'}>
     <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-location">电脑</FieldLabel>
@@ -213,7 +213,7 @@ export function assistantFields({ workspace, profile, saving, form, setForm, com
       {form.hostId && <HostConnectionHint node={selectedNode} />}
     </Field>
     <Field data-disabled={saving || undefined}><FieldLabel htmlFor="assistant-preset">Agent</FieldLabel>
-      <Select value={form.preset} disabled={saving} onValueChange={preset => setForm({ ...form, preset, model: '' })}>
+      <Select value={form.preset} disabled={saving} onValueChange={preset => setForm({ ...form, preset, model: '', thought: undefined })}>
         <SelectTrigger id="assistant-preset" className="w-full"><SelectValue placeholder="选择 Agent" /></SelectTrigger>
         <SelectContent position="popper"><SelectGroup>{options.map(item => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectGroup></SelectContent>
       </Select>
@@ -229,7 +229,7 @@ export function assistantFields({ workspace, profile, saving, form, setForm, com
   </Field>
   const model = <AssistantModelSelect compact={compact} offline={compact && !connected} profile={profile} workspace={workspace} saving={saving}
     changed={form.hostId !== profile.hostId || form.preset !== profile.preset}
-    value={form.model} onChange={model => setForm({ ...form, model })} />
+    value={form.model} onChange={model => setForm({ ...form, model, thought: undefined })} />
   return { environment, directory, model, connected }
 }
 

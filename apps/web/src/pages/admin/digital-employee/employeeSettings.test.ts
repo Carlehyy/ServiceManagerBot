@@ -69,3 +69,17 @@ it('无效工作目录不发保存请求', async () => {
   await expect(persistSettings(agent, editor)).rejects.toThrow('工作目录')
   expect(botApi).toHaveBeenCalledTimes(1)
 })
+
+it('仅修改默认思考深度也会保存，保留其它助手的模型和档位', async () => {
+  const otherProfile = { ...other, model: 'other-model', thought: 'low' }
+  vi.mocked(botApi).mockResolvedValueOnce({ ...workspace, profiles: [{ ...profile, model: 'fast' }, otherProfile] })
+  const editor = await readSettings(agent)
+  editor.draft.form.thought = 'high'
+  await persistSettings(agent, editor)
+  expect(botApi).toHaveBeenLastCalledWith('PUT', '/acp/workspace', expect.objectContaining({
+    revision: 'r1', profiles: [
+      expect.objectContaining({ id: 'writer', model: 'fast', thought: 'high' }),
+      expect.objectContaining({ id: 'other', model: 'other-model', thought: 'low' }),
+    ],
+  }))
+})

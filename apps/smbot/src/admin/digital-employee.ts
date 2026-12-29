@@ -620,7 +620,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           ? { cwd: agent.profile?.cwd, hostId: agent.host.id }
           : { avatar: store.roster(agent.ownerId, agent.id).avatar }),
         id: agent.id, name: agent.name, description: agent.profile?.preset ?? "OpenBot",
-        ...(agent.ownerId === who.userId && agent.profile?.model ? { defaultModel: agent.profile.model } : {}),
+        ...(agent.ownerId === who.userId && agent.profile?.model ? { defaultModel: agent.profile.model, defaultThought: agent.profile.thought } : {}),
         shared: agent.ownerId !== who.userId, enabled: !agent.offline,
         // 对共享使用者只给在线状态；电脑标识仅供所有者定位自己的设备。
         online: presence?.[agent.host.id]?.state === "online",
@@ -731,7 +731,10 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     }
     const host = cwd ? agent.host.id : undefined
     const empty = title === "新会话" && store.findEmpty(who.userId, agentId, cwd, host)
-    return { conversation: empty || store.create(who.userId, agentId, title, cwd, host) }
+    // Snapshot an explicit pair once. Reopening a draft must not replace its own selection.
+    const defaults = personal && agent.profile.model && agent.profile.thought
+      ? { model: agent.profile.model, thought: agent.profile.thought } : undefined
+    return { conversation: empty || store.create(who.userId, agentId, title, cwd, host, defaults) }
   })
 
   app.patch<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id", async (req, reply) => {
