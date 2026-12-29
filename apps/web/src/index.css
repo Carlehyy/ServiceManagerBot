@@ -12,6 +12,10 @@
 @source "../signal";
 
 @custom-variant dark (&:is(.dark *));
+/* Radix exposes aria-checked on controls and data-state on the switch thumb.
+   Tooltip triggers can overwrite data-state on the control itself. */
+@custom-variant data-checked (&:is([data-checked], [aria-checked="true"], [data-slot="switch-thumb"][data-state="checked"]));
+@custom-variant data-unchecked (&:is([data-unchecked], [aria-checked="false"], [data-slot="switch-thumb"][data-state="unchecked"]));
 
 /*
  * 设计令牌 → 工具类。外观基线是 ReUI 的 radix-nova 风格（components.json），

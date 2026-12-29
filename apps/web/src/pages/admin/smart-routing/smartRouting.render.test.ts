@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AttentionPanel } from './AttentionPanel'
 import { AssistantPanel } from './AssistantPanel'
-import { Workbench } from './Workbench'
+import { IntakeSummary, Workbench } from './Workbench'
 import { RulesPanel } from './RulesPanel'
 import { RunsPanel } from './RunsPanel'
 import { stepText } from './EventsPanel'
@@ -92,6 +92,17 @@ describe('页面概览', () => {
     expect(html).toContain('已启用 1 条')
     expect(html).toContain('签发密钥，接收外部消息')
   })
+
+  it('区分近 24 小时收件与历史关联消息，受阻及待决策各自可进入筛选', () => {
+    const current = { ...overview, counts: { ...overview.counts, blocked: 2 }, intake: { received: 8, sources: 2 } }
+    const summary = renderToStaticMarkup(createElement(IntakeSummary, { overview: current, select: vi.fn() }))
+    expect(summary).toMatch(/需介入.*>5<.*>3 待决策<.*>2 受阻</s)
+    expect(summary).toMatch(/近 24 小时收件.*>8<.*来自 2 个来源/s)
+    expect(summary).not.toContain('>35<')
+    const historical = renderToStaticMarkup(createElement(IntakeSummary, { overview, select: vi.fn() }))
+    expect(historical).toMatch(/事项关联消息.*>35</s)
+    expect(historical).not.toContain('近 24 小时收件')
+  })
 })
 
 describe('规则列表', () => {
@@ -168,6 +179,20 @@ describe('Webhook 接入', () => {
     expect(html).toContain('接入说明')
     expect(html).not.toContain('/api/smart-routing/ingest')
     expect(html).not.toContain('curl -X POST')
+  })
+
+  it('接收中仅计入已收件、未暂停、未失效的通道，待验证数与列表一致', () => {
+    const html = render({ keys: [
+      keys[0],
+      { ...keys[0], id: 'verified', verifiedAt: 1 },
+      { ...keys[0], id: 'paused', active: false, lastUsedAt: 2 },
+      { ...keys[0], id: 'expired', expired: true, lastUsedAt: 3 },
+      { ...keys[0], id: 'live', lastUsedAt: 4 },
+    ] })
+    expect(html).toContain('共 5 个通道 · 1 个接收中 · 1 个待验证')
+    expect(html).toContain('已验证，待收件')
+    expect(html).toContain('密钥失效')
+    expect(html).toContain('已暂停')
   })
 
   it('未收件通道可验证、暂停和管理，不显示明文', () => {

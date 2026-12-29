@@ -1,6 +1,6 @@
 import { AccountAvatar } from '@/components/account-avatar'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Blocks, Download, History, Plus, RefreshCw, Store, RotateCcw, Upload } from 'lucide-react'
+import { Blocks, Download, History, Plus, RefreshCw, Search, Store, RotateCcw, Upload, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { PAGE_ANCHOR_EVENT } from '@/lib/router'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button'
 import { listSharedApps, sharedAppsErrorMessage, setSharedAppPublished, type SharedApp } from './sharedAppsApi'
 import { SharedAppBuilderDialog } from './SharedAppBuilderDialog'
 import { SharedAppCard, SharedAppCardSkeleton } from './SharedAppCard'
-import { Input } from '@/components/ui/input'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { TemplateDialog, DeveloperDialog, WebUploadDialog } from './WebAppDialogs'
 import { AppTrashDialog, DeleteAppDialog } from './AppTrashDialog'
@@ -50,6 +50,7 @@ export function EmptyWebApp({ app, preview, back }: {
 }
 
 export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) => void } = {}) {
+  const searchInput = useRef<HTMLInputElement>(null)
   const [dialog, setDialog] = useState<AppDialog | null>(null)
   const [tab, setTab] = useHashTabs(APP_TABS, 'mine')
   const mine = tab === 'mine'
@@ -240,15 +241,29 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
   </>
   return <div className="mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-4">
     <WorkspaceTabs value={tab} onValueChange={value => setTab(value === 'market' ? 'market' : 'mine')} className="gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <TabsList aria-label="轻量应用视图">
+      <div className="@container/catalog flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <TabsList aria-label="轻量应用视图" className="order-first">
           <TabsTrigger value="mine"><Blocks />我的应用</TabsTrigger>
           <TabsTrigger value="market"><Store />应用市场</TabsTrigger>
         </TabsList>
-        <div className="flex-1" />
-        <div className="order-last flex w-full min-w-0 items-center gap-2 lg:order-none lg:w-auto">
-          <Input type="search" aria-label="搜索应用" placeholder={mine ? '搜索我的应用' : '搜索应用、用途或共享人'}
-            className="min-w-0 flex-1 lg:w-48 lg:flex-none" value={query} onChange={e => filter({ query: e.target.value })} />
+        <div className="flex flex-wrap items-center gap-2 @min-[54rem]/catalog:order-last">
+          {archived.length > 0 && <Button type="button" variant="ghost" title="历史记录" onClick={() => setDialog({ type: 'history' })}>
+            <History data-icon="inline-start" aria-hidden /><span className="max-sm:sr-only">历史记录</span>
+          </Button>}
+          {mine && <Button id="create-shared-app" type="button" onClick={openCreate}><Plus data-icon="inline-start" aria-hidden />新建应用</Button>}
+        </div>
+        <div className="flex min-w-0 basis-full flex-wrap items-center gap-2 @min-[54rem]/catalog:flex-1 @min-[54rem]/catalog:justify-end" role="group" aria-label="查找应用">
+          <InputGroup className="min-w-36 flex-1 sm:max-w-72">
+            <InputGroupInput ref={searchInput} aria-label="搜索应用" placeholder={mine ? '搜索我的应用' : '搜索应用、用途或共享人'}
+              value={query} onChange={e => filter({ query: e.target.value })} />
+            <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
+            {query && <InputGroupAddon align="inline-end">
+              <InputGroupButton type="button" size="icon-xs" aria-label="清空搜索" onClick={() => {
+                filter({ query: '' })
+                searchInput.current?.focus()
+              }}><X aria-hidden /></InputGroupButton>
+            </InputGroupAddon>}
+          </InputGroup>
           <Select value={category} onValueChange={value => filter({ category: value })}>
             <SelectTrigger aria-label="筛选应用分类"><SelectValue /></SelectTrigger>
             <SelectContent><SelectGroup>
@@ -256,14 +271,14 @@ export function SharedAppsPage({ onWebTitle }: { onWebTitle?: (title: string) =>
               <CategoryOptions />
             </SelectGroup></SelectContent>
           </Select>
-          <Button type="button" variant="outline" size="icon" aria-label="刷新目录" disabled={refreshing || !!pendingAppId} onClick={() => void load(true)}>
-            {refreshing ? <Spinner /> : <RefreshCw />}
+          <Button type="button" variant="outline" size="icon" aria-label="刷新目录" title="刷新目录"
+            disabled={refreshing || !!pendingAppId} onClick={() => void load(true)}>
+            {refreshing ? <Spinner /> : <RefreshCw aria-hidden />}
           </Button>
-          {archived.length > 0 && <Button type="button" variant="ghost" title="历史记录" onClick={() => setDialog({ type: 'history' })}>
-            <History data-icon="inline-start" /><span className="max-sm:sr-only">历史记录</span>
-          </Button>}
+          {!loading && !loadError && (query.trim() || category !== 'all') && <span role="status" className="text-xs text-muted-foreground tabular-nums">
+            {matches.length} 个匹配
+          </span>}
         </div>
-        {mine && <Button id="create-shared-app" type="button" onClick={openCreate}><Plus data-icon="inline-start" />新建应用</Button>}
       </div>
       {APP_TABS.map(value => <TabsContent key={value} value={value} className="flex min-w-0 flex-col gap-4">
         {tab === value && content}

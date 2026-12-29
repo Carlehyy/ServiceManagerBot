@@ -216,9 +216,9 @@ function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Pro
         onValueChange={(value) => open(value as Tab)}
         className={tab === 'overview' ? 'min-w-0 gap-5' : 'h-full min-w-0 gap-5'}
       >
-        <div className="@container flex min-w-0 items-center justify-between gap-1 sm:gap-2">
-          <div className="no-scrollbar! -m-1 flex min-w-0 items-center overflow-x-auto p-1">
-            <TabsList aria-label="日程视图">
+        <div className="@container flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="no-scrollbar! -m-1 flex min-w-0 max-w-full items-center overflow-x-auto p-1">
+            <TabsList aria-label="日程视图" className="shrink-0">
               {tabs
                 .filter((key) => key !== 'mine')
                 .map((key) => {
@@ -244,7 +244,7 @@ function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Pro
           {tab === 'overview' && (
             <Button type="button" size="sm" title="新建项目" aria-label="新建项目" disabled={!data} onClick={() => edit({ type: 'project' })}>
               <Plus aria-hidden />
-              <span className="hidden @min-[26rem]:inline">新建项目</span>
+              <span>新建项目</span>
             </Button>
           )}
         </div>

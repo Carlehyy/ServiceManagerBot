@@ -7,6 +7,7 @@ import { directoryGroups, lastSelection, taskTree } from './taskWorkspace'
 import { readView } from './TaskView'
 import { conversationDrafts } from '@/lib/team-chat-drafts'
 import ProjectsPage from './ProjectsPage'
+import { TaskDates } from './TaskDates'
 import { detailTask, dateKey, performance, projectDay, schedule, scheduleChange, tabs, taskRows, type Project } from './model'
 
 const renderToStaticMarkup = (element: ReactElement) => render(createElement(TooltipProvider, null, element))
@@ -829,4 +830,14 @@ it('清单与甘特图共享负责人和搜索条件，保留父级路径和未�
   expect(chart.resources[0].children[0]).toMatchObject({ id: 'a', children: [{ id: 'c' }] })
   expect(chart.rates.get(p.id)).toBe(50)
   expect(chart.rates.get('a')).toBe(50)
+})
+
+it('里程碑排期能识别逆序日期，允许同日开始和截止，并把错误关联到截止日期', () => {
+  const dates = (due: string) => renderToStaticMarkup(createElement(TaskDates, {
+    start: '2028-02-29', due, milestone: true, setStart: () => {}, setDue: () => {},
+  }))
+  const earlier = dates('2028-02-28')
+  expect(earlier).toContain('aria-describedby="task-date-error"')
+  expect(earlier).toContain('截止日期须在开始日期当天或之后')
+  expect(dates('2028-02-29')).not.toContain('aria-invalid="true"')
 })

@@ -90,7 +90,7 @@ type ReviewProps = {
   setReply: (text: string | null) => void
 }
 
-function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, reply, setReply, split = false }: ReviewProps & { split?: boolean }) {
+function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, reply, setReply, split = false, decisionId }: ReviewProps & { split?: boolean; decisionId?: string }) {
   const fieldId = useId()
   const [discussion,setDiscussion]=useState(discuss)
   const focusCustom = useRef(false)
@@ -119,6 +119,10 @@ function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, 
   const optionsDisabled = locked || !canChoose
   const showCustom = !!item.itemId && choice === undefined
   const answer = showCustom ? (reply ?? '').trim() : choice === undefined ? '' : brief ? choice : (labels[choice] ?? '')
+
+  const actionLabel = showCustom
+    ? canChoose && !answer ? '确认决定' : '提交自定义决定'
+    : brief ? '确认决定' : '采用方案'
 
   async function submit(action: 'answer' | 'handled' | 'ignored', answer: string | number | {choice:'reuse'|'split'|'retry'} = '') {
     if (locked) return
@@ -177,7 +181,7 @@ function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, 
         {item.previous && <Button size="sm" variant="outline" asChild><a href={'/smart-routing#runs/event/'+item.previous}>前序消息与成果</a></Button>}
       </div>}
     </div>
-    <Frame spacing="sm" className="min-w-0" role="region" aria-label="建议与决策">
+    <Frame id={decisionId} tabIndex={-1} spacing="sm" className="min-w-0 scroll-mt-1" role="region" aria-label="建议与决策">
       <FrameHeader className="flex-row items-center gap-2">
         <IconTile variant="frame" size="xs" aria-hidden><Scale /></IconTile>
         <FrameTitle role="heading" aria-level={3}>建议与决策</FrameTitle>
@@ -266,7 +270,7 @@ function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, 
           </div>
           {item.itemId &&
             <Button type="button" className="w-full sm:w-auto" disabled={locked || answer === ''} onClick={() => void submit('answer', answer)}>
-              {pending && <Spinner data-icon="inline-start" />}{showCustom ? '提交自定义决定' : brief ? '确认决定' : '采用方案'}
+              {pending && <Spinner data-icon="inline-start" />}{actionLabel}
             </Button>}
         </div>
       </FrameFooter>}
@@ -280,15 +284,22 @@ export function DecisionDialog({ close, returnFocusTo, incoming, ...review }: Re
   returnFocusTo: () => HTMLElement | null
 }) {
   const title = useRef<HTMLHeadingElement>(null)
+  const decisionId = useId()
   const { item } = review
   return <Dialog open onOpenChange={open => { if (!open) close() }}>
     <DialogContent data-review-id={item.id} className="flex min-w-0 flex-col overflow-hidden sm:max-w-2xl lg:max-w-4xl xl:max-w-5xl" returnFocusTo={returnFocusTo}
       onOpenAutoFocus={event => { event.preventDefault(); title.current?.focus() }}>
-      <DialogHeader className="shrink-0 flex-row items-start gap-3 pe-8">
+      <DialogHeader className="max-h-[40dvh] shrink-0 flex-row items-start gap-3 overflow-y-auto pe-8">
         <IconTile variant="frame" className="hidden sm:inline-flex" aria-hidden><ClipboardCheck /></IconTile>
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={item.brief || item.options.length ? 'warning-light' : 'outline'}>{item.brief || item.options.length ? '待决策' : '待处理'}</Badge>
+            {item.brief && !item.conflict && <Button type="button" variant="outline" size="xs" className="lg:hidden"
+              aria-controls={decisionId} onClick={() => {
+                const region = document.getElementById(decisionId)
+                region?.focus({ preventScroll: true })
+                region?.scrollIntoView({ block: 'start' })
+              }}>跳至决策<ChevronDown data-icon="inline-end" aria-hidden /></Button>}
             <DialogDescription className="wrap-anywhere text-xs tabular-nums">
               {item.brief && item.title + ' · '}{formatRoutingTime(item.createdAt)}
             </DialogDescription>
@@ -298,10 +309,10 @@ export function DecisionDialog({ close, returnFocusTo, incoming, ...review }: Re
           </DialogTitle>
         </div>
       </DialogHeader>
-      <p role="status" className="truncate text-sm">{incoming ? '新提醒 · ' + incoming : '\u00a0'}</p>
+      <p role="status" className={incoming ? 'wrap-anywhere text-sm' : 'sr-only'}>{incoming ? '新提醒 · ' + incoming : ''}</p>
       <Separator />
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-1">
-        <DecisionReview {...review} split />
+        <DecisionReview {...review} split decisionId={decisionId} />
       </div>
     </DialogContent>
   </Dialog>

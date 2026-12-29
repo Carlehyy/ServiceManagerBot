@@ -46,7 +46,8 @@ export function RulesPanel({ unsavedPolicy,projects,rules, channels = [], initia
   // Keep original indexes for edit, delete and first-match precedence, including cross-source rules.
   const visible = rules.map((rule, index) => ({ rule, index }))
     .filter(({ rule }) => !source || !rule.channelId || rule.channelId === source)
-  const canCreate = channels.some(c=>!c.expired) && rules.length < MAX_RULES
+  const hasChannel = channels.some(channel => !channel.expired)
+  const canCreate = hasChannel && rules.length < MAX_RULES
 
   const openEditor = (index: number | null, element: HTMLElement) => {
     trigger.current = element
@@ -76,8 +77,8 @@ export function RulesPanel({ unsavedPolicy,projects,rules, channels = [], initia
         <div className="flex min-w-0 items-start gap-2">
           <IconTile variant="frame" size="sm" aria-hidden><ListChecks /></IconTile>
           <div className="flex min-w-0 flex-col gap-0.5">
-            <div className="flex min-h-8 items-center"><FrameTitle role="heading" aria-level={2}>分派顺序</FrameTitle></div>
-            <FrameDescription>每条消息只交给第一条匹配的规则。把处理全部消息的规则放在最后。</FrameDescription>
+            <FrameTitle role="heading" aria-level={2}>分派顺序</FrameTitle>
+            <FrameDescription>每条消息使用首条匹配规则。通用规则放在最后。</FrameDescription>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -93,17 +94,17 @@ export function RulesPanel({ unsavedPolicy,projects,rules, channels = [], initia
             </SelectContent>
           </Select>}
           {(rules.length > 0 || assistant?.enabled) && <RulePreview channels={channels} channel={source} key={source} initialSource={selected?.sample?.source??""} rules={rules} agents={agents} assistant={assistant} />}
-          <Button type="button" disabled={dirty || pending || unsavedPolicy} onClick={()=>setPlanning(true)}>
+          <Button type="button" variant={canCreate || dirty ? 'outline' : 'default'} disabled={dirty || pending || unsavedPolicy} onClick={()=>setPlanning(true)}>
             <WandSparkles data-icon="inline-start" aria-hidden />生成处理方案
           </Button>
           <Button type="button" variant="outline" disabled={!canCreate || pending || !agents.length}
             onClick={event => { trigger.current = event.currentTarget; setDescribing(true) }}>
             描述需求（单条）
           </Button>
-          <Button type="button" variant={dirty || !rules.length ? 'outline' : 'default'} disabled={!canCreate || pending}
+          {visible.length > 0 && <Button type="button" variant={dirty ? 'outline' : 'default'} disabled={!canCreate || pending}
             onClick={event => openEditor(null, event.currentTarget)}>
             <Plus data-icon="inline-start" aria-hidden />新建规则
-          </Button>
+          </Button>}
           {dirty && <>
             <Button type="button" variant="ghost" disabled={pending} onClick={onReset}>撤销改动</Button>
             <Button type="button" disabled={pending} onClick={()=>onSave()}>
@@ -120,11 +121,14 @@ export function RulesPanel({ unsavedPolicy,projects,rules, channels = [], initia
         {visible.length === 0
           ? <EmptyState icon={<Waypoints />} title={source ? '该通道还没有规则' : '还没有规则'}
             desc={rules.length >= MAX_RULES ? '规则已达上限，请查看全部并整理现有规则。'
+              : !hasChannel ? (agents.length || assistant?.enabled
+                ? '接入工单、告警等来源后，可用规则指定处理方式。'
+                : '请先接入事件通道。分派给电脑助手前，先到助手管理启用一个助手。')
               : assistant?.enabled ? '启用自动处理后，未匹配的消息交给超级助理判断。'
               : agents.length ? '建一条规则，外部事件就会按它交给你的助手处理。' : '先到助手管理启用一个助手，再回来建规则。'}
             action={canCreate ? <Button type="button" disabled={pending} onClick={event => openEditor(null, event.currentTarget)}>
               <Plus data-icon="inline-start" aria-hidden />新建第一条规则
-            </Button> : undefined} />
+            </Button> : !hasChannel ? <Button asChild variant="outline"><a href="/smart-routing#channels">接入通道</a></Button> : undefined} />
           : <div className="@container min-w-0">
             <Table className="@max-[52rem]:block">
               <TableHeader className="@max-[52rem]:sr-only">

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   ChevronDown,
   ChevronRight,
@@ -7,11 +7,12 @@ import {
   ListChecks,
   Plus,
   Search,
+  X,
 } from 'lucide-react'
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { directoryGroups, pendingCount } from './taskWorkspace'
 import { useProjectColor } from './useProjectColor'
@@ -27,6 +28,7 @@ type Props = {
 
 function DirectoryList({ projects, mineCount, selected, go }: Omit<Props, 'create'>) {
   const [search, setSearch] = useState('')
+  const input = useRef<HTMLInputElement>(null)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const color = useProjectColor()
   const groups = directoryGroups(projects, search)
@@ -62,6 +64,7 @@ function DirectoryList({ projects, mineCount, selected, go }: Omit<Props, 'creat
     <>
       <InputGroup>
         <InputGroupInput
+          ref={input}
           aria-label="搜索项目"
           placeholder="搜索项目"
           value={search}
@@ -71,8 +74,15 @@ function DirectoryList({ projects, mineCount, selected, go }: Omit<Props, 'creat
           }}
         />
         <InputGroupAddon>
-          <Search />
+          <Search aria-hidden />
         </InputGroupAddon>
+        {search && <InputGroupAddon align="inline-end">
+          <InputGroupButton type="button" size="icon-xs" aria-label="清空项目搜索" onClick={() => {
+            setSearch('')
+            setExpanded({})
+            input.current?.focus()
+          }}><X aria-hidden /></InputGroupButton>
+        </InputGroupAddon>}
       </InputGroup>
       <div className="flex flex-col gap-1">
         {entry('mine', '我的任务', mineCount)}
@@ -101,7 +111,7 @@ function DirectoryList({ projects, mineCount, selected, go }: Omit<Props, 'creat
         })}
         {!groups.length && (
           <span role="status" className="text-center text-sm text-muted-foreground">
-            没有匹配的项目
+            {search.trim() ? '没有匹配的项目' : '暂无项目'}
           </span>
         )}
       </div>

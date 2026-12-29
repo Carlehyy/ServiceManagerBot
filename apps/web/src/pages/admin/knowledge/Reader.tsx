@@ -281,7 +281,7 @@ export function Reader({
                 <LibraryBig aria-hidden />知识库
               </Button>
               <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              <h1 id="knowledge-library-heading" tabIndex={-1} className="min-w-0 max-w-xs truncate text-lg font-semibold tracking-tight" title={library.name}>
+              <h1 id="knowledge-library-heading" tabIndex={-1} className="line-clamp-2 min-w-0 max-w-xs wrap-anywhere text-lg leading-tight font-semibold tracking-tight" title={library.name}>
                 {library.name}
               </h1>
               {libraries.length > 1 && <DropdownMenu>

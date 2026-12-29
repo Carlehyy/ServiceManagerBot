@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Plus, Trash2, Store, RefreshCw, History, Wrench } from 'lucide-react'
+import { Upload, Trash2, Store, RefreshCw, History, Wrench, Search, X } from 'lucide-react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import { PluginDetails, PluginIcon, category, type Summary } from './PluginDetails'
@@ -7,14 +7,15 @@ import { XiaolubanSettings } from './XiaolubanSettings'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
-import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { PluginDownload } from './PluginDownload'
 import { Badge } from '@/components/reui/badge'
 import { PluginMarket, type Entry } from './PluginMarket'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
-import { Card, CardHeader, CardTitle, CardFooter, CardDescription, CardAction } from '@/components/ui/card'
-import { IconTile } from '@/components/reui/icon-tile'
+import { Card, CardHeader, CardTitle, CardFooter, CardDescription } from '@/components/ui/card'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
+import { EmptyState } from '@/components/layout'
 import { Info, PluginUpload, typeLabels, pluginRoot as root } from './PluginUpload'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Switch } from '@/components/ui/switch'
@@ -53,25 +54,14 @@ export type List = {
 }
 const pluginLayout = 'mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-4'
 function PluginStatus({ item }: { item: Pick<Item, 'status' | 'enabled' | 'canEnable'> }) {
-  return (
-    <Badge
-      variant={
-        item.enabled
-          ? 'success-light'
-          : item.status === '连接异常'
-            ? 'destructive-light'
-            : item.canEnable
-              ? 'outline'
-              : 'warning-light'
-      }
-    >
-      {item.status}
-    </Badge>
-  )
+  const variant = item.status === '连接异常' ? 'destructive-light' : item.canEnable ? 'outline' : 'warning-light'
+  return <Badge variant={variant}>{item.status}</Badge>
 }
 export function PluginList({ username }: { username: string }) {
   const [refreshing, setRefreshing] = useState(false)
   const [group, setGroup] = useState('all')
+  const [query, setQuery] = useState('')
+  const searchInput = useRef<HTMLInputElement>(null)
   const [settings, setSettings] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const [refresh, setRefresh] = useState(0)
@@ -215,6 +205,7 @@ export function PluginList({ username }: { username: string }) {
           setEntries(undefined)
         }
         setGroup('all')
+        setQuery('')
         open(result.installed, result)
       }
       if (method === 'DELETE') {
@@ -257,9 +248,9 @@ export function PluginList({ username }: { username: string }) {
       <AlertTitle>插件操作未完成</AlertTitle>
       <AlertDescription>{error}</AlertDescription>
       {!modal && (
-        <Button variant="outline" size="sm" onClick={() => void load()}>
-          刷新
-        </Button>
+        <AlertAction><Button type="button" variant="outline" size="sm" disabled={refreshing} onClick={() => void load()}>
+          {refreshing && <Spinner data-icon="inline-start" />}重试
+        </Button></AlertAction>
       )}
     </Alert>
   )
@@ -271,7 +262,9 @@ export function PluginList({ username }: { username: string }) {
     )
   const groups = [...new Set(list.items.map((i) => category(i.manifest)))]
   const filter = groups.some((g) => g === group) ? group : 'all'
-  const shown = list.items.filter((i) => filter === 'all' || category(i.manifest) === filter)
+  const search = query.trim().toLowerCase()
+  const shown = list.items.filter(({ manifest }) => (filter === 'all' || category(manifest) === filter)
+    && (!search || [manifest.name, manifest.description, category(manifest)].some(value => value.toLowerCase().includes(search))))
   const addButton = (
     <Button ref={fallback} disabled={busy} onClick={() => void browse()}>
       {busy ? <Spinner data-icon="inline-start" /> : <Store data-icon="inline-start" />}
@@ -324,8 +317,19 @@ export function PluginList({ username }: { username: string }) {
         />
       ) : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {list.items.length > 0 && <InputGroup className="min-w-36 flex-1 sm:w-56">
+                <InputGroupInput ref={searchInput} aria-label="搜索我的插件" placeholder="搜索我的插件"
+                  maxLength={100} value={query} onChange={event => setQuery(event.target.value)} />
+                <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
+                {query && <InputGroupAddon align="inline-end">
+                  <InputGroupButton type="button" size="icon-xs" aria-label="清空搜索" onClick={() => {
+                    setQuery('')
+                    searchInput.current?.focus()
+                  }}><X aria-hidden /></InputGroupButton>
+                </InputGroupAddon>}
+              </InputGroup>}
               {groups.length > 1 && (
                 <Select value={filter} onValueChange={setGroup}>
                   <SelectTrigger aria-label="筛选插件分类">
@@ -342,50 +346,36 @@ export function PluginList({ username }: { username: string }) {
                 </Select>
               )}
               <p className="text-sm text-muted-foreground" role="status">
-                {filter === 'all' ? '已安装' : '当前分类'} {shown.length} 个，已启用{' '}
-                {shown.filter((i) => i.enabled).length} 个
+                {search || filter !== 'all' ? `${shown.length} 个匹配` : `已安装 ${list.items.length} 个`}
+                {shown.length > 0 && ` · ${shown.filter(item => item.enabled).length} 个已启用`}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="outline" disabled={busy || refreshing} onClick={() => void load()}>
-                {refreshing ? <Spinner data-icon="inline-start" /> : <RefreshCw data-icon="inline-start" aria-hidden />}
-                刷新
+              <Button type="button" variant="outline" size="icon" aria-label="刷新插件" title="刷新插件"
+                disabled={busy || refreshing} onClick={() => void load()}>
+                {refreshing ? <Spinner /> : <RefreshCw aria-hidden />}
               </Button>
               {list.visible.history && (
                 <Button variant="outline" disabled={busy} onClick={() => setActivity('history')}>
                   调用记录
                 </Button>
               )}
+              <Button type="button" variant="outline" disabled={busy || refreshing} aria-haspopup="dialog"
+                onClick={event => {
+                  trigger.current = event.currentTarget
+                  open('upload')
+                }}>
+                <Upload data-icon="inline-start" aria-hidden />上传插件
+              </Button>
               {addButton}
             </div>
           </div>
-          <ul
+          {!list.items.length && !error && <EmptyState icon={<Store />} title="还没有安装插件"
+            desc="从插件市场选择工具或技能，也可以上传仅自己可用的插件包。" />}
+          {shown.length > 0 && <ul
             aria-label="我的插件"
             className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-4"
           >
-            <li className="flex min-w-0">
-              <Card className="relative min-w-0 flex-1 items-center justify-center gap-3 border border-dashed border-primary/50 hover:bg-accent/40 focus-within:border-primary transition-colors">
-                <IconTile variant="solid" radius="full" size="lg">
-                  <Plus aria-hidden />
-                </IconTile>
-                <div className="flex flex-col items-center gap-0.5">
-                  <Button
-                    type="button"
-                    variant="link"
-                    disabled={busy || refreshing}
-                    aria-describedby="personal-upload-scope"
-                    className="after:absolute after:inset-0"
-                    onClick={(event) => {
-                      trigger.current = event.currentTarget
-                      open('upload')
-                    }}
-                  >
-                    上传插件
-                  </Button>
-                  <CardDescription id="personal-upload-scope">仅本人可用 · 支持上传新版本</CardDescription>
-                </div>
-              </Card>
-            </li>
             {shown.map((i) => {
               const m = i.manifest
               return (
@@ -397,7 +387,8 @@ export function PluginList({ username }: { username: string }) {
                         <div className="flex min-w-0 flex-col gap-1 wrap-anywhere">
                           <div className="flex flex-wrap items-center gap-2">
                             <CardTitle>{m.name}</CardTitle>
-                            <Badge variant="secondary">{category(m)}</Badge>
+                            <Badge variant="outline">{category(m)}</Badge>
+                            <PluginStatus item={i} />
                           </div>
                           <CardDescription>{m.description}</CardDescription>
                           <span className="text-xs text-muted-foreground">
@@ -406,9 +397,6 @@ export function PluginList({ username }: { username: string }) {
                           </span>
                         </div>
                       </div>
-                      <CardAction>
-                        <PluginStatus item={i} />
-                      </CardAction>
                     </CardHeader>
                     <CardFooter className="flex flex-wrap justify-between gap-2">
                       <div className="flex items-center gap-2">
@@ -418,7 +406,7 @@ export function PluginList({ username }: { username: string }) {
                           disabled={busy || !i.canEnable}
                           onCheckedChange={(value) => void submit('/' + i.id + '/enabled', value)}
                         />
-                        <span className="text-sm">超级助理使用</span>
+                        <span className="text-sm text-muted-foreground">供超级助理使用</span>
                       </div>
                       <div className="flex items-center gap-2">
                         {i.canDownload && <PluginDownload source={{ installation: i.id }} plugin={m} disabled={busy} />}
@@ -440,7 +428,13 @@ export function PluginList({ username }: { username: string }) {
                 </li>
               )
             })}
-          </ul>
+          </ul>}
+          {list.items.length > 0 && search && !shown.length && <EmptyState icon={<Search />} title="没有匹配的插件" desc="试试插件名称、用途或分类。"
+            action={<Button type="button" variant="outline" onClick={() => {
+              setQuery('')
+              setGroup('all')
+              searchInput.current?.focus()
+            }}>清空筛选</Button>} />}
         </>
       )}
       {modal === 'upload' && (

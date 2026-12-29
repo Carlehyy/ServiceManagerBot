@@ -15,7 +15,7 @@ import { formatRoutingTime } from './smartRoutingFlow'
 import type { ItemOverview, RoutingItem, SmartRoutingPage } from './smartRoutingApi'
 
 const stages = {
-  queued: '排队中', running: '处理中', decision: '等你决定', waiting: '等待复查',
+  queued: '排队中', running: '处理中', decision: '待决策', waiting: '等待复查',
   completed: '本轮已处理', blocked: '受阻', closed: '已关闭',
 }
 type Recent = ItemOverview['recent'][number]
@@ -28,8 +28,7 @@ export function ItemStatus({ item, processing }: { processing?: boolean; item: P
 function ItemIcon({ status }: Pick<RoutingItem, 'status'>) {
   const Icon = { completed: CheckCheck, blocked: CircleAlert, decision: MessageCircleQuestion, waiting: Clock3,
     queued: Inbox, running: Bot, closed: Workflow }[status]
-  const colors = { completed: 'teal', blocked: 'rose', decision: 'amber', waiting: 'violet', queued: 'blue', running: 'blue', closed: 'slate' }
-  return <IconTile size="sm" variant="soft" data-swatch={colors[status]} aria-hidden><Icon /></IconTile>
+  return <IconTile size="sm" variant={status === 'decision' || status === 'blocked' ? 'soft' : 'outline'} aria-hidden><Icon /></IconTile>
 }
 
 function RecentRow({ item, open }: { item: Recent; open: (id: string) => void }) {
@@ -54,18 +53,19 @@ export function RecentItems({ overview, open, showAll }: { overview: ItemOvervie
       <Button type="button" variant="outline" onClick={showAll}>查看全部</Button>
     </FrameHeader>
     <FramePanel className="p-0">
-      <ul aria-label="近期事项" className="divide-y">{overview.recent.map(item => <RecentRow key={item.id} item={item} open={open} />)}</ul>
+      {overview.recent.length ? <ul aria-label="近期事项" className="divide-y">{overview.recent.map(item => <RecentRow key={item.id} item={item} open={open} />)}</ul>
+        : <p className="p-4 text-sm text-muted-foreground">暂无事项</p>}
     </FramePanel>
     <FrameFooter className="flex-row flex-wrap justify-between">
       <span className="text-xs text-muted-foreground">显示 {overview.recent.length} / {overview.all} 件</span>
-      <span className="text-xs text-muted-foreground">点击查看进展</span>
+      {overview.recent.length > 0 && <span className="text-xs text-muted-foreground">点击查看进展</span>}
     </FrameFooter>
   </Frame>
 }
 
-function taskProgress(task: NonNullable<RoutingItem['task']>) {
+function taskProgress(task: NonNullable<RoutingItem['task']>, title: string) {
   const progress = task.cancelled ? '已取消' : (task.blocked ? '受阻 · ' : task.submitted ? '助手已交稿 · 项目进度 ' : '') + task.progress + '%'
-  return `${task.title} · ${progress}`
+  return task.title === title ? `关联任务 · ${progress}` : `${task.title} · ${progress}`
 }
 
 function ItemAction({ item, loading, open, process }: {
@@ -93,8 +93,8 @@ export function ItemGrid({ data, open, process, opening, go }: {
         <ItemIcon status={item.status} />
         <div className="flex min-w-0 flex-col gap-0.5">
           <span className="truncate font-medium" title={item.title}>{item.title}</span>
-          <span className="truncate text-xs text-muted-foreground" title={item.task ? taskProgress(item.task) : item.summary ?? item.ruleName}>
-            {item.task ? taskProgress(item.task) : item.summary || item.ruleName}
+          <span className="truncate text-xs text-muted-foreground" title={item.task ? taskProgress(item.task, item.title) : item.summary ?? item.ruleName}>
+            {item.task ? taskProgress(item.task, item.title) : item.summary || item.ruleName}
           </span>
         </div>
       </div> },
@@ -126,17 +126,20 @@ export function ItemGrid({ data, open, process, opening, go }: {
   return <DataGrid table={table} recordCount={total} onRowClick={item => open(item.id)}
     tableLayout={{ width: 'fixed' }} tableClassNames={{ base: 'min-w-[850px]' }}
     i18n={{ labels: { rowsPerPage: '每页', nextPage: '下一页', previousPage: '上一页', goToPage: n => '第 ' + n + ' 页' } }}>
-    <div className="hidden lg:block">
+    <div className="hidden @min-[54rem]:block">
       <DataGridScrollArea orientation="horizontal" role="region" aria-label="跟进与结果"><DataGridTable /></DataGridScrollArea>
     </div>
-    <ul className="divide-y lg:hidden" aria-label="跟进与结果">
+    <ul className="divide-y @min-[54rem]:hidden" aria-label="跟进与结果">
       {items.map(item => <li key={item.id} className="flex min-w-0 flex-col gap-2 p-4">
-        <div className="flex items-center gap-2"><ItemStatus item={item} /><span className="truncate font-medium">{item.title}</span></div>
-        {item.task && <p className="truncate text-xs text-muted-foreground">{taskProgress(item.task)}</p>}
-        {item.summary && <p className="line-clamp-2 break-all text-muted-foreground">{item.summary}</p>}
+        <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-1">
+          <span className="min-w-0 flex-1 basis-36 wrap-anywhere font-medium">{item.title}</span>
+          <ItemStatus item={item} />
+        </div>
+        {item.task && <p className="truncate text-xs text-muted-foreground">{taskProgress(item.task, item.title)}</p>}
+        {item.summary && <p className="line-clamp-2 wrap-anywhere text-muted-foreground">{item.summary}</p>}
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">
-            <span className="truncate">{item.source} · {item.eventCount} 条消息 · {item.agentName ?? item.ruleName}</span>
+            <span className="truncate">{item.source} · {item.eventCount} 条消息{(item.agentName || item.ruleName) && ` · ${item.agentName || item.ruleName}`}</span>
             <span>{item.wakeAt ? '复查 ' : '更新 '}{formatRoutingTime(item.wakeAt ?? item.updatedAt)}</span>
           </div>
           <ItemAction item={item} open={open} process={process} loading={opening === item.id} />

@@ -276,8 +276,8 @@ export function SmartRoutingPage() {
     </>}
     {view && <HubAccount.Provider value={view.memberId}><WorkspaceTabs value={tab} onValueChange={value => setTab(value as TabId)} className="min-w-0 gap-4">
       <div className="@container flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <div className="-m-1 flex min-w-0 items-center overflow-x-auto p-1">
-          <TabsList aria-label="事件中枢视图">
+        <div className="-m-1 flex min-w-0 max-w-full items-center overflow-x-auto p-1">
+          <TabsList aria-label="事件中枢视图" className="shrink-0">
             {TABS.map(({ id, label, icon: Icon }) => <TabsTrigger key={id} value={id}
               onClick={event => {
                 // Radix 处理按下、聚焦和键盘。辅助技术也可以只发 click。
@@ -298,15 +298,17 @@ export function SmartRoutingPage() {
             aria-haspopup="dialog" onClick={event => window.dispatchEvent(new CustomEvent(OPEN_ASSISTANT_BRIEFS_EVENT, { detail: event.currentTarget }))}>
             <NotebookText data-icon="inline-start" aria-hidden />工作简报
           </Button>}
-          <Badge variant={view.enabled ? 'success-light' : 'outline'}>{view.enabled ? '已启用' : '已暂停'}</Badge>
-          <Label htmlFor="smart-routing-enabled">自动处理</Label>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Switch id="smart-routing-enabled" checked={view.enabled} disabled={pending !== null}
-                aria-label="事件中枢总开关" onCheckedChange={enabled => setToggleRequest({ enabled, revision: view.revision })} />
-            </TooltipTrigger>
-            <TooltipContent>开启后按路由规则处理消息。暂停后仍会接收消息并留档。</TooltipContent>
-          </Tooltip>
+          <div className="flex items-center gap-2">
+            <Label htmlFor="smart-routing-enabled">自动处理</Label>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Switch id="smart-routing-enabled" checked={view.enabled} disabled={pending !== null}
+                  aria-label="事件中枢总开关" onCheckedChange={enabled => setToggleRequest({ enabled, revision: view.revision })} />
+              </TooltipTrigger>
+              <TooltipContent>开启后按路由规则处理消息。暂停后仍会接收消息并留档。</TooltipContent>
+            </Tooltip>
+            <Badge variant={view.enabled ? 'success-light' : 'outline'}>{view.enabled ? '已启用' : '已暂停'}</Badge>
+          </div>
         </div>
       </div>
       <AlertDialog open={toggleRequest !== null} onOpenChange={open => { if (!open && !pending) setToggleRequest(null) }}>
@@ -337,10 +339,10 @@ export function SmartRoutingPage() {
         <AlertDescription>事件中枢只能把事件交给你名下已启用的助手。先到助手管理启用一个，再回来配置。</AlertDescription>
         <AlertAction><Button asChild variant="outline" size="sm"><a href="/assistants">去助手管理</a></Button></AlertAction>
       </Alert>}
-      <TabsContent value="overview" className="min-w-0">
+      <TabsContent tabIndex={-1} value="overview" className="min-w-0">
         <Workbench view={view} onCount={onCount} go={setTab} />
       </TabsContent>
-      <TabsContent value="rules" className="min-w-0">
+      <TabsContent tabIndex={-1} value="rules" className="min-w-0">
         <div className="flex min-w-0 flex-col gap-4">
           <RulesPanel unsavedPolicy={assistant!==view.assistant} projects={view.projects} channels={view.keys} initialSource={ruleSource} rules={draft} assistant={assistant ?? undefined}
             onPrinciple={appendPrinciple} agents={view.agents} dirty={dirty} pending={pending !== null}
@@ -351,7 +353,7 @@ export function SmartRoutingPage() {
                 <IconTile variant="frame" size="sm" aria-hidden><Bot /></IconTile>
                 <div className="flex min-w-0 flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <FrameTitle role="heading" aria-level={2}>以上都不匹配时</FrameTitle>
+                    <FrameTitle role="heading" aria-level={2}>未命中规则</FrameTitle>
                     {JSON.stringify(assistant) !== JSON.stringify(view.assistant) ? <Badge variant="warning-light">草稿未保存</Badge>
                       : fallback?.enabled && !lead?.online ? <Badge variant="warning-light">请检查助手连接</Badge>
                       : <Badge variant={fallback?.enabled && view.enabled ? 'success-light' : 'outline'}>
@@ -382,7 +384,7 @@ export function SmartRoutingPage() {
                 <DialogTitle>超级助理处理策略</DialogTitle>
                 <DialogDescription>未命中规则时由助理判断，规则任务受阻时协助跟进。保存后与「工作事项」同步。</DialogDescription>
               </DialogHeader>
-              <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+              <div className="-mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-1 py-1">
                 {error && retryScope === 'assistant' && <Alert variant="destructive">
                   <AlertTitle>设置未保存</AlertTitle><AlertDescription>{error}</AlertDescription>
                   <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => reload('assistant')}>重新读取</Button></AlertAction>
@@ -394,10 +396,10 @@ export function SmartRoutingPage() {
           </Dialog>
         </div>
       </TabsContent>
-      <TabsContent value="channels" className="min-w-0">
+      <TabsContent tabIndex={-1} value="channels" className="min-w-0">
         <WebhookPanel rules={view.rules} onRules={source => setTab('rules', source)} endpoint={view.endpoint} keys={view.keys} onChanged={() => { reload('keys'); notifyChanged() }} />
       </TabsContent>
-      <TabsContent value="runs" className="min-w-0"><EventsPanel onCount={onCount} /></TabsContent>
+      <TabsContent tabIndex={-1} value="runs" className="min-w-0"><EventsPanel onCount={onCount} /></TabsContent>
     </WorkspaceTabs></HubAccount.Provider>}
   </div>
 }

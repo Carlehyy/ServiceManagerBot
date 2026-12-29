@@ -59,12 +59,12 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle, 
   volume?: number | null
   analyze: (id: string) => void
   pending?: Kind
-  edit: (kind: Kind, recovery?: ChannelRecovery) => void
+  edit: (kind: Kind, recovery?: ChannelRecovery, anchor?: HTMLButtonElement) => void
   toggle: (row: Channel) => void
   test: (kind: Kind) => void
 }) {
   const link = useContext(AssistantLink)
-  const { kind, row, agent, label, ready, issue, receipt } = item
+  const { kind, row, agent, label, issue, receipt } = item
   if (!row) return null
   const name = sources[kind].name
   const testLabel = kind === 'webhook' ? '测试助手' : '测试连接'
@@ -90,10 +90,10 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle, 
       </dl>
       <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1">
         <dt className="text-xs text-muted-foreground">运行状态</dt>
-        <dd><Badge variant={issue ? 'destructive-light' : ready ? 'success-light' : row.enabled ? 'info-light' : 'outline'}>{label}</Badge></dd>
+        <dd><Badge variant={issue ? 'destructive-light' : 'outline'}>{label}</Badge></dd>
         <dt className="text-xs text-muted-foreground">处理助手</dt>
         <dd className="min-w-0">
-          {link && agent ? link(agent.id, agent.name) : <span className="break-words">{agent?.name ?? '无可用绑定'}</span>}
+          {link && agent ? link(agent.id, agent.name) : <span className="wrap-anywhere">{agent?.name ?? '无可用绑定'}</span>}
         </dd>
       </dl>
       {issue && <div className="flex flex-wrap items-center justify-between gap-2">
@@ -101,10 +101,11 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle, 
         {recovery === 'computer' ? <Button asChild size="sm" variant="outline">
           <a href={'/assistants' + assistantTabHash('hosts', agent?.hostId)}><MonitorOff data-icon="inline-start" />{issue.action}</a>
         </Button> : <Button type="button" size="sm" variant="outline" disabled={!!pending}
-          onClick={() => edit(kind, recovery)}>
+          onClick={event => edit(kind, recovery, event.currentTarget)}>
           {issue.action}<ChevronRight data-icon="inline-end" />
         </Button>}
       </div>}
+      {!issue && testUnavailable && <p className="text-xs text-muted-foreground">{testUnavailable}</p>}
     </CardContent>
     <CardFooter className="flex-wrap justify-between gap-1">
       <Button type="button" variant="link" size="sm" className="min-w-0 text-muted-foreground hover:text-foreground"
@@ -114,7 +115,7 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle, 
       </Button>
       <div className="flex flex-wrap items-center justify-end gap-1">
         <Button type="button" size="sm" variant="ghost" aria-label={'配置' + name}
-          disabled={!!pending} onClick={() => edit(kind)}>
+          disabled={!!pending} onClick={event => edit(kind, undefined, event.currentTarget)}>
           <Settings2 data-icon="inline-start" />配置
         </Button>
         <Button id={'channel-test-' + kind} type="button" size="sm" variant="ghost" aria-label={testLabel + ' · ' + name}
@@ -136,8 +137,12 @@ export function ChannelsPanel({ active = true }: { active?: boolean }) {
   const picked = useRef<Kind | undefined>(undefined)
   const probe = useRef<AbortController | undefined>(undefined)
   const add = useRef<HTMLButtonElement>(null)
+  const configurationTrigger = useRef<HTMLButtonElement | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
-  const edit = (kind: Kind, recovery?: ChannelRecovery) => setEditing({ kind, recovery })
+  const edit = (kind: Kind, recovery?: ChannelRecovery, anchor?: HTMLButtonElement) => {
+    configurationTrigger.current = anchor ?? add.current
+    setEditing({ kind, recovery })
+  }
   const [pending, setPending] = useState<Kind>()
   const [error, setError] = useState('')
   const [refreshing, setRefreshing] = useState(false)
@@ -229,36 +234,42 @@ export function ChannelsPanel({ active = true }: { active?: boolean }) {
   const { groups, available } = channelOverview(view)
   const online = view.agents.filter(a => a.online).length
   const first = !groups.configured.length
+  const refreshControl = <RefreshButton label="刷新通道状态" run={reload} disabled={!!pending || !!editing} busy={refreshing} />
+  const addControl = available.length > 0 && <Button ref={add} type="button" size="sm" aria-haspopup="dialog"
+    disabled={!!pending} onClick={() => setPicking(true)}>
+    <Plus data-icon="inline-start" aria-hidden />添加通道
+  </Button>
   return <div className="flex min-w-0 flex-col gap-4">
     {refreshError}
+    <h2 className="sr-only" ref={heading} tabIndex={-1}>通道列表</h2>
     {first && <Card size="sm">
       <CardContent className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
+        <div className="flex min-w-0 flex-1 basis-60 flex-col gap-1">
           <CardTitle>接入第一个消息来源</CardTitle>
           <p className="text-sm text-muted-foreground">{online
             ? `有 ${online} 个在线助手可选。选择来源并绑定助手，回复会发回原通道。`
             : view.agents.length ? '助手所在的电脑均已离线，请先检查电脑连接。' : '请先启用自己的 ACP 助手，再选择消息来源。'}</p>
         </div>
-        {!online && <Button asChild variant="outline"><a href={view.agents.length ? '/assistants#computers' : '/assistants'}>
-          {view.agents.length ? '查看电脑' : '前往我的助手'}<ChevronRight data-icon="inline-end" />
-        </a></Button>}
+        <div className="flex flex-wrap items-center gap-2">
+          {refreshControl}
+          {!online && <Button asChild size="sm" variant="outline"><a href={view.agents.length ? '/assistants#computers' : '/assistants'}>
+            {view.agents.length ? '查看电脑' : '前往我的助手'}<ChevronRight data-icon="inline-end" aria-hidden />
+          </a></Button>}
+          {addControl}
+        </div>
       </CardContent>
     </Card>}
-    <h2 className="sr-only" ref={heading} tabIndex={-1}>通道列表</h2>
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
+    {!first && <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        {!first && <ToggleGroup aria-label="筛选消息来源" type="single" value={filter}
+        <ToggleGroup aria-label="筛选消息来源" type="single" value={filter}
           size="sm" variant="outline" spacing={0} onValueChange={value => { if (Object.hasOwn(filters, value)) setFilter(value as keyof typeof filters) }}>
           {(Object.keys(filters) as (keyof typeof filters)[]).map(key =>
             <ToggleGroupItem key={key} value={key}>{filters[key]} {groups[key].length}</ToggleGroupItem>)}
-        </ToggleGroup>}
-        <RefreshButton label="刷新通道状态" run={reload} disabled={!!pending || !!editing} busy={refreshing} />
+        </ToggleGroup>
+        {refreshControl}
       </div>
-      {!!available.length && <Button ref={add} type="button" size="sm" aria-haspopup="dialog"
-        className="justify-self-end" disabled={!!pending} onClick={() => setPicking(true)}>
-        <Plus data-icon="inline-start" />添加通道
-      </Button>}
-    </div>
+      {addControl}
+    </div>}
     {!first && (groups[filter].length ? <section aria-label="已配置通道" className={sourceGrid(groups.configured.length)}>
       {groups[filter].map(item => <ConnectedSource key={item.kind} item={item} analyze={operations.analyze}
         volume={item.row && operations.weeks?.get(item.row.id)?.totals.volume} pending={pending} edit={edit} test={testSaved}
@@ -277,7 +288,10 @@ export function ChannelsPanel({ active = true }: { active?: boolean }) {
     {editing && <ChannelSheet kind={editing.kind} recovery={editing.recovery} view={view} onChange={next => {
       setView(next)
       if (next.channels.length !== view.channels.length) setFilter('configured')
-    }} close={() => setEditing(undefined)} returnFocusTo={() => add.current ?? heading.current} />}
+    }} close={() => setEditing(undefined)} returnFocusTo={() => {
+      const anchor = configurationTrigger.current
+      return anchor?.isConnected ? anchor : add.current ?? heading.current
+    }} />}
     {test && <ChannelTestDialog state={test}
       close={() => { probe.current?.abort(); setTest(undefined) }} retry={() => void testSaved(test.kind)}
       returnFocusTo={() => document.getElementById('channel-test-' + test.kind) ?? heading.current} />}

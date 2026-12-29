@@ -1,6 +1,6 @@
 import { useHubState, hubLink, closeHubDetail, focusRow, useHubHash } from './navigation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChartNoAxesCombined, Inbox, RefreshCw, Search, X } from 'lucide-react'
+import { ArrowRight, ChartNoAxesCombined, Clock3, Inbox, ListChecks, RefreshCw, Search, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Spinner } from '@/components/spinner'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
@@ -10,14 +10,15 @@ import { QueryState, useLiveQuery } from './LiveList'
 import { Badge } from '@/components/reui/badge'
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import {api} from '@/lib/api'
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { api } from '@/lib/api'
 import { closeRoutingItem, getRoutingItem, getSmartRoutingAttentionCount, listRoutingItems, smartRoutingErrorMessage, type ItemFilter,
-  type RoutingItem, type SmartRoutingAttention, type SmartRoutingView } from './smartRoutingApi'
+  type ItemOverview, type RoutingItem, type SmartRoutingAttention, type SmartRoutingView } from './smartRoutingApi'
 import { formatRoutingTime } from './smartRoutingFlow'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
+import { Skeleton } from '@/components/ui/skeleton'
 import { ItemGrid, ItemStatus, RecentItems } from './RoutingItems'
 import { RoutingActivity } from './RoutingActivity'
 import { itemCounts } from './activitySeries'
@@ -51,30 +52,37 @@ export function Timeline({ id, close, refresh, navigate }: { navigate?: () => vo
   }
   return <Dialog open onOpenChange={open => { if (!open) close() }}>
     <DialogContent className="flex flex-col overflow-hidden sm:max-w-xl">
-      <DialogHeader className="shrink-0">
-        <DialogTitle className="line-clamp-2 break-all">{item?.title ?? '事项进展'}</DialogTitle>
-        <DialogDescription className="break-all">{item ? Array.from(new Set([item.source, item.threadId, item.ruleName, item.agentName].filter(Boolean))).join(' · ') : '查看消息、决定和处理结果'}</DialogDescription>
+      <DialogHeader className="max-h-[35dvh] shrink-0 overflow-y-auto pe-6">
+        <DialogTitle className="line-clamp-3 wrap-anywhere" title={item?.title}>{item?.title ?? '事项进展'}</DialogTitle>
+        <DialogDescription className="wrap-anywhere">{item ? Array.from(new Set([item.source, item.threadId, item.ruleName, item.agentName].filter(Boolean))).join(' · ') : '查看消息、决定和处理结果'}</DialogDescription>
       </DialogHeader>
       {!data || error ? <QueryState label="事项进展" error={error} retry={retry} /> : <>
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <ItemStatus item={data.item} processing />{data.item.eventCount} 条消息
           {data.item.wakeAt && <> · {formatRoutingTime(data.item.wakeAt)} 复查</>}
         </div>
-        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+        <div className="-mx-1 flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain px-1 py-1">
           {data.decision && <CurrentDecision key={data.decision.id} item={data.decision} onChanged={() => { refresh(); retry() }} />}
           <ProjectLink key={id} detail={data} refresh={retry} navigate={navigate} />
-        <ol className="flex flex-col gap-4" aria-label="处理历程">
-          {data.history.map((entry, index) => <li key={index} className="flex flex-col gap-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-medium">{kinds[entry.kind]}</span>
-              <span className="text-xs text-muted-foreground tabular-nums">{formatRoutingTime(entry.at)}</span>
-            </div>
-            <p className="text-sm break-all whitespace-pre-wrap">{entry.text}</p>
-          </li>)}
-        </ol>
+          <section className="flex min-w-0 flex-col gap-3" aria-label="处理历程">
+            <h3 className="text-sm font-semibold">处理历程</h3>
+            {data.history.length ? <ol className="flex flex-col gap-4 border-s ps-3">
+              {data.history.map((entry, index) => <li key={index} className="flex min-w-0 flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium">{kinds[entry.kind]}</span>
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {formatRoutingTime(entry.at)}
+                  </span>
+                </div>
+                <p className="wrap-anywhere text-sm leading-relaxed whitespace-pre-wrap">{entry.text}</p>
+              </li>)}
+            </ol> : <p className="text-sm text-muted-foreground">暂无历程记录</p>}
+          </section>
         </div>
         {['waiting', 'decision', 'blocked'].includes(data.item.status) &&
-          <Button type="button" variant="outline" className="self-end" onClick={() => setConfirm(data.item)}>关闭事项</Button>}
+          <DialogFooter className="shrink-0">
+            <Button type="button" variant="outline" onClick={() => setConfirm(data.item)}>关闭事项</Button>
+          </DialogFooter>}
         <AlertDialog open={!!confirm} onOpenChange={open => { if (!open && !pending) setConfirm(null) }}>
           <AlertDialogContent size="sm">
             <AlertDialogHeader>
@@ -93,6 +101,46 @@ export function Timeline({ id, close, refresh, navigate }: { navigate?: () => vo
       </>}
     </DialogContent>
   </Dialog>
+}
+
+export function IntakeSummary({ overview, select }: { overview?: ItemOverview; select: (filter: ItemFilter) => void }) {
+  const decision = overview?.counts.decision ?? 0
+  const blocked = overview?.counts.blocked ?? 0
+  return <Frame dense spacing="sm" role="region" aria-label="事项概览">
+    <FramePanel className="@container">
+      {!overview ? <div className="grid grid-cols-2 gap-4 @min-[32rem]:grid-cols-3" role="status" aria-label="正在加载事项概览">
+        {[0, 1, 2].map(index => <div className="flex flex-col gap-2" key={index}><Skeleton className="h-4 w-20" /><Skeleton className="h-7 w-12" /></div>)}
+      </div> : <dl className="grid grid-cols-2 gap-4 @min-[32rem]:grid-cols-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <dt className="flex items-center gap-1.5 font-medium"><ListChecks className="size-4 text-muted-foreground" aria-hidden />需介入</dt>
+          <dd className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <span className="text-2xl font-semibold tracking-tight tabular-nums">{decision + blocked}</span>
+            <span className="text-xs text-muted-foreground">件</span>
+          </dd>
+          <dd className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground tabular-nums">
+            {decision > 0 ? <Button type="button" size="xs" variant="outline" onClick={() => select('decision')}>{decision} 待决策</Button> : <span>0 待决策</span>}
+            {blocked > 0 ? <Button type="button" size="xs" variant="outline" onClick={() => select('blocked')}>{blocked} 受阻</Button> : <span>· 0 受阻</span>}
+          </dd>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <dt className="flex items-center gap-1.5 font-medium"><Clock3 className="size-4 text-muted-foreground" aria-hidden />跟进中</dt>
+          <dd className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <span className="text-2xl font-semibold tracking-tight tabular-nums">{overview.following}</span>
+            <span className="text-xs text-muted-foreground">件</span>
+          </dd>
+          <dd className="text-xs text-muted-foreground tabular-nums">{overview.nextWakeAt ? `下次复查 ${formatRoutingTime(overview.nextWakeAt).slice(5)}` : '暂无复查安排'}</dd>
+        </div>
+        <div className="col-span-2 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 border-t pt-2 @min-[32rem]:col-auto @min-[32rem]:flex-col @min-[32rem]:border-t-0 @min-[32rem]:pt-0">
+          <dt className="flex items-center gap-1.5 font-medium"><Inbox className="size-4 text-muted-foreground" aria-hidden />{overview.intake ? '近 24 小时收件' : '事项关联消息'}</dt>
+          <dd className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <span className="font-semibold tracking-tight tabular-nums @min-[32rem]:text-2xl">{overview.intake?.received ?? overview.messages}</span>
+            <span className="text-xs text-muted-foreground">条</span>
+          </dd>
+          <dd className="text-xs text-muted-foreground tabular-nums">{overview.intake ? `来自 ${overview.intake.sources} 个来源 · 已去重` : `关联 ${overview.all} 件事项`}</dd>
+        </div>
+      </dl>}
+    </FramePanel>
+  </Frame>
 }
 
 function GettingStarted({ view, go }: { view: SmartRoutingView; go: (tab: RoutingDestination) => void }) {
@@ -132,6 +180,7 @@ export function Workbench({ view, onCount, go }: {
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const decisionRequest = useRef<AbortController | undefined>(undefined)
   const list = useRef<HTMLElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
   const [text,setText]=useHubState<string>('overviewText','')
   const [search,setSearch]=useHubState<string>('overviewSearch','')
   useEffect(() => {
@@ -207,8 +256,10 @@ export function Workbench({ view, onCount, go }: {
   }
   const closeDecision = (id: string) => setDecision(current => current?.id === id ? undefined : current)
   return <div className="flex min-w-0 flex-col gap-4">
-    {!!sync?.total && <Button asChild variant="outline"><a href="/smart-routing#runs/pending" >{sync.total} 条消息待同步 · 查看项目写入状态</a></Button>}
-    {(!error || overview) && <RoutingOverview overview={overview} select={jump} />}
+    {(!error || overview) && <IntakeSummary overview={overview} select={jump} />}
+    {!!sync?.total && <Button asChild variant="outline" className="self-start"><a href="/smart-routing#runs/pending">
+      {sync.total} 条消息待同步<ArrowRight data-icon="inline-end" aria-hidden />
+    </a></Button>}
     {overview && <Dialog open={stats} onOpenChange={setStats}>
       <DialogContent className="flex flex-col overflow-hidden sm:max-w-6xl">
         <DialogHeader>
@@ -217,7 +268,7 @@ export function Workbench({ view, onCount, go }: {
             {overview.intake ? `近 24 小时从 ${overview.intake.sources} 个来源收到 ${overview.intake.received} 条去重消息。` : '同一事项的多条消息合并统计。'}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+        <div className="-mx-1 flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain px-1 py-1">
           <RoutingOverview overview={overview} select={fromStats} />
           <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
             <RoutingActivity overview={overview} refresh={refresh} showRuns={() => go('runs')} showItems={() => fromStats('all')} />
@@ -232,42 +283,54 @@ export function Workbench({ view, onCount, go }: {
     <section className="min-w-0 scroll-mt-4" tabIndex={-1} aria-label="跟进与结果" ref={list}>
       <Frame dense>
         <FrameHeader className="flex-row flex-wrap items-center justify-between gap-2">
-          <FrameTitle role="heading" aria-level={2}>跟进与结果</FrameTitle>
+          <div className="flex flex-wrap items-center gap-2">
+            <FrameTitle role="heading" aria-level={2}>跟进与结果</FrameTitle>
+            {search && data && <span className="text-xs text-muted-foreground tabular-nums" role="status">{data.total} 件匹配</span>}
+          </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <InputGroup className="min-w-36 flex-1 sm:w-64 sm:flex-none">
-              <InputGroupInput aria-label="搜索事项" placeholder="搜索标题、来源或助手" maxLength={100} value={text} onChange={e => setText(e.target.value)} />
-              <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
-            </InputGroup>
-            {text && <Button type="button" size="icon" variant="ghost" aria-label="清空搜索" onClick={() => setText('')}><X aria-hidden /></Button>}
-            {search && data && <span className="text-xs text-muted-foreground" role="status">{data.total} 件匹配</span>}
-            {!!overview?.all && <Button type="button" variant="outline" onClick={() => setStats(true)}>
+            {overview && (overview.all > 0 || (overview.intake?.received ?? 0) > 0) && <Button type="button" size="sm" variant="outline" aria-haspopup="dialog" onClick={() => setStats(true)}>
               <ChartNoAxesCombined data-icon="inline-start" aria-hidden />处理统计
             </Button>}
-            <Button type="button" variant="outline" onClick={error ? retry : refresh}><RefreshCw aria-hidden data-icon="inline-start" />刷新</Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => { if (error) retry(); refresh() }}><RefreshCw aria-hidden data-icon="inline-start" />刷新</Button>
           </div>
         </FrameHeader>
         <FramePanel className="@container p-0">
-          <div className="border-b p-3 @min-[38rem]:hidden">
-            <Select value={filter} onValueChange={value => select(value as ItemFilter)}>
-              <SelectTrigger className="w-full" aria-label="按事项状态筛选"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {Object.entries(filters).map(([key, label]) => <SelectItem key={key} value={key}>
-                  {label}{counts && ` · ${counts[key as ItemFilter]} 件`}
-                </SelectItem>)}
-              </SelectContent>
-            </Select>
+          <div className="flex min-w-0 flex-col gap-2 border-b p-3 @min-[19rem]:flex-row @min-[19rem]:items-center @min-[38rem]:flex-wrap @min-[58rem]:justify-between">
+            <InputGroup className="w-full min-w-0 @min-[19rem]:flex-1 @min-[38rem]:max-w-72">
+              <InputGroupInput ref={searchInput} aria-label="搜索事项" placeholder="标题、来源或助手" maxLength={100} value={text} onChange={e => setText(e.target.value)} />
+              <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
+              {text && <InputGroupAddon align="inline-end">
+                <InputGroupButton type="button" size="icon-xs" aria-label="清空搜索" onClick={() => {
+                  setText('')
+                  setSearch('')
+                  setPage(1)
+                  searchInput.current?.focus()
+                }}><X aria-hidden /></InputGroupButton>
+              </InputGroupAddon>}
+            </InputGroup>
+            <div className="min-w-0 @min-[19rem]:max-w-[48%] @min-[38rem]:hidden">
+              <Select value={filter} onValueChange={value => select(value as ItemFilter)}>
+                <SelectTrigger className="w-full" aria-label="按事项状态筛选"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {Object.entries(filters).map(([key, label]) => <SelectItem key={key} value={key}>
+                    {label}{counts && !search && ` · ${counts[key as ItemFilter]} 件`}
+                  </SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <Tabs value={filter} onValueChange={value => select(value as ItemFilter)} className="hidden min-w-0 overflow-x-auto overflow-y-hidden @min-[38rem]:flex @min-[38rem]:basis-full @min-[58rem]:basis-auto">
+              <TabsList variant="line" aria-label="按事项状态筛选" className="gap-3">
+                {Object.entries(filters).map(([key, label]) => <TabsTrigger value={key} key={key}>{label}
+                  {counts && !search && <Badge variant={key === filter ? 'invert' : 'secondary'} radius="full">{counts[key as ItemFilter]}</Badge>}
+                </TabsTrigger>)}
+              </TabsList>
+            </Tabs>
           </div>
-          <Tabs value={filter} onValueChange={value => select(value as ItemFilter)} className="hidden overflow-x-auto overflow-y-hidden border-b px-3 py-1 @min-[38rem]:flex">
-            <TabsList variant="line" aria-label="按事项状态筛选" className="gap-3">
-              {Object.entries(filters).map(([key, label]) => <TabsTrigger value={key} key={key}>{label}
-                {counts && <Badge variant={key === filter ? 'invert' : 'secondary'} radius="full">{counts[key as ItemFilter]}</Badge>}
-              </TabsTrigger>)}
-            </TabsList>
-          </Tabs>
           {error || !data ? <div className="p-4"><QueryState label="事项" error={error} retry={retry} /></div> : data.items.length ?
             <ItemGrid data={data} open={openProgress} process={process} opening={opening} go={next => { setPage(next); focusList() }} /> :
             search || filter !== 'all' ? <EmptyState icon={<Inbox />} title="没有匹配的事项"
-              action={<Button variant="outline" type="button" onClick={all}>查看全部</Button>} /> :
+              desc="试试其他关键词或恢复全部事项。"
+              action={<Button variant="outline" type="button" onClick={all}>清空筛选</Button>} /> :
             <GettingStarted view={view} go={go} />}
         </FramePanel>
       </Frame>

@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { useId, useState, type ReactNode } from 'react'
+import { ChevronDown, Diamond } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
 import { FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
@@ -20,7 +20,7 @@ type Props = {
 function ProjectInfo({ project, rows, open }: Pick<Props, 'project' | 'rows' | 'open'>) {
   const [visible, setVisible] = useState(false)
   const roots = projectTasks(project).filter(t => !t.parent && !t.cancelled)
-  const milestones = rows.filter((t) => t.milestone).sort(dueOrder)
+  const milestones = rows.filter(t => t.milestone && !t.cancelled).sort(dueOrder)
   return (
     <Popover open={visible} onOpenChange={setVisible}>
       <PopoverTrigger asChild>
@@ -60,7 +60,7 @@ function ProjectInfo({ project, rows, open }: Pick<Props, 'project' | 'rows' | '
         )}
         {milestones.length > 0 && (
           <div className="flex min-w-0 flex-col gap-1 border-t pt-2">
-            <span className="text-xs text-muted-foreground">里程碑</span>
+            <span className="font-medium">里程碑</span>
             {milestones.map((t) => (
               <Button
                 type="button"
@@ -73,8 +73,9 @@ function ProjectInfo({ project, rows, open }: Pick<Props, 'project' | 'rows' | '
                   open(t)
                 }}
               >
+                <Diamond aria-hidden />
                 <span className="min-w-0 flex-1 truncate text-start">{t.title}</span>
-                <span className="tabular-nums">{t.progress === 100 ? '已达成' : t.due}</span>
+                <span className="shrink-0 text-muted-foreground tabular-nums">{t.progress === 100 ? '已达成' : t.due || '未排期'}</span>
               </Button>
             ))}
           </div>
@@ -100,21 +101,22 @@ export function ProjectHeader({ project: p, stats, rows, open, children }: Props
   const rate = stats.progress
   const waiting = current && stats.ready && !p.owned
   const [collapsed, setCollapsed] = useState(false)
+  const summaryId = useId()
   const delays = conflicts(p)
   const affected = rows.filter(t => delays.has(t.id))
   const hasNotice = current && (affected.length > 0 || stats.overdue > 0 || stats.blocked > 0 || waiting)
   return (
     <>
       <FrameHeader className="shrink-0 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 @min-[36rem]:grid-cols-[minmax(0,1fr)_auto_auto]">
-        <div className="flex min-w-0 items-center gap-2">
-          <FrameTitle className="truncate" title={p.name}>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <FrameTitle className="line-clamp-2 min-w-0 wrap-anywhere" title={p.name}>
             {p.name}
           </FrameTitle>
           {p.eventInbox && <Button variant="outline" size="sm" asChild><a href="/smart-routing#runs/archive">分诊归档</a></Button>}
           <Badge variant={current && stats.ready ? 'success-light' : 'outline'}>{current && stats.ready ? '已完成' : phaseNames[p.phase ?? 'planning']}</Badge>
         </div>
         {(p.goal || p.criteria) && (
-          <p className="col-span-2 row-start-2 truncate text-xs text-muted-foreground @min-[36rem]:col-span-1">
+          <p className="col-span-2 row-start-2 line-clamp-2 wrap-anywhere text-xs text-muted-foreground @min-[36rem]:col-span-1">
             {p.goal || p.criteria}
           </p>
         )}
@@ -127,7 +129,7 @@ export function ProjectHeader({ project: p, stats, rows, open, children }: Props
                     <Badge variant="warning-light">{affected.length} 项晚于里程碑</Badge>
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent className="max-h-64 overflow-y-auto">
+                <PopoverContent className="max-h-[min(16rem,var(--radix-popover-content-available-height))] max-w-[calc(100vw-2rem)] overflow-y-auto">
                   <PopoverTitle>晚于里程碑的子任务</PopoverTitle>
                   {affected.map(t => (
                     <Button type="button" variant="ghost" size="sm" key={t.id} onClick={() => open(t)}>
@@ -147,7 +149,7 @@ export function ProjectHeader({ project: p, stats, rows, open, children }: Props
         )}
         <div className="col-start-2 row-start-1 flex items-center gap-2 @min-[36rem]:col-start-3 @min-[36rem]:row-span-2">
           <Button type="button" size="icon-sm" variant="ghost" className="@min-[36rem]:hidden"
-            aria-label={collapsed ? '展开项目摘要' : '收起项目摘要'} aria-expanded={!collapsed}
+            aria-label={collapsed ? '展开项目摘要' : '收起项目摘要'} aria-expanded={!collapsed} aria-controls={summaryId}
             onClick={() => setCollapsed(v => !v)}>
             <ChevronDown aria-hidden className={collapsed ? '' : 'rotate-180'} />
           </Button>
@@ -155,7 +157,7 @@ export function ProjectHeader({ project: p, stats, rows, open, children }: Props
           {children}
         </div>
       </FrameHeader>
-      <FramePanel fit className={collapsed ? 'hidden shrink-0 @min-[36rem]:block' : 'shrink-0'}>
+      <FramePanel id={summaryId} fit className={collapsed ? 'hidden shrink-0 @min-[36rem]:block' : 'shrink-0'}>
         <dl className="grid grid-cols-2 gap-y-2 text-sm tabular-nums @min-[36rem]:grid-cols-[1fr_1fr_1fr_1.35fr]">
           <Fact label="项目负责人" className="pe-3">
             <Person member={p.owner} />

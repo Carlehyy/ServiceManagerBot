@@ -39,21 +39,23 @@ export function SharedAppCard({ app, pending, onOpen, onEdit, onTrash, onPublish
       <div className="flex min-w-0 items-start gap-3">
         <AppIcon app={app} />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <CardTitle role="heading" aria-level={3} className="wrap-anywhere">{app.name}</CardTitle>
+          <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-2 gap-y-1">
+            <CardTitle role="heading" aria-level={3} className="min-w-0 wrap-anywhere">{app.name}</CardTitle>
+            <Badge variant="outline">{APP_CATEGORIES[appCategory(app)]}</Badge>
+          </div>
           <p className="text-xs text-muted-foreground wrap-anywhere">
             <span>{market ? <AppOwner app={app} /> : sharedAppStatusLabel(app)}</span>
             {manage && app.web?.draftId && <> · 有草稿</>}
           </p>
         </div>
-        <Badge variant="outline">{APP_CATEGORIES[appCategory(app)]}</Badge>
       </div>
     </CardHeader>
     <CardContent className="flex flex-1 flex-col justify-between gap-3">
-      <p className="line-clamp-2 text-sm text-muted-foreground wrap-anywhere">{app.description || '暂无用途说明'}</p>
+      {app.description && <p className="line-clamp-2 text-sm text-muted-foreground wrap-anywhere">{app.description}</p>}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <div className="flex flex-wrap items-center gap-2">
           <span>{sharedAppKindLabel(app.kind)}</span>
-          {app.kind === 'web' && <span className="min-w-0 truncate tabular-nums">{app.web?.version ?? '未上传'}</span>}
+          {app.kind === 'web' && <span className="min-w-0 wrap-anywhere tabular-nums">{app.web?.version ?? '未上传'}</span>}
         </div>
         <time className="text-xs text-muted-foreground tabular-nums" title={formatSharedAppTime(app.updatedAt)}
           dateTime={Number.isFinite(updatedAt.getTime()) ? updatedAt.toISOString() : undefined}>更新于 {formatSharedAppTime(app.updatedAt).slice(0, 10)}</time>

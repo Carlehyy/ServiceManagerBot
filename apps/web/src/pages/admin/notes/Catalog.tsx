@@ -16,7 +16,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardTitle } from '@/components/ui/card'
-import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Empty, EmptyHeader, EmptyTitle, EmptyMedia, EmptyDescription } from '@/components/ui/empty'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -59,12 +59,13 @@ export function Retry({ retry, message, trace }: { retry: () => void; message: s
 }
 
 function SearchBox({ value, change, label }: { value: string; change: (value: string) => void; label: string }) {
+  const input = useRef<HTMLInputElement>(null)
   return (
     <InputGroup className="min-w-0 max-w-72 flex-1">
       <InputGroupInput
-        type="search"
+        ref={input}
         aria-label={label}
-        placeholder={label === '搜索标题和内容' ? label : '搜索模板'}
+        placeholder={label}
         maxLength={120}
         value={value}
         onChange={(e) => change(e.target.value)}
@@ -72,6 +73,12 @@ function SearchBox({ value, change, label }: { value: string; change: (value: st
       <InputGroupAddon>
         <Search aria-hidden />
       </InputGroupAddon>
+      {value && <InputGroupAddon align="inline-end">
+        <InputGroupButton type="button" size="icon-xs" aria-label="清空搜索" onClick={() => {
+          change('')
+          input.current?.focus()
+        }}><X aria-hidden /></InputGroupButton>
+      </InputGroupAddon>}
     </InputGroup>
   )
 }
@@ -106,35 +113,22 @@ const Entry = memo(function Entry({
       <CardContent className="flex min-w-0 items-center gap-3">
         <Preview id={id} doc={doc} preview={note.preview} excerpt={note.excerpt} />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div className="flex items-start justify-between gap-2">
-            <CardTitle className="truncate">
-              <a href={'#note/' + note.id} className="after:absolute after:inset-0">
-                {title}
-              </a>
-            </CardTitle>
-            <span className="hidden shrink-0 text-xs text-muted-foreground tabular-nums sm:inline">{time}</span>
-          </div>
+          <CardTitle className="line-clamp-2 min-w-0 wrap-anywhere">
+            <a href={'#note/' + note.id} className="after:absolute after:inset-0" title={title}>
+              {title}
+            </a>
+          </CardTitle>
           <p className="truncate text-sm text-muted-foreground">
             {showExcerpt ? note.excerpt : note.description || note.excerpt || templates[id][1]}
           </p>
-          <div className="flex items-center gap-2">
-            <Badge variant={doc ? 'outline' : 'secondary'}>{doc ? '文档' : '白板'}</Badge>
-            <span className="min-w-0 truncate text-xs text-muted-foreground tabular-nums sm:hidden" title={time}>
-              {updated.toLocaleString('zh-CN', {
-                month: '2-digit',
-                day: '2-digit',
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
-            </span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              aria-haspopup="dialog"
-              className="relative ml-auto"
-              onClick={() => manage(note)}
-            >
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline">{doc ? '文档' : '白板'}</Badge>
+            <time className="text-xs text-muted-foreground tabular-nums" title={time}>
+              <span className="hidden sm:inline">{time}</span>
+              <span className="sm:hidden">{updated.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })}</span>
+            </time>
+            <Button type="button" variant="ghost" size="sm" aria-haspopup="dialog"
+              aria-label={`更多操作：${title}`} className="relative ml-auto" onClick={() => manage(note)}>
               更多操作
             </Button>
           </div>
@@ -337,7 +331,7 @@ export function Catalog({ hidden, username, archived }: { hidden: boolean; usern
   let content: ReactNode
   if (empty)
     content = (
-      <Empty className="flex-1">
+      <Empty>
         <EmptyHeader>
           <EmptyMedia variant="icon">{archived ? <Archive /> : <NotebookPen />}</EmptyMedia>
           <EmptyTitle>{archived ? '归档库为空' : '还没有笔记'}</EmptyTitle>
@@ -400,7 +394,7 @@ export function Catalog({ hidden, username, archived }: { hidden: boolean; usern
             </Select>
           </div>
           {!archived && (
-            <div className="ml-auto flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <Button variant="outline" asChild>
                 <a id="notes-library" href="#archive">
                   <Archive />

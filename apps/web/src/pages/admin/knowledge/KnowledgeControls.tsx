@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { ArrowDownWideNarrow, ChevronDown, RefreshCw, Search, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -5,11 +6,15 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '
 import { Spinner } from '@/components/spinner'
 
 export function NameSearch({ label, value, change, maxLength }: { label: string; value: string; maxLength?: number; change: (value: string) => void }) {
+  const input = useRef<HTMLInputElement>(null)
   return <InputGroup>
     <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
-    <InputGroupInput aria-label={label} placeholder={label} maxLength={maxLength} value={value} onChange={event => change(event.target.value)} />
+    <InputGroupInput ref={input} aria-label={label} placeholder={label} maxLength={maxLength} value={value} onChange={event => change(event.target.value)} />
     {value && <InputGroupAddon align="inline-end">
-      <InputGroupButton type="button" size="icon-xs" aria-label="清除搜索" onClick={() => change('')}><X aria-hidden /></InputGroupButton>
+      <InputGroupButton type="button" size="icon-xs" aria-label="清除搜索" onClick={() => {
+        change('')
+        input.current?.focus()
+      }}><X aria-hidden /></InputGroupButton>
     </InputGroupAddon>}
   </InputGroup>
 }

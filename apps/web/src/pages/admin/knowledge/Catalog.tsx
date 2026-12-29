@@ -69,21 +69,21 @@ function LibraryRow({ library, refresh, open, edit, starred, toggle, remove, res
   return <CardContent className="relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 @4xl/library:grid-cols-[minmax(0,1fr)_auto_7.75rem] @4xl/library:gap-6">
     {!trashed && <Label htmlFor={openId} aria-hidden title={[library.name, library.description].filter(Boolean).join(' · ')}
       className="absolute inset-x-0 -inset-y-(--card-spacing) cursor-pointer transition-colors hover:bg-muted/50" />}
-    <div className="pointer-events-none relative flex min-w-0 items-center gap-3">
+    <div className="pointer-events-none relative col-span-full flex min-w-0 items-center gap-3 @lg/library:col-span-1">
       <IconTile variant="soft" data-swatch={owned ? 'blue' : library.canManage ? 'teal' : 'violet'} aria-hidden>
         <Icon />
       </IconTile>
       <div className="flex min-w-0 flex-col gap-1">
-        <div className="flex min-w-0 flex-col items-start gap-1 @lg/library:flex-row @lg/library:items-center @lg/library:gap-2">
-          <CardTitle className="max-w-full truncate">{library.name}</CardTitle>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <CardTitle className="line-clamp-2 min-w-0 max-w-full wrap-anywhere">{library.name}</CardTitle>
           <Badge variant="outline"><CategoryLabel name={library.category ?? defaultCategory} /></Badge>
         </div>
-        {library.description && <CardDescription className="truncate">
+        {library.description && <CardDescription className="line-clamp-2 wrap-anywhere @4xl/library:line-clamp-1">
           {library.description}
         </CardDescription>}
       </div>
     </div>
-    <div className="pointer-events-none relative col-span-full row-start-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground tabular-nums @4xl/library:col-span-1 @4xl/library:row-auto @4xl/library:grid @4xl/library:grid-cols-[6rem_12rem_8rem] @4xl/library:text-sm">
+    <div className="pointer-events-none relative row-start-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @lg/library:col-span-full text-xs text-muted-foreground tabular-nums @4xl/library:col-span-1 @4xl/library:row-auto @4xl/library:grid @4xl/library:grid-cols-[6rem_12rem_8rem] @4xl/library:text-sm">
       {library.count !== undefined && <span className="flex items-center gap-1.5">
         <Files aria-hidden className="size-3.5" />{library.count} 份文档
       </span>}
@@ -101,7 +101,7 @@ function LibraryRow({ library, refresh, open, edit, starred, toggle, remove, res
         </time>}
       </>}
     </div>
-    <div className="relative flex items-center justify-end gap-1 justify-self-end">
+    <div className="relative col-start-2 row-start-2 flex items-center justify-end gap-1 justify-self-end @lg/library:row-start-1 @4xl/library:col-start-3">
       {trashed ? <Button type="button" size="sm" variant="outline" disabled={restoring}
         aria-label={'恢复知识库 ' + library.name} onClick={restore}>
         {restoring ? <Spinner data-icon="inline-start" /> : <RotateCcw data-icon="inline-start" aria-hidden />}恢复
@@ -267,7 +267,7 @@ export function Catalog({
     <>
       <header className="@container/catalog">
         <h1 id="knowledge-library-heading" tabIndex={-1} className="sr-only">知识库</h1>
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           <div className="flex w-full flex-wrap items-center gap-2 @3xl/catalog:w-auto">
             <Select value={scope} onValueChange={scope => update({ ...view, scope })}>
               <SelectTrigger aria-label="知识库范围"><SelectValue /></SelectTrigger>
@@ -299,10 +299,10 @@ export function Catalog({
               </SelectContent>
             </Select>
           </div>
-          <div className="min-w-32 max-w-56 grow basis-32">
+          <div className="min-w-32 flex-1 @3xl/catalog:max-w-64">
             <NameSearch label="搜索知识库" maxLength={240} value={view.query} change={query => update({ ...view, query })} />
           </div>
-          <div className="flex grow items-center justify-end gap-1">
+          <div className="flex shrink-0 items-center justify-end gap-1">
             <SortMenu label="知识库排序" value={view.sort}
               options={{ 最近更新: '最近更新', 名称升序: '名称升序', 文档数量: '文档数量' }}
               change={sort => update({ ...view, sort })} />

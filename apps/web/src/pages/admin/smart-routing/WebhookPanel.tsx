@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, BookOpen, Check, Copy, Ellipsis, KeyRound, Link2, Plus, RefreshCw, Trash2, Webhook } from 'lucide-react'
 import { toast } from 'sonner'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
-import { CodeWindow } from '@/components/layout'
+import { CodeWindow, EmptyState } from '@/components/layout'
 import { RequiredMark } from '@/components/required-mark'
 import { Spinner } from '@/components/spinner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -22,6 +22,14 @@ import { Switch } from '@/components/ui/switch'
 import { copyText } from '@/lib/clipboard'
 import { createSmartRoutingKey, setChannelActive, verifyChannel, revokeSmartRoutingKey, smartRoutingErrorMessage, type SmartRoutingKey } from './smartRoutingApi'
 import { formatRoutingTime, ingestExample, ingestUrl } from './smartRoutingFlow'
+
+function receptionStatus(key: SmartRoutingKey) {
+  if (key.expired) return { label: '密钥失效', variant: 'destructive-light' } as const
+  if (!key.active) return { label: '已暂停', variant: 'outline' } as const
+  if (key.lastUsedAt) return { label: '接收中', variant: 'outline' } as const
+  if (key.verifiedAt) return { label: '已验证，待收件', variant: 'outline' } as const
+  return { label: '待验证', variant: 'warning-light' } as const
+}
 
 function ChannelKeyDialog({ channel, close, rotate }: {
   channel: SmartRoutingKey
@@ -235,7 +243,9 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules, rules=[] }: {
     }
   }
 
-  const active = keys.filter(key => key.active).length
+  const statuses = keys.map(receptionStatus)
+  const receiving = statuses.filter(status => status.label === '接收中').length
+  const unverified = statuses.filter(status => status.label === '待验证').length
   const openCreation = (element: HTMLElement) => {
     trigger.current = element
     setCreating(true)
@@ -259,7 +269,8 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules, rules=[] }: {
                 接收通道
               </FrameTitle>
               <FrameDescription>
-                {keys.length ? `共 ${keys.length} 个通道，${active} 个接收中` : '每个信息系统可使用独立通道。'}
+                {keys.length ? `共 ${keys.length} 个通道 · ${receiving} 个接收中` +
+                  (unverified ? ` · ${unverified} 个待验证` : '') : '每个信息系统可使用独立通道。'}
               </FrameDescription>
             </div>
           </div>
@@ -286,7 +297,8 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules, rules=[] }: {
         )}
         {!keys.length ? (
           <FramePanel>
-            <EmptyKeys />
+            <EmptyState icon={<KeyRound />} title="还没有通道"
+              desc="为工单系统、告警平台等来源创建独立接收地址和密钥。" />
           </FramePanel>
         ) : (
           <FramePanel className="@container p-0">
@@ -302,7 +314,7 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules, rules=[] }: {
                 </TableRow>
               </TableHeader>
               <TableBody className="@max-[54rem]:block">
-                {keys.map(key => (
+                {keys.map((key, index) => (
                   <TableRow
                     key={key.id}
                     className="@max-[54rem]:grid @max-[54rem]:grid-cols-[minmax(0,1fr)_auto] @max-[54rem]:items-center"
@@ -312,7 +324,7 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules, rules=[] }: {
                         <IconTile variant="outline" size="sm" aria-hidden>
                           <Webhook />
                         </IconTile>
-                        <span className="break-all font-medium">{key.name}</span>
+                        <span className="min-w-0 wrap-anywhere font-medium">{key.name}</span>
                       </div>
                       <span className="text-xs text-muted-foreground">{key.separate ? '逐条处理' : '按业务编号跟进'}</span>
                     </TableCell>
@@ -325,17 +337,7 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules, rules=[] }: {
                           </Button>
                         </div>
                       )}
-                      {key.expired ? (
-                        <Badge variant="destructive-light">密钥失效</Badge>
-                      ) : !key.active ? (
-                        <Badge variant="outline">已暂停</Badge>
-                      ) : key.lastUsedAt ? (
-                        <Badge variant="success-light">接收中</Badge>
-                      ) : key.verifiedAt ? (
-                        <Badge variant="info-light">已验证，待收件</Badge>
-                      ) : (
-                        <Badge variant="outline">待验证</Badge>
-                      )}
+                      <Badge variant={statuses[index].variant}>{statuses[index].label}</Badge>
                     </TableCell>
                     <TableCell className="tabular-nums @max-[54rem]:col-span-2">
                       <span className="text-muted-foreground @min-[54rem]:hidden">近 24 小时 </span>
@@ -764,15 +766,4 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules, rules=[] }: {
       </AlertDialog>
     </>
   )
-}
-
-/** 还没有通道时的占位：比一行灰字更明确地告诉用户下一步做什么。 */
-function EmptyKeys() {
-  return <div className="flex items-center gap-3 py-2">
-    <IconTile variant="soft" size="sm" className="text-muted-foreground" aria-hidden><KeyRound /></IconTile>
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <p className="text-sm font-medium">还没有通道</p>
-      <p className="text-xs text-muted-foreground">先用来源系统的名称新建通道。</p>
-    </div>
-  </div>
 }

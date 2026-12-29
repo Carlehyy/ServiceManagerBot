@@ -22,7 +22,7 @@ import type { Skin } from '@/lib/theme'
 import { Button } from '@/components/ui/button'
 import { PluginDownload } from './PluginDownload'
 import { Badge } from '@/components/reui/badge'
-import { Card, CardAction, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -97,6 +97,7 @@ export function PluginMarket({
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const back = useRef<HTMLButtonElement>(null)
+  const search = useRef<HTMLInputElement>(null)
   useEffect(() => {
     back.current?.focus()
   }, [])
@@ -141,7 +142,7 @@ export function PluginMarket({
             <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
               <InputGroup>
                 <InputGroupInput
-                  type="text"
+                  ref={search}
                   aria-label="搜索插件"
                   placeholder="搜索名称、分类或功能"
                   value={query}
@@ -154,8 +155,11 @@ export function PluginMarket({
                 </InputGroupAddon>
                 {query && (
                   <InputGroupAddon align="inline-end">
-                    <InputGroupButton size="icon-xs" aria-label="清空搜索" disabled={busy} onClick={() => setQuery('')}>
-                      <X />
+                    <InputGroupButton size="icon-xs" aria-label="清空搜索" disabled={busy} onClick={() => {
+                      setQuery('')
+                      search.current?.focus()
+                    }}>
+                      <X aria-hidden />
                     </InputGroupButton>
                   </InputGroupAddon>
                 )}
@@ -218,13 +222,13 @@ export function PluginMarket({
                         <div className="flex min-w-0 items-start gap-3">
                           <PluginIcon m={entry} />
                           <div className="flex min-w-0 flex-col gap-1 wrap-anywhere">
-                            <CardTitle>{entry.name}</CardTitle>
+                            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+                              <CardTitle>{entry.name}</CardTitle>
+                              <Badge variant="outline">{category(entry)}</Badge>
+                            </div>
                             <CardDescription>{entry.description}</CardDescription>
                           </div>
                         </div>
-                        <CardAction>
-                          <Badge variant="secondary">{category(entry)}</Badge>
-                        </CardAction>
                       </CardHeader>
                       <CardFooter className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs text-muted-foreground">

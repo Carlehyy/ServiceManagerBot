@@ -1,11 +1,13 @@
 import { closeHubDetail, focusRow, hubLink, useHubHash, useHubState } from './navigation'
+import { History, Inbox, RefreshCw, Search, X } from 'lucide-react'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useEffect, useState, useRef } from 'react'
 import { api } from '@/lib/api'
-import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
+import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
+import { EmptyState } from '@/components/layout'
 import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -13,6 +15,7 @@ import { formatRoutingTime } from './smartRoutingFlow'
 import { SMART_ROUTING_PATH } from './smartRoutingApi'
 import { RunsPanel } from './RunsPanel'
 import { Timeline } from './Workbench'
+import { Pages, QueryState } from './LiveList'
 
 type Entry = {
   ref: string
@@ -89,7 +92,7 @@ const labels: Record<string, string> = {
   completed: '本轮已处理',
   blocked: '受阻，待核实',
   closed: '已关闭',
-  decision: '待决定',
+  decision: '待决策',
   waiting: '待复查',
   failed: '失败',
   interrupted: '中断，待核实',
@@ -102,10 +105,28 @@ export function stepText(kind: string, detail: string) {
   return Object.hasOwn(labels, detail) ? labels[detail] : '请查看本轮处理结果'
 }
 
+function eventState(row: Entry) {
+  if (row.pending) return 'pending'
+  return row.final === 'ignored' ? 'ignored' : row.status || row.final || row.reason || ''
+}
+
 function state(row: Entry) {
-  return row.pending
-    ? '待同步'
-    : (labels[row.final === 'ignored' ? 'ignored' : row.status || row.final || row.reason || ''] ?? '已收件')
+  const key = eventState(row)
+  return key === 'pending' ? '待同步' : labels[key] ?? '已收件'
+}
+
+function eventTone(row: Entry) {
+  switch (eventState(row)) {
+    case 'pending':
+    case 'decision':
+    case 'interrupted':
+      return 'warning-light'
+    case 'failed':
+    case 'blocked':
+      return 'destructive-light'
+    default:
+      return 'outline'
+  }
 }
 
 function useRead<T>(path: string) {
@@ -173,7 +194,7 @@ function HistoryDialog({ id, close }: { id: string; close: () => void }) {
         ) : !data ? (
           <Skeleton className="h-24" aria-label="正在读取消息" />
         ) : (
-          <div className="flex min-h-0 flex-col gap-3 overflow-y-auto break-all text-sm">
+          <div className="-mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-1 py-1 wrap-anywhere text-sm">
             <p>
               {formatRoutingTime(data.event.received)} · {data.event.channel || '历史通道未知'} · {data.event.source} /{' '}
               {data.event.type}
@@ -272,9 +293,11 @@ function EventList({onCount,hash,scope}:{onCount:(n:number)=>void;hash:string;sc
   const runs=showRuns && !id
   const [page, setPage] = useHubState<number>(scope + '-page', 1)
   const [search, setSearch] = useHubState<string>(scope + '-search', '')
+  const [text, setText] = useHubState<string>(scope + '-text', search)
   const [pending, setPending] = useHubState<boolean>(scope + '-pending', mode === 'pending')
   const [archived, setArchived] = useHubState<boolean>(scope + '-archive', mode==='archive')
   const last = useRef('')
+  const searchInput = useRef<HTMLInputElement>(null)
   const { data, failed, refresh } = useRead<Page>(
     endpoint +
       '?page=' +
@@ -287,22 +310,32 @@ function EventList({onCount,hash,scope}:{onCount:(n:number)=>void;hash:string;sc
   )
   const root = task ? '#runs/task/' + task : ['archive','pending'].includes(mode)?'#runs/'+mode:'#runs'
   useEffect(() => {
+    if (text.trim() === search) return
+    const timer = window.setTimeout(() => { setSearch(text.trim()); setPage(1) }, 250)
+    return () => window.clearTimeout(timer)
+  }, [text, search, setSearch, setPage])
+  useEffect(() => {
     if (id) last.current = id
     else if (last.current && data) {
       focusRow('data-message', last.current, '[aria-label="搜索消息"]')
       last.current = ''
     }
   }, [id, data])
-  useEffect(() => {
-    if (data && !data.items.length && page > 1) setPage(Math.max(1, Math.ceil(data.total / 20)))
-  }, [data, page])
+  function clearSearch() {
+    setText('')
+    setSearch('')
+    setPage(1)
+    searchInput.current?.focus()
+  }
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-wrap gap-2">
-        <Button variant={!runs ? 'default' : 'outline'} onClick={() => setRuns(false)}>
+      <div className="flex flex-wrap gap-2" role="group" aria-label="追溯方式">
+        <Button type="button" size="sm" variant={!runs ? 'secondary' : 'outline'} aria-pressed={!runs} onClick={() => setRuns(false)}>
+          <Inbox data-icon="inline-start" aria-hidden />
           按消息
         </Button>
-        <Button variant={runs ? 'default' : 'outline'} onClick={() => setRuns(true)}>
+        <Button type="button" size="sm" variant={runs ? 'secondary' : 'outline'} aria-pressed={runs} onClick={() => setRuns(true)}>
+          <History data-icon="inline-start" aria-hidden />
           按运行
         </Button>
         {task && (
@@ -312,6 +345,7 @@ function EventList({onCount,hash,scope}:{onCount:(n:number)=>void;hash:string;sc
               hubLink('#runs')
               setPage(1)
               setSearch('')
+              setText('')
             }}
           >
             清除任务筛选
@@ -321,69 +355,55 @@ function EventList({onCount,hash,scope}:{onCount:(n:number)=>void;hash:string;sc
       {runs ? (
         <RunsPanel onCount={onCount} />
       ) : (
-        <Frame spacing="sm">
-          <FrameHeader className="flex flex-wrap items-center gap-2">
-            <FrameTitle>
-              {task ? '任务关联消息' : '收到的消息'} · {data?.total ?? '…'}
-            </FrameTitle>
-            <Input
-              className="min-w-0 flex-1 basis-48"
-              aria-label="搜索消息"
-              placeholder="标题、通道、业务或事件编号"
-              maxLength={100}
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value)
-                setPage(1)
-              }}
-            />
-            <Button
-              variant={pending ? 'default' : 'outline'}
-              onClick={() => {
+        <Frame dense spacing="sm" className="min-w-0">
+          <FrameHeader className="flex-row flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <FrameTitle role="heading" aria-level={2}>{task ? '任务关联消息' : '收到的消息'}</FrameTitle>
+              {data && <FrameDescription role="status">共 {data.total} 条消息</FrameDescription>}
+            </div>
+            <Button type="button" size="sm" variant="outline" onClick={refresh}><RefreshCw data-icon="inline-start" aria-hidden />刷新</Button>
+          </FrameHeader>
+          <FramePanel className="@container min-w-0 p-0">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 border-b p-3">
+              <InputGroup className="w-full @min-[35rem]:w-72">
+                <InputGroupInput ref={searchInput} aria-label="搜索消息" placeholder="标题、通道、业务或事件编号"
+                  maxLength={100} value={text} onChange={event => setText(event.target.value)} />
+                <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
+                {text && <InputGroupAddon align="inline-end">
+                  <InputGroupButton type="button" size="icon-xs" aria-label="清空搜索" onClick={clearSearch}><X aria-hidden /></InputGroupButton>
+                </InputGroupAddon>}
+              </InputGroup>
+              <Button type="button" aria-pressed={pending} variant={pending ? 'secondary' : 'outline'} onClick={() => {
                 setPending(!pending)
                 setArchived(false)
                 setPage(1)
-              }}
-            >
-              待同步
-            </Button>
-            <Button
-              variant={archived ? 'default' : 'outline'}
-              onClick={() => {
+              }}>待同步</Button>
+              <Button type="button" aria-pressed={archived} variant={archived ? 'secondary' : 'outline'} onClick={() => {
                 setArchived(!archived)
                 setPending(false)
                 setPage(1)
-              }}
-            >
-              分诊归档
-            </Button>
-            <Button variant="outline" onClick={refresh}>
-              刷新
-            </Button>
-          </FrameHeader>
-          <FramePanel className="@container min-w-0">
+              }}>分诊归档</Button>
+            </div>
             {failed ? (
-              '消息读取失败，请刷新重试'
+              <div className="p-3"><QueryState label="消息" error="请重试以重新读取消息。" retry={refresh} /></div>
             ) : !data ? (
-              <Skeleton className="h-24" aria-label="正在读取消息列表" />
+              <div className="p-3"><QueryState label="消息列表" error="" retry={refresh} /></div>
             ) : !data.items.length ? (
-              <div className="flex flex-wrap items-center gap-2">
-                暂无匹配消息
-                {(search || pending || archived) && (
+              <EmptyState icon={<Inbox />} title={search || pending || archived ? '没有匹配的消息' : '还没有收到消息'}
+                desc={search || pending || archived ? '清空筛选可查看此范围内的全部消息。' : '通道收到消息后，可在这里追溯分派和处理结果。'}
+                action={(search || pending || archived) ? (
                   <Button
+                    type="button"
                     variant="outline"
-                    size="sm"
                     onClick={() => {
-                      setSearch('')
+                      clearSearch()
                       setPending(false)
                       setArchived(false)
-                      setPage(1)
                     }}
                   >
                     清空筛选
                   </Button>
-                )}
-              </div>
+                ) : undefined} />
             ) : (
               <>
                 <Table className="@max-[44rem]:block">
@@ -398,7 +418,7 @@ function EventList({onCount,hash,scope}:{onCount:(n:number)=>void;hash:string;sc
                   <TableBody className="@max-[44rem]:block">
                     {data.items.map((row) => (
                       <TableRow key={row.ref} className="@max-[44rem]:grid @max-[44rem]:grid-cols-1">
-                        <TableCell className="whitespace-normal break-all">
+                        <TableCell className="wrap-anywhere whitespace-normal">
                           <a
                             className="font-medium underline underline-offset-4"
                             data-message={row.ref}
@@ -415,11 +435,11 @@ function EventList({onCount,hash,scope}:{onCount:(n:number)=>void;hash:string;sc
                             {row.eventId} · 重投 {row.repeats} 次 · {row.rounds} 轮
                           </p>
                         </TableCell>
-                        <TableCell className="whitespace-normal break-all">
+                        <TableCell className="wrap-anywhere whitespace-normal">
                           {row.channel || '历史通道未知'} · {row.source}
                         </TableCell>
                         <TableCell>
-                          <Badge variant={row.pending || row.status === 'blocked' ? 'warning-light' : 'outline'}>
+                          <Badge variant={eventTone(row)}>
                             {state(row)}
                           </Badge>
                         </TableCell>
@@ -428,20 +448,10 @@ function EventList({onCount,hash,scope}:{onCount:(n:number)=>void;hash:string;sc
                     ))}
                   </TableBody>
                 </Table>
-                {data.total > 20 && (
-                  <div className="flex items-center justify-end gap-2">
-                    <Button variant="outline" disabled={page <= 1} onClick={() => setPage(page - 1)}>
-                      上一页
-                    </Button>
-                    {page}
-                    <Button variant="outline" disabled={page * 20 >= data.total} onClick={() => setPage(page + 1)}>
-                      下一页
-                    </Button>
-                  </div>
-                )}
               </>
             )}
           </FramePanel>
+          {data && <Pages page={page} total={data.total} pageSize={20} go={setPage} />}
         </Frame>
       )}
       {id && (

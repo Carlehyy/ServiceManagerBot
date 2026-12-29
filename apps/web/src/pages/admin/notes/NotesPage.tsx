@@ -155,7 +155,7 @@ function Editor({ initial, username }: { initial: Note; username: string }) {
 
   function header(tools?: ReactNode, views?: ReactNode) {
     return (
-      <div className="relative flex shrink-0 items-center gap-2 border-b px-3 py-2 sm:px-5">
+      <div className="relative flex min-w-0 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 sm:px-5">
         <Button
           type="button"
           size="icon"
@@ -170,20 +170,20 @@ function Editor({ initial, username }: { initial: Note; username: string }) {
           editing ? (
             <InputGroupInput
               aria-label="笔记标题"
-              className="max-w-60"
+              className="min-w-24 flex-1 basis-24 sm:max-w-60"
               value={title}
               maxLength={120}
               placeholder="未命名笔记"
               onChange={(e) => rename(e.target.value)}
             />
           ) : (
-            <h1 className="min-w-0 max-w-60 truncate text-sm font-medium">{title}</h1>
+            <h1 className="min-w-24 flex-1 basis-24 truncate text-sm font-medium sm:max-w-60" title={title}>{title}</h1>
           )
         ) : (
           <span className="shrink-0 text-sm font-medium">文档</span>
         )}
         {editing && (
-          <span role="status" className="shrink-0 text-xs text-muted-foreground">
+          <span role="status" className={labels[status] ? 'shrink-0 text-xs text-muted-foreground' : 'sr-only'}>
             {labels[status]}
           </span>
         )}
