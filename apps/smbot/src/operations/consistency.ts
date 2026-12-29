@@ -14,14 +14,23 @@ function listSize(answer: string) {
   )
     return
   const items: string[] = []
+  // A list of source records and a table of facts extracted from them
+  // describe different populations. Only combine groups with the same header.
+  let header: string | undefined
   let table = false
-  const lines = text.split(/\r?\n/)
+  const lines = text.slice(declared.index).split(/\r?\n/)
+  const divider = /^\|(?:\s*:?-{2,}:?\s*\|)+$/
+  if (lines.some((line) => /^\s*[-*+]\s+\S/.test(line))) return
   for (const [index, line] of lines.entries()) {
     const row = line.trim()
-    if (/^\|(?:\s*:?-{2,}:?\s*\|)+$/.test(row) && lines[index - 1]?.trim().startsWith("|")) {
+    if (row.startsWith("|") && divider.test(lines[index + 1]?.trim() ?? "")) {
+      const group = row.replace(/\s/g, "")
+      if (header && header !== group) return
+      header = group
       table = true
       continue
     }
+    if (table && divider.test(row)) continue
     if (!row.startsWith("|")) table = false
     if (table) {
       const first = row.split("|")[1]?.trim()
@@ -29,8 +38,9 @@ function listSize(answer: string) {
       items.push(first)
     }
   }
-  if (!items.length) {
-    const numbered = lines.flatMap((line) => line.match(/^(\d{1,4})[.)、]\s*\S/)?.[1] ?? [])
+  const numbered = lines.flatMap((line) => line.match(/^(\d{1,4})[.)、]\s*\S/)?.[1] ?? [])
+  if (header && numbered.length) return
+  if (!header) {
     if (numbered.some((n, i) => Number(n) !== i + 1)) return
     items.push(...numbered)
   }

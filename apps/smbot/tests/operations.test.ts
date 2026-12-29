@@ -1289,6 +1289,25 @@ it("checks declared list sizes, keeps a correction on its own turn and distingui
   expect(ops.raw(ss[0]!.key)?.checks?.join("")).toContain("3 项")
 })
 
+it("counts one declared population across groups without counting derived facts or unrelated tables", async () => {
+  const { ops, turn, chat } = evaluator()
+  const facts = "| 属性 | 内容 |\n|---|---|\n| 日期 | 周三 |\n| 位置 | 南区 |\n| 方式 | 电话 |"
+  turn("complete", "从记录中提取信息", 1, "共 2 条记录\n- 甲\n- 乙\n**提取结果**\n" + facts)
+  turn("complete", "列出原件和属性", 1, "共 2 个原件\n| 原件 |\n|---|\n| 一 |\n| 二 |\n" + facts)
+  turn(
+    "complete",
+    "列出全部属性",
+    1,
+    "共 2 个属性\n**首组**\n" + facts + "\n\n**次组**\n| 属性 | 内容 |\n|---|---|\n| 数量 | 三 |",
+  )
+  turn("complete", "列出全部属性", 1, "共有 2 个属性\n1. 日期\n2. 位置\n3. 方式")
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  await ops.run()
+  const ss = ops.summary(7).samples.reverse()
+  expect(ss.map((r) => r.verdict)).toEqual(["正常", "正常", "问题", "问题"])
+  expect(ops.raw(ss[2]!.key)?.checks?.join("")).toContain("4 项")
+})
+
 it("separates blocked then closed, voluntary cancellation and later recovery even with source updates", async () => {
   const { ops, event, tick, routing, chat, settings } = evaluator()
   const db = routing.db
