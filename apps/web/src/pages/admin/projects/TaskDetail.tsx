@@ -1,15 +1,16 @@
-import { ArrowRight, CalendarDays, ChartNoAxesColumn, ChevronRight, CircleDot, Flag, FolderOpen, MessageCircle, Pencil, UserRound } from 'lucide-react'
+import { ArrowRight, CalendarDays, ChartNoAxesColumn, ChevronRight, CircleDot, Flag, FolderOpen, MessageCircle, UserRound, type LucideIcon } from 'lucide-react'
 import { EventResults } from './EventResults'
 import { conflicts } from './coordination'
 import { TaskEvents } from '../smart-routing/EventsPanel'
 import { Person } from './MemberPicker'
 import { differenceInCalendarDays, parseISO } from 'date-fns'
-import { ProgressEditor, useTaskProgress } from './TaskProgress'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { ProgressEditor, TaskFooter, useTaskProgress } from './TaskProgress'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
+import { Frame, FramePanel } from '@/components/reui/frame'
 import { Badge } from '@/components/reui/badge'
 import { ReturnFocusTarget, useReturnFocus } from '@/hooks/use-return-focus'
 import { ApiError } from '@/lib/api'
@@ -29,6 +30,19 @@ import {
   type Row,
   type Editor,
 } from './model'
+
+function TaskProperty({ icon: Icon, label, children }: { icon: LucideIcon; label: string; children: ReactNode }) {
+  return (
+    <FramePanel>
+      <dl className="grid grid-cols-[minmax(5rem,25%)_minmax(0,1fr)] items-center gap-2">
+        <dt className="flex items-center gap-2 text-muted-foreground">
+          <Icon className="size-4" aria-hidden />{label}
+        </dt>
+        <dd className="min-w-0">{children}</dd>
+      </dl>
+    </FramePanel>
+  )
+}
 
 export function TaskDetail({
   task,
@@ -52,6 +66,7 @@ export function TaskDetail({
   const [submitted, setSubmitted] = useState('')
   const delivered = submitted === task.id && task.mine && project.owned && !task.cancelled
   const focus = useReturnFocus()
+  const title = useRef<HTMLHeadingElement>(null)
   const body = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (task.group && parentScroll && body.current) body.current.scrollTop = parentScroll
@@ -90,11 +105,16 @@ export function TaskDetail({
       }}
     >
       <SheetContent
-        className="data-[side=right]:w-full gap-0 data-[side=right]:sm:max-w-md"
+        className="data-[side=right]:w-full gap-0 data-[side=right]:sm:max-w-[29rem]"
+        onOpenAutoFocus={(event) => {
+          // Opening details should not summon the mobile keyboard or scroll down to the editor.
+          event.preventDefault()
+          title.current?.focus({ preventScroll: true })
+        }}
         onCloseAutoFocus={focus.onCloseAutoFocus}
       >
         <ReturnFocusTarget capture={focus.capture} />
-        <SheetHeader className="min-w-0 gap-3 border-b">
+        <SheetHeader className="min-w-0 gap-3 shrink-0">
           <SheetDescription className="flex min-w-0 items-center gap-1.5 pe-8">
             <FolderOpen className="size-4 shrink-0" aria-hidden />
             <a className="truncate underline-offset-4 hover:underline" title={project.name} href={'#projects/' + project.id}>
@@ -117,105 +137,76 @@ export function TaskDetail({
               </>
             )}
           </SheetDescription>
-          <div className="flex min-w-0 items-center justify-between gap-3">
-            <SheetTitle className="max-h-[30dvh] overflow-y-auto wrap-anywhere">{task.title}</SheetTitle>
-            {!task.group && canEdit && project.owned && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => edit({ type: 'task', task, project })}
-              >
-                <Pencil data-icon="inline-start" aria-hidden />
-                编辑任务
-              </Button>
-            )}
-          </div>
+          <SheetTitle ref={title} tabIndex={-1} className="max-h-[25dvh] overflow-y-auto wrap-anywhere outline-none">{task.title}</SheetTitle>
         </SheetHeader>
-        <div ref={body} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain p-4">
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-5 gap-y-4">
-            <dt className="flex items-center gap-2 text-muted-foreground">
-              <CircleDot className="size-4" aria-hidden />状态
-            </dt>
-            <dd className="flex flex-wrap items-center gap-1.5">
-              {delivered && <Badge variant="success-light">助手已交稿</Badge>}
-              {(!delivered || !!task.blockedAt) && (
-                <Badge variant={task.blockedAt ? 'warning-light' : task.progress === 100 ? 'success-light' : 'secondary'}>
-                  {status(task)}
-                </Badge>
-              )}
-              {!canEdit && project.phase && <Badge variant="secondary">{phaseNames[project.phase]}</Badge>}
-              {canEdit && (!task.group || task.milestone) && late(task, projectDay()) && <Badge variant="destructive-light">已逾期</Badge>}
-              {delay && <Badge variant="warning-light">比里程碑晚 {delay.days} 天</Badge>}
-              {task.milestone && <Badge variant="outline">里程碑</Badge>}
-            </dd>
+        <div ref={body} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-4 py-1 pb-4">
+          {task.description && (
+            <p className="whitespace-pre-wrap wrap-anywhere leading-relaxed text-muted-foreground">{task.description}</p>
+          )}
+          <Frame dense stacked spacing="xs" className="shrink-0">
+            <TaskProperty icon={CircleDot} label="状态">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {delivered && <Badge variant="success-light">助手已交稿</Badge>}
+                {(!delivered || !!task.blockedAt) && (
+                  <Badge variant={task.blockedAt ? 'warning-light' : task.progress === 100 ? 'success-light' : 'secondary'}>
+                    {status(task)}
+                  </Badge>
+                )}
+                {!canEdit && project.phase && <Badge variant="secondary">{phaseNames[project.phase]}</Badge>}
+                {canEdit && (!task.group || task.milestone) && late(task, projectDay()) && <Badge variant="destructive-light">已逾期</Badge>}
+                {delay && <Badge variant="warning-light">比里程碑晚 {delay.days} 天</Badge>}
+                {task.milestone && <Badge variant="outline">里程碑</Badge>}
+              </div>
+            </TaskProperty>
             {(!task.group || task.priority !== 'normal') && (
-              <>
-                <dt className="flex items-center gap-2 text-muted-foreground">
-                  <Flag className="size-4" aria-hidden />优先级
-                </dt>
-                <dd>{priorities[task.priority]}</dd>
-              </>
+              <TaskProperty icon={Flag} label="优先级">
+                {priorities[task.priority]}
+              </TaskProperty>
             )}
             {!task.group && (
-              <>
-                <dt className="flex items-center gap-2 text-muted-foreground">
-                  <UserRound className="size-4" aria-hidden />负责人
-                </dt>
-                <dd className="flex items-center justify-between gap-2">
+              <TaskProperty icon={UserRound} label="负责人">
+                <div className="flex items-center justify-between gap-2">
                   <Person member={task.assignee} />
                   {contact && task.assignee.username && (
                     <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => contact(task)}>
                       <MessageCircle data-icon="inline-start" aria-hidden />联系负责人
                     </Button>
                   )}
-                </dd>
-              </>
+                </div>
+              </TaskProperty>
             )}
-            <dt className="flex items-center gap-2 text-muted-foreground">
-              <CalendarDays className="size-4" aria-hidden />排期
-            </dt>
-            <dd className="flex flex-col gap-1 tabular-nums">
-              {task.start && task.due ? (
-                <span className="flex flex-wrap items-center gap-x-2">
-                  <span><span className="sr-only">开始日期</span>{task.start}</span>
-                  <ArrowRight className="size-4 text-muted-foreground" aria-hidden />
-                  <span><span className="sr-only">截止日期</span>{task.due}</span>
-                </span>
-              ) : (
-                <span>{task.start && task.start + ' 开始 · '}{taskDate(task)}{task.due && ' 截止'}</span>
-              )}
-              {task.originalDue && task.due !== task.originalDue && (
-                <span className="text-xs text-muted-foreground">
-                  原定 {task.originalDue}
-                  {shift !== 0 && <> · 比原定{shift > 0 ? '晚' : '早'} {Math.abs(shift)} 天</>}
-                </span>
-              )}
-            </dd>
-            <dt className="flex items-center gap-2 text-muted-foreground">
-              <ChartNoAxesColumn className="size-4" aria-hidden />{delivered ? '项目进度' : '进度'}
-            </dt>
-            <dd className="flex items-center gap-3">
-              <Progress value={task.progress} aria-valuenow={task.progress} aria-label={delivered ? '项目进度' : '任务进度'} />
-              <span className="font-medium tabular-nums">{task.progress}%</span>
-            </dd>
-          </dl>
+            <TaskProperty icon={CalendarDays} label="排期">
+              <div className="flex flex-col gap-1 tabular-nums">
+                {task.start && task.due ? (
+                  <span className="flex flex-wrap items-center gap-x-2">
+                    <span><span className="sr-only">开始日期</span>{task.start}</span>
+                    <ArrowRight className="size-4 text-muted-foreground" aria-hidden />
+                    <span><span className="sr-only">截止日期</span>{task.due}</span>
+                  </span>
+                ) : (
+                  <span>{task.start && task.start + ' 开始 · '}{taskDate(task)}{task.due && ' 截止'}</span>
+                )}
+                {task.originalDue && task.due !== task.originalDue && (
+                  <span className="text-xs text-muted-foreground">
+                    原定 {task.originalDue}
+                    {shift !== 0 && <> · 比原定{shift > 0 ? '晚' : '早'} {Math.abs(shift)} 天</>}
+                  </span>
+                )}
+              </div>
+            </TaskProperty>
+            <TaskProperty icon={ChartNoAxesColumn} label={delivered ? '项目进度' : '进度'}>
+              <div className="flex items-center gap-3">
+                <Progress value={task.progress} aria-valuenow={task.progress} aria-label={delivered ? '项目进度' : '任务进度'} />
+                <span className="font-medium tabular-nums">{task.progress}%</span>
+              </div>
+            </TaskProperty>
+          </Frame>
           {!task.group && <div className="flex flex-wrap gap-2 empty:hidden"><TaskEvents task={task.id} /></div>}
-          {task.description && (
-            <div className="flex flex-col gap-2">
-              <h3 className="font-medium">任务说明</h3>
-              <p className="whitespace-pre-wrap wrap-anywhere leading-relaxed text-muted-foreground">{task.description}</p>
-            </div>
-          )}
           {!!task.blockedAt && (
             <p className="wrap-anywhere border-s-2 ps-3">受阻原因 · {task.reason || '等待协调'}</p>
           )}
-          {task.mine && canEdit && (
-            <>
-              <Separator />
-              <ProgressEditor task={task} editor={editor} />
-            </>
+          {!task.group && task.mine && canEdit && task.progress < 100 && (
+            <ProgressEditor task={task} editor={editor} />
           )}
           {task.mine && project.owned && (
             <EventResults onAvailable={setSubmitted}
@@ -280,6 +271,7 @@ export function TaskDetail({
           <Separator />
           <History project={project} task={task} change={change} />
         </div>
+        <TaskFooter task={task} editor={editor} edit={() => edit({ type: 'task', task, project })} />
       </SheetContent>
     </Sheet>
   )
