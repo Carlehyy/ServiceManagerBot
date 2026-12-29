@@ -24,6 +24,7 @@ type Ticket = PendingTurn & {
   seq: number
   last: number
   denials: number
+  desktop?: boolean
 }
 
 // The registry fingerprint includes a process-local epoch and the selected model.
@@ -34,7 +35,6 @@ export function turnScope(c: EmployeeConversation, agent: ManagedAgent): string 
   )
 }
 
-const DESKTOP = "本轮交给 Codex 桌面端处理，可在原会话查看进度。已开始的任务需在桌面端停止。"
 const WAITING = "连接中断，正在等待电脑补发本轮回复"
 const QUEUED = "正在目标电脑上排队，空闲后会自动开始。可点「中断生成」取消。"
 const RECOVERY_MS = 23 * 3600_000
@@ -206,14 +206,14 @@ export class EmployeeTurns {
     const done = new Promise<void>((finish) => {
       resolve = finish
     })
-    const ticket = { ...row, active, resolve, seq: 0, last: 0, denials: 0 }
+    const ticket: Ticket = { ...row, active, resolve, seq: 0, last: 0, denials: 0 }
     this.pending.set(row.id, ticket)
     active.controller.signal.addEventListener(
       "abort",
       () => {
         if (!this.pending.has(row.id)) return
         try {
-          this.cancel(ticket, active.notice === DESKTOP ? "已停止接收回复。若任务仍在运行，请在 Codex 桌面端停止。" : "本轮已停止")
+          this.cancel(ticket, ticket.desktop ? "已停止接收回复。若任务仍在运行，请在 Codex 桌面端停止。" : "本轮已停止")
         } catch {
           log("数字员工", "停止状态保存失败，稍后重试")
         }
@@ -248,7 +248,7 @@ export class EmployeeTurns {
       }
       if (current && current.agent.profile.preset === "codex" && current.c.ownerId === current.agent.ownerId) {
         if (this.settingsTarget(current.c)) start.syncedSettings = true
-        if (this.hub.nodeStatus(row.nodeId).hello?.personalSettings)
+        if (this.hub.nodeStatus(row.nodeId).hello?.personalSettings || (start.required && start.employee && start.ownerSession))
           start.personal = { ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id }
         start.platformControls = true
         start.codexOwner = { conversationId: current.c.id, agentName: current.agent.name }
@@ -265,7 +265,7 @@ export class EmployeeTurns {
         this.cancel(ticket, "电脑不可用或助手权限已变化，本轮未发送")
       else {
         ticket.last = Date.now()
-        active.notice = "正在连接助手…"
+        if (start.preset !== "codex" || !start.employee) active.notice = "正在连接助手…"
         this.store.appendEvent(row.conversationId, "status", { status: "running", notice: active.notice })
       }
     } else {
@@ -368,9 +368,13 @@ export class EmployeeTurns {
         active.notice = QUEUED
         this.store.appendEvent(conversationId, "status", { status: "running", notice: QUEUED })
       }
-    } else if (state.desktop && active.notice !== DESKTOP) {
-      active.notice = DESKTOP
-      this.store.appendEvent(conversationId, "status", { status: "running", notice: DESKTOP })
+    } else if (state.desktop) {
+      // Keep cancellation semantics independent of the visible thinking indicator.
+      ticket.desktop = true
+      if (active.notice) {
+        active.notice = undefined
+        this.store.appendEvent(conversationId, "status", { status: "running" })
+      }
     } else if ((state.denials ?? 0) > ticket.denials || active.notice === WAITING) {
       ticket.denials = state.denials ?? 0
       active.notice = ticket.denials
@@ -396,7 +400,11 @@ export class EmployeeTurns {
       case "codex_session_busy":
         return "Codex 的这条会话正在使用中或无法确认空闲，本次提问未发送。请稍后重试。"
       case "codex_desktop_sync_only":
-        return "原会话正由其他进程持有，这台电脑仅开启了 Codex 设置同步。请在原客户端释放会话后重试，本次提问未发送。"
+        return "本次未发送。目标电脑的旧版 Daemon 暂不支持自动接续这条 Codex 会话。"
+      case "codex_writer_timeout":
+        return "等待原 Codex 会话可用超时，本次提问未发送。"
+      case "codex_desktop_changed":
+        return "本轮已提交，但无法确认执行权限、模型或思考深度与提交时一致。请先核对原会话的执行结果，避免重复操作。"
       case "codex_desktop_unavailable":
         return "未能接入 Mac 上的 Codex 桌面端。请检查桌面端登录状态和原会话，确认后重试。本次提问尚未发送。"
       case "codex_desktop_settings":

@@ -10,7 +10,7 @@ import { nativeTurnScope, turnSelection, type TurnCommand, type TurnStart, type 
 import type { Logger } from "./log.js"
 import { employeeMode, isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
 import { desktopMode, recoverAgentInputs, sessionRoot, type DesktopMode } from "./background.js"
-import { desktopTurn, openSharedDesktop, type DesktopClient } from "./codex-desktop.js"
+import { desktopTurn, openSharedDesktop, withEmployeeWriter, type inspectWriter, type DesktopClient } from "./codex-desktop.js"
 import { DesktopSettings } from "./desktop-settings.js"
 import { CodexSettings } from "./codex-settings.js"
 import { hasCodexGrant, checkCodexOwner, loadCodexSession, personalBinding } from "./codex-session.js"
@@ -25,6 +25,7 @@ interface RunnerOptions {
   watching?: () => boolean
   changed?: (scope: string) => void
   desktop?: (thread: string) => Promise<DesktopClient>
+  inspectWriter?: typeof inspectWriter
   mode?: (preset: string) => DesktopMode
   home: string
   nodeId: string
@@ -110,7 +111,8 @@ export class TurnRunner {
     for (const row of this.db.prepare("SELECT id FROM tasks WHERE snapshot IS NOT NULL").all()) {
       const state = this.read(String(row.id))
       if (state?.status === "running")
-        this.save({ ...state, status: "interrupted", queued: undefined, ask: undefined, error: "process_lost" }, false)
+        this.save({ ...state, status: "interrupted", queued: undefined, ask: undefined,
+          error: state.desktop ? "codex_desktop_pending" : "process_lost" }, false)
     }
     const plugins = new ZcodePluginCache(options.home, options.log)
     void recoverAgentInputs(options.home, options.log).then(() => plugins.recover())
@@ -370,21 +372,26 @@ export class TurnRunner {
       }, 250)
     }
     const personal = () => (frame.preset !== "codex" || !!frame.platformControls) && personalBinding(this.options, frame)
-    const runDesktop = async (thread: string, ordinary: boolean) => {
+    const prepareDelivery = async () => {
+      if (!frame.reportFiles) return
+      await collect?.()
+      collect = await beginDelivery(frame.cwd)
+    }
+    const runDesktop = async (thread: string, ordinary: boolean, open = this.options.desktop ?? openSharedDesktop) => {
       const authorize = () => {
         signal.throwIfAborted()
-        if (ordinary ? !personal() : !checkCodexOwner(this.db, this.options, frame)) throw new AcpError("codex_mode_unavailable")
+        if (this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native !== thread ||
+            (ordinary ? !personal() : !checkCodexOwner(this.db, this.options, frame))) throw new AcpError("codex_mode_unavailable")
       }
       if (frame.text === "/compact") throw new AcpError("compact_unavailable")
       restoring = false
       authorize()
       state.bound = true
-      if (frame.reportFiles) collect = await beginDelivery(frame.cwd)
-      state.text = await desktopTurn(this.options.desktop ?? openSharedDesktop, thread, { ...frame, text: history + frame.text }, signal, authorize, (model, thought) => {
+      state.text = await desktopTurn(open, thread, frame, signal, authorize, (model, thought) => {
         if (frame.employee) state.selection = turnSelection.safeParse({ model, thought: thought ?? undefined }).data
         state.desktop = true
         this.save(state)
-      })
+      }, prepareDelivery)
       signal.throwIfAborted()
       state.status = "complete"
     }
@@ -407,7 +414,13 @@ export class TurnRunner {
       // Unmarked bindings predate isolation and may refer to the owner's personal store.
       const guarded = frame.preset !== "codeagent"
       const background = guarded && this.background(scope)
-      const linked = guarded && mode !== "off" && !background &&
+      // A native binding plus the local owner marker are required. An RPC
+      // cannot turn a new, shared or isolated session into a desktop thread.
+      const resumeEmployee = frame.preset === "codex" && typeof native === "string" && !background &&
+        owner && autonomous && frame.required && personal() &&
+        (mode !== "off" || (process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP === undefined)) &&
+        !!(pinned || this.db.prepare("SELECT 1 FROM codex_personal_scopes WHERE scope=?").get(scope))
+      const linked = resumeEmployee || guarded && mode !== "off" && !background &&
         (frame.preset === "codex" || (this.live?.available && this.options.desktopOnline?.())) &&
         (personal() || hasCodexGrant(this.options, frame))
       if (guarded && native && !linked && !background) {
@@ -416,6 +429,12 @@ export class TurnRunner {
         return
       }
       if (linked && this.live?.inUse(scope)) throw new AcpError("desktop_in_use")
+      const tryWriter = (thread: string) => withEmployeeWriter(thread, signal, frame.deadline,
+        open => runDesktop(thread, !pinned, open), this.options.inspectWriter,
+        this.options.desktop ? () => this.options.desktop!(thread) : undefined)
+      // Avoid launching a second ACP process against a known loaded thread.
+      if (resumeEmployee && await tryWriter(String(native))) return
+      signal.throwIfAborted()
       const root = guarded && !linked ? sessionRoot(this.options.home, frame.preset, scope) : undefined
       const nativeMode: NativeHarnessMode | undefined = autonomous && frame.preset === "deepseek" ? {} : undefined
       const connection = job.connection ??= this.connect(frame, linked ? "desktop" : root, owner || autonomous, nativeMode)
@@ -450,12 +469,19 @@ export class TurnRunner {
             // An employee binding is owner-scoped even when it predates the
             // local grant mechanism or never needed a grant. Never promote it.
             if (!linked) throw err
-            if (mode === "sync" && autonomous && owner) throw new AcpError("codex_desktop_sync_only")
-            if (mode !== "collaborate") throw err
-            if (!pinned && !(frame.syncedSettings && personal() && (!autonomous || (owner && frame.required)))) throw err
-            connection.close()
-            await runDesktop(thread, !pinned)
-            return
+            if (resumeEmployee) {
+              restoring = false
+              if (await tryWriter(thread)) return
+              // The original writer closed during discovery. Retry load only.
+              restoring = true
+              job.session = await loadCodexSession(connection, thread, signal)
+            } else {
+              if (mode !== "collaborate") throw err
+              if (!pinned && !(frame.syncedSettings && personal() && (!autonomous || (owner && frame.required)))) throw err
+              connection.close()
+              await runDesktop(thread, !pinned)
+              return
+            }
           }
           state.bound = true
         } else {
@@ -485,7 +511,7 @@ export class TurnRunner {
       }
       if (linked && this.live?.inUse(scope)) throw new AcpError("desktop_in_use")
       this.save(state)
-      if (frame.reportFiles) collect = await beginDelivery(frame.cwd)
+      await prepareDelivery()
       const result = await connection.prompt(job.session, history + frame.text, signal, {
         autonomous, finalOnly: autonomous,
         ownerPermissions: owner && !autonomous,
@@ -531,8 +557,8 @@ export class TurnRunner {
       state.error = state.queued && (signal.aborted || code === ACP_ERROR.TIMEOUT)
         ? "queue_timeout"
         : signal.aborted
-        ? ACP_ERROR.TIMEOUT
-        : restoring && ![ACP_ERROR.HOST_BUSY, ACP_ERROR.SELECTION_MISMATCH, ACP_ERROR.MODEL_UNAVAILABLE, ACP_ERROR.SESSION_BUSY, "codex_session_busy", "codex_desktop_sync_only", "zcode_binding_invalid"].includes(code)
+        ? state.desktop ? "codex_desktop_pending" : ACP_ERROR.TIMEOUT
+        : restoring && ![ACP_ERROR.HOST_BUSY, ACP_ERROR.SELECTION_MISMATCH, ACP_ERROR.MODEL_UNAVAILABLE, ACP_ERROR.SESSION_BUSY, "codex_session_busy", "zcode_binding_invalid"].includes(code)
           ? "session_restore_failed"
           : code
     } finally {
@@ -557,7 +583,8 @@ export class TurnRunner {
       clearTimeout(job.timer)
       job.controller.abort()
       job.connection?.close()
-      if (!job.cancelled) this.save({ ...job.state, status: "interrupted", queued: undefined, ask: undefined, error: "process_lost" }, false)
+      if (!job.cancelled) this.save({ ...job.state, status: "interrupted", queued: undefined, ask: undefined,
+        error: job.state.desktop ? "codex_desktop_pending" : "process_lost" }, false)
     }
     for (const lease of this.idle.values()) lease.connection.close()
     this.streams.closeAll("stop")

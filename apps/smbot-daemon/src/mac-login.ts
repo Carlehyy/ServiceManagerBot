@@ -3,8 +3,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
-import { desktopMode } from "./background.js"
-import { bundledCli, macHook, resources } from "./codex-bridge.js"
+import { macHook } from "./codex-bridge.js"
 
 const key = "CODEX_CLI_PATH"
 const ctl = (...args: string[]) =>
@@ -48,13 +47,6 @@ export function desktopIntegration(home: string, enabled: boolean, run = ctl) {
 
 export function installedMac(home: string) {
   return process.platform === "darwin" && process.argv[1] === join(home, "smbot-daemon.cjs")
-}
-
-export function configureDesktop(home: string, env: NodeJS.ProcessEnv) {
-  if (!installedMac(home)) return
-  const enabled = desktopMode("codex", env) !== "off" && existsSync(bundledCli) && existsSync(join(resources, "node"))
-  if (enabled && env.CODEX_CLI_PATH && env.CODEX_CLI_PATH !== join(home, "smbot-codex")) return "custom"
-  return desktopIntegration(home, enabled)
 }
 
 // A separate label per installation keeps independent pairings on the same Mac apart.

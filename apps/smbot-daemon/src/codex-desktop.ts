@@ -28,10 +28,10 @@ function desktopHome(threadId: string) {
   return process.env.CODEX_HOME || join(homedir(), ".codex")
 }
 
-async function inspectWriter(threadId: string): Promise<"free" | "other" | { socket: string }> {
+export async function inspectWriter(threadId: string): Promise<"free" | "other" | { socket: string }> {
   const file = join(desktopHome(threadId), "thread-writer-locks", threadId + ".lock")
   if (!existsSync(file)) return "free"
-  const opts = { timeout: 2000, maxBuffer: 16384 }
+  const opts = { timeout: 2000, maxBuffer: 256 * 1024 }
   const listing = await exec("/usr/sbin/lsof", ["-nP", "-Fp", file], opts).then(r => r.stdout, err => {
     if (err.code === 1 && !err.stdout && !err.stderr) return ""
     throw err
@@ -65,6 +65,41 @@ export async function openSharedDesktop(threadId: string): Promise<DesktopClient
   return sharedCodexClient(owner.socket)
 }
 
+// Only for an existing, locally recorded employee binding. The lock may go
+// away while waiting. In that case resume through ACP without creating a fork.
+export async function withEmployeeWriter(
+  threadId: string, signal: AbortSignal, deadline: number,
+  run: (open: (id: string) => Promise<DesktopClient>) => Promise<void>,
+  inspect = inspectWriter, connect = sharedCodexClient,
+) {
+  const until = Math.min(deadline - 6000, Date.now() + 45000)
+  for (let wait = 400; ; wait = Math.min(3000, wait * 2)) {
+    signal.throwIfAborted()
+    const writer = await inspect(threadId).catch(() => "other" as const)
+    if (writer === "free") return false
+    if (typeof writer === "object") {
+      try {
+        let first = true
+        await run(async id => {
+          const current = first ? writer : await inspect(id)
+          first = false
+          if (id !== threadId || typeof current !== "object") throw busy()
+          return connect(current.socket)
+        })
+        return true
+      } catch (e) {
+        // A failed read after submission must never return to the send path.
+        if (!(e instanceof AcpError) || e.accepted ||
+            !["codex_session_busy", "codex_desktop_unavailable"].includes(e.code)) throw e
+      }
+    }
+    // A different app-server can enqueue to the same SQLite store but cannot
+    // attest to the live sandbox or approval policy. Never enqueue blindly.
+    if (Date.now() + wait > until) throw new AcpError("codex_writer_timeout")
+    await delay(wait, undefined, { signal })
+  }
+}
+
 export const threadInfo = z.object({ thread: z.object({
   id: z.string(), cwd: z.string(), path: z.string().nullish(), model: z.string().nullable(), reasoningEffort: z.string().nullable(),
   status: z.object({ type: z.string() }).optional(),
@@ -85,7 +120,7 @@ export const models = z.object({ data: z.array(z.object({
 })) })
 export const queue = z.object({ data: z.array(z.unknown()).max(0), nextCursor: z.null() })
 const added = z.object({ queuedSubmission: z.object({ id: z.uuid(), clientUserMessageId: z.string() }) })
-const page = z.object({ data: z.array(z.object({
+const page = z.object({ nextCursor: z.string().nullish(), data: z.array(z.object({
   id: z.string(), status: z.string(), error: z.unknown().optional(), completedAt: z.number().nullish(),
   items: z.array(z.object({
     type: z.string(), clientId: z.string().nullish(), phase: z.string().nullish(),
@@ -98,6 +133,7 @@ const input = z.tuple([z.object({ type: z.literal("text"), text: z.string() })])
 export async function desktopTurn(
   open: (thread: string) => Promise<DesktopClient>, threadId: string, frame: TurnStart, signal: AbortSignal, authorize: () => void,
   onSubmitting?: (model: string | null, thought: string | null) => void,
+  prepareDelivery?: () => Promise<void>,
 ) {
   let client: DesktopClient | undefined
   let submitted = false, queuedId: string | undefined
@@ -109,19 +145,21 @@ export async function desktopTurn(
     const effort = frame.thought || config.model_reasoning_effort
     const verify = async () => {
       const { thread } = threadInfo.parse(await client!.call("thread/read", { threadId }))
-      if (thread.id !== threadId || thread.cwd !== frame.cwd || thread.path?.includes("/archived_sessions/")) throw busy()
+      if (thread.id !== threadId || thread.cwd !== frame.cwd || thread.path?.includes("/archived_sessions/"))
+        throw new AcpError("session_restore_failed")
       if (model && thread.model !== model) throw new AcpError("codex_desktop_settings")
       if (thread.status?.type !== "idle") throw busy()
       return thread
     }
-    async function verifyEmployee(thread: z.infer<typeof threadInfo>["thread"]) {
+    async function verifyEmployee(thread: z.infer<typeof threadInfo>["thread"], finished = false) {
       if (!frame.employee) return
       if (!client?.shared) throw new AcpError("employee_mode_unavailable")
       const live = liveSettings.safeParse(await client.call("thread/resume", { threadId, excludeTurns:true }))
       if (!live.success) throw new AcpError("employee_mode_unavailable")
       const state = live.data
       if (state.thread.id !== threadId || state.cwd !== frame.cwd || state.thread.cwd !== frame.cwd ||
-          state.thread.status?.type !== "idle" || state.thread.path?.includes("/archived_sessions/")) throw busy()
+          !(state.thread.status?.type === "idle" || (finished && state.thread.status?.type === "active")) ||
+          state.thread.path?.includes("/archived_sessions/")) throw busy()
       const settings = state.collaborationMode.settings
       if (settings.model !== thread.model || settings.reasoning_effort !== thread.reasoningEffort ||
           state.model !== thread.model || state.thread.model !== thread.model ||
@@ -134,9 +172,22 @@ export async function desktopTurn(
     await verifyEmployee(thread)
     const emptyQueue = async () => queue.parse(await client!.call("thread/queue/list", { threadId, limit: 1 }))
     await emptyQueue()
-    const recent = async () => page.parse(await client!.call("thread/turns/list", {
-      threadId, limit: 4, itemsView: "summary", deferImages: true,
-    })).data.filter(t => t.items.some(i => i.type === "userMessage" && i.clientId === frame.id))
+    let baseline: string | undefined
+    const recent = async () => {
+      let cursor: string | undefined
+      // Once submitted, stop at the last pre-existing turn, even if the owner
+      // has since sent several unrelated messages. Never match on text alone.
+      for (let i = 0; i < 16; i++) {
+        const { data, nextCursor } = page.parse(await client!.call("thread/turns/list", {
+          threadId, limit: 8, itemsView: "summary", deferImages: true, ...(cursor ? { cursor } : {}),
+        }))
+        if (!submitted) baseline = data[0]?.id
+        const matches = data.filter(t => t.items.some(item => item.type === "userMessage" && item.clientId === frame.id))
+        if (!submitted || matches.length || !nextCursor || data.some(t => t.id === baseline)) return matches
+        cursor = nextCursor
+      }
+      throw uncertain()
+    }
     if ((await recent()).length) throw uncertain()
     const preflight = () => {
       signal.throwIfAborted()
@@ -145,7 +196,7 @@ export async function desktopTurn(
     }
     if (effort && thread.reasoningEffort !== effort) {
       const settings = () => new AcpError("codex_desktop_settings")
-      if (frame.syncedSettings || !client.shared || !frame.codexOwner || !frame.thought || !thread.model || thread.status?.type !== "idle")
+      if (frame.employee || frame.syncedSettings || !client.shared || !frame.codexOwner || !frame.thought || !thread.model || thread.status?.type !== "idle")
         throw settings()
       const { data } = models.parse(await client.call("model/list", { limit: 100, includeHidden: true }))
       if (!data.some(m => m.model === thread.model && m.supportedReasoningEfforts.some(e => e.reasoningEffort === effort)))
@@ -160,7 +211,9 @@ export async function desktopTurn(
       if (after.status?.type !== "idle" || after.model !== thread.model || after.reasoningEffort !== effort) throw settings()
       await emptyQueue()
     }
-    // Same preflight for direct, queued and reconnected sends, even if settings match.
+    // Snapshot only after the previous desktop task has finished. Recheck
+    // readiness after the potentially slow scan, before adding any message.
+    await prepareDelivery?.()
     const latest = await verify()
     if (latest.model !== thread.model || latest.reasoningEffort !== (effort || thread.reasoningEffort))
       throw new AcpError("codex_desktop_settings")
@@ -170,17 +223,39 @@ export async function desktopTurn(
     onSubmitting?.(latest.model, latest.reasoningEffort)
     signal.throwIfAborted()
     submitted = true
-    const { queuedSubmission } = added.parse(await client.call("thread/queue/add", {
-      threadId, clientUserMessageId: frame.id, input: [{ type: "text", text: frame.text }],
-    }))
-    if (queuedSubmission.clientUserMessageId !== frame.id) throw uncertain()
-    queuedId = queuedSubmission.id
+    let reconnects = 0
+    const reconnect = async () => {
+      if (!frame.employee || ++reconnects > 2) throw uncertain()
+      signal.throwIfAborted()
+      authorize()
+      client?.close()
+      client = await open(threadId)
+      if (!client.shared) throw uncertain()
+    }
+    let receipt
+    try {
+      receipt = await client.call("thread/queue/add", {
+        threadId, clientUserMessageId: frame.id, input: [{ type: "text", text: frame.text }],
+      })
+    } catch {
+      // Missing acknowledgement is not proof of non-delivery. Read only.
+      await reconnect()
+    }
+    if (receipt !== undefined) {
+      const { queuedSubmission } = added.parse(receipt)
+      if (queuedSubmission.clientUserMessageId !== frame.id) throw uncertain()
+      queuedId = queuedSubmission.id
+    }
     let checkQueueAt = Date.now() + 45_000
     let missingSince: number | undefined
     let turnId: string | undefined
     for (;;) {
       signal.throwIfAborted()
-      const matches = await recent()
+      const matches = await recent().catch(async e => {
+        if (e instanceof AcpError && e.accepted) throw e
+        await reconnect()
+        return recent()
+      })
       signal.throwIfAborted()
       if (matches.length > 1) throw uncertain()
       const turn = matches[0]
@@ -198,10 +273,15 @@ export async function desktopTurn(
         const final = (turn.status === "interrupted" || turn.status === "inProgress") &&
           last?.type === "agentMessage" && last.phase === "final_answer" && last.delivery == null && last.completedAtMs != null
         if (turn.status === "completed" || final) {
-          const text = turn.items.filter(i =>
-            i.type === "agentMessage" && i.delivery == null && (!i.phase || i.phase === "final_answer"),
-          ).at(-1)?.text
+          const replies = turn.items.filter(i => i.type === "agentMessage" && i.delivery == null).reverse()
+          const text = (replies.find(i => i.phase === "final_answer") ?? replies.find(i => !i.phase))?.text
           if (!text?.trim() || text.length > ACP_MAX_REPLY_CHARS) throw uncertain()
+          if (frame.employee) {
+            try {
+              await verifyEmployee(latest, true)
+              authorize()
+            } catch { throw new AcpError("codex_desktop_changed", true) }
+          }
           return text
         }
       } else if (turnId) throw uncertain()
@@ -210,7 +290,7 @@ export async function desktopTurn(
         const { data } = z.object({ data: z.array(added.shape.queuedSubmission) })
           .parse(await client.call("thread/queue/list", { threadId, limit: 8 }))
         // Removal from the queue and visibility in history are not atomic across readers.
-        if (data.some(item => item.id === queuedId && item.clientUserMessageId === frame.id)) {
+        if (data.some(item => (!queuedId || item.id === queuedId) && item.clientUserMessageId === frame.id)) {
           missingSince = undefined
           checkQueueAt = Date.now() + 15_000
         } else {

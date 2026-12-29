@@ -2230,6 +2230,7 @@ it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投
       return { t: "turn.state", id: start.id, scope: start.scope, seq: 3, text: "answer-" + i, status: "complete", bound: true }
     })
     const push = (i: number, patch: Partial<State> = {}) => hub.onTurn!("host-" + i, { ...states[i]!, ...patch })
+    expect(server.runtime.runs.get(ids[2]!)?.notice).toBeUndefined()
     push(4, { status: "running", queued: true, seq: 1, text: "", bound: false })
     expect(server.runtime.runs.get(ids[4]!)?.notice).toContain("排队")
     expect(sent.get("host-4")).toMatchObject({ t: "turn.sync", seq: 1 })
@@ -2251,7 +2252,7 @@ it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投
     expect(server.store.get(ids[1]!, OWNER.id)?.status).toBe("waiting_input")
     const ask = server.store.pendingAsks(ids[1]!)[0]!
     push(2, { status: "running", desktop: true, seq: 2, text: "" })
-    expect(server.runtime.runs.get(ids[2]!)?.notice).toContain("桌面端")
+    expect(server.runtime.runs.get(ids[2]!)?.notice).toBeUndefined()
     await server.post(CONVERSATIONS + "/" + ids[2] + "/cancel", {})
     expect(server.store.messages(ids[2]!).at(-1)?.content).toContain("停止接收")
     agents[3]!.offline = true

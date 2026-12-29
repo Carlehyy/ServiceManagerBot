@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, renameSync, rmdirSync, rmSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { DAEMON_PAIRING_CODE_RE } from "../../smbot/src/agent/acp/daemon-protocol.js"
-import { configureDesktop, desktopIntegration, installedMac, macLoginEnabled, setMacLogin } from "./mac-login.js"
+import { desktopIntegration, installedMac, macLoginEnabled, setMacLogin } from "./mac-login.js"
 import { isAutostartEnabled, setAutostart } from "./autostart.js"
 import { DaemonClient, type StopReason } from "./client.js"
 import { ConfigError, ConfigStore } from "./config.js"
@@ -501,10 +501,6 @@ async function runDaemon(context: Resolved): Promise<number> {
       try {
         if (installedMac(context.home)) stopHarness = watchHarness(context.home, context.env, context.log)
       } catch { context.log.warn("daemon", "DeepSeek 桌面接入不可用") }
-      try {
-        const status = configureDesktop(context.home, context.env)
-        if (status) context.log.info("daemon", "Codex 桌面接入 " + status)
-      } catch { context.log.warn("daemon", "Codex 桌面接入不可用，保留原启动方式") }
     },
     failure: () => client.failure,
     log: context.log,

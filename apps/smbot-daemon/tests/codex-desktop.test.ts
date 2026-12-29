@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { expect, it, vi } from "vitest"
-import { desktopTurn, type DesktopClient } from "../src/codex-desktop.js"
+import { desktopTurn, withEmployeeWriter, type DesktopClient } from "../src/codex-desktop.js"
 import type { TurnStart } from "../../smbot/src/agent/acp/turn-protocol.js"
 
 function fixture() {
@@ -240,6 +240,65 @@ it.each(["ok","mode","approval","plan","model","effort","nested","missing"] as c
     if (scenario==="ok") await expect(result).resolves.toBe(s.frame.id)
     else await expect(result).rejects.toMatchObject({code:scenario==="plan"?"employee_plan_unavailable":
       scenario==="model"||scenario==="effort"||scenario==="nested"?"codex_desktop_settings":"employee_mode_unavailable"})
-    expect(reads).toBe(2)
+    expect(reads).toBe(scenario==="ok"?3:2)
     expect(s.call.mock.calls.filter(([m])=>m==="thread/queue/add")).toHaveLength(scenario==="ok"?1:0)
   })
+
+it.each(["lost", "later", "drift", "revoked"] as const)("持锁续聊 %s 只入队一次，按原消息找回结果并复核执行条件", async scenario => {
+  const s = fixture()
+  s.frame.employee = {conversationId:randomUUID(),ownerId:1,agentOwnerId:1,hostId:"mac",agentId:"demo"}
+  s.turn.items.push({type:"agentMessage",phase:"",text:"unclassified"})
+  let sent = false
+  const open = vi.fn(async (): Promise<DesktopClient> => ({
+    shared: true, close: vi.fn(),
+    async call(method,p) {
+      if (method === "thread/resume") return {
+        thread:s.thread, cwd:s.frame.cwd, model:"m", reasoningEffort:"max",
+        approvalPolicy:sent && scenario==="drift" ? "on-request":"never", sandbox:{type:"dangerFullAccess"},
+        collaborationMode:{mode:"default",settings:{model:"m",reasoning_effort:"max"}},
+      }
+      if (method === "thread/turns/list" && sent && scenario === "later" && !p.cursor)
+        return {data:[fixture().turn],nextCursor:"older"}
+      const res = await s.call(method,p)
+      if (method === "thread/queue/add") {
+        sent = true
+        if (scenario==="lost") throw Error("lost receipt")
+        if (scenario==="revoked") s.authorize.mockImplementation(()=>{throw Error("revoked")})
+      }
+      return res
+    },
+  }))
+  const result = desktopTurn(open,s.threadId,s.frame,s.controller.signal,s.authorize)
+  if (scenario==="revoked" || scenario==="drift") await expect(result).rejects.toMatchObject({accepted:true})
+  else await expect(result).resolves.toBe(s.frame.id)
+  expect(s.call.mock.calls.filter(([m])=>m==="thread/queue/add")).toHaveLength(1)
+  if (scenario==="lost") expect(open).toHaveBeenCalledTimes(2)
+})
+
+it("不能确认原写入端时等候自然释放，不向其他进程提交，也不重试已接收的请求", async () => {
+  const s = fixture(), {signal} = s.controller
+  const run = vi.fn(async () => {})
+  const inspect = vi.fn(async (): Promise<"free" | "other"> => "free").mockResolvedValueOnce("other")
+  expect(await withEmployeeWriter(s.threadId,signal,s.frame.deadline,run,inspect)).toBe(false)
+  expect(inspect).toHaveBeenCalledTimes(2)
+  await expect(withEmployeeWriter(s.threadId,signal,Date.now()+5500,run,async () => "other"))
+    .rejects.toMatchObject({code:"codex_writer_timeout"})
+  expect(run).not.toHaveBeenCalled()
+  const {AcpError} = await import("../../smbot/src/agent/acp/stdio.js")
+  run.mockRejectedValue(new AcpError("codex_session_busy",true))
+  await expect(withEmployeeWriter(s.threadId,signal,s.frame.deadline,run,async () => ({socket:"original"})))
+    .rejects.toMatchObject({accepted:true})
+  expect(run).toHaveBeenCalledOnce()
+})
+
+it("桌面仍在工作时等待，空闲后只交给已验证服务，取消后不再连接", async () => {
+  const s = fixture()
+  const {AcpError} = await import("../../smbot/src/agent/acp/stdio.js")
+  const run = vi.fn(async () => {}).mockRejectedValueOnce(new AcpError("codex_session_busy"))
+  const inspect = vi.fn(async () => ({socket:"original"}))
+  expect(await withEmployeeWriter(s.threadId,s.controller.signal,s.frame.deadline,run,inspect)).toBe(true)
+  expect(run).toHaveBeenCalledTimes(2)
+  s.controller.abort()
+  await expect(withEmployeeWriter(s.threadId,s.controller.signal,s.frame.deadline,run,inspect)).rejects.toThrow()
+  expect(inspect).toHaveBeenCalledTimes(2)
+})

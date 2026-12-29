@@ -55,6 +55,7 @@ function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"],
   const out: TurnState[] = []
   const runner = new TurnRunner({
     desktop, mode,
+    inspectWriter: async () => ({ socket: "synthetic" }),
     home,
     nodeId: policy.nodeId,
     pairingGeneration: () => policy.generation,
@@ -405,7 +406,7 @@ it("submits an ordinary owner's busy thread once through the shared service with
   } finally { await t.done() }
 }, 12000)
 
-it("resumes a verified employee through its existing idle writer only in local collaboration mode", async () => {
+it("resumes only a bound owner employee through its original writer without enabling general collaboration", async () => {
   let mode: "sync" | "collaborate" = "sync"
   const events: string[] = []
   const fixture = desktopFixture(() => ({cwd:t.home,reasoningEffort:"low"}),events)
@@ -427,11 +428,17 @@ it("resumes a verified employee through its existing idle writer only in local c
     const next = {...mine,ownerSession,employee:{...ownerSession,agentOwnerId:41},syncedSettings:true as const,
       model:"m",thought:"low",required:true}
     writeFileSync(join(t.home,"busy"),"")
-    expect((await t.run(next)).error).toBe("codex_desktop_sync_only")
+    expect((await t.run({...next, ownerSession:undefined})).error).toBe("session_restore_failed")
+    expect((await t.run({...next, employee:undefined})).error).toBe("codex_session_busy")
     expect(fixture).not.toHaveBeenCalled()
+    const result = await t.run(next)
+    expect(result).toMatchObject({status:"complete",desktop:true,text:"desktop",selection:{model:"m",thought:"low"}})
+    t.runner.handle({...next,id:result.id})
+    expect(events.filter(x=>x==="thread/queue/add")).toHaveLength(1)
+    expect(events).not.toContain("thread/settings/update")
     mode = "collaborate"
     expect(await t.run(next)).toMatchObject({status:"complete",desktop:true,selection:{model:"m",thought:"low"}})
-    expect(events.filter(x=>x==="thread/queue/add")).toHaveLength(1)
+    expect(events.filter(x=>x==="thread/queue/add")).toHaveLength(2)
     expect(t.calls().filter(c=>c.method==="session/new")).toHaveLength(1)
   } finally {await t.done()}
 },15000)
