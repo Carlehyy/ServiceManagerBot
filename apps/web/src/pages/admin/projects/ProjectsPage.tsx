@@ -7,7 +7,7 @@ import { routeLabel } from '@/lib/router'
 import { isValid, parseISO } from 'date-fns'
 import { projectRequest } from './request'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarDays, ChartNoAxesCombined, FolderPlus, ListChecks, RefreshCw, MessagesSquare } from 'lucide-react'
+import { CalendarDays, ChartNoAxesCombined, FolderPlus, ListChecks, Plus, MessagesSquare } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { useHashTabs, subscribeHashChange } from '@/hooks/use-hash-tabs'
@@ -216,8 +216,8 @@ function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Pro
         onValueChange={(value) => open(value as Tab)}
         className={tab === 'overview' ? 'min-w-0 gap-5' : 'h-full min-w-0 gap-5'}
       >
-        <div className="@container flex min-w-0 items-center justify-between gap-2">
-          <div className={'-m-1 flex min-w-0 items-center overflow-x-auto p-1' + (chatting ? ' no-scrollbar!' : '')}>
+        <div className="@container flex min-w-0 items-center justify-between gap-1 sm:gap-2">
+          <div className="no-scrollbar! -m-1 flex min-w-0 items-center overflow-x-auto p-1">
             <TabsList aria-label="日程视图">
               {tabs
                 .filter((key) => key !== 'mine')
@@ -225,22 +225,26 @@ function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Pro
                   const [title, Icon] = nav[key]
                   return (
                     <TabsTrigger value={key} key={key}>
-                      <Icon data-icon="inline-start" aria-hidden className="hidden @min-[29rem]:block" />
+                      <Icon data-icon="inline-start" aria-hidden className="hidden @min-[32rem]:block" />
                       {title}
                       {key === 'members' && unread > 0 && (
-                        <Badge variant="outline" radius="full">
+                        <>
                           <span className="sr-only">未读消息 {unread} 条</span>
-                          <span aria-hidden>{unread > 99 ? '99+' : unread}</span>
-                        </Badge>
+                          <Badge variant="outline" radius="full" aria-hidden className="hidden @min-[26rem]:inline-flex">
+                            {unread > 99 ? '99+' : unread}
+                          </Badge>
+                          <span aria-hidden className="text-xs tabular-nums @min-[26rem]:hidden">{unread > 99 ? '99+' : unread}</span>
+                        </>
                       )}
                     </TabsTrigger>
                   )
                 })}
             </TabsList>
           </div>
-          {!chatting && (
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="刷新项目" onClick={refresh}>
-              <RefreshCw />
+          {tab === 'overview' && (
+            <Button type="button" size="sm" title="新建项目" aria-label="新建项目" disabled={!data} onClick={() => edit({ type: 'project' })}>
+              <Plus aria-hidden />
+              <span className="hidden @min-[26rem]:inline">新建项目</span>
             </Button>
           )}
         </div>
@@ -272,12 +276,12 @@ function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Pro
                 <EmptyState
                   title="还没有项目"
                   desc="创建项目后即可添加任务，也可以接收同事分派的任务。"
-                  action={
+                  action={tab !== 'overview' && (
                     <Button type="button" onClick={() => edit({ type: 'project' })}>
                       <FolderPlus />
                       新建项目
                     </Button>
-                  }
+                  )}
                 />
               ) : tab === 'overview' ? (
                 <Home selected={selected} data={data} {...props} />

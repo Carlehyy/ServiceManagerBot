@@ -5,8 +5,6 @@ import {
   FolderOpen,
   Layers,
   ListChecks,
-  PanelLeftClose,
-  PanelLeftOpen,
   Plus,
   Search,
 } from 'lucide-react'
@@ -112,58 +110,20 @@ function DirectoryList({ projects, mineCount, selected, go }: Omit<Props, 'creat
 }
 
 export function ProjectDirectory({ create, ...props }: Props) {
-  const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
-  const add = (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-sm"
-      aria-label="新建项目"
-      title="新建项目"
-      onClick={() => {
-        setMobileOpen(false)
-        create()
-      }}
-    >
-      <Plus />
-    </Button>
-  )
   return (
     <>
-      {collapsed ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="icon"
-          aria-label="展开项目清单"
-          title="展开项目清单"
-          className="hidden xl:inline-flex"
-          onClick={() => setCollapsed(false)}
-        >
-          <PanelLeftOpen />
-        </Button>
-      ) : (
-        <Frame spacing="sm" dense className="hidden w-[22%] min-w-52 max-w-72 shrink-0 xl:flex">
-          <FrameHeader className="flex-row items-center gap-1">
-            <FrameTitle className="flex-1">项目清单</FrameTitle>
-            {add}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="收起项目清单"
-              title="收起项目清单"
-              onClick={() => setCollapsed(true)}
-            >
-              <PanelLeftClose />
-            </Button>
-          </FrameHeader>
-          <FramePanel className="flex flex-1 flex-col gap-3">
-            <DirectoryList {...props} />
-          </FramePanel>
-        </Frame>
-      )}
+      <Frame spacing="sm" dense className="hidden w-[22%] min-w-52 max-w-72 shrink-0 xl:flex">
+        <FrameHeader className="flex-row items-center gap-1">
+          <FrameTitle className="flex-1">项目清单</FrameTitle>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="新建项目" title="新建项目" onClick={create}>
+            <Plus />
+          </Button>
+        </FrameHeader>
+        <FramePanel className="flex flex-1 flex-col gap-3">
+          <DirectoryList {...props} />
+        </FramePanel>
+      </Frame>
       <div className="flex items-center justify-between gap-2 xl:hidden">
         <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
           <SheetTrigger asChild>
