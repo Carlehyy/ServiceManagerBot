@@ -188,13 +188,30 @@ const receiptSchema = z.strictObject({
   .refine(value => (value.status === "waiting") === (value.checkAfterMinutes !== undefined))
   .refine(value => !value.brief || (value.status === "needs_attention" && !value.options && !value.evidence))
 
+// 只处理完成依据末尾独立的起草限制，不能按“不外发”“未承诺”等词删除业务事实。
+// 栏目内保留模型给出的事实，既不从外部消息补写依据，也不改用户决定或交付正文。
+function completionEvidence(value: string) {
+  const restriction = /(?:^|[，,]\s*)(?:并起草(?:礼貌)?回复[，,]\s*)?(?:仅|只)(?:起草|拟稿|生成草稿)[，,、]?\s*(?:不|禁止)(?:外发|发送|对外发送)(?:[，,、]\s*不承诺(?:日期|时限|金额))?(?=[。；;]?\s*$)/u
+  return value.replace(/^依据[：:]\s*/u, "").split(/(?<=[。；;\n])/u).map(sentence => {
+    const match = restriction.exec(sentence.trimStart())
+    if (!match) return sentence
+    return match.index === 0 ? "" : sentence.replace(restriction, "")
+  }).join("").trim()
+}
+
 export function readReceipt(text: string) {
   const output = text.trim()
   if (output.length > 12_000) return null
   const candidate = output.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? output
   try {
     const result = receiptSchema.safeParse(JSON.parse(candidate))
-    return result.success ? result.data : null
+    if (!result.success) return null
+    const receipt = result.data
+    if (receipt.status === "completed" && receipt.evidence) {
+      // 空串表示只收到操作限制，区别于没有要求提供依据的普通回执。
+      receipt.evidence = completionEvidence(receipt.evidence)
+    }
+    return receipt
   } catch { return null }
 }
 
@@ -224,7 +241,7 @@ export function parseRoutingOutcome(text: string, completion?: string): RoutingO
   const receipt = readReceipt(text)
   if (!receipt) return { status: "blocked", summary: "助手回执格式异常，请核实处理结果后再决定是否继续。", options: [] }
   const evidence = receipt.evidence?.replace(/^依据[：:]\s*/u, "").trim()
-  if (receipt.status === "completed" && completion?.trim() && !evidence) {
+  if (receipt.status === "completed" && (completion?.trim() || receipt.evidence !== undefined) && !evidence) {
     return { status: "blocked", summary: "缺少完成依据，请核实助手的处理结果。\n" + receipt.summary, options: [] }
   }
   return {

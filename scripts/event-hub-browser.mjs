@@ -245,6 +245,67 @@ try {
     await text('验证通过').waitFor()
     await click('我已保存')
     await page.reload()
+    if (process.argv.includes('--tabs')) {
+      const byName = name => page.getByRole('tab', { name, exact: true })
+      const channels = byName('事件通道')
+      const rules = byName('路由规则')
+      const selected = async (tab, hash) => {
+        await wait(async () => (await tab.getAttribute('aria-selected')) === 'true')
+        assert.equal(new URL(page.url()).hash, hash)
+      }
+      await click('暂停接收')
+      await button('恢复接收').waitFor()
+      const hubRead = request => request.method() === 'GET' && new URL(request.url()).pathname === sr
+      let reads = 0
+      const countRead = request => { if (hubRead(request)) reads++ }
+      page.on('request', countRead)
+      const refreshed = page.waitForResponse(response => hubRead(response.request()))
+      await rules.click()
+      await selected(rules, '#rules')
+      await refreshed
+      await rules.evaluate(el => el.click())
+      page.off('request', countRead)
+      assert.equal(reads, 1, 'Focus, mousedown and click should refresh the channel list once')
+      await page.goBack()
+      await selected(channels, '#channels')
+      console.log('Paused channel -> normal pointer -> Back PASS')
+      // Assistive activation can deliver click without a preceding mousedown or focus.
+      await rules.evaluate(el => el.click())
+      assert.equal(new URL(page.url()).hash, '#rules', 'Click-only activation must select the tab')
+      await selected(rules, '#rules')
+      await rules.focus()
+      await page.keyboard.press('ArrowRight')
+      await selected(channels, '#channels')
+      await click('恢复接收')
+      await button('暂停接收').waitFor()
+      await call('POST', '/api/smart-routing/ingest', {
+        event_id: 'verify-tabs', source: 'github', type: 'issues.opened', title: '通道来源检查',
+      }, a.token, 202)
+      await click('刷新')
+      const shortcut = button('查看 github 的路由规则')
+      await shortcut.waitFor()
+      await click('暂停接收')
+      await button('恢复接收').waitFor()
+      await shortcut.click()
+      await selected(rules, '#rules')
+      await page.getByRole('combobox').filter({ hasText: a.key.name }).first().waitFor()
+      for (const width of [1512, 390]) for (const theme of ['light', 'dark']) {
+        await page.setViewportSize({ width, height: 844 })
+        await page.evaluate(t => localStorage.setItem('smbot-theme', t), theme)
+        await open('#channels')
+        await button('恢复接收').waitFor()
+        await rules.click()
+        await selected(rules, '#rules')
+        await byName('执行记录').evaluate(el => el.click())
+        await selected(byName('执行记录'), '#runs')
+        await page.getByRole('tab', { name: /事件总览/ }).click()
+        await selected(page.getByRole('tab', { name: /事件总览/ }), '')
+        await channels.click()
+        await selected(channels, '#channels')
+      }
+      console.log('Click-only, keyboard, channel shortcut, single refresh and four viewport/theme combinations PASS')
+      return
+    }
     if (process.argv.includes('--secretary')) return verifySecretary(a)
     await button('管理通道：' + a.key.name).click()
     await page.getByRole('menuitem', { name: '查看密钥' }).click()

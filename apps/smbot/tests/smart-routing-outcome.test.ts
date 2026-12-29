@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { describe, expect, it, vi } from "vitest"
-import { eventSchema, parseRoutingOutcome, ruleSchema } from "../src/smart-routing/models.js"
+import { eventSchema, parseRoutingOutcome, readReceipt, ruleSchema } from "../src/smart-routing/models.js"
 import type { ManagedAgent } from "../src/agent/acp/registry.js"
 import { SmartRoutingStore } from "../src/smart-routing/store.js"
 import { buildPrompt, createSmartRoutingRuntime } from "../src/smart-routing/runtime.js"
@@ -12,6 +12,30 @@ const rule = {
 }
 
 describe("事项执行契约", () => {
+  it.each([
+    ["本人决定：两端都写，仅起草不外发、不承诺日期。客户希望1月8日开通，移动端尚未排期。", "本人决定：两端都写。客户希望1月8日开通，移动端尚未排期。"],
+    ["本人决定先索取对账单，并起草礼貌回复，只起草不发送。财务尚未审批，未约定答复日期。", "本人决定先索取对账单。财务尚未审批，未约定答复日期。"],
+    ["依据：付款仍待审批。\n仅拟稿，禁止对外发送。", "付款仍待审批。"],
+    ["只起草，不发送。客户申请减免20%，尚未获批。", "客户申请减免20%，尚未获批。"],
+    ["合同约定附件不外发，未承诺日期。原文写“仅起草，不发送”。", "合同约定附件不外发，未承诺日期。原文写“仅起草，不发送”。"],
+    ["只起草不发送的申请尚未获批。", "只起草不发送的申请尚未获批。"],
+  ])("完成回执只精简独立操作说明，保留事实与决定 %s", (evidence, expected) => {
+    const summary = "本次只起草，不发送。"
+    const raw = JSON.stringify({ status: "completed", summary, evidence })
+    expect(readReceipt(raw)).toMatchObject({ summary, evidence: expected })
+    expect(parseRoutingOutcome(raw, "须附依据")).toMatchObject({ status: "completed", summary: summary + "\n依据：" + expected })
+    expect(readReceipt(JSON.stringify({ status: "blocked", summary, evidence }))).toMatchObject({ evidence })
+  })
+
+  it("仅重复操作要求无法证明已经完成起草", () => {
+    const raw = JSON.stringify({ status: "completed", summary: "请查收", evidence: "仅起草，不外发。" })
+    const result = parseRoutingOutcome(raw, "须附依据")
+    expect(result.status).toBe("blocked")
+    expect(result.summary).toContain("缺少完成依据")
+    expect(result.summary).toContain("请查收")
+    expect(parseRoutingOutcome(raw).status).toBe("blocked")
+  })
+
   it("允许合法业务编号和工作要求，拒绝超长与跨行编号", () => {
     expect(eventSchema.safeParse(event).success).toBe(true)
     for (const thread_id of ["", "a\nb", "x".repeat(161)]) expect(eventSchema.safeParse({ ...event, thread_id }).success).toBe(false)

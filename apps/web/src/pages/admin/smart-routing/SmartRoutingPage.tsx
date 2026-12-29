@@ -74,12 +74,13 @@ export function SmartRoutingPage() {
   }, [])
   const [ruleSource, setRuleSource] = useState('')
   const setTab = (id: TabId, source = '') => {
+    const url = new URL(location.href)
+    url.hash = id === 'overview' ? '' : id
+    // 焦点、按下和 click 可能属于同一次激活。地址同步更新，比 React 下一次渲染更早。
+    if (!source && (id === tab || url.hash === location.hash)) return
     if ((id === 'channels' || id === 'rules') && !error && !pending) reload('keys')
     setRuleSource(source)
     changeTab(id)
-    const url = new URL(location.href)
-    url.hash = id === 'overview' ? '' : id
-    // 一次点击可能同时触发焦点和鼠标回调，同一锚点只写入一次历史。
     if (url.hash !== location.hash) {
       history.pushState({ ...history.state, hubParent: undefined }, '', url)
     }
@@ -277,7 +278,11 @@ export function SmartRoutingPage() {
       <div className="@container flex min-w-0 flex-wrap items-center justify-between gap-2">
         <div className="-m-1 flex min-w-0 items-center overflow-x-auto p-1">
           <TabsList aria-label="事件中枢视图">
-            {TABS.map(({ id, label, icon: Icon }) => <TabsTrigger key={id} value={id}>
+            {TABS.map(({ id, label, icon: Icon }) => <TabsTrigger key={id} value={id}
+              onClick={event => {
+                // Radix 处理按下、聚焦和键盘。辅助技术也可以只发 click。
+                if (!event.defaultPrevented && event.button === 0 && !event.ctrlKey) setTab(id)
+              }}>
               <Icon data-icon="inline-start" aria-hidden className="hidden @min-[25rem]:block" />
               {label}
               {id === 'overview' && view.pendingCount > 0 && <Badge variant="warning-light" radius="full"

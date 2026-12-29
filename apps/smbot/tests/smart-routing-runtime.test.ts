@@ -1007,7 +1007,7 @@ it("交付只给本人，修改沿用任务，版本与正文、依据分离，�
   const projects=tracking()
   const access=projects.access(OWNER)
   let count=0
-  const w=world({projects,behavior:async()=>({text:JSON.stringify({status:"completed",summary:"提纲"+(++count),evidence:"本期范围"})})})
+  const w=world({projects,behavior:async()=>({text:JSON.stringify({status:"completed",summary:"提纲"+(++count),evidence:"本期范围，仅起草不发送"})})})
   enable(w,[rule({goal:"follow",completion:"附范围"})])
   await settle(w.store,w.runtime.ingest(OWNER,event()).id)
   w.store.flush(projects)
@@ -1050,6 +1050,31 @@ it("交付只给本人，修改沿用任务，版本与正文、依据分离，�
   expect(access.versions(task,{}).items[0]).toMatchObject({sharedEvidence:0,adopted:true})
   expect(()=>access.adopt(task,{op:next.id,revision:v2.revision,includeEvidence:true})).toThrow()
 })
+it("个人助理只回传起草限制时沿用一次纠正机会，交付一版有依据的草稿", async () => {
+  const projects = tracking()
+  const infer = vi.fn(async (prompt: string) => {
+    if (prompt.startsWith("智能路由超级助手")) return { text: JSON.stringify(prompt.includes('"kind":"answer"')
+      ? { action: "handle", reason: "可以办理", instruction: "写内部简报" }
+      : { action: "ask", reason: "简报范围？", options: ["移动端", "两端"] }) }
+    const evidence = prompt.includes("操作要求不能充当依据") ? "移动端尚未排期" : "只起草，不外发。"
+    return { text: JSON.stringify({ status: "completed", summary: "移动端排期未定。", evidence }) }
+  })
+  const w = world({ projects, personal: () => ({ id: "@personal", name: "助理", fingerprint: "m", infer }) })
+  enable(w, [])
+  w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled: true, agentId: "@personal" })
+  await settle(w.store, w.runtime.ingest(OWNER, { ...event(), body: "移动端尚未排期" }).id)
+  w.runtime.answer(OWNER, w.store.listAttention(OWNER, 1).items[0]!.id, "仅写移动端，只起草，不外发。")
+  await vi.waitFor(() => {
+    w.store.flush(projects)
+    expect(w.store.notices(OWNER).delivered).toHaveLength(1)
+  })
+  expect(infer).toHaveBeenCalledTimes(4)
+  const task = String(w.store.notices(OWNER).delivered[0]!.task)
+  const versions = projects.access(OWNER).versions(task, {}).items
+  expect(versions).toHaveLength(1)
+  expect(versions[0]).toMatchObject({ body: "移动端排期未定。", evidence: "移动端尚未排期" })
+})
+
 it("连续格式异常按 30 秒和 120 秒恢复，第三次仍失败只生成一张核实卡",async()=>{
   vi.useFakeTimers()
   try{

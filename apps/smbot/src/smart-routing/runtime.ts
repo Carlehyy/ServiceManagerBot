@@ -103,7 +103,7 @@ export function buildPrompt(event: RoutingEvent, ruleName: string, rule?: Routin
     "summary 是中文结果（最多 4000 字）。满足本轮完成条件时在 evidence 提供可核对的依据（最多 1000 字）。不猜测总量、日期、投递次数或签收状态。完成起草不代表已发送或已交付。",
     "起草时，summary 是直接交给目标读者的成稿。脱离事件卡也要看得懂，点明业务对象，以收件人能理解的口吻直接写结论和事实。不写“按本人决定”、审批过程、助手视角、字数说明或自评，不另设 draft。业务本身的审批状态须如实保留。",
     "若要求说明依据，把支持结论的业务事实自然写进句子。平台已分栏，除非本人明确要求，正文不加标题、前言或“正文：”“依据：”等标签。遵守最新决定指定的字数、句数和格式，标点和空格计入字数。输出前按复制到目标场合的效果检查一次。",
-    "起草时 evidence 用 100 字以内概括业务来源和关键事实，不整段复述原文或重抄草稿。仅在此栏可用“本人决定”注明所选方向。两栏均不引用内部字段，不复述只起草、禁止外发、工具限制、项目跟进等操作要求。",
+    "完成起草时，顶层 evidence 用 100 字以内概括业务来源和关键事实，不整段复述原文或重抄草稿。只回答“原消息确认了什么事实，哪项业务选择已确定”，优先用一句话。本人决定只提所选方向，排除对助手的写作要求、发送权限和合规自评。两栏都不引用内部字段。",
     '{"status":"completed","summary":"结论或草稿正文","evidence":"可核对的依据"}',
     '{"status":"needs_attention","summary":"一句话结论","brief":' + DECISION_EXAMPLE + '}',
     DECISION_GUIDANCE,
@@ -284,8 +284,11 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       id: run.id, phase: run.phase, topic: run.event.title,
       review(text, last) {
         if (run.phase !== "execute" && planNeedsRetry(text)) return last ? { text } : { correction: retryPlan }
-        if (run.phase === "execute" && !last && !readReceipt(text))
-          return { correction: "\n上次回复格式不符合要求。只根据原文和已确认的决定整理一条有效回执，summary 只放可直接使用的正文，不加栏目标签，溯源依据单列在 evidence。不要添加新事实。上次内容仅供核对：" + dataLine(text.slice(0, 4000)) }
+        if (run.phase === "execute" && !last) {
+          const receipt = readReceipt(text)
+          if (!receipt || receipt.evidence === "")
+            return { correction: "\n上次回执格式或完成依据不符合要求。只根据原文和已确认的决定整理一条有效回执，summary 只放可直接使用的正文，不加栏目标签，evidence 单列能核对的业务事实，操作要求不能充当依据。不要添加新事实。上次内容仅供核对：" + dataLine(text.slice(0, 4000)) }
+        }
         if (facts(text).every(t => allowed.has(t))) return { text }
         if (!last) return { correction: "\n上轮有无依据的时间、金额或比例，请删去推断，改为先核实或提请审批，重新按协议输出。" }
         return { text: run.phase === "execute"
