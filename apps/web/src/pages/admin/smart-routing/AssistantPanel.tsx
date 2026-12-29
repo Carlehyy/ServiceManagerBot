@@ -184,10 +184,11 @@ export function AssistantPanel({ focusTest, embedded, view, rules, draft, pendin
             </Field>
             <Field>
               <FieldLabel htmlFor={prefix+'reminder'}>未匹配消息的提醒方式</FieldLabel>
-              <Select value={draft.reminder??'needed'} onValueChange={value=>onChange({...draft,reminder:value as AssistantSettings['reminder']})} disabled={pending}>
+              <Select value={draft.reminder??'first'} onValueChange={value=>onChange({...draft,reminder:value as AssistantSettings['reminder']})} disabled={pending}>
                 <SelectTrigger id={prefix+'reminder'}><SelectValue/></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="needed">普通待办合并提醒</SelectItem>
+                  <SelectItem value="first">首条立即，后续合并</SelectItem>
+                  <SelectItem value="needed">五分钟后提醒</SelectItem>
                   <SelectItem value="urgent">有待办立即提醒</SelectItem>
                   <SelectItem value="silent">静默，保留待办</SelectItem>
                 </SelectContent>
@@ -197,7 +198,7 @@ export function AssistantPanel({ focusTest, embedded, view, rules, draft, pendin
               <FieldLabel htmlFor={prefix+'urgent'}>需要立即提醒的关键词</FieldLabel>
               <Textarea id={prefix+'urgent'} value={draft.urgentKeywords??''} maxLength={300} disabled={pending} placeholder="例如生产中断、客户升级，每行一个"
                 onChange={e=>onChange({...draft,urgentKeywords:e.target.value})}/>
-              <p className="text-xs text-muted-foreground">标题、摘要或正文包含任一关键词时，普通待办立即提醒。静默规则保持静默。</p>
+              <p className="text-xs text-muted-foreground">标题、摘要或正文包含任一关键词时，普通待办优先显示。静默规则保持静默。</p>
             </Field>
             {error && <FieldError>{error}</FieldError>}
             {!switching && assistant.enabled && dirty && !keepOpen && (

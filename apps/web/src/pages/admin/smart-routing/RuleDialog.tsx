@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Simulation } from './RulePreview'
+import { Simulation, SampleCheck } from './RulePreview'
 import { DialogContent } from '@/components/dialog-content'
 import { RequiredMark } from '@/components/required-mark'
 import { Button } from '@/components/ui/button'
@@ -119,6 +119,7 @@ export function RuleDialog({
     eventType: types.length === 1 ? types[0]! : '',
     eventTypes: types.length > 1 ? types : undefined,
   }
+  const paused = form.enabled&&channel&&!channel.active&&(!draft?.enabled||draft.channelId!==form.channelId)
   const submit = (publish: boolean, test = false) => {
     if ((!form.id || form.channelId) && (!channel || channel.expired)) return setError('请先选择事件通道')
     if (!scope) return setError('请选择要处理的消息')
@@ -128,7 +129,7 @@ export function RuleDialog({
     setError(problem ?? '')
     if (!problem) {
       if (test) setPreview(true)
-      else onSubmit(current, publish)
+      else onSubmit(paused ? {...current,enabled:false} : current, publish)
     }
   }
 
@@ -144,7 +145,7 @@ export function RuleDialog({
           {form.startsAt && <Label><Switch checked onCheckedChange={()=>setForm({...form,startsAt:undefined})}/>保留生效时间 · {new Date(form.startsAt).toLocaleString()}</Label>}
           {preview ? (
             <Simulation
-              key={form.channelId}
+              key={form.channelId} target={current}
               rules={simulation}
               agents={agents}
               assistant={assistant}
@@ -398,7 +399,8 @@ export function RuleDialog({
                       </SelectTrigger>
                       <SelectContent position="popper">
                         <SelectGroup>
-                          <SelectItem value="needed">需要我处理时才提醒</SelectItem>
+                          <SelectItem value="first">首条立即，后续合并</SelectItem>
+                  <SelectItem value="needed">五分钟后提醒</SelectItem>
                           <SelectItem value="urgent">立即提醒</SelectItem>
                           <SelectItem value="silent">静默，不主动提醒</SelectItem>
                         </SelectGroup>
@@ -407,7 +409,7 @@ export function RuleDialog({
                     <FieldDescription>
                       {form.attention === 'silent'
                         ? '需要决定或处理受阻时，仍会在总览生成待办。'
-                        : form.attention === 'urgent' ? '仅在需要决定或处理受阻时立即提醒。' : '普通待办合并提醒，正常完成不打扰。'}
+                        : form.attention === 'urgent' ? '待办优先展示，成果立即送达。' : form.attention==='needed'?'普通待办五分钟后提醒。':'首条待办立即显示，后续合并。本人决定或明确跟进的成果立即送达，其他成果五分钟内汇总。'}
                     </FieldDescription>
                   </Field>
                 </>
@@ -435,6 +437,7 @@ export function RuleDialog({
               </div>
             </>
           )}
+          {form.enabled&&scope&&<SampleCheck target={current} channels={channels} rules={simulation} assistant={assistant} agents={agents}/>}
           {error && <FieldError>{error}</FieldError>}
         </div>
         <DialogFooter className="shrink-0">
@@ -446,7 +449,7 @@ export function RuleDialog({
           </Button>
           {!dirty && (
             <Button type="button" onClick={() => submit(true)}>
-              {form.enabled ? '保存启用' : '保存停用规则'}
+              {paused?'保存为停用规则':form.enabled ? '保存启用' : '保存停用规则'}
             </Button>
           )}
         </DialogFooter>

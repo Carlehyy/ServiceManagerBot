@@ -46,7 +46,7 @@ export type Registration = {
   goal: "draft" | "follow" | "triage"
 }
 export type Ticket = { task: string; project: string; revision: number; kind: string; created: boolean; archived?: boolean }
-export type Result = { run: string; ticket: Ticket; status: string; body?: string; draft?: boolean }
+export type Result = { run: string; ticket: Ticket; status: string; body?: string; draft?: boolean; content?: { body: string; evidence?: string } }
 
 function once(db: DatabaseSync, owner: number, op: string, input: Registration | Result, apply: () => Ticket) {
   const digest = createHash("sha256").update(JSON.stringify(input)).digest("hex")
@@ -165,7 +165,8 @@ export function record(db: DatabaseSync, owner: number, r: Result) {
     const row = inspect(db, owner, t.task)
     if (row.project !== t.project) throw new ProjectError(409, "任务归属已变化")
     const archive = t.created && t.kind === "triage" && r.status === "ignored"
-    const draft = t.created && t.kind === "draft" && r.status === "completed" && r.draft
+    const draft = t.kind === "draft" && t.revision===1 && r.status === "completed" && r.draft &&
+      (t.created || db.prepare("SELECT count(*) n FROM routing_tasks WHERE owner=? AND task=?").get(owner,t.task)?.n===1)
     const finish = (archive || draft) && row.revision === t.revision && row.progress === 0 && !row.blockedAt
     const labels: Record<string, string> = {
       decision: "待本人决定",
@@ -173,7 +174,7 @@ export function record(db: DatabaseSync, owner: number, r: Result) {
       waiting: "等待复查",
       queued: "继续跟进",
       ignored: "无需跟进",
-      completed: "已处理，待本人确认交付",
+      completed: "助手已交稿，待本人确认交付",
       closed: "已停止跟进",
     }
     if (finish) {
@@ -185,6 +186,8 @@ export function record(db: DatabaseSync, owner: number, r: Result) {
     }
     if (t.kind === "triage" && !archive) db.prepare("UPDATE event_work SET kind='follow' WHERE task=?").run(t.task)
     if (r.body) db.prepare("INSERT INTO event_results VALUES(?,?,?,?,?)").run(owner, t.task, r.run, Date.now(), r.body)
+    if (r.body && r.content) db.prepare("INSERT INTO event_content(owner,task,op,body,evidence) VALUES(?,?,?,?,?)")
+      .run(owner,t.task,r.run,r.content.body,r.content.evidence ?? null)
     event(
       db,
       t.project,

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AlarmClock, ChevronRight, X } from 'lucide-react'
+import { AlarmClock, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,8 @@ import { Badge } from '@/components/reui/badge'
 import { Card, CardHeader, CardTitle, CardContent, CardFooter } from '@/components/ui/card'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { DecisionDialog } from './DecisionReview'
+import { DeliveryDialog, respond, type Delivery } from './DeliveryDialog'
+import { noticeOrder, type Head } from './noticeOrder'
 import { Timeline } from './Workbench'
 import {
   SMART_ROUTING_CHANGED_EVENT,
@@ -17,23 +19,77 @@ import {
 } from './smartRoutingApi'
 
 type Notice = { id: string; urgent: boolean; generation: number | null; item: SmartRoutingAttention }
-type Batch = { username: string; version: string; total: number; ready: Notice[]; canDiscuss: boolean }
+type Batch = {
+  asOf: number
+  queue: Head[]
+  deliveries: Delivery[]
+  username: string
+  version: string
+  total: number
+  ready: Notice[]
+  canDiscuss: boolean
+}
 const path = SMART_ROUTING_PATH + '/notices'
 
-function useFeed(username: string) {
+// Some browsers report multiple visible windows as focused. The most recent
+// interaction wins. Only a timestamp and a random tie breaker cross the tab.
+function useForeground(username: string) {
+  const [active, setActive] = useState(false)
+  useEffect(() => {
+    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('smbot-notices-' + username) : undefined
+    let claim = ''
+    function release() {
+      if (claim) channel?.postMessage({ release: claim })
+      claim = ''
+      setActive(false)
+    }
+    function take() {
+      if (document.hidden || !document.hasFocus()) return release()
+      if (!claim) {
+        claim = String(Date.now()) + '-' + crypto.getRandomValues(new Uint32Array(1))[0]
+        channel?.postMessage({ claim })
+        setActive(true)
+      }
+    }
+    let other = ''
+    if (channel)
+      channel.onmessage = ({ data }) => {
+        if (data?.claim && data.claim > claim) {
+          other = data.claim
+          claim = ''
+          setActive(false)
+        } else if (data?.release && data.release === other) take()
+      }
+    const events = ['visibilitychange', 'focus', 'pageshow', 'pointerdown', 'keydown']
+    for (const name of events) window.addEventListener(name, take)
+    window.addEventListener('blur', release)
+    window.addEventListener('pagehide', release)
+    take()
+    return () => {
+      for (const name of events) window.removeEventListener(name, take)
+      window.removeEventListener('blur', release)
+      window.removeEventListener('pagehide', release)
+      release()
+      channel?.close()
+    }
+  }, [username])
+  return active
+}
+
+function useFeed(username: string, focus: string) {
   const [batch, setBatch] = useState<Batch>()
   const [revision, refresh] = useState(0)
-  const [active, setActive] = useState(false)
+  const active = useForeground(username)
   useEffect(() => {
     let request: AbortController | undefined
     let retry: number | undefined
     async function watch(signal: AbortSignal) {
-      const endpoint = path + '?' + new URLSearchParams({ username })
+      const endpoint = path + '?' + new URLSearchParams({ username, focus })
       while (!signal.aborted) {
         try {
           const snapshot = await api<Batch>('GET', endpoint, undefined, { signal })
           if (signal.aborted || username !== snapshot.username) return
-          setBatch(old => (old?.version === snapshot.version && old.canDiscuss === snapshot.canDiscuss ? old : snapshot))
+          setBatch(snapshot)
           await api('GET', endpoint + '&since=' + snapshot.version, undefined, {
             signal: AbortSignal.any([signal, AbortSignal.timeout(24000)]),
           })
@@ -52,9 +108,7 @@ function useFeed(username: string) {
     function start() {
       clearTimeout(retry)
       request?.abort()
-      const visible = !document.hidden && document.hasFocus()
-      setActive(visible)
-      if (!visible) {
+      if (!active || document.hidden || !document.hasFocus()) {
         setBatch(undefined)
         return
       }
@@ -71,32 +125,56 @@ function useFeed(username: string) {
       for (const event of events) window.removeEventListener(event, start)
       document.removeEventListener('visibilitychange', start)
     }
-  }, [username, revision])
-  return { batch, active, refresh: () => refresh(v => v + 1) }
+  }, [username, revision, focus, active])
+  return { batch, active, refresh: () => refresh((v) => v + 1) }
 }
 
 export function DecisionNotices({ username, slot }: { username: string; slot: HTMLElement | null }) {
-  const { batch, active, refresh } = useFeed(username)
-  const [index, setIndex] = useState(0)
-  const [opened, setOpened] = useState<{ item: SmartRoutingAttention; discuss: boolean }>()
+  const [focus, select] = useState('')
+  const [expanded, expand] = useState(false)
+  const [reading, read] = useState<{ entry: Delivery; edit: boolean }>()
+  const { batch, active, refresh } = useFeed(username, focus)
+  const rows = noticeOrder(batch?.queue ?? [], batch?.deliveries ?? [], batch?.asOf ?? 0)
+  const [opened, setOpened] = useState<{ item: SmartRoutingAttention; discuss: boolean; at: number }>()
   const [timeline, setTimeline] = useState('')
   const [saving, setSaving] = useState(false)
   const [drafts, setDrafts] = useState<Record<string, string | null>>({})
   const lastShown = useRef('')
   const [busyElsewhere, setBusyElsewhere] = useState(false)
   const button = useRef<HTMLButtonElement>(null)
-  const position = index < (batch?.ready.length ?? 0) ? index : 0
-  const current = batch?.ready[position]
-  useEffect(() => setIndex(0), [batch?.version])
+  const chosen = rows.find((r) => r.key === focus)
+  const key = chosen?.key ?? rows[0]?.key
+  const current = batch?.ready.find((n) => n.id === key)
+  const delivery = batch?.deliveries.find((d) => d.op === key)
+  const others = rows.filter((r) => r.key !== key)
   useEffect(() => {
-    if (!current) return
+    if (batch && !chosen && focus) select('')
+  }, [batch, chosen, focus])
+  useEffect(() => {
+    if (key && !current && !delivery && focus !== key) select(key)
+  }, [key, current, delivery, focus])
+  useEffect(() => {
+    if (!current) {
+      setBusyElsewhere(false)
+      return
+    }
     const update = () => setBusyElsewhere(!!document.querySelector('[data-review-id="' + CSS.escape(current.id) + '"]'))
     update()
     const observer = new MutationObserver(update)
     observer.observe(document.body, { childList: true, subtree: true })
     return () => observer.disconnect()
   }, [current])
-  const visible = active && !busyElsewhere && !timeline && !opened
+  const visible = active && !busyElsewhere && !timeline && !opened && !reading
+  useEffect(() => {
+    if (!visible || !delivery || lastShown.current === delivery.op) return
+    const timer = setTimeout(() => {
+      lastShown.current = delivery.op
+      void respond(delivery.op, 'shown').catch(() => {
+        lastShown.current = ''
+      })
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [visible, delivery])
   const surface = slot ? 'chat' : 'workspace'
   useEffect(() => {
     if (!visible || !current) return
@@ -125,18 +203,31 @@ export function DecisionNotices({ username, slot }: { username: string; slot: HT
     }
   }
   const changed = () => window.dispatchEvent(new Event(SMART_ROUTING_CHANGED_EVENT))
+  if (reading)
+    return (
+      <DeliveryDialog
+        entry={reading.entry}
+        edit={reading.edit}
+        close={() => {
+          read(undefined)
+          select('')
+          refresh()
+        }}
+      />
+    )
   if (timeline) return <Timeline id={timeline} close={() => setTimeline('')} refresh={changed} />
   if (opened)
     return (
       <DecisionDialog
+        incoming={rows.find((r) => r.key !== opened.item.id && r.unread && r.at > opened.at)?.title}
         key={opened.item.id}
         item={opened.item}
         discuss={opened.discuss}
         reply={drafts[opened.item.id] ?? null}
-        setReply={value => setDrafts(old => ({ ...old, [opened.item.id]: value }))}
+        setReply={(value) => setDrafts((old) => ({ ...old, [opened.item.id]: value }))}
         close={() => setOpened(undefined)}
         returnFocusTo={() => button.current}
-        onOpen={id => {
+        onOpen={(id) => {
           setOpened(undefined)
           setTimeline(id)
         }}
@@ -144,77 +235,158 @@ export function DecisionNotices({ username, slot }: { username: string; slot: HT
         onAnswered={() => setOpened(undefined)}
       />
     )
-  if (!visible || !current || !batch) return null
-  const { item, urgent } = current
-  const card = (
-    <Card size="sm" className="min-w-0" aria-label="决策提醒">
+  if (!visible || !batch || !key) return null
+  function openCard(discuss: boolean) {
+    if (!current) return
+    setOpened({ item: current.item, discuss, at: batch?.asOf ?? 0 })
+    void api('POST', path + '/' + current.id, { action: 'opened', surface, generation: current.generation }).catch(() => {})
+  }
+  async function handle(entry: Delivery, action: 'later' | 'receive') {
+    setSaving(true)
+    try {
+      await respond(entry.op, action)
+      toast.success(action === 'later' ? '15 分钟后提醒' : '已收下，项目进度未改变')
+      select('')
+      changed()
+    } catch (e) {
+      toast.error(smartRoutingErrorMessage(e, '成果已变化，请刷新'))
+    } finally {
+      setSaving(false)
+      refresh()
+    }
+  }
+  const list = others.length > 0 && (
+    <CardContent className="flex min-w-0 flex-col gap-1" aria-live="polite">
+      {(expanded ? others : others.slice(0, 2)).map((r) => (
+        <Button
+          key={r.key}
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="min-w-0 justify-start"
+          onClick={() => {
+            select(r.key)
+            expand(false)
+          }}
+        >
+          <span className="shrink-0">
+            {r.unread ? '新' : ''}
+            {r.kind}
+          </span>
+          <span className="truncate">{r.title}</span>
+          {batch.asOf - r.at >= 60000 && (
+            <span className="shrink-0 text-xs text-muted-foreground">{Math.floor((batch.asOf - r.at) / 60000)} 分钟前</span>
+          )}
+        </Button>
+      ))}
+      {others.length > 2 && (
+        <Button type="button" size="sm" variant="outline" onClick={() => expand(!expanded)}>
+          {expanded ? '收起列表' : '查看全部 ' + rows.length + ' 条'}
+        </Button>
+      )}
+    </CardContent>
+  )
+  const card = delivery ? (
+    <Card size="sm" aria-label="成果提醒">
       <CardHeader className="flex flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={urgent ? 'destructive-light' : 'warning-light'}>
-            {urgent ? '立即处理' : item.brief || item.options.length ? '待决策' : '待处理'}
-          </Badge>
-          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-            {item.brief ? item.title : '超级助理'}
+          <Badge variant="success-light">已交稿</Badge>
+          <span className="text-xs text-muted-foreground">
+            {delivery.agent} · V{delivery.version}
+            {delivery.finished ? ' · 草稿任务已完成' : ''}
           </span>
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-label="收起这条提醒"
-            disabled={saving}
-            onClick={() => void postpone('dismiss')}
-          >
-            <X />
-          </Button>
         </div>
         <CardTitle className="line-clamp-2 wrap-anywhere" role="status">
-          {item.brief?.question ?? item.title}
+          {delivery.title}
         </CardTitle>
+        <p className="line-clamp-2 text-sm wrap-anywhere">{delivery.snippet}</p>
       </CardHeader>
-      <CardContent className="flex flex-col gap-1">
-        <p className="line-clamp-2 wrap-anywhere text-sm">{item.summary}</p>
-        {item.brief && (
-          <p className="line-clamp-2 wrap-anywhere text-xs text-muted-foreground">建议 · {item.brief.recommendation}</p>
-        )}
-      </CardContent>
-      <CardFooter className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" ref={button} onClick={() => setOpened({ item, discuss: false })}>
-          {item.brief || item.options.length ? '查看并决定' : '查看待办'}
+      <CardContent className="flex flex-wrap gap-2">
+        <Button type="button" size="sm" onClick={() => read({ entry: delivery, edit: false })}>
+          查看成果
         </Button>
-        {batch.canDiscuss && item.itemId && !item.conflict && (
-          <Button type="button" size="sm" variant="outline" onClick={() => setOpened({ item, discuss: true })}>
-            与我讨论
+        {delivery.editable && (
+          <Button type="button" size="sm" variant="outline" onClick={() => read({ entry: delivery, edit: true })}>
+            请它修改
           </Button>
         )}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button type="button" size="sm" disabled={saving} variant="ghost">
-              <AlarmClock data-icon="inline-start" />
-              稍后
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent>
-            {[
-              ['quarter', '15 分钟后'],
-              ['hour', '1 小时后'],
-              ['tomorrow', '明天此时'],
-            ].map(([value, label]) => (
-              <DropdownMenuItem key={value} onSelect={() => void postpone(value!)}>
-                {label}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        {batch.total > 1 && (
-          <Button type="button" size="sm" variant="ghost" onClick={() => setIndex((position + 1) % batch.ready.length)}>
-            {position + 1} / {batch.ready.length}
-            {batch.total > batch.ready.length ? '（共 ' + batch.total + '）' : ''}
-            <ChevronRight data-icon="inline-end" />
-          </Button>
-        )}
-      </CardFooter>
+        <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => void handle(delivery, 'receive')}>
+          收下
+        </Button>
+        <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => void handle(delivery, 'later')}>
+          稍后提醒
+        </Button>
+      </CardContent>
+      {list}
     </Card>
+  ) : current ? (
+    decisionCard(current)
+  ) : (
+    <p role="status">正在读取提醒…</p>
   )
+  function decisionCard({ item, urgent }: Notice) {
+    return (
+      <Card size="sm" className="min-w-0" aria-label="决策提醒">
+        <CardHeader className="flex flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={urgent ? 'destructive-light' : 'warning-light'}>
+              {urgent ? '立即处理' : item.brief || item.options.length ? '待决策' : '需要协助'}
+            </Badge>
+            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{item.brief ? item.title : '超级助理'}</span>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="收起这条提醒"
+              disabled={saving}
+              onClick={() => void postpone('dismiss')}
+            >
+              <X />
+            </Button>
+          </div>
+          <CardTitle className="line-clamp-2 wrap-anywhere" role="status">
+            {item.brief?.question ?? item.title}
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-1">
+          <p className="line-clamp-2 wrap-anywhere text-sm">{item.summary}</p>
+          {item.brief && (
+            <p className="line-clamp-2 wrap-anywhere text-xs text-muted-foreground">建议 · {item.brief.recommendation}</p>
+          )}
+        </CardContent>
+        <CardFooter className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" ref={button} onClick={() => openCard(false)}>
+            {item.brief || item.options.length ? '查看并决定' : '查看待办'}
+          </Button>
+          {batch?.canDiscuss && item.itemId && !item.conflict && (
+            <Button type="button" size="sm" variant="outline" onClick={() => openCard(true)}>
+              与我讨论
+            </Button>
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" size="sm" disabled={saving} variant="ghost">
+                <AlarmClock data-icon="inline-start" />
+                稍后
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent>
+              {[
+                ['quarter', '15 分钟后'],
+                ['hour', '1 小时后'],
+                ['tomorrow', '明天此时'],
+              ].map(([value, label]) => (
+                <DropdownMenuItem key={value} onSelect={() => void postpone(value!)}>
+                  {label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </CardFooter>
+        {list}
+      </Card>
+    )
+  }
   return slot ? (
     createPortal(card, slot)
   ) : (

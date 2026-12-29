@@ -109,8 +109,13 @@ export class WorkItems {
     let where = statuses.length ? ` AND status IN (${statuses.map(() => "?").join(",")})` : ""
     const args = [owner, ...statuses]
     if (search) {
+      if (/^#\d+$/.test(search)) {
+        where+=" AND (title||' ') GLOB ?"
+        args.push("*"+search+"[^0-9]*")
+      } else {
       where += " AND (instr(lower(title),lower(?)) OR instr(lower(source),lower(?)) OR instr(lower(agent_name),lower(?)))"
       args.push(search, search, search)
+      }
       total = Number(this.db.prepare(`SELECT count(*) n FROM sr_active_items AS sr_items WHERE owner_id=?${where}`).get(...args)?.n)
     }
     const items = this.db
@@ -256,7 +261,7 @@ export class WorkItems {
       // A new urgent fact raises the priority of the existing thread, even when
       // it only invalidates an open decision. Never promote a silent thread.
       if (input.reminder === "urgent") {
-        statement(this.db,"UPDATE smart_routing_runs SET attention='urgent' WHERE id=? AND attention='needed'").run(existing.current_run!)
+        statement(this.db,"UPDATE smart_routing_runs SET attention='urgent' WHERE id=? AND attention IN ('needed','first')").run(existing.current_run!)
       }
       if (existing.status === "decision") this.invalidateDecision(id, String(existing.current_run))
       const dispatch = existing.status === "waiting" || existing.status === "completed"
@@ -461,7 +466,8 @@ export class WorkItems {
   wake() {
     const rows = this.db.prepare("SELECT id FROM sr_items WHERE status='waiting' AND wake_at<=? LIMIT 50").all(this.now())
     for (const row of rows) {
-      this.log(String(row.id), "system", "到期复查")
+      const recovering=this.db.prepare("SELECT 1 FROM sr_steps s JOIN sr_items i ON i.current_run=s.run WHERE i.id=? AND s.kind='等待自动恢复'").get(row.id!)
+      this.log(String(row.id), "system", recovering?"到期，重新核对授权并尝试自动恢复":"到期复查")
       this.resume(String(row.id))
     }
   }

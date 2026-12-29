@@ -80,7 +80,8 @@ function ChannelKeyDialog({ channel, close, rotate }: {
   )
 }
 
-export function WebhookPanel({ endpoint, keys, onChanged, onRules }: {
+export function WebhookPanel({ endpoint, keys, onChanged, onRules, rules=[] }: {
+  rules?: readonly import('./smartRoutingApi').SmartRoutingRule[]
   onRules?: (source?: string) => void
   endpoint: string
   keys: readonly SmartRoutingKey[]
@@ -400,6 +401,9 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules }: {
                             {key.active ? '暂停接收' : '恢复接收'}
                           </Button>
                         )}
+                        {!key.active && !key.expired && <span className="text-xs text-muted-foreground wrap-anywhere">
+                          恢复后参与匹配 · {rules.filter(r=>r.enabled&&(!r.channelId||r.channelId===key.id)).map(r=>r.name).join('、')||'无启用规则，沿用兜底设置'}
+                        </span>}
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button

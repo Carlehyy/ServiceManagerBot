@@ -54,10 +54,11 @@ function start(first: () => Response, second = () => stream(), baseDir?: string)
   store.saveAssistant(1, { ...store.assistant(1), agentId: "@personal", enabled: true })
   const { id } = runtime.ingest(1, event)
   expect(runtime.ingest(1, event)).toMatchObject({ id, replayed: true })
-  const finish = async () => {
+  const finish = async (recovering=false) => {
     await vi.waitFor(() => expect(store.getRun(1, id)?.finishedAt).toBeTruthy(), { timeout: 18000 })
     expect(store.listRuns(1, 1).total).toBe(1)
-    expect(store.pendingCount(1)).toBe(1)
+    expect(store.pendingCount(1)).toBe(recovering?0:1)
+    if(recovering)expect(store.items.list(1,1,"all","").items[0]).toMatchObject({status:"waiting"})
     return store.getRun(1, id)
   }
   return { store, finish, transport }
@@ -77,7 +78,7 @@ it.each(["使用备用", "取消备用", "认证失败", "备用也限流"] as c
       if (scenario === "取消备用") spaces.write(1, { ...doc, fallback: undefined, revision: 2 })
       return new Response(null, { status: scenario === "认证失败" ? 401 : 429 })
     }, () => scenario === "备用也限流" ? new Response(null, { status: 429 }) : stream(), dir)
-    const run = await finish()
+    const run = await finish(scenario === "备用也限流")
     const names = transport.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).model)
     const switched = scenario === "使用备用" || scenario === "备用也限流"
     expect(names).toEqual(switched ? ["离线演示", "离线备用"] : ["离线演示"])
@@ -89,7 +90,7 @@ it.each(["使用备用", "取消备用", "认证失败", "备用也限流"] as c
       expect(store.listRuns(1, 1).total).toBe(1)
     } else {
       expect(run?.status).toBe("failed")
-      expect(store.listAttention(1, 1).items[0]?.options).toEqual([])
+      if(scenario!=="备用也限流")expect(store.listAttention(1, 1).items[0]?.options).toEqual([])
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -140,15 +141,15 @@ it("持续输出截断只补试一次，保留具体原因且不接受半份回�
 it.each([
   [401, "模型认证失败，请检查模型配置"],
   [429, "模型请求受限，请检查配额或稍后再试"],
-] as const)("HTTP %i 不重试，不透传服务响应", async (status, reason) => {
+] as const)("HTTP %i 不立即重试，不透传服务响应", async (status, reason) => {
   const { finish, transport } = start(() => new Response("private", { status }))
-  expect(await finish()).toMatchObject({ status: "failed", reason })
+  expect(await finish(status===429)).toMatchObject({ status: "failed", reason })
   expect(transport).toHaveBeenCalledTimes(1)
 })
 
 it("格式纠正和服务故障共享一次补试，不会倍增调用", async () => {
   const { finish, transport } = start(() => stream("{"), () => new Response(null, { status: 503 }))
-  expect(await finish()).toMatchObject({ status: "failed", reason: expect.stringContaining("暂时不可用") })
+  expect(await finish(true)).toMatchObject({ status: "failed", reason: expect.stringContaining("暂时不可用") })
   expect(transport).toHaveBeenCalledTimes(2)
 }, 20000)
 

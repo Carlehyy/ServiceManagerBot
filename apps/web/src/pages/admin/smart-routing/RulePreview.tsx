@@ -12,7 +12,7 @@ import { Field, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { smartRoutingErrorMessage, testRoutingSample, type AssistantSettings, type RoutingPreview, type SmartRoutingAgent, type SmartRoutingRule } from './smartRoutingApi'
-import { agentNameOf, assistantError, attentionLabel, describeConditions, previewTrace,previewRule } from './smartRoutingFlow'
+import { agentNameOf, assistantError, attentionLabel, describeConditions, previewTrace,previewRule,ruleSamples } from './smartRoutingFlow'
 
 const examples = [
   { label: '费用减免', source: 'tickets', type: 'update', title: '客户申请减免服务费', body: '华东园区上周两次断网，客户要求减免本月 20% 的服务费，希望今天答复。故障责任还在核实。' },
@@ -21,19 +21,20 @@ const examples = [
 ]
 
 type Props = {
+  target?: SmartRoutingRule
   channels?:readonly import('./smartRoutingApi').SmartRoutingKey[]
   initialType?: string
   channel?:string
   initialSource?: string; assistant?: AssistantSettings; rules: readonly SmartRoutingRule[]; agents: readonly SmartRoutingAgent[]
 }
 
-export function Simulation({ channels=[],channel,rules, agents, assistant, initialSource, initialType, prefix, disabled, focus }: Props & {
+export function Simulation({ target,channels=[],channel,rules, agents, assistant, initialSource, initialType, prefix, disabled, focus }: Props & {
   prefix: string; disabled?: boolean; focus?: boolean
 }) {
   const [selected, setSelected] = useState(channel ?? '')
-  const example = channels.find(c => c.id === channel)?.sample
+  const example = target ? {...ruleSamples(target)[0]!,thread_id:undefined} : channels.find(c => c.id === channel)?.sample
   const initial = example && (!initialType || initialType === example.type) &&
-    (!initialSource || initialSource === example.source) ? example : undefined
+    (target || !initialSource || initialSource === example.source) ? example : undefined
   const [thread, setThread] = useState(initial?.thread_id ?? '')
   const [destination, setDestination] = useState('')
   const [summary, setSummary] = useState(initial?.summary ?? '')
@@ -336,4 +337,22 @@ export function RulePreview(props: Props) {
       <Simulation {...props} prefix="sample-" />
     </DialogContent>
   </Dialog>
+}
+
+export function SampleCheck({target,channels,rules,assistant,agents}:Props & {target:SmartRoutingRule}){
+  const channel=channels?.find(k=>k.id===target.channelId)
+  const samples=ruleSamples(target)
+  return <div className="flex flex-col gap-1 text-sm wrap-anywhere">
+    {target.channelId && <p>{!channel?'通道已撤销':channel.expired?'通道已过期':!channel.active?'通道暂停中，保存不会恢复接收':channel.lastUsedAt?'正在接收 · 最近入站 '+new Date(channel.lastUsedAt).toLocaleString():'正在接收 · 尚未收到来源消息'}
+    {(!channel?.active||channel.expired)&& <Button asChild size="sm" variant="link"><a href="/smart-routing#channels" target="_blank" rel="noreferrer">查看通道</a></Button>}</p>}
+    {samples.map((s,i)=>{
+      const hit=previewRule(rules,s.source,s.type,s.title,s.body,s.summary,target.channelId)
+      const fallback=hit?.action==='assistant'||!hit
+      const agent=agents.find(a=>a.id===(fallback?assistant?.agentId:hit?.agentId))
+      const who=hit?.action==='archive'?'仅归档':fallback?!assistant?.enabled?'未启用兜底':'超级助理':agent?.name||'助手不可用'
+      return <p key={i}>{i?'反例':'正例'} · {s.source} / {s.type} / {s.title} → {hit?'「'+hit.name+'」':'未命中'} · {who}
+        {agent&&!agent.online&&hit?.action!=='archive'?'（当前离线）':''}{!i&&hit!==target?' · 未到这条规则':''}</p>
+    })}
+    {samples.length===1&&<p>此规则覆盖整条通道，没有通道内反例。</p>}
+  </div>
 }

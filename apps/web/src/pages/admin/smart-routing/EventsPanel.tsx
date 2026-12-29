@@ -40,13 +40,17 @@ type Detail = {
   matching: { name: string; reason: string }[]
   payload?: object
   next: number | null
-  task?: { taskId: string; projectId: string; title: string; progress: number }
+  task?: { submitted?:boolean; taskId: string; projectId: string; title: string; progress: number }
+  versions?:{op:string;version:number;adopted:boolean}[]
   results?: { body: string; created: number; op: string }[]
-  steps: { seq: number; kind: string; at: number; consumed: number; detail?: string; result?: string }[]
+  steps: { seq: number; kind: string; run?:string; at: number; consumed: number; detail?: string; result?: string }[]
 }
 
 const endpoint = SMART_ROUTING_PATH + '/events'
 const labels: Record<string, string> = {
+  service_stopped:'服务停止，已保留进展',service_restarted:'服务重启，已保留进展',invalid_plan:'回复格式异常',
+  model_rate:'模型请求受限',model_busy:'模型暂不可用',timeout:'响应超时',model_connection:'连接中断',
+  model_reply:'回执异常',model_incomplete:'回执不完整',fallback_rate:'请求受限，已使用备用模型',
   routing_disabled: '自动处理已关闭',
   archived: '按规则归档',
   ignored: '分诊归档',
@@ -100,6 +104,7 @@ export function TaskEvents({ task }: { task: string }) {
 }
 
 function HistoryDialog({ id, close }: { id: string; close: () => void }) {
+  const [raw,toggleRaw]=useState(false)
   const [after, setAfter] = useHubState<number>('steps-' + id, 0)
   const [item, setItem] = useHubState<string>('timeline-' + id, '')
   const { data, failed, refresh } = useRead<Detail>(endpoint + '/' + encodeURIComponent(id) + '?after=' + after)
@@ -143,11 +148,7 @@ function HistoryDialog({ id, close }: { id: string; close: () => void }) {
             <p>
               业务编号 {data.event.thread || '无'} · 重投 {data.event.repeats} 次 · 参与 {data.event.rounds} 轮
             </p>
-            {data.payload ? (
-              <p className="whitespace-pre-wrap text-muted-foreground">{JSON.stringify(data.payload, null, 2)}</p>
-            ) : (
-              <p>原文已过期</p>
-            )}
+            <p className="font-medium">{state(data.event)} · {data.event.rule||'无直接规则'}{data.task?.submitted?' · 助手已交稿':''}</p>
             <FrameTitle>收到时的匹配结果</FrameTitle>
             {data.matching.map((m, i) => (
               <p key={i}>
@@ -155,7 +156,7 @@ function HistoryDialog({ id, close }: { id: string; close: () => void }) {
               </p>
             ))}
             <p>
-              {data.event.rule || '无直接规则'} · {labels[data.event.reason ?? ''] || state(data.event)}
+              {data.event.rule ? '命中「'+data.event.rule+'」' : labels[data.event.reason ?? ''] || '未命中直接规则，沿用收到时的处理策略'}
             </p>
             {data.previous && <Button asChild variant="outline"><a href={'/smart-routing#runs/event/'+data.previous.ref}>
               <span className="truncate">前序消息 · {data.previous.eventId}</span>
@@ -188,7 +189,8 @@ function HistoryDialog({ id, close }: { id: string; close: () => void }) {
                   {formatRoutingTime(s.at)} · {s.kind}
                   {s.kind === '开始办理' && (s.consumed ? ' · 含本消息' : ' · 其他轮次')}
                 </p>
-                {s.detail && <p>{labels[s.detail] ?? s.detail}</p>}
+                {s.kind==='项目已同步' && data.versions?.filter(v=>v.op===s.run).map(v=><p key={v.op}>助手交稿 V{v.version} · {v.adopted?'已采纳到任务资料':'未采纳'}</p>)}
+                {s.detail && !['创建任务','复用任务'].includes(s.kind) && <p className="whitespace-pre-wrap">{labels[s.detail] ?? s.detail}</p>}
                 {s.result && <p className="whitespace-pre-wrap">{s.result}</p>}
               </div>
             ))}
@@ -207,6 +209,10 @@ function HistoryDialog({ id, close }: { id: string; close: () => void }) {
                 刷新进展
               </Button>
             </div>
+            {data.payload ? <>
+              <Button variant="ghost" onClick={()=>toggleRaw(!raw)}>{raw?'收起原文':'查看原始消息'}</Button>
+              {raw&&<p className="whitespace-pre-wrap text-muted-foreground">{JSON.stringify(data.payload, null, 2)}</p>}
+            </> : <p>原文和决定明细已过期</p>}
           </div>
         )}
       </DialogContent>

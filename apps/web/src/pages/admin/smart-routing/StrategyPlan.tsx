@@ -18,13 +18,13 @@ import {
 } from './smartRoutingApi'
 import { describeConditions, agentNameOf, attentionLabel, sameRules } from './smartRoutingFlow'
 import { RuleDialog } from './RuleDialog'
-import { Simulation } from './RulePreview'
+import { Simulation, SampleCheck } from './RulePreview'
 
 const path = SMART_ROUTING_PATH + '/strategy'
 type Plan = Pick<SmartRoutingView, 'rules' | 'assistant' | 'enabled'>
 
 function explain(rule: SmartRoutingRule, view: SmartRoutingView) {
-  const channel = view.keys.find(k => k.id === rule.channelId)
+  const channel = view.keys.find((k) => k.id === rule.channelId)
   const target =
     rule.action === 'archive' ? '仅归档' : rule.action === 'assistant' ? '超级助理' : agentNameOf(view.agents, rule.agentId)
   return [
@@ -36,7 +36,7 @@ function explain(rule: SmartRoutingRule, view: SmartRoutingView) {
     rule.eventTypes?.join('、'),
     target,
     rule.action !== 'archive' &&
-      (rule.projectId ? (view.projects?.find(p => p.id === rule.projectId)?.name ?? '不可用项目') : '事件收件箱'),
+      (rule.projectId ? (view.projects?.find((p) => p.id === rule.projectId)?.name ?? '不可用项目') : '事件收件箱'),
     rule.action !== 'archive' && (rule.goal === 'draft' ? '草稿' : '跟进'),
     attentionLabel(rule.attention),
     rule.instruction,
@@ -109,7 +109,7 @@ export function StrategyPlan({
     setQuestion('')
     setPreview(false)
     getSmartRouting(controller.signal)
-      .then(base => {
+      .then((base) => {
         if (controller.signal.aborted) return
         setView(base)
         const id = base.personal?.ready ? '@personal' : ''
@@ -117,7 +117,7 @@ export function StrategyPlan({
         if (initial && !attempt && id && !(base.savedDraft?.rules.length && base.savedDraft.base === base.revision))
           void generate(base, id, initial)
       })
-      .catch(e => {
+      .catch((e) => {
         if (!controller.signal.aborted) setError(smartRoutingErrorMessage(e, '无法读取事件中枢'))
       })
     return () => {
@@ -126,14 +126,67 @@ export function StrategyPlan({
     }
   }, [attempt, initial])
 
+  async function checkChannels() {
+    if (!view || pending) return
+    setPending(true)
+    try {
+      const next = await getSmartRouting()
+      if (
+        next.memberId !== view.memberId ||
+        next.revision !== view.revision ||
+        next.assistant.revision !== view.assistant.revision
+      ) {
+        setError('规则或策略已更改，请按最新配置重新生成方案')
+        return
+      }
+      setView(next)
+      setError('')
+    } catch {
+      setError('无法读取最新通道，请重试')
+    } finally {
+      setPending(false)
+    }
+  }
+
   async function publish() {
     if (!plan || !view || pending) return
     setPending(true)
     setError('')
     try {
-      await api('PUT', path, { ...plan, memberId: view.memberId, revision: view.revision, expectedEnabled: view.enabled })
+      await api('PUT', path, {
+        ...plan,
+        rules: plan.rules.map((r, i) => (paused.has(i) ? { ...r, enabled: false } : r)),
+        memberId: view.memberId,
+        revision: view.revision,
+        expectedEnabled: view.enabled,
+      })
       window.dispatchEvent(new Event('smbot:strategy-saved'))
-      toast.success(plan.enabled ? '处理方案已生效' : '方案已保存，自动处理仍关闭')
+      toast.success(paused.size ? '暂停通道上的新规则已停用保存' : plan.enabled ? '处理方案已生效' : '方案已保存，自动处理仍关闭')
+      if (changes?.length)
+        toast.message(
+          changes
+            .map(
+              (c) =>
+                c.rule.name +
+                ' · ' +
+                (paused.has(c.index) || !c.rule.enabled
+                  ? '已停用'
+                  : c.rule.action === 'assistant'
+                    ? '超级助理'
+                    : c.rule.action === 'archive'
+                      ? '仅归档'
+                      : agentNameOf(view.agents, c.rule.agentId)),
+            )
+            .join('，'),
+          {
+            action: {
+              label: '修改规则',
+              onClick: () => {
+                location.href = '/smart-routing#rules'
+              },
+            },
+          },
+        )
       onClose(true)
     } catch (e) {
       setError(smartRoutingErrorMessage(e, '保存失败，请核对版本与草稿'))
@@ -143,15 +196,27 @@ export function StrategyPlan({
   }
 
   const changes = plan?.rules
-    .map((rule, index) => ({ rule, index, old: view?.rules.find(r => r.id && r.id === rule.id) }))
+    .map((rule, index) => ({ rule, index, old: view?.rules.find((r) => r.id && r.id === rule.id) }))
     .filter(({ rule, old }) => !old || !sameRules([rule], [old]))
+  const target =
+    changes?.find((c) => !c.old && c.rule.enabled)?.rule ?? changes?.find((c) => c.rule.enabled)?.rule ?? changes?.[0]?.rule
+  const paused = new Set(
+    changes
+      ?.filter(
+        ({ rule, old }) =>
+          rule.enabled &&
+          (!old?.enabled || old.channelId !== rule.channelId) &&
+          view?.keys.some((k) => k.id === rule.channelId && !k.active && !k.expired),
+      )
+      .map((c) => c.index),
+  )
   const assistant = plan?.assistant
   const blocked = !!view?.savedDraft?.rules.length && view.savedDraft.base === view.revision
-  const channel = view?.keys.find(k => k.id === channelId)
+  const channel = view?.keys.find((k) => k.id === channelId)
   return (
     <Dialog
       open
-      onOpenChange={open => {
+      onOpenChange={(open) => {
         if (!open && !(plan && pending)) onClose()
       }}
     >
@@ -173,6 +238,13 @@ export function StrategyPlan({
             !error && <p role="status">正在读取规则…</p>
           ) : !plan || !assistant ? (
             <>
+              {!view.keys.length && (
+                <Button asChild variant="outline">
+                  <a href="/smart-routing#channels" target="_blank" rel="noreferrer">
+                    接入通道
+                  </a>
+                </Button>
+              )}
               <Field>
                 <FieldLabel htmlFor="plan-request">你希望我怎么处理事件？</FieldLabel>
                 <Textarea
@@ -182,7 +254,7 @@ export function StrategyPlan({
                   maxLength={1500}
                   className="min-h-28"
                   placeholder="从明天开始，GitHub 新建的 Issue 交给研发助手，涉及架构调整必须问我。"
-                  onChange={e => setDescription(e.target.value)}
+                  onChange={(e) => setDescription(e.target.value)}
                 />
                 {question && <FieldDescription role="status">{question} 请在原描述中补充后再生成。</FieldDescription>}
                 {channel?.sample && (
@@ -199,7 +271,7 @@ export function StrategyPlan({
                   </SelectTrigger>
                   <SelectContent>
                     {view.personal?.ready && <SelectItem value="@personal">超级助理 · {view.personal.name}</SelectItem>}
-                    {view.agents.map(a => (
+                    {view.agents.map((a) => (
                       <SelectItem key={a.id} value={a.id} disabled={!a.online}>
                         {a.name}
                         {!a.online && '（离线）'}
@@ -224,7 +296,7 @@ export function StrategyPlan({
                       variant="outline"
                       size="sm"
                       disabled={pending}
-                      onClick={e => {
+                      onClick={(e) => {
                         trigger.current = e.currentTarget
                         setEdit(index)
                         setPreview(false)
@@ -239,11 +311,22 @@ export function StrategyPlan({
                     </p>
                   )}
                   <p className="wrap-anywhere text-sm">{explain(rule, view)}</p>
+                  {rule.enabled ? (
+                    <SampleCheck
+                      target={rule}
+                      channels={view.keys}
+                      rules={plan.rules}
+                      agents={view.agents}
+                      assistant={assistant}
+                    />
+                  ) : (
+                    <p className="text-sm">新消息会继续匹配后续规则。已有任务保留，续办时重新核对授权。</p>
+                  )}
                   {rule.enabled &&
                     plan.rules
                       .slice(0, index)
                       .some(
-                        r =>
+                        (r) =>
                           r.enabled &&
                           (!r.channelId || r.channelId === rule.channelId) &&
                           !r.eventType &&
@@ -257,7 +340,7 @@ export function StrategyPlan({
                     )}
                 </div>
               ))}
-              {(['principles', 'askWhen'] as const).map(key => (
+              {(['principles', 'askWhen'] as const).map((key) => (
                 <Field key={key}>
                   <FieldLabel htmlFor={'plan-' + key}>
                     {key === 'principles' ? '超级助理处理原则' : '所有通道必须先问我的情况'}
@@ -270,7 +353,7 @@ export function StrategyPlan({
                     maxLength={key === 'principles' ? 4000 : 1000}
                     value={assistant[key] ?? ''}
                     disabled={pending}
-                    onChange={e => {
+                    onChange={(e) => {
                       setPlan({ ...plan, assistant: { ...assistant, [key]: e.target.value } })
                       setPreview(false)
                     }}
@@ -280,9 +363,9 @@ export function StrategyPlan({
               <Field>
                 <FieldLabel htmlFor="plan-reminder">未匹配消息的提醒方式</FieldLabel>
                 <Select
-                  value={assistant.reminder ?? 'needed'}
+                  value={assistant.reminder ?? 'first'}
                   disabled={pending}
-                  onValueChange={value =>
+                  onValueChange={(value) =>
                     setPlan({ ...plan, assistant: { ...assistant, reminder: value as SmartRoutingRule['attention'] } })
                   }
                 >
@@ -290,13 +373,14 @@ export function StrategyPlan({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="needed">普通待办合并提醒</SelectItem>
+                    <SelectItem value="first">首条立即，后续合并</SelectItem>
+                  <SelectItem value="needed">五分钟后提醒</SelectItem>
                     <SelectItem value="urgent">有待办立即提醒</SelectItem>
                     <SelectItem value="silent">静默，保留待办</SelectItem>
                   </SelectContent>
                 </Select>
                 {view.assistant.reminder !== assistant.reminder && (
-                  <FieldDescription>原设置 · {attentionLabel(view.assistant.reminder ?? 'needed')}</FieldDescription>
+                  <FieldDescription>原设置 · {attentionLabel(view.assistant.reminder ?? 'first')}</FieldDescription>
                 )}
               </Field>
               <Field>
@@ -307,14 +391,14 @@ export function StrategyPlan({
                   disabled={pending}
                   maxLength={300}
                   placeholder="每行一个。静默规则始终静默。"
-                  onChange={e => setPlan({ ...plan, assistant: { ...assistant, urgentKeywords: e.target.value } })}
+                  onChange={(e) => setPlan({ ...plan, assistant: { ...assistant, urgentKeywords: e.target.value } })}
                 />
               </Field>
               <Label>
                 <Switch
                   checked={assistant.enabled}
                   disabled={pending || (!assistant.agentId && !view.personal?.ready)}
-                  onCheckedChange={enabled => {
+                  onCheckedChange={(enabled) => {
                     setPlan({ ...plan, assistant: { ...assistant, enabled, agentId: assistant.agentId || '@personal' } })
                     setPreview(false)
                   }}
@@ -326,21 +410,23 @@ export function StrategyPlan({
                 {view.assistant.enabled !== assistant.enabled ? '（将更改）' : ''}
               </Label>
               <Label>
-                <Switch
-                  checked={plan.enabled}
-                  disabled={pending}
-                  onCheckedChange={enabled => setPlan({ ...plan, enabled })}
-                />
+                <Switch checked={plan.enabled} disabled={pending} onCheckedChange={(enabled) => setPlan({ ...plan, enabled })} />
                 自动处理所有通道{view.enabled !== plan.enabled ? '（将更改）' : ''}
               </Label>
               {!plan.enabled && <p className="text-sm text-muted-foreground">自动处理已关闭，保存后不会开始分派。</p>}
+              {paused.size > 0 && (
+                <Button type="button" variant="outline" disabled={pending} onClick={() => void checkChannels()}>
+                  已恢复，重新检查通道
+                </Button>
+              )}
               <Button type="button" variant="outline" onClick={() => setPreview(!preview)}>
                 {preview ? '收起试跑' : '用样例试跑'}
               </Button>
               {preview && (
                 <Simulation
                   channels={view.keys}
-                  channel={channelId || changes?.[0]?.rule.channelId}
+                  target={target}
+                  channel={target?.channelId || channelId}
                   rules={plan.rules}
                   agents={view.agents}
                   assistant={assistant}
@@ -359,10 +445,10 @@ export function StrategyPlan({
                   rules={plan.rules}
                   assistant={assistant}
                   returnFocusTo={() => trigger.current}
-                  onOpenChange={open => {
+                  onOpenChange={(open) => {
                     if (!open) setEdit(undefined)
                   }}
-                  onSubmit={draft => {
+                  onSubmit={(draft) => {
                     setPlan({ ...plan, rules: plan.rules.map((r, i) => (i === edit ? draft : r)) })
                     setEdit(undefined)
                   }}
@@ -374,7 +460,7 @@ export function StrategyPlan({
         </div>
         <DialogFooter>
           {(blocked || error) && (
-            <Button type="button" variant="ghost" disabled={pending} onClick={() => reload(n => n + 1)}>
+            <Button type="button" variant="ghost" disabled={pending} onClick={() => reload((n) => n + 1)}>
               重新读取
             </Button>
           )}
@@ -393,7 +479,7 @@ export function StrategyPlan({
                 重新描述
               </Button>
               <Button type="button" disabled={pending} onClick={() => void publish()}>
-                {pending ? '保存中' : '确认并保存方案'}
+                {pending ? '保存中' : paused.size ? '保存为停用规则' : '确认并保存方案'}
               </Button>
             </>
           ) : (

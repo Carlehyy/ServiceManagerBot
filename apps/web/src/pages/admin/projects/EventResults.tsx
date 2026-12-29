@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { diffChars } from 'diff'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
+import { Checkbox } from '@/components/ui/checkbox'
+import { copyText } from '@/lib/clipboard'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -11,7 +13,7 @@ import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/fr
 import { root } from './model'
 import { projectRequest } from './request'
 
-type Version = { op: string; version: number; body: string; created: number; adopted: boolean; sharedVersion?: number }
+type Version = { op: string; version: number; body: string; evidence?:string; sharedEvidence?:number | null; created: number; adopted: boolean; sharedVersion?: number }
 type Results = { revision: string; total: number; page: number; items: Version[]; writable: boolean }
 
 export function Comparison({ before, after }: { before: string; after: string }) {
@@ -51,11 +53,13 @@ export function EventResults({
   task,
   project,
   onAdopt,
+  onAvailable,
   change,
 }: {
   task: string
   project: string
   onAdopt: () => void
+  onAvailable?: (id:string)=>void
   change: number
 }) {
   const path = root + '/tasks/' + task + '/event-results'
@@ -67,6 +71,7 @@ export function EventResults({
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [attach, setAttach] = useState(false)
   const [preview, setPreview] = useState(false)
   useEffect(() => {
     const c = new AbortController()
@@ -76,6 +81,7 @@ export function EventResults({
     api<Results>('GET', path + '?page=' + page, undefined, { signal: c.signal }).then(
       (next) => {
         if (c.signal.aborted) return
+        onAvailable?.(next.total ? task : '')
         setData((prev) =>
           page > 1 && prev?.revision === next.revision
             ? { ...next, items: [...prev.items.slice(0, (page - 1) * 20), ...next.items] }
@@ -87,17 +93,20 @@ export function EventResults({
         if (!c.signal.aborted) {
           setError('成果读取失败，请刷新后重试')
           setLoading(false)
+          onAvailable?.('')
           setData(undefined)
         }
       },
     )
     return () => c.abort()
-  }, [path, page, retry, change])
+  }, [path, page, retry, change, task, onAvailable])
   useEffect(() => {
     if (page > 1 && data?.page === page && data.items.length <= 20) setPage(1)
   }, [data, page])
   const items = data?.items ?? []
   const current = items.find((v) => v.op === selection) ?? items[0]
+  const evidence = current?.evidence
+  const include = !!evidence && (current?.sharedEvidence == null ? attach : !!current.sharedEvidence)
   const prior = items.find((v) => v.op === baseline && v !== current)
   const refresh = () => {
     setPage(1)
@@ -107,7 +116,7 @@ export function EventResults({
     if (!current || busy || !data) return
     setBusy(true)
     try {
-      await projectRequest('POST', path, { op: current.op, revision: data.revision })
+      await projectRequest('POST', path, { op: current.op, includeEvidence:include, revision: data.revision })
       toast.success('已采纳到任务资料，进度未改变')
       setPreview(false)
       setPage(1)
@@ -129,6 +138,7 @@ export function EventResults({
           value={value}
           onValueChange={(v) => {
             update(v)
+            setAttach(false)
             setPreview(false)
           }}
           disabled={busy || loading}
@@ -154,7 +164,7 @@ export function EventResults({
   return (
     <Frame spacing="sm" className="min-w-0">
       <FrameHeader className="flex flex-wrap items-center justify-between gap-2">
-        <FrameTitle>事件成果 · {data?.total ?? '—'} 版</FrameTitle>
+        <FrameTitle>助手已交稿 · 事件成果 · {data?.total ?? '—'} 版</FrameTitle>
         <Button size="sm" variant="ghost" disabled={busy || loading} onClick={refresh}>
           {error ? '重试' : '刷新成果'}
         </Button>
@@ -175,22 +185,31 @@ export function EventResults({
             ) : (
               <p className="text-muted-foreground">{current.sharedVersion ? '曾作为项目资料共享' : '未采纳的草稿仅本人可见'}</p>
             )}
+            {!preview && <Button type="button" size="sm" className="self-start" variant="outline" onClick={async()=> {
+              if(await copyText(current.body))toast.success('已复制正文')
+              else toast.error('请选中正文手动复制')
+            }}>复制正文</Button>}
             {prior && !preview ? (
               <Comparison before={prior.body} after={current.body} />
             ) : (
-              <p className="whitespace-pre-wrap">{current.body}</p>
+              <p className="whitespace-pre-wrap">{current.body}{preview && include ? '\n\n依据：'+evidence : ''}</p>
             )}
+            {!preview && evidence && <p className="whitespace-pre-wrap text-muted-foreground">依据　{evidence}</p>}
             {!current.adopted &&
               data.writable &&
               !error &&
               (preview ? (
                 <>
+                  {evidence && current.sharedEvidence==null && <Field orientation="horizontal">
+                    <Checkbox id="include-result-evidence" checked={attach} disabled={busy} onCheckedChange={v=>setAttach(v===true)}/>
+                    <FieldLabel htmlFor="include-result-evidence">一并共享依据</FieldLabel>
+                  </Field>}
                   <p>
-                    将上方 V{current.version} 全文作为「事件成果.txt」加入「{project}
+                    将上方 V{current.version} {include?'正文及依据':evidence?'正文':'全文'}作为「事件成果.txt」加入「{project}
                     」的任务资料。项目成员可查看，旧资料版本会保留。任务进度不变。
                   </p>
                   <div className="flex flex-wrap justify-end gap-2">
-                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPreview(false)}>
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setAttach(false); setPreview(false) }}>
                       取消
                     </Button>
                     <Button size="sm" disabled={busy || loading} onClick={() => void adopt()}>
@@ -199,7 +218,7 @@ export function EventResults({
                   </div>
                 </>
               ) : (
-                <Button variant="outline" size="sm" disabled={loading || busy} onClick={() => setPreview(true)}>
+                <Button variant="outline" size="sm" disabled={loading || busy} onClick={() => {setAttach(false);setPreview(true)}}>
                   预览采纳 V{current.version}
                 </Button>
               ))}

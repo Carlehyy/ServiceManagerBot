@@ -24,7 +24,7 @@ import {
 import { createWebhookToken, hashToken } from "./keys.js"
 import { readDecisionBrief, type DecisionBrief, type DecisionDraft } from "./decision.js"
 
-import { ASSISTANT_SCHEMA, handoff, readAssistant, writeAssistant, type AssistantSettings, type Assignment } from "./assistant.js"
+import { PERSONAL, ASSISTANT_SCHEMA, handoff, readAssistant, writeAssistant, type AssistantSettings, type Assignment } from "./assistant.js"
 import { ITEM_SCHEMA, WorkItems, type Receipt } from "./items.js"
 
 const DECISION_PRIORITY_MS = 60_000
@@ -238,6 +238,11 @@ export class SmartRoutingStore {
         }
         if (version < 5) upgradeLedger(this.db)
         this.db.exec(NOTICE_SCHEMA)
+        this.db.exec(`CREATE TABLE IF NOT EXISTS sr_step_answers(
+          step INTEGER PRIMARY KEY REFERENCES sr_steps(seq) ON DELETE CASCADE,
+          history INTEGER REFERENCES sr_history(seq) ON DELETE CASCADE)`)
+        this.db.exec(`CREATE TABLE IF NOT EXISTS sr_result_parts(
+          run TEXT PRIMARY KEY REFERENCES smart_routing_runs(id) ON DELETE CASCADE,body TEXT NOT NULL,evidence TEXT)`)
         this.db.exec(`CREATE TABLE IF NOT EXISTS sr_destinations(
           run TEXT PRIMARY KEY REFERENCES smart_routing_runs(id) ON DELETE CASCADE, detail TEXT NOT NULL, choice TEXT)`)
         // Intake prunes only old messages without a task. Never scan the full archive per delivery.
@@ -294,7 +299,7 @@ export class SmartRoutingStore {
             )
             .run(this.now())
         }
-        this.db.exec("UPDATE sr_task_ops SET outcome='blocked' WHERE state='pending' AND outcome IS NULL")
+        this.db.exec("UPDATE sr_task_ops SET outcome=coalesce((SELECT status FROM sr_items WHERE current_run=sr_task_ops.run),'blocked') WHERE state='pending' AND outcome IS NULL")
         this.db.exec("COMMIT; PRAGMA foreign_keys=ON")
       } catch (error) {
         this.db.exec("ROLLBACK")
@@ -946,7 +951,8 @@ export class SmartRoutingStore {
   flush(projects: ReturnType<typeof import("../admin/projects.js").projectService>) {
     const rows = this.db
       .prepare(
-        `SELECT o.*,r.result,r.status execution,o.outcome status,i.dirty FROM sr_task_ops o
+        `SELECT o.*,r.result,r.status execution,o.outcome status,i.dirty,r.attention,r.rule_json,
+        p.body draft_body,p.evidence source FROM sr_task_ops o LEFT JOIN sr_result_parts p ON p.run=o.run
       JOIN smart_routing_runs r ON r.id=o.run JOIN sr_items i ON i.id=o.item
       WHERE o.state='pending' AND o.due<=? ORDER BY o.due LIMIT 32`,
       )
@@ -958,7 +964,8 @@ export class SmartRoutingStore {
           run: String(row.run),
           status: row.execution === "ignored" && row.evidence !== -1 ? "ignored" : String(row.status),
           body: row.execution === "completed" && row.status === "completed" ? String(row.result ?? "") : undefined,
-          draft: row.execution === "completed" && row.evidence === 1,
+          ...(row.draft_body ? {content:{body:String(row.draft_body),evidence:text(row.source) ?? undefined}} : {}),
+          draft: row.execution === "completed" && row.evidence === 1 && !row.dirty && row.status==="completed",
         })
         this.transaction(() => {
           this.db
@@ -966,6 +973,21 @@ export class SmartRoutingStore {
               "UPDATE sr_task_ops SET state='synced',outcome=CASE WHEN ? THEN 'archived' ELSE outcome END,reason=NULL WHERE id=?",
             )
             .run(Number(!!receipt.archived), row.id!)
+          if (row.execution === "completed" && row.status === "completed" && row.result && !receipt.archived) {
+            const now = this.now()
+            const rule = parseRule(text(row.rule_json))
+            const immediate = row.attention === "urgent" || rule?.goal === "follow" ||
+              !!this.db.prepare("SELECT 1 FROM sr_history WHERE item_id=? AND kind='answer' LIMIT 1").get(row.item!)
+            this.db.prepare("UPDATE sr_deliveries SET received=? WHERE owner=? AND task=? AND received IS NULL")
+              .run(now,row.owner!,row.task!)
+            if(row.attention !== "silent") {
+              const batch = this.db.prepare("SELECT min(due) due FROM sr_deliveries WHERE owner=? AND received IS NULL AND urgent=0 AND due>?")
+                .get(row.owner!,now)
+              const due = immediate ? now : Number(batch?.due ?? now + 300000)
+              this.db.prepare("INSERT OR IGNORE INTO sr_deliveries(op,owner,item,task,project,created,due,urgent) VALUES(?,?,?,?,?,?,?,?)")
+                .run(row.run!,row.owner!,row.item!,row.task!,row.project!,now,due,Number(immediate))
+            }
+          }
           this.db.prepare("UPDATE sr_inbox SET final=? WHERE item=?").run(receipt.archived ? "ignored" : row.status!, row.item!)
           this.db
             .prepare("INSERT INTO sr_steps(owner,item,run,kind,at) VALUES(?,?,?,'项目已同步',?)")
@@ -991,13 +1013,38 @@ export class SmartRoutingStore {
     })
   }
 
+  // resume() retains the original phase, task and approval. Do not retry ACP.
+  private deferPersonal(id: string, reason: string) {
+    const row = this.db.prepare(`SELECT i.id,i.owner_id,c.recoveries
+      FROM sr_items i JOIN sr_coordination c ON c.item_id=i.id
+      JOIN smart_routing_runs r ON r.id=i.current_run
+      WHERE r.id=? AND i.status='running' AND NOT i.dirty AND r.started_at IS NOT NULL
+        AND r.agent_id=? AND c.recoveries<2 AND c.supervisor_id=?
+        AND NOT EXISTS(SELECT 1 FROM sr_task_ops WHERE run=r.id AND state='synced')`).get(id, PERSONAL, PERSONAL)
+    if (!row) return false
+    const seconds = row.recoveries === 0 ? 30 : 120
+    const detail = reason + "。已保留进展，" + (seconds === 30 ? "30 秒" : "2 分钟") + "后自动重试"
+    const item = String(row.id)
+    const now = this.now()
+    this.db.prepare("UPDATE sr_coordination SET recoveries=recoveries+1 WHERE item_id=?").run(item)
+    this.db.prepare("UPDATE sr_items SET status='waiting',summary=?,wake_at=?,updated_at=? WHERE id=?")
+      .run(detail, now + seconds * 1000, now, item)
+    this.items.log(item, "system", detail)
+    this.db.prepare("INSERT INTO sr_steps(owner,item,run,kind,at,detail) VALUES(?,?,?,'等待自动恢复',?,?)")
+      .run(row.owner_id!,item,id,now,detail)
+    return true
+  }
+
   private block(id: string, reason: string | null) {
+    if (reason && ["service_stopped","service_restarted","model_rate","model_busy","model_connection",
+      "model_reply","model_incomplete","timeout","invalid_plan"].includes(reason)
+      && this.deferPersonal(id, reasonText(reason)?.split(/[，。]/)[0] || "暂时无法处理")) return
     // 已发送后失联、超时或格式错误均不能推断是否完成，不盲目重跑。
     const recoverable = reason === "agent_host_offline" || reason === "agent_busy" || reason === "model_unavailable"
     this.items.finish(id, { status: "blocked", summary: reasonText(reason) ?? "处理未完成", options: [], recoverable })
   }
 
-  settle(id: string, outcome: RoutingOutcome, review?: { evidence?: string; note: string }) {
+  settle(id: string, outcome: RoutingOutcome, review?: { evidence?: string; note: string }, receipt?: { incomplete: boolean; body?: string; evidence?: string }) {
     this.transaction(() => {
       const changed = statement(
         this.db,
@@ -1030,6 +1077,10 @@ export class SmartRoutingStore {
               return
             }
           }
+        }
+        if (receipt?.incomplete && this.deferPersonal(id, "回复格式或完成依据需要重新核对")) return
+        if (outcome.status === "completed" && receipt?.body) {
+          this.db.prepare("INSERT INTO sr_result_parts(run,body,evidence) VALUES(?,?,?)").run(id,receipt.body,receipt.evidence ?? null)
         }
         this.items.finish(id, outcome)
         if (outcome.evidence) this.db.prepare("UPDATE sr_task_ops SET evidence=1 WHERE run=? AND evidence=0").run(id)
@@ -1121,6 +1172,9 @@ export class SmartRoutingStore {
           "UPDATE sr_steps SET detail=? WHERE seq=(SELECT max(seq) FROM sr_steps WHERE owner=? AND item=? AND kind='本人已答复')",
         )
         .run(typeof response === "number" ? "已选择方案 " + (response + 1) : typeof response==="object"?answer:"自定义决定", owner, row.id!)
+      if (typeof response!=="object") this.db.prepare(`INSERT INTO sr_step_answers
+        SELECT max(seq),(SELECT max(seq) FROM sr_history WHERE item_id=? AND kind='answer')
+        FROM sr_steps WHERE owner=? AND item=? AND kind='本人已答复'`).run(row.id!,owner,row.id!)
       this.items.resume(String(row.id))
       if (typeof response==="object" && !retry) this.db.prepare("INSERT INTO sr_destinations SELECT current_run,?,? FROM sr_items WHERE id=?")
         .run(destination!.detail!,response.choice,row.id!)
@@ -1303,6 +1357,37 @@ export class SmartRoutingStore {
         .get(this.now(), ownerId, updated.run_id!)
       if (item) this.items.log(String(item.id), "system", status === "handled" ? "本人已处理" : "本人已忽略")
       return true
+    })
+  }
+
+  delivery(owner:number, op:string, action:"open"|"receive"|"later"|"revise"|"shown", instruction?:string) {
+    return this.transaction(()=>{
+      const row=this.db.prepare(`SELECT d.*,r.rule_json,r.rule_revision,c.revision profile
+        FROM sr_deliveries d JOIN sr_items i ON i.id=d.item AND i.owner_id=d.owner AND i.current_run=d.op
+        JOIN smart_routing_runs r ON r.id=i.current_run LEFT JOIN sr_coordination c ON c.item_id=i.id
+        WHERE d.owner=? AND d.op=? AND i.status='completed' AND d.received IS NULL`).get(owner,op)
+      if(!row)throw new RoutingError(409,"delivery_changed","已收下或成果有变化，请查看最新进展")
+      const now=this.now()
+      const item=String(row.item)
+      if(action==="revise"){
+        const rule=parseRule(text(row.rule_json))
+        if (!instruction?.trim() || (row.rule_json!==null&&!rule) || !this.stillAuthorized(owner,rule,text(row.rule_revision)))
+          throw new RoutingError(409,"rule_changed","请核对要求、自动处理和原规则后再续办")
+        if(row.profile)this.assignedAssistant(owner,String(row.profile))
+        if(this.db.prepare("SELECT 1 FROM sr_task_ops WHERE owner=? AND task=? AND state!='synced'").get(owner,row.task!))
+          throw new RoutingError(409,"task_changed","任务仍在办理，请稍后查看")
+        this.items.log(item,"answer","请按原批准范围修改上一版："+instruction)
+        this.db.prepare("UPDATE sr_coordination SET recoveries=0 WHERE item_id=?").run(item)
+        this.items.resume(item)
+      }
+      if(action==="shown" && this.db.prepare("SELECT 1 FROM sr_steps WHERE run=? AND kind='已展示成果'").get(op))return
+      if(action==="open" && row.seen)return
+      if(action==="later")this.db.prepare("UPDATE sr_deliveries SET due=?,seen=NULL WHERE op=?").run(now+900000,op)
+      else if(action==="open")this.db.prepare("UPDATE sr_deliveries SET seen=? WHERE op=?").run(now,op)
+      else if(action!=="shown")this.db.prepare("UPDATE sr_deliveries SET received=? WHERE op=?").run(now,op)
+      const label={shown:"已展示成果",open:"查看成果",receive:"本人已收下",later:"15 分钟后提醒查看成果",revise:"本人要求修改"}[action]
+      this.db.prepare("INSERT INTO sr_steps(owner,item,run,kind,at,detail) VALUES(?,?,?,?,?,?)")
+        .run(owner,item,op,label,now,null)
     })
   }
 

@@ -7,7 +7,7 @@ export const SMART_ROUTING_PATH = '/api/admin/smart-routing'
 export const SMART_ROUTING_CHANGED_EVENT = 'smbot:smart-routing-changed'
 export const OPEN_ASSISTANT_BRIEFS_EVENT = 'smbot:open-assistant-briefs'
 
-export type SmartRoutingAttentionPolicy = 'silent' | 'needed' | 'urgent'
+export type SmartRoutingAttentionPolicy = 'silent' | 'needed' | 'first' | 'urgent'
 export type SmartRoutingRunStatus = 'accepted' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'ignored'
 export type SmartRoutingAttentionStatus = 'handled' | 'ignored'
 
@@ -206,7 +206,7 @@ export function smartRoutingErrorMessage(error: unknown, fallback: string): stri
 
 export interface RoutingItem {
   hasAttention?: boolean
-  task?: { title: string; progress: number; cancelled: boolean; blocked: boolean }
+  task?: { awaiting?:boolean;submitted?:boolean;projectId:string;taskId:string;project:string;title: string; progress: number; cancelled: boolean; blocked: boolean }
   id: string
   title: string
   source: string

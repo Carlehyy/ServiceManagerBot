@@ -93,7 +93,7 @@ export const ruleSchema = z
     instruction: multiline.refine(value => value.length <= 1000).optional(),
     completion: multiline.refine(value => value.length <= 300).optional(),
     agentId: z.union([z.string().regex(ACP_AGENT_ID), z.literal("")]),
-    attention: z.enum(["silent", "needed", "urgent"]),
+    attention: z.enum(["silent", "needed", "first", "urgent"]),
   })
   .refine(rule => (rule.action === "archive" || rule.action === "assistant" ? !rule.agentId : !!rule.agentId))
   .refine(rule => !rule.eventTypes?.length || !rule.eventType)
@@ -188,7 +188,7 @@ const receiptSchema = z.strictObject({
   .refine(value => (value.status === "waiting") === (value.checkAfterMinutes !== undefined))
   .refine(value => !value.brief || (value.status === "needs_attention" && !value.options && !value.evidence))
 
-function readReceipt(text: string) {
+export function readReceipt(text: string) {
   const output = text.trim()
   if (output.length > 12_000) return null
   const candidate = output.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? output

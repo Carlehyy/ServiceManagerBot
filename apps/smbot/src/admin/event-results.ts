@@ -6,7 +6,9 @@ import { conflict, missing, parse } from "./project-state.js"
 
 // Only the owner can see the correspondence between a private draft and a shared file.
 export const publicationSchema = `CREATE TABLE IF NOT EXISTS event_publications(
-  owner INTEGER,task TEXT,op TEXT,file TEXT,version INTEGER,PRIMARY KEY(owner,task,op))`
+  owner INTEGER,task TEXT,op TEXT,file TEXT,version INTEGER,PRIMARY KEY(owner,task,op));
+CREATE TABLE IF NOT EXISTS event_content(
+  owner INTEGER,task TEXT,op TEXT,body TEXT NOT NULL,evidence TEXT,sharedEvidence INTEGER,PRIMARY KEY(owner,task,op))`
 
 function scope(db: DatabaseSync, owner: number, task: string) {
   const row = db
@@ -39,28 +41,35 @@ export function versions(db: DatabaseSync, owner: number, task: string, query: u
   const offset = (page - 1) * 20
   const items = db
     .prepare(
-      `SELECT r.op,r.body,r.created,l.adopted,l.version sharedVersion FROM event_results r
+      `SELECT r.op,coalesce(c.body,r.body) body,c.evidence,c.sharedEvidence,r.created,l.adopted,l.version sharedVersion FROM event_results r
+    LEFT JOIN event_content c ON c.owner=r.owner AND c.task=r.task AND c.op=r.op
     LEFT JOIN event_publications a ON a.owner=r.owner AND a.task=r.task AND a.op=r.op
     LEFT JOIN project_links l ON l.task=a.task AND l.id=a.file AND l.version=a.version
     WHERE r.owner=? AND r.task=? ORDER BY r.rowid DESC LIMIT 20 OFFSET ?`,
     )
     .all(owner, task, offset)
-    .map((item, i) => ({ ...item, version: state.total - offset - i, adopted: !!item.adopted }))
+    .map((item, i) => ({ ...item, op:String(item.op), version: state.total - offset - i, adopted: !!item.adopted }))
   return { ...state, items, page }
 }
 
 export function adopt(db: DatabaseSync, owner: number, author: string, task: string, input: unknown) {
-  const command = parse(z.strictObject({ op: z.uuid(), revision: z.string().length(64) }), input)
+  const command = parse(
+    z.strictObject({ op: z.uuid(), includeEvidence: z.boolean().optional(), revision: z.string().length(64) }),
+    input,
+  )
   const state = scope(db, owner, task)
   const row = db
     .prepare(
-      `SELECT r.body,l.id,l.version,l.adopted FROM event_results r
+      `SELECT coalesce(c.body,r.body) body,c.evidence,c.sharedEvidence,l.id,l.version,l.adopted FROM event_results r
+    LEFT JOIN event_content c ON c.owner=r.owner AND c.task=r.task AND c.op=r.op
     LEFT JOIN event_publications a ON a.owner=r.owner AND a.task=r.task AND a.op=r.op
     LEFT JOIN project_links l ON l.task=a.task AND l.id=a.file AND l.version=a.version
     WHERE r.owner=? AND r.task=? AND r.op=?`,
     )
     .get(owner, task, command.op)
   if (!row) missing()
+  const include = !!command.includeEvidence && !!row.evidence
+  if (row.sharedEvidence != null && !!row.sharedEvidence !== include) conflict()
   if (row.adopted) return { ok: true }
   if (command.revision !== state.revision || !state.writable) conflict()
   let file = { id: String(row.id), version: Number(row.version) }
@@ -75,12 +84,53 @@ export function adopt(db: DatabaseSync, owner: number, author: string, task: str
       action: "upload",
       task,
       name: "事件成果.txt",
-      data: Buffer.from(String(row.body)).toString("base64"),
+      data: Buffer.from(String(row.body) + (include ? "\n\n依据：" + row.evidence : "")).toString("base64"),
       previous,
     })
     if (!uploaded.id || !uploaded.version) conflict()
+    db.prepare("UPDATE event_content SET sharedEvidence=? WHERE owner=? AND task=? AND op=?").run(
+      Number(include),
+      owner,
+      task,
+      command.op,
+    )
     file = { id: uploaded.id, version: uploaded.version }
-    db.prepare("INSERT OR REPLACE INTO event_publications VALUES(?,?,?,?,?)").run(owner, task, command.op, file.id, file.version)
+    db.prepare("INSERT OR REPLACE INTO event_publications VALUES(?,?,?,?,?)").run(
+      owner,
+      task,
+      command.op,
+      file.id,
+      file.version,
+    )
   }
   return changeFile(db, state.project, owner, author, { action: "adopt", task, ...file })
+}
+
+// Resolve only the latest private version of tasks still assigned to this owner.
+export function deliveryTargets(db: DatabaseSync, owner: number, ops: string[]) {
+  if (!ops.length)
+    return new Map<string, { task: string; snippet: string; version: number; editable: boolean; finished: boolean }>()
+  const rows = db
+    .prepare(
+      `SELECT r.op,r.task,t.progress,p.phase,substr(coalesce(c.body,r.body),1,120) snippet,
+    (SELECT count(*) FROM event_results v WHERE v.owner=r.owner AND v.task=r.task) version
+    FROM event_results r JOIN tasks t ON t.id=r.task JOIN projects p ON p.id=t.project
+    LEFT JOIN event_content c ON c.owner=r.owner AND c.task=r.task AND c.op=r.op
+    WHERE r.owner=? AND t.assignee=r.owner AND p.owner=r.owner AND t.isGroup=0 AND NOT t.cancelled AND NOT t.eventArchived
+      AND r.op IN (SELECT value FROM json_each(?))
+      AND r.rowid=(SELECT max(v.rowid) FROM event_results v WHERE v.owner=r.owner AND v.task=r.task)`,
+    )
+    .all(owner, JSON.stringify(ops))
+  return new Map(
+    rows.map((r) => [
+      String(r.op),
+      {
+        task: String(r.task),
+        snippet: String(r.snippet),
+        version: Number(r.version),
+        finished: r.progress === 100,
+        editable: r.progress !== 100 && (r.phase === "active" || r.phase === "planning"),
+      },
+    ]),
+  )
 }

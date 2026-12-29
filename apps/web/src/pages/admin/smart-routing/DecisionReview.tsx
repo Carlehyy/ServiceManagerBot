@@ -127,7 +127,7 @@ function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, 
         channel.postMessage(item.id)
         channel.close()
       }
-      toast.success(action === 'answer' ? '已交给助手继续处理' : '已关闭待办')
+      toast.success(action === 'answer' ? '已交给助手继续处理，可在原任务查看进展' : '已关闭待办')
       setReply(null)
       onChanged()
       onAnswered?.()
@@ -270,7 +270,8 @@ function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, 
   </div>
 }
 
-export function DecisionDialog({ close, returnFocusTo, ...review }: ReviewProps & {
+export function DecisionDialog({ close, returnFocusTo, incoming, ...review }: ReviewProps & {
+  incoming?:string
   close: () => void
   returnFocusTo: () => HTMLElement | null
 }) {
@@ -293,6 +294,7 @@ export function DecisionDialog({ close, returnFocusTo, ...review }: ReviewProps 
           </DialogTitle>
         </div>
       </DialogHeader>
+      {incoming&&<p role="status" className="truncate text-sm">新提醒 · {incoming}</p>}
       <Separator />
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-1">
         <DecisionReview {...review} split />

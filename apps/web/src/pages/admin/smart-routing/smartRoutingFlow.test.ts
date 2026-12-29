@@ -57,7 +57,8 @@ describe('给用户看的说明', () => {
   })
 
   it('提醒策略用用户能懂的话', () => {
-    expect(attentionLabel('needed')).toBe('需要时才提醒我')
+    expect(attentionLabel('needed')).toBe('五分钟后提醒')
+    expect(attentionLabel('first')).toBe('首条立即，后续合并')
     expect(attentionLabel('silent')).toBe('只留记录，不提醒')
   })
 

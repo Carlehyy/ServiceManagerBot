@@ -64,7 +64,7 @@ export function RecentItems({ overview, open, showAll }: { overview: ItemOvervie
 }
 
 function taskProgress(task: NonNullable<RoutingItem['task']>) {
-  const progress = task.cancelled ? '已取消' : (task.blocked ? '受阻 · ' : '') + task.progress + '%'
+  const progress = task.cancelled ? '已取消' : (task.blocked ? '受阻 · ' : task.submitted ? '助手已交稿 · 项目进度 ' : '') + task.progress + '%'
   return `${task.title} · ${progress}`
 }
 

@@ -1,3 +1,4 @@
+import {eventQuery} from "../smart-routing/eventQuery.js"
 import type { Projects } from "../admin/projects.js"
 import type { SmartRoutingRuntime } from "../smart-routing/runtime.js"
 import type { AuthService } from "../admin/auth.js"
@@ -69,22 +70,11 @@ export function personalLead(baseDir: string, auth: AuthService, previewFetch?: 
 
 // Read a bounded snapshot at execution time, after any queued turn. Never forward webhook bodies.
 export function eventBrief(runtime: SmartRoutingRuntime, projects: Projects, id: number, question: string) {
-  if (
-    !/事件中枢|事件通道|路由规则|工作事项|待决策|助手.{0,12}(?:跟进|经办|处理|分派)|(?:派给|交给).{0,16}助手|等我决定|需要我(?:处理|决定|拍板)|关联(?:任务|项目)/u.test(
-      question,
-    )
-  )
-    return
-  if (
-    !/进度|进展|情况|怎么样|如何|哪些|谁|查询|查[看一]|查下|待决策|等我决定|需要我|签收|完成|结果|依据|原因|为什么|办得|怎么了|多少|状态|在忙|跟进|处理[了中]|分派|派给|规则|通道/u.test(
-      question,
-    )
-  )
-    return
+  const query=eventQuery(question)
+  if(!query)return
   try {
-    const { store } = runtime
-    const search = question.match(/[「“《]([^」”》]{1,100})[」”》]/u)?.[1] ?? ""
-    if (/事件通道|路由规则|事件中枢.{0,10}(?:规则|配置|设置|策略)/u.test(question)) {
+    const {store}=runtime
+    if(query.settings) {
       const config = store.settings(id)
       const policy = store.assistant(id)
       const keys = store.listKeys(id)
@@ -109,9 +99,10 @@ export function eventBrief(runtime: SmartRoutingRuntime, projects: Projects, id:
         })),
       })
     }
-    const page = store.items.list(id, 1, "all", search)
+    const pages=query.terms.map(term=>store.items.list(id,1,"all",term))
+    const page=pages[0]!
     const pending = store.listAttention(id, 1)
-    const rows = page.items.slice(0, 8)
+    const rows=Array.from(new Map(pages.flatMap(p=>p.items.slice(0,Math.ceil(8/pages.length))).map(r=>[r.id,r])).values()).slice(0,8)
     const tasks = projects.itemTasks(rows.map(row => String(row.id)))
     return JSON.stringify({
       全部事项按状态: page.overview.counts,
@@ -120,10 +111,10 @@ export function eventBrief(runtime: SmartRoutingRuntime, projects: Projects, id:
           "SELECT agent_name AS 助手, count(*) AS 事项数 FROM sr_active_items WHERE owner_id=? AND status NOT IN ('completed','closed') GROUP BY agent_name ORDER BY count(*) DESC LIMIT 20",
         )
         .all(id),
-      匹配总数: page.total,
+      匹配总数: pages.reduce((n,p)=>n+p.total,0),
       本人待处理总数: pending.total,
       待处理: pending.items
-        .filter(a => !search || a.title.includes(search))
+        .filter(a => query.terms.some(q=>a.title.includes(q)))
         .slice(0, 6)
         .map(a => [a.title, a.summary.slice(0, 350)]),
       事项: rows.map(row => {

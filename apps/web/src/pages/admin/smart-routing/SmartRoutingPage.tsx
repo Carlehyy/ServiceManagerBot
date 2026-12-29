@@ -390,7 +390,7 @@ export function SmartRoutingPage() {
         </div>
       </TabsContent>
       <TabsContent value="channels" className="min-w-0">
-        <WebhookPanel onRules={source => setTab('rules', source)} endpoint={view.endpoint} keys={view.keys} onChanged={() => { reload('keys'); notifyChanged() }} />
+        <WebhookPanel rules={view.rules} onRules={source => setTab('rules', source)} endpoint={view.endpoint} keys={view.keys} onChanged={() => { reload('keys'); notifyChanged() }} />
       </TabsContent>
       <TabsContent value="runs" className="min-w-0"><EventsPanel onCount={onCount} /></TabsContent>
     </WorkspaceTabs></HubAccount.Provider>}

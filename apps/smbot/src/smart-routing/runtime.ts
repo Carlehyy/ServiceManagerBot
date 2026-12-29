@@ -18,7 +18,7 @@ import { DECISION_EXAMPLE, DECISION_GUIDANCE } from "./decision.js"
 import { dataLine, draftPrompt, optimizePrompt, parseOptimized, planPrompt, parseDraft, parsePlan, planNeedsRetry, type Plan } from "./intelligence.js"
 import { matchRoutingRule, routingTrace } from "./matcher.js"
 import {
-  REASONS, RoutingError, eventDigest, parseRoutingOutcome,
+  REASONS, RoutingError, eventDigest, parseRoutingOutcome, readReceipt,
   type ReasonCode, type RoutingEvent, type RoutingRule, type RunStatus,
 } from "./models.js"
 import { ProjectError } from "../admin/project-state.js"
@@ -124,12 +124,12 @@ function deadline(ms: number) {
 }
 
 export function reminderFor(rule: RoutingRule | null, profile: AssistantSettings | null, event: RoutingEvent) {
-  const policy = rule?.attention ?? profile?.reminder ?? "needed"
-  if (policy !== "needed") return policy
+  const policy = rule?.attention ?? profile?.reminder ?? "first"
+  if (policy !== "needed" && policy!=="first") return policy
   const input = [event.title, event.summary, event.body].join("\n").toLowerCase()
   return profile?.urgentKeywords?.split(/[,，\n]/).some(word => word.trim() && input.includes(word.trim().toLowerCase()))
     ? "urgent"
-    : "needed"
+    : policy
 }
 
 export function createSmartRoutingRuntime(store: SmartRoutingStore, options: SmartRoutingRuntimeOptions): SmartRoutingRuntime {
@@ -274,6 +274,8 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       id: run.id, phase: run.phase, topic: run.event.title,
       review(text, last) {
         if (run.phase !== "execute" && planNeedsRetry(text)) return last ? { text } : { correction: retryPlan }
+        if (run.phase === "execute" && !last && !readReceipt(text))
+          return { correction: "\n上次回复格式不符合要求。只根据原文和已确认的决定整理一条有效回执，summary 只放正文，依据单列在 evidence。不要添加新事实。上次内容仅供核对：" + dataLine(text.slice(0, 4000)) }
         if (facts(text).every(t => allowed.has(t))) return { text }
         if (!last) return { correction: "\n上轮有无依据的时间、金额或比例，请删去推断，改为先核实或提请审批，重新按协议输出。" }
         return { text: run.phase === "execute"
@@ -422,9 +424,15 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       const outcome = parseRoutingOutcome(text, run.rule?.completion || (run.rule?.goal === "draft" ? "生成草稿" : ""))
       const review = outcome.status === "decision" && run.supervisorId && run.supervisorId !== run.agentId
         ? await reviewQuestion(run, outcome, signal) : undefined
-      store.settle(run.id, outcome, review)
+      const receipt = readReceipt(text)
+      const incomplete = !receipt || (receipt.status === "completed" && outcome.status === "blocked")
+      store.settle(run.id, outcome, review, {
+        incomplete: "infer" in agent && incomplete,
+        body: receipt?.status === "completed" ? receipt.summary : undefined,
+        evidence: receipt?.evidence,
+      })
     } catch (error) {
-      // No replay of a stopped or failed run. Only tool-free inference can retry within it.
+      // The store may reschedule a tool-free step. An interrupted ACP call is never replayed.
       const timedOut = signal.aborted && signal.reason?.name === "TimeoutError"
       const stopped = closed || (signal.aborted && !timedOut)
       const reason: ReasonCode = stopped ? (closed ? "service_stopped" : "stopped") : timedOut ? "timeout" : reasonCode(error)

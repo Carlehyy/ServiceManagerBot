@@ -19,7 +19,7 @@ const profileSchema = z.strictObject({
   enabled: z.boolean(),
   agentId: z.union([agent, z.literal(""), z.literal(PERSONAL)]),
   principles: multiline.refine(text => text.length <= 4000),
-  reminder: z.enum(["silent", "needed", "urgent"]).optional(),
+  reminder: z.enum(["silent", "needed", "first", "urgent"]).optional(),
   urgentKeywords: multiline.refine(text => text.length <= 300).optional(),
   askWhen: multiline.refine(text => text.length <= 1000).optional(),
   delegates: z

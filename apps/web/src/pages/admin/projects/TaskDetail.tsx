@@ -46,6 +46,7 @@ export function TaskDetail({
   const parent = parentTitle(task)
   const canEdit = editable(project)
   const children = task.group ? project.tasks.filter((t) => t.parent === task.id && !t.cancelled) : []
+  const [submitted, setSubmitted] = useState('')
   const [change, setChange] = useState(0)
   const editor = useTaskProgress(task, refresh)
   const { composing, event, saving, setUploading, onFile } = editor
@@ -100,9 +101,10 @@ export function TaskDetail({
         </SheetHeader>
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain p-4">
           <div className="flex flex-wrap items-center gap-2">
+            {submitted===task.id && task.mine && project.owned && !task.cancelled && <Badge variant="success-light">助手已交稿</Badge>}
             {!task.blockedAt && (
               <Badge variant={task.progress === 100 ? 'success-light' : 'secondary'}>
-                {status(task)} {task.progress > 0 ? task.progress + '%' : ''}
+                {submitted===task.id && task.mine && project.owned ? '项目进度 ' + task.progress + '%' : status(task)} {submitted!==task.id && task.progress > 0 ? task.progress + '%' : ''}
               </Badge>
             )}
             {!!task.blockedAt && task.progress > 0 && <span>{task.progress}%</span>}
@@ -139,7 +141,7 @@ export function TaskDetail({
           )}
           {task.mine && canEdit && <ProgressEditor task={task} editor={editor} />}
           {task.mine && project.owned && (
-            <EventResults
+            <EventResults onAvailable={setSubmitted}
               key={task.id}
               change={change}
               task={task.id}

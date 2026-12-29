@@ -9,7 +9,7 @@ const IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]*$/
 export type RuleDraft = SmartRoutingRule
 
 export function emptyRuleDraft(agentId: string): RuleDraft {
-  return { name: '', enabled: true, source: '', eventType: '', keyword: '', agentId, attention: 'needed' }
+  return { name: '', enabled: true, source: '', eventType: '', keyword: '', agentId, attention: 'first' }
 }
 
 /** 与服务端同一套规则：名称必填、至少一个条件、目标助手必选，来源与类型只认标识符写法。 */
@@ -52,7 +52,7 @@ export function agentNameOf(agents: readonly SmartRoutingAgent[], agentId: strin
 }
 
 export function attentionLabel(policy: SmartRoutingAttentionPolicy): string {
-  return policy === 'urgent' ? '立即提醒' : policy === 'needed' ? '需要时才提醒我' : '只留记录，不提醒'
+  return policy === 'urgent' ? '立即提醒' : policy === 'first' ? '首条立即，后续合并' : policy === 'needed' ? '五分钟后提醒' : '只留记录，不提醒'
 }
 
 /** 列表里逐行重复的状态：只有失败与需要被看见的少数行用彩色徽章，其余保持中性。 */
@@ -180,4 +180,18 @@ export function isStrategyIntent(text: string) {
     (/事件|通道|路由|工单|邮件|邮箱|github|issue|私信|未匹配|规则|消息/iu.test(text) &&
       /交给|转交|派给|分派|派发|归档|必须问我|先问我|自动处理|暂停|停用|启用|改成|改为|立即提醒|静默|修改规则/u.test(text))
   )
+}
+
+export function ruleSamples(rule:SmartRoutingRule) {
+  const source=rule.source || 'sample'
+  const type=rule.eventTypes?.[0] || rule.eventType || 'opened'
+  const title=rule.keyword ? rule.keyword+' · 样例' : '新消息'
+  const yes={source,type,title,summary:'',body:''}
+  if(rule.keyword) return [yes,{...yes,title:rule.keyword==='例'?'A':'例'}]
+  if(rule.eventTypes?.length || rule.eventType){
+    let other='other'
+    while(other===rule.eventType||rule.eventTypes?.includes(other))other+='1'
+    return [yes,{...yes,type:other}]
+  }
+  return rule.source ? [yes,{...yes,source:source==='other'?'sample':'other'}] : [yes]
 }

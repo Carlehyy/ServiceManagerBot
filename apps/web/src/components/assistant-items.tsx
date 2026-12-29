@@ -82,10 +82,11 @@ export function AssistantItems({ back, onCount, navigate, username, ask, briefs,
             <span className="truncate font-medium" title={item.title}>{item.title}</span>
             {item.agentName && <span className="truncate text-xs text-muted-foreground">经办 · {item.agentName}</span>}
             <span className="line-clamp-2 break-all text-muted-foreground">
-              {item.task ? item.task.title + ' · ' + (item.task.cancelled ? '已取消' : (item.task.blocked ? '受阻 · ' : '') + item.task.progress + '%')
+              {item.task ? item.task.title + ' · ' + (item.task.cancelled ? '已取消' : (item.task.blocked ? '受阻 · ' : item.task.submitted?'助手已交稿 · 项目进度 ':'') + item.task.progress + '%')
                 : item.status === 'decision' ? item.source : item.summary || item.source}
             </span>
           </div>
+          {item.task?.awaiting && <Button asChild type="button" variant="outline" size="sm"><a href={'/todo#projects/'+item.task.projectId+'/'+item.task.taskId} onClick={navigate}>待看成果</a></Button>}
           <ItemStatus item={item} processing />
           <Button type="button" variant="ghost" size="sm" aria-label={'查看进展：' + item.title} onClick={() => setDetail(item.id)}>进展</Button>
         </FramePanel>)}

@@ -1,3 +1,4 @@
+import { EventLinks } from "@/pages/admin/smart-routing/EventLinks"
 import { useContext } from 'react'
 import { isStrategyIntent } from '@/pages/admin/smart-routing/smartRoutingFlow'
 import { StrategyPlan } from '@/pages/admin/smart-routing/StrategyPlan'
@@ -858,6 +859,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
                 <AssistantMessageBody message={m} />
                 {m.outcome && current && <Outcome message={m} room={current.id} busy={busy}
                   submit={submit} archived={!!earlier} />}
+                {!earlier&&m.role==='assistant'&&current&&i===current.messages.length-1&&current.messages[i-1]?.role==='user'&&<EventLinks key={current.id+i} question={current.messages[i-1]!.text} navigate={close}/>}
                 {m.role==='assistant'&&m.qrCode&&<QRCodeSVG title="本次生成的二维码" className="max-w-full self-start" value={m.qrCode} size={240} level="M" marginSize={4}/>}
                 {m.requestId&&space.pluginCalls?.some(c=>c.room===current?.id&&c.requestId===m.requestId&&c.effect==='write'&&c.status==='ok')&&<Receipt text={m.text}/>}
                 {m.drill && <span className="text-xs wrap-anywhere text-muted-foreground">

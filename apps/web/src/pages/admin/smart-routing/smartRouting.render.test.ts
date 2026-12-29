@@ -137,7 +137,7 @@ describe('规则列表', () => {
     expect(html).toContain('信息来源')
     expect(html).toContain('来源 · tickets')
     expect(html).toContain('值班助手')
-    expect(html).toContain('需要时才提醒我')
+    expect(html).toContain('五分钟后提醒')
     expect(html).toContain('aria-label="编辑规则：检查新工单"')
     expect(html).toContain('aria-label="删除规则：检查新工单"')
     expect(html).toContain('aria-label="上移规则：检查新工单"')

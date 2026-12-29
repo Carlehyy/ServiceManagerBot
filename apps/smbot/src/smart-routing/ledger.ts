@@ -113,7 +113,8 @@ export function trace(db: DatabaseSync, owner: number, ref: string, after: numbe
   const { steps, payload, ...event } = head
   const rows = db
     .prepare(
-      `SELECT s.seq,s.kind,s.at,s.detail,s.run,r.result,
+      `SELECT s.seq,s.kind,s.at,coalesce((SELECT h.text FROM sr_step_answers a JOIN sr_history h ON h.seq=a.history
+        WHERE a.step=s.seq AND h.item_id=s.item),s.detail) detail,s.run,r.result,
     EXISTS(SELECT 1 FROM sr_inputs WHERE run=s.run AND ref=?) consumed
     FROM sr_steps s LEFT JOIN smart_routing_runs r ON r.id=s.run AND s.kind='本轮结束'
     WHERE s.owner=? AND s.item=? AND s.seq>? ORDER BY s.seq LIMIT 51`,

@@ -162,7 +162,8 @@ describe("智能路由运行时", () => {
       expect(w.store.listRuns(OWNER, 1).items[0]?.itemId).toBeUndefined()
     }
     expect(result?.reason).toEqual(valid ? null : expect.stringContaining("停止派发"))
-    expect(w.store.pendingCount(OWNER)).toBe(valid ? 0 : 1)
+    expect(w.store.pendingCount(OWNER)).toBe(0)
+    if (!valid) expect(w.store.items.list(OWNER,1,"all","").items[0]?.status).toBe("waiting")
     expect(w.executor.calls).toHaveLength(0)
   })
 
@@ -357,7 +358,7 @@ describe("智能路由运行时", () => {
     expect(w.executor.calls).toHaveLength(2)
   })
 
-  it("后台个人助理超过模拟时限仍能完成请示，超过后台时限则受阻且不采纳迟到方案", async () => {
+  it("后台个人助理超过模拟时限仍能完成请示，超过后台时限则等待恢复且不采纳迟到方案", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     try {
       const w = world({ personal: () => ({
@@ -377,7 +378,8 @@ describe("智能路由运行时", () => {
       const late = w.runtime.ingest(OWNER, { ...event("late"), title: "迟到方案" })
       await vi.advanceTimersByTimeAsync(245_000)
       expect(w.store.getRun(OWNER, late.id)).toMatchObject({ status: "failed", reason: "助手响应超时" })
-      expect(w.store.listAttention(OWNER, 1).items.filter(item => item.runId === late.id)).toMatchObject([{ options: [] }])
+      expect(w.store.listAttention(OWNER, 1).items.filter(item => item.runId === late.id)).toEqual([])
+      expect(w.store.items.list(OWNER,1,"all","").items[0]?.status).toBe("waiting")
     } finally {
       vi.useRealTimers()
     }
@@ -859,15 +861,18 @@ it("三类来源各十条合成输入重复三轮，按预设回执核实分诊�
   expect(projects.access(OWNER).workspace().projects[0]?.tasks).toHaveLength(72)
 },15000)
 
-it("普通请求满五分钟才展示，静默只留待办，稍后到期可再次展示，过期操作不生效", async () => {
+it("普通请求立即展示，静默只留待办，稍后到期可再次展示，过期操作不生效", async () => {
   const w = world({ behavior: needsAttention })
-  enable(w, [rule({ keyword: "仅记录", attention: "silent" }), rule()])
+  enable(w, [rule({ keyword: "仅记录", attention: "silent" }), rule({attention:"first"})])
   await settle(w.store, w.runtime.ingest(OWNER, { ...event("quiet"), title: "仅记录" }).id)
   await settle(w.store, w.runtime.ingest(OWNER, event()).id)
   const base = Date.now()
   const clock = vi.spyOn(Date, "now")
   try {
-    expect(w.store.notices(OWNER).total).toBe(0)
+    expect(w.store.notices(OWNER).total).toBe(1)
+    const first=w.store.notices(OWNER).ready[0]!
+    w.store.notice(OWNER,first.id,{surface:"chat",action:"opened",generation:null})
+    expect(w.store.notices(OWNER).ready[0]?.opened).toBe(true)
     clock.mockReturnValue(base + 300000)
     expect(w.store.notices(OWNER).total).toBe(1)
     const { id } = w.store.notices(OWNER).ready[0]!
@@ -959,4 +964,59 @@ it("本人仅回复同意时不能生成授权范围，查看规则和分工不�
   expect(brief).not.toContain("合成私有正文")
   expect(eventBrief(w.runtime, projects, OWNER, "有哪些路由规则？")).toContain("检查新工单")
   expect(eventBrief(w.runtime, projects, OTHER, "有哪些路由规则？")).not.toContain("检查新工单")
+})
+
+it("交付只给本人，修改沿用任务，版本与正文、依据分离，旧版不能覆盖新成果",async()=>{
+  const projects=tracking()
+  const access=projects.access(OWNER)
+  let count=0
+  const w=world({projects,behavior:async()=>({text:JSON.stringify({status:"completed",summary:"提纲"+(++count),evidence:"本期范围"})})})
+  enable(w,[rule({goal:"follow",completion:"附范围"})])
+  await settle(w.store,w.runtime.ingest(OWNER,event()).id)
+  w.store.flush(projects)
+  const first=w.store.notices(OWNER).delivered[0]!
+  expect(first).toBeTruthy()
+  const task=String(first.task),op=String(first.op)
+  const v1=access.versions(task,{})
+  expect(v1.items[0]).toMatchObject({version:1,body:"提纲1",evidence:"本期范围",adopted:false})
+  expect(projects.access(OTHER).deliveryTargets([op]).size).toBe(0)
+  expect(access.deliveryTargets([op]).get(op)).toMatchObject({version:1,snippet:"提纲1",editable:true})
+  expect(()=>w.store.delivery(OTHER,op,"receive")).toThrow()
+  w.store.delivery(OWNER,op,"open")
+  w.store.delivery(OWNER,op,"revise","精简为一行")
+  expect(()=>w.store.delivery(OWNER,op,"revise","重复提交")).toThrow()
+  const next=w.store.nextAccepted([])!
+  w.runtime.ingest(OWNER,{...event("ignored"),source:"empty"})
+  await settle(w.store,next.id)
+  w.store.flush(projects)
+  expect(w.executor.calls[1]?.prompt).toContain("精简为一行")
+  const v2=access.versions(task,{})
+  expect(v2.items.map(v=>v.version)).toEqual([2,1])
+  expect(()=>access.adopt(task,{op,revision:v1.revision})).toThrow()
+  expect(w.store.notices(OWNER).delivered).toMatchObject([{op:next.id,task}])
+  w.store.delivery(OWNER,next.id,"receive")
+  expect(w.store.notices(OWNER).delivered).toHaveLength(0)
+  expect(access.workspace().projects[0]!.tasks[0]!.progress).toBe(0)
+  access.adopt(task,{op:next.id,revision:v2.revision})
+  expect(access.versions(task,{}).items[0]).toMatchObject({sharedEvidence:0,adopted:true})
+  expect(()=>access.adopt(task,{op:next.id,revision:v2.revision,includeEvidence:true})).toThrow()
+})
+it("连续格式异常按 30 秒和 120 秒恢复，第三次仍失败只生成一张核实卡",async()=>{
+  vi.useFakeTimers()
+  try{
+    const infer=vi.fn(async()=>({text:"{"}))
+    const w=world({personal:()=>({id:"@personal",name:"助理",fingerprint:"m",infer})})
+    enable(w,[])
+    w.store.saveAssistant(OWNER,{...w.store.assistant(OWNER),enabled:true,agentId:"@personal"})
+    w.runtime.ingest(OWNER,event())
+    await vi.advanceTimersByTimeAsync(29000)
+    expect(infer).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(infer).toHaveBeenCalledTimes(4)
+    expect(w.store.pendingCount(OWNER)).toBe(0)
+    await vi.advanceTimersByTimeAsync(180000)
+    expect(infer).toHaveBeenCalledTimes(6)
+    expect(w.store.pendingCount(OWNER)).toBe(1)
+    expect(w.store.items.list(OWNER,1).total).toBe(1)
+  }finally{vi.useRealTimers()}
 })

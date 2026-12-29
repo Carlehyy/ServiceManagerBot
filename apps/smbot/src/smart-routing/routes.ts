@@ -249,7 +249,8 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
       for (const r of parsed.data) {
         if (
           (r.agentId && !state.agents.some(a => a.id === r.agentId)) ||
-          (r.channelId && !state.keys.some(k => k.id === r.channelId && !k.expired)) ||
+          (r.channelId && !state.keys.some(k => k.id === r.channelId && !k.expired &&
+            (k.active || !r.enabled || (r.id && existing.get(r.id)?.enabled && existing.get(r.id)?.channelId===r.channelId)))) ||
           (r.projectId && !state.projects.some(p => p.id === r.projectId)) ||
           (r.enabled && r.action === "assistant" && !assistant.enabled)
         )
@@ -272,7 +273,10 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
       const item = active.store.question(who.userId, req.params.id)
       if (!item.itemId || item.conflict || !active.personal(who.userId)?.ready)
         throw new RoutingError(400, "unavailable", "请检查个人超级助理模型，或直接填写决定")
-      const text = await active.consult(who.userId, PERSONAL, discussPrompt(item, input.data))
+      const history = active.store.items.detail(who.userId, item.itemId).history
+      const context = history.filter(row=>["event","answer","result"].includes(String(row.kind))).slice(-8)
+        .map(row=>({ kind: row.kind, text:String(row.text).slice(0,1500) }))
+      const text = await active.consult(who.userId, PERSONAL, discussPrompt(item, input.data,context))
       active.store.question(who.userId, req.params.id)
       return parseDiscussion(text, input.data.text)
     })
@@ -302,9 +306,17 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
         }
       }
       const state = active.store.notices(who.userId)
+      const targets = state.delivered.length ? projects?.(who.userId).deliveryTargets(state.delivered.map(d=>String(d.op))) : undefined
+      const deliveries=state.delivered.flatMap(d=>{
+        const target=targets?.get(String(d.op))
+        if (!target || target.task!==d.task) return []
+        return [{...d,...target}]
+      })
+      const focus=(req.query as {focus?:string}).focus
+      const {delivered: _privateRows,ready,...snapshot}=state
       return {
-        ...state,
-        ready: state.ready.map(n => ({ ...n, item: active.store.question(who.userId, n.id) })),
+        ...snapshot, asOf: Date.now(), deliveries, queue:ready,
+        ready: ready.filter((n,i)=>i<3 || n.id===focus).map(n => ({ ...n, item: active.store.question(who.userId, n.id) })),
         username: who.username,
         canDiscuss: !!state.total && !!active.personal(who.userId)?.ready,
       }
@@ -321,6 +333,25 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     return guarded(reply, () => {
       active.store.notice(who.userId, req.params.id, input.data)
       return { ok: true }
+    })
+  })
+
+  app.post<{ Params:{id:string} }>(`${ADMIN_PATH}/deliveries/:id`,async(req,reply)=>{
+    const who=operator(req,reply)
+    if(!who)return reply
+    const active=requireRuntime(reply)
+    if(!active)return reply
+    const cmd=z.strictObject({action:z.enum(["shown","open","later","receive","revise"]),
+      instruction:z.string().trim().min(1).max(1000).optional()}).safeParse(req.body)
+    if(!cmd.success || (cmd.data.action==="revise")!==!!cmd.data.instruction)
+      return fail(reply,400,"invalid_request","请核对操作和修改要求")
+    return guarded(reply,()=>{
+      const id=req.params.id
+      const target=projects?.(who.userId).deliveryTargets([id]).get(id)
+      if(!target || (cmd.data.action==="revise"&&!target.editable))
+        return fail(reply,409,"delivery_changed","成果或任务已变化，请查看最新进展")
+      active.store.delivery(who.userId,id,cmd.data.action,cmd.data.instruction)
+      return {ok:true}
     })
   })
 
@@ -428,6 +459,11 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     }
     return guarded(reply, () => {
       // 目标助手只能是本人名下已启用的；他人助手、已停用助手与不存在同形，不泄露区别。
+      const prior = active.store.settings(who.userId).rules
+      const paused = new Set(active.store.listKeys(who.userId,who.version).filter(k=>!k.active).map(k=>k.id))
+      if(parsed.data.some(r=>r.enabled && r.channelId && paused.has(r.channelId) &&
+        !prior.some(old=>old.id===r.id && old.enabled && old.channelId===r.channelId)))
+        throw new RoutingError(409,"channel_changed","通道未接收，请先停用该规则或恢复通道")
       const usable = new Set(active.agents(who.userId).map(agent => agent.id))
       if (
         parsed.data.some(
@@ -588,12 +624,16 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
         return result
       try {
         const linked = projects(who.userId).itemTasks(result.items.map(i => String(i.id)))
+        const pending = new Set(active.store.db.prepare(`SELECT d.item FROM sr_deliveries d
+          JOIN sr_items i ON i.id=d.item AND i.current_run=d.op
+          WHERE d.owner=? AND d.received IS NULL AND i.status='completed' AND d.item IN (SELECT value FROM json_each(?))`)
+          .all(who.userId, JSON.stringify(result.items.map(i=>i.id))).map(row=>row.item))
         return {
           ...result,
           items: result.items.map(i => {
             const task = linked.get(String(i.id))
             return task
-              ? { ...i, task: { title: task.title, progress: task.progress, cancelled: task.cancelled, blocked: task.blocked } }
+              ? { ...i, task: { awaiting:pending.has(String(i.id)),submitted: task.submitted, projectId:task.projectId,taskId:task.taskId,project:task.project,title: task.title, progress: task.progress, cancelled: task.cancelled, blocked: task.blocked } }
               : i
           }),
         }
@@ -719,15 +759,19 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
       const entry = trace(active.store.db, who.userId, req.params.id, q.data.after)
       if (!entry) return fail(reply, 404, "event", "消息不存在")
       const item = String(entry.event.item ?? "")
-      let task, results
+      let task, results, versions
       try {
         const access = projects?.(who.userId)
         task = access?.itemTasks([item]).get(item)
-        if (task) results = access?.results(task.taskId)
+        if (task?.submitted && access) {
+          const page = access.versions(task.taskId,{})
+          versions=page.items.map(v=>({op:v.op, version:v.version, adopted:v.adopted}))
+          results=access.results(task.taskId)
+        }
       } catch {
         task = null
       }
-      return { ...entry, task, results, decision: active.store.pendingForItem(who.userId, item)?.id }
+      return { ...entry, task, results, versions, decision: active.store.pendingForItem(who.userId, item)?.id }
     })
   })
 
