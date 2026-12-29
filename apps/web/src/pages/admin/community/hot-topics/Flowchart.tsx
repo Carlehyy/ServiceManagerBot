@@ -1,50 +1,12 @@
-import { createElement, useEffect, useRef, useState } from 'react'
+import { createElement } from 'react'
+import { useDiagram } from '@/components/diagram/useDiagram'
 import { ZoomIn } from 'lucide-react'
 import { Skeleton } from '@/components/ui/skeleton'
 import { DialogContent } from '@/components/dialog-content'
 import { Dialog, DialogTrigger, DialogTitle } from '@/components/ui/dialog'
 
-type Chart = { src: string; thumb?: string }
-
 export function Flowchart({ source, preview = false }: { source: string; preview?: boolean }) {
-  const holder = useRef<HTMLDivElement>(null)
-  const [chart, setChart] = useState<Chart | null>()
-  useEffect(() => {
-    let disposed = false
-    let worker: Worker | undefined
-    let timer: number | undefined
-    function stop() {
-      window.clearTimeout(timer)
-      worker?.terminate()
-    }
-    function finish(result: Chart | null) {
-      stop()
-      setChart(result)
-    }
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (disposed || !entry?.isIntersecting || worker) return
-        observer.disconnect()
-        try {
-          worker = new Worker(new URL('./flowchart.worker.ts', import.meta.url), { type: 'module' })
-          timer = window.setTimeout(() => finish(null), 6000)
-          worker.onmessage = (event: MessageEvent<Chart | null>) => finish(event.data)
-          worker.onerror = () => finish(null)
-          worker.postMessage({ source, preview })
-        } catch {
-          finish(null)
-        }
-      },
-      { rootMargin: '320px' },
-    )
-    observer.observe(holder.current!)
-    return () => {
-      disposed = true
-      observer.disconnect()
-      stop()
-    }
-  }, [source, preview])
-
+  const { holder, chart, fail } = useDiagram(source, preview)
   if (chart === undefined)
     return (
       <div ref={holder} role="status">
@@ -63,7 +25,7 @@ export function Flowchart({ source, preview = false }: { source: string; preview
       src,
       className,
       alt: 'Mermaid 流程图',
-      onError: () => setChart(null),
+      onError: fail,
     })
   return (
     <Dialog>

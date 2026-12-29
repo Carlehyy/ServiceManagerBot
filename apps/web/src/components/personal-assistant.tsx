@@ -14,7 +14,7 @@ import { useSidebar } from '@/components/ui/sidebar'
 import { AssistantContext, type AssistantMessage, type ContextBase } from '@/components/assistant-context'
 import { DialogContent } from '@/components/dialog-content'
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowUp, ChevronRight, ChevronUp, Download, History, Maximize2, Minimize2, Minus, Plus, Settings, Square, SquarePen, X, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, ArrowUp, ChevronRight, ChevronUp, Copy, Download, FolderOpen, History, Maximize2, Minimize2, Minus, Plus, Settings, Square, SquarePen, X, type LucideIcon } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -29,6 +29,11 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { copyContent } from './ai-content/actions'
+import {
+  MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem,
+  MessageScrollerProvider, MessageScrollerViewport,
+} from '@/components/ui/message-scroller'
 import { Message } from '@/components/ui/message'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Alert, AlertDescription } from '@/components/reui/alert'
@@ -278,8 +283,6 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
   const active = useRef<AbortController | null>(null)
   const [hit, setHit] = useState<number>()
   const matched = useRef<HTMLDivElement>(null)
-  const start = useRef<HTMLDivElement>(null)
-  const end = useRef<HTMLDivElement>(null)
   const sending = useRef<SendingTurn | undefined>(undefined)
   const [plugin,setPlugin]=useState('')
   const [readOnly, setReadOnly] = useState(false)
@@ -423,9 +426,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
 
   useEffect(() => {
     if (matched.current && !minimized) matched.current.scrollIntoView({ block: 'center' })
-    else if (earlier && !minimized) start.current?.scrollIntoView({ block: 'start' })
-    else if (!minimized && current && task !== 'page') end.current?.scrollIntoView({ block: 'nearest' })
-  }, [current, earlier, pane, task, mode, hit])
+  }, [room, earlier, hit, minimized])
   useEffect(() => {
     // Do not move focus back from the page when a background request finishes.
     if (space && document.activeElement === title.current && window.matchMedia('(pointer: fine)').matches) {
@@ -609,6 +610,10 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
       <div className={full ? 'lg:hidden' : undefined}>
         <WindowAction label="历史对话" icon={History} onClick={() => changePane(pane === '历史' ? '对话' : '历史')} />
       </div>
+      {full && <div className="hidden lg:block">
+        <WindowAction label={pane === '文件' ? '关闭工作文件栏' : '打开工作文件栏'} icon={FolderOpen}
+          onClick={() => changePane(pane === '文件' ? '对话' : '文件')} />
+      </div>}
       <WindowAction label="超级助理设置" icon={Settings} disabled={busy} onClick={() => {
         setError('')
         setSettings({ readOnly, indexing: space.indexing, assistantName: space.assistantName, model: space.model, fallback: space.fallback, memories: space.memories, skill: space.skill })
@@ -639,7 +644,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
     </form>}
   </div>}</>
 
-  const layout = (name: string) => 'min-h-0 min-w-0 flex-col gap-3 ' + (pane === name ? 'flex' : full ? 'hidden lg:flex' : 'hidden')
+  const layout = (name: string) => 'min-h-0 min-w-0 flex-col gap-3 ' + (pane === name ? 'flex' : full && name !== '文件' ? 'hidden lg:flex' : 'hidden')
   const back = <div className={full ? 'lg:hidden' : undefined}>
     <Button type="button" size="sm" variant="ghost" onClick={() => changePane('对话')}><ArrowLeft data-icon="inline-start" />返回对话</Button>
   </div>
@@ -798,7 +803,9 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
           ask={busy || !space.model || draft || file || plugin || following ? undefined : message => { changePane('对话'); send(message) }}
           back={() => changePane('对话')} onCount={setItemCount} navigate={() => setMode('minimized')} />
       </Suspense>}
-      <div className={pane === '事项' || pane === '简报' ? 'hidden' : 'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + (full ? 'lg:grid-cols-[clamp(15rem,21vw,21rem)_minmax(0,1fr)_clamp(14rem,20vw,20rem)]' : '')}>
+      <div className={pane === '事项' || pane === '简报' ? 'hidden' : 'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + (full ? pane === '文件'
+        ? 'lg:grid-cols-[clamp(15rem,21vw,21rem)_minmax(0,1fr)_clamp(14rem,20vw,20rem)]'
+        : 'lg:grid-cols-[clamp(15rem,21vw,21rem)_minmax(0,1fr)]' : '')}>
         <section aria-label="历史对话" className={layout('历史') + (full ? ' lg:border-r lg:pr-4' : '')}>
           {back}
           <FollowUps tasks={space.tasks} busy={busy} submit={submit}
@@ -810,7 +817,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
             }}
             select={openConversation} forget={id => void submit('forget', { room: id })} />
         </section>
-        <section aria-label="当前对话" className={layout('对话')}>
+        <section aria-label="当前对话" className={layout('对话') + ' mx-auto w-full max-w-3xl'}>
           {strategy!==undefined && <StrategyPlan initial={strategy} onClose={published=>{setStrategy(undefined);if(published&&strategy&&draft===strategy)setDraft('')}}
             sendChat={strategy?()=>{setStrategy(undefined);send(strategy,true)}:undefined}/>}
           {itemCount !== undefined && <div className="flex flex-wrap items-center gap-2">
@@ -825,62 +832,76 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
               <span className="truncate">{space.tasks.find(t => !t.done)?.text}</span><ChevronRight data-icon="inline-end" />
             </Button>
           </div>}
-          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto" role="log">
-            {!current && !running && <div className="flex flex-col gap-5 pt-4">
-              <div className="flex flex-col gap-1">
-                <h3 className="font-medium wrap-anywhere">{displayName && displayName !== username ? '你好，' + displayName : '你好，今天想处理什么？'}</h3>
-                <p className="text-muted-foreground">{space.delegateCount && !file ? '我可以处理文件，也可以把本条消息委派给已启用的助手。' : '我可以帮你整理文字、分析数据和处理附件。'}</p>
-              </div>
-              <div role="group" aria-label="试试这样问" className="flex flex-col items-start">
-                <p className="mb-1 text-xs font-medium text-muted-foreground">试试这样问</p>
-                {examples.map(text => <Button type="button" variant="ghost" size="sm" key={text} disabled={busy}
-                  className="max-w-full justify-start text-muted-foreground" onClick={() => {
-                    setDraft(text === projectSuggestion ? text : text + '：')
-                    composer.current?.focus()
-                  }}>
-                  <ChevronRight data-icon="inline-start" /><span className="truncate">{text}</span>
-                </Button>)}
-              </div>
-            </div>}
-            {!!current?.pages && <div ref={start} className="flex flex-wrap items-center gap-2">
-              {(earlier ? earlier.index > 1 : true) && <Button type="button" size="sm" variant="ghost" disabled={busy}
-                onClick={() => void loadPage(earlier ? earlier.index - 1 : current.pages!)}>更早消息</Button>}
-              {earlier && earlier.index < current.pages && <Button type="button" size="sm" variant="ghost" disabled={busy}
-                onClick={() => void loadPage(earlier.index + 1)}>后续消息</Button>}
-              {earlier && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setHit(undefined); setEarlier(undefined) }}>回到最新</Button>}
-            </div>}
-            {(earlier?.messages ?? current?.messages)?.map((m, i) => <Message key={i} ref={hit === i ? matched : undefined} align={m.role === 'user' ? 'end' : 'start'}>
-              <Bubble className={m.role === 'assistant' ? 'max-w-full' : undefined} variant={m.role === 'user' ? 'default' : 'outline'} align={m.role === 'user' ? 'end' : 'start'}>
-                {m.executor && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <span className="wrap-anywhere">执行助手 · {m.executor.name}</span>
-                  {m.executor.shared && <Badge variant="outline">共享</Badge>}
-                </div>}
-                {m.requestId&&space.pluginCalls?.filter(c=>c.room===current?.id&&c.requestId===m.requestId).map(c=><PluginCall key={c.id} row={c} detail/>)}
-                <AssistantMessageBody message={m} />
-                {m.outcome && current && <Outcome message={m} room={current.id} busy={busy}
-                  submit={submit} archived={!!earlier} />}
-                {!earlier&&m.role==='assistant'&&current&&i===current.messages.length-1&&current.messages[i-1]?.role==='user'&&<EventLinks key={current.id+i} question={current.messages[i-1]!.text} navigate={close}/>}
-                {m.role==='assistant'&&m.qrCode&&<QRCodeSVG title="本次生成的二维码" className="max-w-full self-start" value={m.qrCode} size={240} level="M" marginSize={4}/>}
-                {m.requestId&&space.pluginCalls?.some(c=>c.room===current?.id&&c.requestId===m.requestId&&c.effect==='write'&&c.status==='ok')&&<Receipt text={m.text}/>}
-                {m.drill && <span className="text-xs wrap-anywhere text-muted-foreground">
-                  {m.drill.simulated ? '限流演练 · 模拟 ' + m.drill.primary + ' 返回 HTTP 429'
-                    : m.fallbackLabel ? '恢复验证 · 主模型暂不可用' : '恢复验证 · 主模型已回复 · ' + m.drill.primary}
-                </span>}
-                {m.fallbackLabel && <span className="text-xs wrap-anywhere text-muted-foreground">本轮已切换至 {m.fallbackLabel}</span>}
-              </Bubble>
-            </Message>)}
-            {!earlier && current?.pending && <div role="group" aria-label="核对变更" className="flex flex-wrap gap-2">
-              {invalidPlan?<span>确认已失效，请重新发起。</span>:<Button size="sm" type="button" disabled={busy} onClick={() => void submit('decision', { room: current.id, accept: true })}>确认执行</Button>}
-              <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void submit('decision', { room: current.id, accept: false })}>取消变更</Button>
-            </div>}
-            {running && (space.run?.text || draft) ? <Message align="end">
-              <Bubble variant="default" align="end"><BubbleContent className="whitespace-pre-wrap wrap-anywhere">{space.run?.text ?? draft}</BubbleContent></Bubble>
-            </Message> : null}
-            {running&&status?.pluginCalls?.map(c=><PluginCall key={c.id} row={c}/>)}
-            {running && <Processing status={status} />}
-            <div ref={end} />
-          </div>
-          {!minimized && pane==='对话' && <div ref={slot} className="max-h-[35dvh] min-w-0 shrink-0 overflow-y-auto empty:hidden" />}
+          <MessageScrollerProvider key={JSON.stringify([room, earlier?.index])}
+            autoScroll={!earlier && hit === undefined} defaultScrollPosition={earlier || hit !== undefined ? 'start' : 'end'}>
+            <MessageScroller className="flex-1">
+              <MessageScrollerViewport role="log" aria-label="助理消息">
+                <MessageScrollerContent className={full ? 'gap-7 py-3' : 'gap-4 py-1'}>
+                  {!current && !running && <div className={full ? 'my-auto flex flex-col items-center gap-5 py-6 text-center' : 'flex flex-col gap-5 pt-4'}>
+                    {full && <AssistantCat portrait />}
+                    <div className="flex flex-col gap-1">
+                      <h3 className={full ? 'text-xl font-semibold wrap-anywhere' : 'font-medium wrap-anywhere'}>{displayName && displayName !== username ? '你好，' + displayName : '你好，今天想处理什么？'}</h3>
+                      <p className="text-muted-foreground">{space.delegateCount && !file ? '我可以处理文件，也可以把本条消息委派给已启用的助手。' : '我可以帮你整理文字、分析数据和处理附件。'}</p>
+                    </div>
+                    <div role="group" aria-label="试试这样问" className="flex flex-col items-start">
+                      <p className="mb-1 text-xs font-medium text-muted-foreground">试试这样问</p>
+                      {examples.map(text => <Button type="button" variant="ghost" size="sm" key={text} disabled={busy}
+                        className="max-w-full justify-start text-muted-foreground" onClick={() => {
+                          setDraft(text === projectSuggestion ? text : text + '：')
+                          composer.current?.focus()
+                        }}>
+                        <ChevronRight data-icon="inline-start" /><span className="truncate">{text}</span>
+                      </Button>)}
+                    </div>
+                  </div>}
+                  {!!current?.pages && <div className="flex flex-wrap items-center gap-2">
+                    {(earlier ? earlier.index > 1 : true) && <Button type="button" size="sm" variant="ghost" disabled={busy}
+                      onClick={() => void loadPage(earlier ? earlier.index - 1 : current.pages!)}>更早消息</Button>}
+                    {earlier && earlier.index < current.pages && <Button type="button" size="sm" variant="ghost" disabled={busy}
+                      onClick={() => void loadPage(earlier.index + 1)}>后续消息</Button>}
+                    {earlier && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setHit(undefined); setEarlier(undefined) }}>回到最新</Button>}
+                  </div>}
+                  {(earlier?.messages ?? current?.messages)?.map((m, i) => <MessageScrollerItem key={i} messageId={String(i)}>
+                    <Message ref={hit === i ? matched : undefined} align={m.role === 'user' ? 'end' : 'start'}>
+                      {m.role === 'assistant' && full && <span className="hidden shrink-0 sm:block"><AssistantCat portrait /></span>}
+                      <Bubble className={m.role === 'assistant' ? 'w-full gap-2' : undefined} variant={m.role === 'user' ? 'default' : 'ghost'} align={m.role === 'user' ? 'end' : 'start'}>
+                        {m.executor && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                          <span className="wrap-anywhere">执行助手 · {m.executor.name}</span>
+                          {m.executor.shared && <Badge variant="outline">共享</Badge>}
+                        </div>}
+                        {m.requestId&&space.pluginCalls?.filter(c=>c.room===current?.id&&c.requestId===m.requestId).map(c=><PluginCall key={c.id} row={c} detail/>)}
+                        <AssistantMessageBody message={m} />
+                        {m.outcome && current && <Outcome message={m} room={current.id} busy={busy}
+                          submit={submit} archived={!!earlier} />}
+                        {!earlier&&m.role==='assistant'&&current&&i===current.messages.length-1&&current.messages[i-1]?.role==='user'&&<EventLinks key={current.id+i} question={current.messages[i-1]!.text} navigate={close}/>}
+                        {m.role==='assistant'&&m.qrCode&&<QRCodeSVG title="本次生成的二维码" className="max-w-full self-start" value={m.qrCode} size={240} level="M" marginSize={4}/>}
+                        {m.requestId&&space.pluginCalls?.some(c=>c.room===current?.id&&c.requestId===m.requestId&&c.effect==='write'&&c.status==='ok')&&<Receipt text={m.text}/>}
+                        {m.drill && <span className="text-xs wrap-anywhere text-muted-foreground">
+                          {m.drill.simulated ? '限流演练 · 模拟 ' + m.drill.primary + ' 返回 HTTP 429'
+                            : m.fallbackLabel ? '恢复验证 · 主模型暂不可用' : '恢复验证 · 主模型已回复 · ' + m.drill.primary}
+                        </span>}
+                        {m.fallbackLabel && <span className="text-xs wrap-anywhere text-muted-foreground">本轮已切换至 {m.fallbackLabel}</span>}
+                        {m.role === 'assistant' && m.text && <Button type="button" variant="ghost" size="icon-xs"
+                          className="self-start text-muted-foreground" title="复制这条回复" aria-label="复制这条回复"
+                          onClick={() => copyContent(m.text, '回复')}><Copy /></Button>}
+                      </Bubble>
+                    </Message>
+                  </MessageScrollerItem>)}
+                  {!earlier && current?.pending && <div role="group" aria-label="核对变更" className="flex flex-wrap gap-2">
+                    {invalidPlan?<span>确认已失效，请重新发起。</span>:<Button size="sm" type="button" disabled={busy} onClick={() => void submit('decision', { room: current.id, accept: true })}>确认执行</Button>}
+                    <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void submit('decision', { room: current.id, accept: false })}>取消变更</Button>
+                  </div>}
+                  {running && (space.run?.text || draft) ? <Message align="end">
+                    <Bubble variant="default" align="end"><BubbleContent className="whitespace-pre-wrap wrap-anywhere">{space.run?.text ?? draft}</BubbleContent></Bubble>
+                  </Message> : null}
+                  {running&&status?.pluginCalls?.map(c=><PluginCall key={c.id} row={c}/>)}
+                  {running && <Processing status={status} />}
+                </MessageScrollerContent>
+              </MessageScrollerViewport>
+              <MessageScrollerButton aria-label="回到最新消息" title="回到最新消息" />
+            </MessageScroller>
+          </MessageScrollerProvider>
+          {!minimized && (pane === '对话' || (full && (pane === '文件' || pane === '历史'))) && <div ref={slot} className="max-h-[35dvh] min-w-0 shrink-0 overflow-y-auto empty:hidden" />}
           <div className="flex shrink-0 flex-col gap-2">
             {following && !file && !plugin && <div className="flex min-w-0 items-center gap-2">
               <span className="truncate text-xs text-muted-foreground">跟进 · {following.text}</span>
@@ -905,9 +926,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
                   }
                 }} />
               <InputGroupAddon align="block-end">
-                <div className={full ? 'lg:hidden' : undefined}>
-                  <WindowAction label="工作文件" icon={Plus} onClick={() => changePane('文件')} />
-                </div>
+                <WindowAction label="工作文件" icon={Plus} onClick={() => changePane(pane === '文件' ? '对话' : '文件')} />
                 {readOnly && <Badge variant="outline">临时只读</Badge>}
                 <AssistantContext summary={current?.summary} summarized={current?.summarized} base={file ? space.fileContext : space.context} memory={space.memory} messages={current?.messages ?? []}
                   draft={draft} file={space.files.find(f => f.name === file)} model={space.models.find(m => m.id === space.model)} />

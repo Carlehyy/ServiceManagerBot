@@ -292,6 +292,14 @@ async function onDigitalPrompt(message, sessionId, text) {
     return reply(message.id, { stopReason: "end_turn" })
   }
   const latest = digitalLatestInput(text).trim()
+  if (latest.startsWith("展示")) {
+    const { replyExample } = await import("./reply-examples.mjs")
+    const example = replyExample(latest)
+    if (example) {
+      await chunk(sessionId, example)
+      return reply(message.id, { stopReason: "end_turn" })
+    }
+  }
   if (latest.includes("演示步骤")) {
     await update(sessionId, { sessionUpdate: "tool_call", toolCallId: "r1", kind: "read", status: "in_progress", locations: [{ path: "报告.md" }] })
     await update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed" })

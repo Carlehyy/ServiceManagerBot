@@ -248,7 +248,7 @@
   button, input, textarea, select { font: inherit; }
   button, a { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
   input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
-  code { @apply font-mono rounded-sm border bg-muted px-1.5 py-px text-xs font-medium text-foreground; }
+  code:where(:not(.ai-content pre code)) { @apply font-mono rounded-sm border bg-muted px-1.5 py-px text-xs font-medium text-foreground; }
   pre { @apply font-mono; }
   ::selection { @apply bg-accent text-accent-foreground; }
 }
@@ -944,7 +944,7 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 }
 /* The window is non-modal and has no backdrop. Keep its edge visible over the workspace. */
 .assistant-window[data-slot="dialog-content"] {
-  background: color-mix(in srgb, var(--accent) 30%, var(--muted));
+  background: color-mix(in srgb, var(--accent) 6%, var(--background));
   outline: 1px solid color-mix(in srgb, var(--ring) 45%, var(--border));
 }
 .assistant-window[data-full="true"] {

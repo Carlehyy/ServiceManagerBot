@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { renderFlowchart, longPreview } from './renderFlowchart'
+import { renderFlowchart, longPreview, renderChatDiagram } from './renderFlowchart'
 
 describe('本地流程图', () => {
   it('绘制长图的分支、回路、中文和换行，生成静态图片', () => {
@@ -56,4 +56,35 @@ it('长图取景围绕开头节点，宽分支不挤小预览，原图和普通�
   expect(decodeURIComponent(thumb).match(/class="node"/g)).toHaveLength(13)
   expect(longPreview(renderFlowchart('graph LR\nA --> B --> C')!)).toBeUndefined()
   expect(longPreview(renderFlowchart('graph TD\nA --> B --> C --> D')!)).toBeTruthy()
+})
+
+describe('对话图表', () => {
+  it.each([
+    'graph LR\nA --> B',
+    'sequenceDiagram\nAlice->>Bob: 确认\nBob-->>Alice: 完成',
+    'classDiagram\nOrder --> Item',
+    'stateDiagram-v2\n[*] --> Active\nActive --> [*]',
+    'erDiagram\nORDER ||--o{ ITEM : contains',
+  ])('本地绘制，保留社区的类型限制 %s', source => {
+    const src = renderChatDiagram(source)
+    expect(src).toMatch(/^data:image\/svg\+xml/)
+    expect(decodeURIComponent(src!)).not.toMatch(/@import|<script|href=|onerror=/)
+    if (!source.startsWith('graph')) expect(renderFlowchart(source)).toBeNull()
+  })
+  it.each([
+    'graph TD\nA-->', 'pie\n"ok":2', 'flowchart LR\nA --> B\nclick A "https://example.org"',
+    'classDiagram\nOrder --> Item\nlink Order "javascript:alert(1)"',
+    'sequenceDiagram\nA->>B: <img src=x>', 'graph LR\nA --> B' + 'x'.repeat(12000),
+  ])('无效、不支持、超限和含外链的图返回空值 %#', source => {
+    expect(renderChatDiagram(source)).toBeNull()
+  })
+})
+
+it('聊天图使用当前主题的画布和文字颜色，只接受纯色', () => {
+  for (const text of ['flowchart LR\nA --> B', 'sequenceDiagram\nA->>B: 确认']) {
+    const themed = decodeURIComponent(renderChatDiagram(text, { bg: '#123456', fg: '#abcdef' })!)
+    expect(themed).toContain('--bg:#123456;--fg:#abcdef')
+    const invalid = renderChatDiagram(text, { bg: 'url(https://example.org)', fg: '#fff' })
+    expect(invalid).toBe(renderChatDiagram(text))
+  }
 })

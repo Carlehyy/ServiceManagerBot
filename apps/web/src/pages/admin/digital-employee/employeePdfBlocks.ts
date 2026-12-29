@@ -5,7 +5,7 @@ import gfm from 'remark-gfm'
 import html from 'remark-rehype'
 import raw from 'rehype-raw'
 import sanitize from 'rehype-sanitize'
-import { richText } from './EmployeeMarkdown'
+import { richText } from '@/components/ai-content/richText'
 
 const parser = unified().use(parse).use(gfm).use(html, { allowDangerousHtml: true }).use(raw).use(sanitize, richText)
 export type PrintBlock = { kind: 'text' | 'quote' | 'code' | 'heading' | 'speaker' | 'title'; text: string; depth?: number }
