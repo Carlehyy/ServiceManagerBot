@@ -585,7 +585,7 @@ async function main(): Promise<void> {
   // 提前注册收敛逻辑：注入等待期间按 Ctrl+C 也能关掉 Bot 与假 Agent 子进程。
   let fixture:Awaited<ReturnType<typeof import("./plugin-github.js").githubFixture>>|undefined
   const operationsPreview = OPERATIONS_MODE ? await import("./operations.js") : undefined
-  const analysis = await operationsPreview?.previewAnalysis()
+  const news = operationsPreview?.previewPlatform(runtimeDataPath(baseDir, "topics", "isolated"))
   let serversRef: { close(): Promise<void> } | null = null
   let directoryStub: W3DirectoryStub | undefined
   let stopping = false
@@ -594,7 +594,6 @@ async function main(): Promise<void> {
     stopping = true
     log("预览", "正在退出（仅本预览实例，不影响现网进程）")
     try {
-      analysis?.close()
       fixture?.close()
       if (serversRef) await serversRef.close()
     } finally {
@@ -728,7 +727,8 @@ async function main(): Promise<void> {
       token,
       ports,
       startedAt: new Date(),
-      env: analysis ? analysis.env : ASSISTANT_MODE && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ACP_PREVIEW_HINDSIGHT_URL ?? "")
+      ...(news ? { news } : {}),
+      env: ASSISTANT_MODE && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ACP_PREVIEW_HINDSIGHT_URL ?? "")
         ? { SMBOT_HINDSIGHT_URL: process.env.ACP_PREVIEW_HINDSIGHT_URL, SMBOT_HINDSIGHT_MODE: "recall" } : {},
       auth,
       hostDiagnostics: false,

@@ -28,6 +28,7 @@ export interface Entry {
   unit: string
   issue?: string
   positive?: boolean
+  aiModel?: string
   ai?: Diagnosis
   checked?: number
   tries: number
@@ -54,6 +55,7 @@ const key = z.hex().length(64)
 export const command = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("设置"),
+    model: key.nullable().optional(),
     revision: z.int(),
     paused: z.boolean(),
     limit: z.int().min(1).max(500),
@@ -131,6 +133,7 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS gaps (start REAL, end REAL);
       CREATE TABLE IF NOT EXISTS records (k TEXT PRIMARY KEY, at REAL NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS reviews (k TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS selection (id INTEGER PRIMARY KEY, model TEXT);
       CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, since REAL, revision INTEGER, paused INTEGER,quota INTEGER, last REAL);
       CREATE TABLE IF NOT EXISTS calls (date INTEGER PRIMARY KEY, n INTEGER);
       CREATE TABLE IF NOT EXISTS searches (date INTEGER PRIMARY KEY,n INTEGER,empty INTEGER);`)
@@ -144,6 +147,25 @@ export class Ledger {
   }
   settings() {
     return this.db.prepare("SELECT * FROM settings WHERE id=1").get()!
+  }
+  selection(): string | null | undefined {
+    return this.db.prepare("SELECT model FROM selection WHERE id=1").get()?.model as string | null | undefined
+  }
+  configure(revision: number, paused: boolean, quota: number, selected: string | null, changed: boolean) {
+    this.db.exec("BEGIN IMMEDIATE")
+    try {
+      const result = this.db
+        .prepare(
+          "UPDATE settings SET revision=revision+1,paused=?,quota=?,last=CASE WHEN ? THEN 0 ELSE last END WHERE revision=?",
+        )
+        .run(Number(paused), quota, Number(changed), revision)
+      if (!result.changes) throw new Conflict()
+      this.db.prepare("INSERT OR REPLACE INTO selection VALUES (1,?)").run(selected)
+      this.db.exec("COMMIT")
+    } catch (error) {
+      this.db.exec("ROLLBACK")
+      throw error
+    }
   }
   remember(ref: Ref) {
     const key = keyOf(ref)

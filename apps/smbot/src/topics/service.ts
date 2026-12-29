@@ -276,6 +276,35 @@ export class NewsService {
     this.db.prepare("UPDATE calls SET result=?,tokens=? WHERE id=?").run(response.result, response.tokens, id)
     return response.result
   }
+  // Operations has its own quota and encrypted records. Only reuse the platform
+  // transport and credential, never the article cache, source keys or prompts.
+  analysisModels() {
+    if (this.stopped) return []
+    const cfg = this.configuration.read()
+    if (!cfg.key) return []
+    return Array.from(new Set([cfg.model, cfg.review].filter(Boolean)), (name) => {
+      const id = hash("topics", cfg.endpoint, name)
+      return {
+        id,
+        name,
+        revision: cfg.revision,
+        label: "智谱 · " + name + (cfg.endpoint.includes("/coding/") ? " · Coding" : " · 标准"),
+        infer: async (system: string, data: string, signal: AbortSignal) => {
+          signal.throwIfAborted()
+          const current = this.configuration.read()
+          if (
+            this.stopped ||
+            current.revision !== cfg.revision ||
+            current.endpoint !== cfg.endpoint ||
+            !current.key ||
+            ![current.model, current.review].includes(name)
+          ) throw new Conflict()
+          return (await this.io.chat(current, name, data, { system, signal })).result
+        },
+      }
+    })
+  }
+
   async probe(revision: number) {
     return this.exclusive(async () => {
       const cfg = this.configuration.read()

@@ -12,10 +12,13 @@ import { Sources } from "../src/operations/sources.js"
 import { Ledger, Conflict, command, day } from "../src/operations/ledger.js"
 import { Operations } from "../src/operations/service.js"
 import { registerOperations } from "../src/operations/routes.js"
-import { privateModel } from "../src/operations/diagnosis.js"
+import { NewsService } from "../src/topics/service.js"
+import { Configuration } from "../src/topics/settings.js"
+import { transport, type Transport } from "../src/topics/transport.js"
+import { diagnose, privateModel } from "../src/operations/diagnosis.js"
 import { example, previewAnalysis, seedEvent } from "./fixtures/operations.js"
 
-function fixture(model?: ReturnType<typeof privateModel>) {
+function fixture(model?: ReturnType<typeof privateModel>, platform?: NewsService) {
   const dir = mkdtempSync(join(tmpdir(), "ops-"))
   let clock = Date.now()
   const now = () => clock
@@ -44,7 +47,7 @@ function fixture(model?: ReturnType<typeof privateModel>) {
     { mode: "isolated", allows: (uid) => uid === 1 },
     () => visible,
   )
-  const open = () => new Operations(new Ledger(dir, sources, now()), model, undefined, now)
+  const open = () => new Operations(new Ledger(dir, sources, now()), model, undefined, now, platform)
   const ops = open()
   let current = ops
   onTestFinished(() => {
@@ -247,7 +250,15 @@ it("restricts case access to the reserved admin session and audits only the refe
   await registerOperations(app, dir, ops, false, () => undefined)
   const url = "/api/admin/operations/cases/" + key
   expect((await app.inject({ url })).statusCode).toBe(403)
+  const trial = {
+    method: "POST" as const,
+    url: "/api/admin/operations/trial",
+    payload: { key, model: key, revision: 0 },
+  }
+  expect((await app.inject(trial)).statusCode).toBe(403)
   admin = true
+  expect((await app.inject({ ...trial, payload: { ...trial.payload, raw: "不可指定内容" } })).statusCode).toBe(400)
+  expect((await app.inject(trial)).statusCode).toBe(422)
   expect((await app.inject({ url, headers: { authorization: "Bearer " + randomUUID() } })).statusCode).toBe(403)
   expect((await app.inject({ url, headers: { origin: "https://sample.invalid" } })).statusCode).toBe(403)
   const result = await app.inject({ url })
@@ -317,4 +328,134 @@ it("keeps the manual review path available without a model and cannot verify fro
   edit(id, "符合预期", { key: next.key })
   edit(id, "验证通过")
   expect(ops.detail(id)?.state).toBe("已验证")
+})
+
+function topics() {
+  const dir = mkdtempSync(join(tmpdir(), "ops-topics-"))
+  const file = join(dir, "topics")
+  const config = new Configuration(file + ".settings")
+  const chat = vi.fn<Transport["chat"]>(async () => ({ result: JSON.stringify(example()), tokens: 15 }))
+  const news = new NewsService(file, { ...transport, chat })
+  onTestFinished(() => {
+    news.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  return { news, config, chat }
+}
+
+it("opts into a configured platform model without environment variables and previews without saving a decision", async () => {
+  const { news, config, chat } = topics()
+  const { ops, event, restart } = fixture(undefined, news)
+  const summary = () => ops.summary(7)
+  expect(summary().analysis.choices).toEqual([])
+  const key = randomUUID()
+  config.write({ ...config.read(), key })
+  event()
+  await ops.run()
+  expect(chat).not.toHaveBeenCalled()
+  const { analysis, samples } = summary()
+  expect(analysis.choices.map((m) => m.label)).toEqual([
+    expect.stringContaining(config.read().model),
+    expect.stringContaining(config.read().review),
+  ])
+  expect(analysis.selection).toBeNull()
+  expect(JSON.stringify(analysis)).not.toContain(key)
+  const model = analysis.choices[1]!
+  const sample = samples[0]!.key
+  const result = await ops.trial(model.id, sample, analysis.revision)
+  expect(result).toMatchObject({ model: model.label, result: { verdict: "问题" }, used: 1 })
+  expect(summary().issues).toHaveLength(0)
+  expect(ops.raw(sample)?.ai).toBe(false)
+  const [cfg, name, prompt, options] = chat.mock.calls[0]!
+  expect(cfg.key).toBe(key)
+  expect(name).toBe(config.read().review)
+  expect(options?.system).toContain("质检")
+  expect(JSON.parse(prompt).material).toMatchObject({
+    question: expect.stringContaining("工单"),
+    answer: "声称已完成",
+    steps: "仅受理",
+  })
+  expect(prompt).not.toContain("请提交工单")
+  expect(prompt).not.toContain("工单已办结")
+  expect(prompt).not.toContain(sample)
+  const save = { action: "设置" as const, paused: false, limit: 2, revision: analysis.revision, model: model.id }
+  ops.command(save)
+  expect(() => ops.command({ ...save, model: null })).toThrow(Conflict)
+  const reopened = restart()
+  expect(reopened.summary(7).analysis.selection).toBe(model.id)
+  await reopened.run()
+  expect(reopened.raw(sample)).toMatchObject({ ai: true, aiModel: model.label })
+  expect(reopened.summary(7).issues).toHaveLength(1)
+  await expect(reopened.trial(model.id, sample, save.revision + 1)).rejects.toThrow("上限")
+  expect(chat).toHaveBeenCalledTimes(2)
+  expect(chat.mock.calls[1]?.[1]).toBe(name)
+})
+
+it("prevents stale trials and disables a removed choice without falling back to another model or exposing credentials", async () => {
+  const { news, config, chat } = topics()
+  config.write({ ...config.read(), key: randomUUID(), review: "" })
+  const { ops, turn, digital, restart } = fixture(
+    privateModel({ SMBOT_OPERATIONS_MODEL: "local", SMBOT_OPERATIONS_URL: "http://127.0.0.1:1" }),
+    news,
+  )
+  const c = turn()
+  const { analysis, samples } = ops.summary(7)
+  expect(analysis.model).toContain("local")
+  expect(analysis.choices).toHaveLength(2)
+  const model = analysis.choices[1]!.id
+  const sample = samples[0]!.key
+  const revision = analysis.revision
+  await expect(ops.trial(sample, sample, revision)).rejects.toThrow("模型")
+  await expect(ops.trial(model, model, revision)).rejects.toThrow("案例")
+  expect(ops.summary(7).analysis.used).toBe(0)
+  const trial = ops.trial(model, sample, revision)
+  const busy = expect(ops.trial(model, sample, revision)).rejects.toThrow("正在进行")
+  digital.delete(c.id, 1)
+  await expect(trial).rejects.toThrow(Conflict)
+  await busy
+  turn()
+  const save = { action: "设置" as const, model, revision, limit: 6, paused: false }
+  ops.command(save)
+  const pending = ops.run()
+  config.write({ ...config.read(), key: randomUUID() })
+  await pending
+  expect(ops.summary(7).issues).toEqual([])
+  expect(ops.summary(7).analysis.pending).toBe(1)
+  config.write({ ...config.read(), key: "" })
+  expect(ops.summary(7).analysis).toMatchObject({ unavailable: true, selection: model })
+  expect(() => ops.command({ ...save, revision: revision + 1 })).toThrow("不可用")
+  await ops.run()
+  expect(ops.summary(7).analysis.used).toBe(2)
+  expect(chat).toHaveBeenCalledTimes(2)
+  ops.command({ ...save, revision: revision + 1, model: null })
+  expect(restart().summary(7).analysis.selection).toBeNull()
+})
+
+it("only transfers fixed labels, never user-controlled notes or metadata, and rejects invented references", async () => {
+  const marker = randomUUID()
+  const evidence = { question: "请查询 " + marker, answer: "无法确认 " + marker, receipt: "效果 accepted " + marker }
+  const candidate = {
+    id: marker,
+    title: marker,
+    category: "任务达成",
+    scene: "查询" + marker,
+    version: marker,
+    change: marker,
+    expected: marker,
+  }
+  const infer = vi.fn(async (_system: string, _data: string) => JSON.stringify({ ...example(), refs: ["steps"] }))
+  await expect(
+    diagnose({ name: "synthetic", infer }, "超级助理", evidence, [candidate], new AbortController().signal),
+  ).rejects.toThrow("引用")
+  expect(infer.mock.calls[0]!.join("")).not.toContain(marker)
+  expect(JSON.parse(infer.mock.calls[0]![1]).candidates).toEqual([
+    {
+      index: 1,
+      category: "任务达成",
+      scene: "查询",
+      title: "其他问题",
+      change: "已登记改动",
+      expected: "需人工核验",
+    },
+  ])
 })

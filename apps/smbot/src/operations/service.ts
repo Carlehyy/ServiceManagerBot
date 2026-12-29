@@ -13,7 +13,9 @@ import {
   type Entry,
   type Snapshot,
 } from "./ledger.js"
-import { diagnose, type Candidate, type Model } from "./diagnosis.js"
+import { availableModels, type Selection } from "./models.js"
+import type { NewsService } from "../topics/service.js"
+import { AnalysisError, diagnose, failureMessage, type Candidate, type Model } from "./diagnosis.js"
 import { mainFinding, related, review } from "./review.js"
 import { hash, mask, sources } from "./sources.js"
 
@@ -56,12 +58,67 @@ export class Operations {
   private active?: AbortController
   private stopped = false
   private error = false
+  private failure?: string
   constructor(
     readonly ledger: Ledger,
     readonly model?: Model,
     readonly feedback?: FeedbackStore,
     readonly now = Date.now,
+    private readonly platform?: Pick<NewsService, "analysisModels">,
   ) {}
+  private catalog() {
+    const { options, catalogError } = availableModels(this.model, this.platform)
+    const saved = this.ledger.selection()
+    // Upgrades keep a previously configured private endpoint. Never auto-select a public provider.
+    const selection = saved === undefined ? (options.find((m) => m.scope === "private")?.id ?? null) : saved
+    const active = options.find((m) => m.id === selection)
+    return { options, catalogError, selection, active }
+  }
+  private current(m: Selection, revision: number, preview = false) {
+    if (this.stopped || this.ledger.settings().revision !== revision) return false
+    const { active, options } = this.catalog()
+    const next = preview ? options.find((o) => o.id === m.id) : active
+    return next?.id === m.id && next.revision === m.revision
+  }
+  private charge() {
+    this.ledger.db
+      .prepare("INSERT INTO calls VALUES(?,1) ON CONFLICT(date) DO UPDATE SET n=n+1")
+      .run(today(this.now()))
+  }
+  async trial(modelId: string, key: string, revision: number) {
+    const settings = this.ledger.settings()
+    if (settings.revision !== revision) throw new Conflict()
+    if (this.stopped || this.active) throw new AnalysisError("分析正在进行，请稍后再试")
+    const chosen = this.catalog().options.find((m) => m.id === modelId)
+    if (!chosen) throw new AnalysisError("所选模型已不可用，请刷新后重新选择")
+    if (this.used() >= Number(settings.quota)) throw new AnalysisError("已达到今日分析上限")
+    const s = this.ledger.reconcile(this.now())
+    const entry = s.entries.get(key)
+    const evidence = entry && this.evidence(entry)
+    if (!entry || !evidence) throw new AnalysisError("案例已失效，请重新选择")
+    const controller = (this.active = new AbortController())
+    try {
+      this.charge()
+      const result = await diagnose(
+        chosen.model,
+        entry.ref.source,
+        evidence,
+        [],
+        AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]),
+      ).catch((error) => {
+        throw new AnalysisError(failureMessage(error))
+      })
+      if (
+        controller.signal.aborted ||
+        !this.current(chosen, revision, true) ||
+        this.ledger.reconcile(this.now()).entries.get(key)?.signature !== entry.signature
+      )
+        throw new Conflict()
+      return { result, model: chosen.label, used: this.used() }
+    } finally {
+      this.active = undefined
+    }
+  }
   start() {
     this.timer = setInterval(() => void this.run(), 60000).unref()
     void this.run()
@@ -112,6 +169,7 @@ export class Operations {
         status: r.status,
         evidence,
         analysis: r.ai ?? r.finding,
+        aiModel: r.aiModel,
         ai: !!r.ai,
       }
   }
@@ -138,7 +196,9 @@ export class Operations {
       db.prepare("DELETE FROM searches WHERE date<?").run(today(this.now()) - 28)
       let s = this.ledger.reconcile(this.now())
       this.error = false
-      for (let i = 0; this.model && i < 8 && !controller.signal.aborted; i++) {
+      for (let i = 0; i < 8 && !controller.signal.aborted; i++) {
+        const { active } = this.catalog()
+        if (!active) break
         const settings = this.ledger.settings(),
           used = this.used()
         if (settings.paused || used >= Number(settings.quota)) break
@@ -149,15 +209,18 @@ export class Operations {
         const list = candidates(s, entry)
         const revisions = list.map((c) => s.reviews.get(c.id)?.revision)
         const revision = entry.issue ? s.reviews.get(entry.issue)?.revision : undefined
-        db.prepare("INSERT INTO calls VALUES(?,1) ON CONFLICT(date) DO UPDATE SET n=n+1").run(today(this.now()))
+        this.charge()
         const d = await diagnose(
-          this.model,
+          active.model,
           entry.ref.source,
           evidence,
           list,
-          AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]),
-        ).catch(() => undefined)
-        if (controller.signal.aborted) return
+          AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]),
+        ).catch((error) => {
+          if (!controller.signal.aborted) this.failure = failureMessage(error)
+          return undefined
+        })
+        if (controller.signal.aborted || !this.current(active, Number(settings.revision))) return
         s = this.ledger.reconcile(this.now())
         const r = s.entries.get(entry.key)
         if (
@@ -176,6 +239,8 @@ export class Operations {
         }
         const target = d.match ? list[d.match - 1]?.id : undefined
         if (target && s.reviews.get(target)?.revision !== revisions[d.match - 1]) continue
+        this.failure = undefined
+        r.aiModel = active.label
         r.ai = d
         r.checked = this.now()
         r.tries = 0
@@ -214,14 +279,17 @@ export class Operations {
   }
   command(c: Command) {
     if (c.action === "设置") {
-      const changed = this.ledger.db
-        .prepare("UPDATE settings SET revision=revision+1,paused=?,quota=? WHERE revision=?")
-        .run(Number(c.paused), c.limit, c.revision)
-      if (!changed.changes) throw new Conflict()
-      if (c.paused) this.active?.abort()
+      const { options, selection } = this.catalog()
+      const selected = c.model === undefined ? selection : c.model
+      if (selected !== null && !options.some((o) => o.id === selected))
+        throw new AnalysisError("所选模型已不可用，请刷新后重新选择")
+      this.ledger.configure(c.revision, c.paused, c.limit, selected, selected !== selection)
+      this.failure = undefined
+      this.active?.abort()
       return
     }
     if (c.action === "分析") {
+      if (!this.catalog().active) throw new AnalysisError("请先选择可用的分析模型")
       void this.run(true)
       return
     }
@@ -238,6 +306,7 @@ export class Operations {
     const now = this.now()
     const s = this.ledger.reconcile(now)
     const config = this.ledger.settings()
+    const { active, options, selection, catalogError } = this.catalog()
     const entries = [...s.entries.values()]
     const rows = entries.filter((r) => r.ref.at >= now - days * day)
     const issues = [...s.reviews.values()]
@@ -325,7 +394,12 @@ export class Operations {
         }
       }),
       analysis: {
-        model: this.model?.name,
+        model: active?.label,
+        choices: options.map(({ id, label, scope }) => ({ id, label, scope })),
+        selection,
+        unavailable: !!selection && !active,
+        catalogError,
+        failure: this.failure,
         paused: !!config.paused,
         limit: Number(config.quota),
         revision: Number(config.revision),

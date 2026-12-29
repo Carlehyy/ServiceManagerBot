@@ -10,7 +10,6 @@ import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
-import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -27,43 +26,7 @@ import {
   type Save,
 } from './shared'
 import { Evidence, Review } from './Review'
-
-function Settings({ data, save, busy }: { data: Overview; save: Save; busy: boolean }) {
-  const a = data.analysis
-  const [limit, setLimit] = useState(String(a.limit)),
-    [state, setState] = useState(a.paused ? '暂停' : '自动')
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle>运行分析设置</DialogTitle>
-        <DialogDescription>从 {time(data.since)} 起采集，最多保留近 28 天的 1,000 条记录。</DialogDescription>
-      </DialogHeader>
-      <SectionHead
-        title={a.model ?? '尚未配置私有分析模型'}
-        desc={
-          a.model
-            ? '优先分析异常，并抽查普通任务。每分钟最多处理 8 条。'
-            : '服务端配置 SMBOT_OPERATIONS_URL 与 SMBOT_OPERATIONS_MODEL 后可开启 AI 研判。当前保留规则检查与人工复核。'
-        }
-      />
-      <p className="text-sm text-muted-foreground">
-        今日调用 {a.used}/{a.limit} · 最近成功 {time(a.last)} · 队列 {a.pending} · 失败 {a.failed} · 已停止重试 {a.skipped}
-      </p>
-      <Choice visible label="AI 分析" value={state} options={['自动', '暂停']} change={setState} />
-      <Field>
-        <FieldLabel htmlFor="ops-limit">每日调用上限</FieldLabel>
-        <Input id="ops-limit" type="number" min={1} max={500} value={limit} onChange={(e) => setLimit(e.target.value)} />
-      </Field>
-      <Button
-        type="button"
-        disabled={busy || !Number.isInteger(Number(limit)) || Number(limit) < 1 || Number(limit) > 500}
-        onClick={() => save({ action: '设置', revision: a.revision, limit: Number(limit), paused: state === '暂停' })}
-      >
-        保存设置
-      </Button>
-    </>
-  )
-}
+import { Settings } from './Settings'
 
 const tabs = ['改进事项', '使用与需求', '运行健康']
 const all = '全部来源'
@@ -318,7 +281,7 @@ export default function OperationsPage() {
               <AlertTitle>部分记录未能处理</AlertTitle>
               <AlertDescription>
                 {a.overflow ? '已到采集上限，仅显示最近记录。' : ''}
-                {a.error ? '分析暂未完成，请检查模型或数据源。' : ''}
+                {a.error ? a.failure || '分析暂未完成，请检查模型或数据源。' : ''}
                 {data.coverage.filter((c) => c.missing).map((c) => c.source + '暂不可用。')}
               </AlertDescription>
             </Alert>
@@ -337,7 +300,13 @@ export default function OperationsPage() {
                   {mode}
                 </Badge>
                 <span className="text-sm text-muted-foreground">
-                  {a.model ? '今日 ' + a.used + '/' + a.limit + ' 次 · 队列 ' + a.pending : '尚未配置私有分析模型'}
+                  {a.model
+                    ? a.model + ' · 今日 ' + a.used + '/' + a.limit + ' 次 · 队列 ' + a.pending
+                    : a.unavailable
+                      ? '原模型已不可用，请重新选择'
+                      : a.choices.length
+                        ? '请在分析设置中选择模型'
+                        : '暂无可用的平台模型'}
                 </span>
               </div>
             </div>
@@ -543,7 +512,7 @@ export default function OperationsPage() {
               </Button>
             </>
           ) : settings && data ? (
-            <Settings data={data} busy={busy} save={save} />
+            <Settings data={data} busy={busy} save={save} reload={reload} />
           ) : sample && original ? (
             <Evidence
               key={sample}

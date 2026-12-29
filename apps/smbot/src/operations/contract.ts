@@ -49,6 +49,11 @@ export interface Overview {
   samples: SampleRow[]
   analysis: {
     model?: string
+    choices: { id: string; label: string; scope: "private" | "signals" }[]
+    selection: string | null
+    unavailable: boolean
+    catalogError: boolean
+    failure?: string
     busy: boolean
     paused: boolean
     error: boolean
@@ -95,6 +100,7 @@ export interface Detail {
   change?: { version: string; at: number; description: string; expected: string; passed?: boolean }
 }
 export interface Original {
+  aiModel?: string
   ai: boolean
   source: string
   at: number

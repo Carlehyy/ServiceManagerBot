@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto"
 import { createServer } from "node:http"
 import type { DatabaseSync } from "node:sqlite"
 import { once } from "node:events"
+import { NewsService } from "../../src/topics/service.js"
+import { Configuration } from "../../src/topics/settings.js"
+import { transport } from "../../src/topics/transport.js"
 import { diagnosis } from "../../src/operations/diagnosis.js"
 
 // An isolated stand-in for the inference endpoint. No tools, external traffic or business writes.
@@ -67,4 +70,23 @@ export async function previewAnalysis() {
     },
     close: () => server.close(),
   }
+}
+
+export function previewPlatform(file: string) {
+  const cfg = new Configuration(file + ".settings")
+  cfg.write({ ...cfg.read(), key: randomUUID() })
+  return new NewsService(file, {
+    ...transport,
+    async chat(_settings, _name, data, analysis) {
+      if (!analysis) throw Error("only operations preview supported")
+      const { material, candidates } = JSON.parse(data)
+      const matches = material.question?.includes("工单")
+      const fixed = material.answer?.includes("结果未确认")
+      const result = example(
+        !matches ? "正常" : fixed && candidates[0]?.change ? "改善" : "问题",
+        matches && candidates.length ? 1 : 0,
+      )
+      return { result: JSON.stringify(result), tokens: 0 }
+    },
+  })
 }

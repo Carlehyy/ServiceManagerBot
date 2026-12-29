@@ -1,3 +1,5 @@
+import { z } from "zod"
+import { AnalysisError } from "./diagnosis.js"
 import type { FastifyInstance } from "fastify"
 import { DEFAULT_USER, isSameOriginRequest } from "../admin/auth.js"
 import { recordAdminAudit } from "../admin/audit.js"
@@ -29,6 +31,7 @@ export async function registerOperations(
     if (!ops) return reply.code(503).send({ error: disabled ? "平台运行已停用" : "平台运行数据暂不可用" })
   })
   app.setErrorHandler((error, _req, reply) => {
+    if (error instanceof AnalysisError) return reply.code(422).send({ error: error.message })
     if (error instanceof Conflict) return reply.code(409).send({ error: "事项已更新或验证条件未满足，请刷新后核对" })
     return reply.code(503).send({ error: "平台运行数据暂不可用，请稍后重试" })
   })
@@ -55,6 +58,41 @@ export async function registerOperations(
       allowed: !!value,
     })
     return value ?? reply.code(404).send({ error: "案例已删除、过期或不可用" })
+  })
+  const trial = z.strictObject({
+    model: z.hex().length(64),
+    key: z.hex().length(64),
+    revision: z.int().nonnegative(),
+  })
+  app.post(root + "/trial", { bodyLimit: 1024 }, async (req, reply) => {
+    const parsed = trial.safeParse(req.body)
+    if (!parsed.success) return reply.code(400).send({ error: "请选择模型和案例" })
+    const { model, key, revision } = parsed.data
+    let allowed = false
+    try {
+      const result = await ops!.trial(model, key, revision)
+      const user = ops!.ledger.sources.auth.userBySession(req.sessionToken)
+      if (
+        !user ||
+        user.id !== req.authUser?.id ||
+        user.username !== DEFAULT_USER ||
+        user.role !== "admin" ||
+        user.mustChangePassword
+      )
+        return reply.code(403).send({ error: "请重新登录" })
+      allowed = true
+      return result
+    } finally {
+      recordAdminAudit({
+        baseDir,
+        operator: DEFAULT_USER,
+        category: "名单与策略",
+        action: "operations-trial",
+        target: "平台运行",
+        scope: key,
+        allowed,
+      })
+    }
   })
   app.post(root, { bodyLimit: 8192 }, async (req, reply) => {
     const result = command.safeParse(req.body)

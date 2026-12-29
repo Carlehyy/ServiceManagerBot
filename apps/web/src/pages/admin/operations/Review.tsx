@@ -34,7 +34,7 @@ function Lines({ items }: { items: [string, string][] }) {
     </dl>
   )
 }
-function Diagnosis({ finding: d, ai }: { finding: Finding; ai: boolean }) {
+export function Diagnosis({ finding: d, ai }: { finding: Finding; ai: boolean }) {
   return (
     <>
       <SectionHead title={ai ? 'AI 研判' : '待核实线索'} action={<Badge variant="outline">{d.category}</Badge>} />
@@ -81,6 +81,7 @@ export function Evidence({
         <DialogTitle>原始案例</DialogTitle>
         <DialogDescription>
           {data.source} · {time(data.at)} · {data.status}
+          {data.aiModel && ' · ' + data.aiModel}
         </DialogDescription>
       </DialogHeader>
       {back && (
