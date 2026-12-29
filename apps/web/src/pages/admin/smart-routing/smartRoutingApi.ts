@@ -106,6 +106,7 @@ export interface SmartRoutingRun {
 }
 
 export interface SmartRoutingAttention {
+  excerpt?: string
   retry?: boolean
   origin?: string
   previous?: string

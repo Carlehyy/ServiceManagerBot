@@ -41,7 +41,7 @@ function Evidence({ evidence }: Pick<Brief, 'evidence'>) {
   </Collapsible>
 }
 
-function DecisionContext({ brief, summary }: { brief?: Brief; summary: string }) {
+function DecisionContext({ brief, summary, excerpt }: { brief?: Brief; summary: string; excerpt?: string }) {
   const steps = brief ? [
     ['问题发现', brief.background], ['已做核查', brief.analysis], ['为什么请你决定', brief.whyYou],
   ] : []
@@ -54,6 +54,10 @@ function DecisionContext({ brief, summary }: { brief?: Brief; summary: string })
       {summary !== brief?.question && <section className="flex min-w-0 flex-col gap-1">
         {brief && <h4 className="font-medium">一句话总结</h4>}
         <p className="wrap-anywhere whitespace-pre-wrap leading-relaxed">{summary}</p>
+      </section>}
+      {!brief && excerpt && <section className="flex min-w-0 flex-col gap-1">
+        <h4 className="font-medium">收到的消息摘录</h4>
+        <blockquote className="wrap-anywhere whitespace-pre-wrap text-muted-foreground">{excerpt}</blockquote>
       </section>}
       {brief && <>
         <section className="flex min-w-0 flex-col gap-3">
@@ -167,7 +171,7 @@ function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, 
 
   return <div data-review-id={item.id} className={'grid min-w-0 items-start gap-4 ' + (split ? 'lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]' : '')}>
     <div className="flex min-w-0 flex-col gap-2">
-      <DecisionContext brief={brief} summary={item.summary} />
+      <DecisionContext brief={brief} summary={item.summary} excerpt={item.excerpt} />
       {item.origin && <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="outline" asChild><a href={'/smart-routing#runs/event/'+item.origin}>本次消息</a></Button>
         {item.previous && <Button size="sm" variant="outline" asChild><a href={'/smart-routing#runs/event/'+item.previous}>前序消息与成果</a></Button>}
@@ -294,7 +298,7 @@ export function DecisionDialog({ close, returnFocusTo, incoming, ...review }: Re
           </DialogTitle>
         </div>
       </DialogHeader>
-      {incoming&&<p role="status" className="truncate text-sm">新提醒 · {incoming}</p>}
+      <p role="status" className="truncate text-sm">{incoming ? '新提醒 · ' + incoming : '\u00a0'}</p>
       <Separator />
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-1">
         <DecisionReview {...review} split />

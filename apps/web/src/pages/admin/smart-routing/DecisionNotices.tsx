@@ -9,7 +9,7 @@ import { Card, CardHeader, CardTitle, CardContent, CardFooter } from '@/componen
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { DecisionDialog } from './DecisionReview'
 import { DeliveryDialog, respond, type Delivery } from './DeliveryDialog'
-import { noticeOrder, type Head } from './noticeOrder'
+import { noticeOrder, waitLabel, type Head } from './noticeOrder'
 import { Timeline } from './Workbench'
 import {
   SMART_ROUTING_CHANGED_EVENT,
@@ -275,7 +275,7 @@ export function DecisionNotices({ username, slot }: { username: string; slot: HT
           </span>
           <span className="truncate">{r.title}</span>
           {batch.asOf - r.at >= 60000 && (
-            <span className="shrink-0 text-xs text-muted-foreground">{Math.floor((batch.asOf - r.at) / 60000)} 分钟前</span>
+            <span className="shrink-0 text-xs text-muted-foreground">{waitLabel(batch.asOf - r.at)}</span>
           )}
         </Button>
       ))}

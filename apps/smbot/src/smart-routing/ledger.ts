@@ -83,7 +83,7 @@ export function upgradeLedger(db: DatabaseSync) {
 
 const messageTitle = "CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json,'$.title') END"
 const columns = `b.ref,b.channel_name channel,b.event_id eventId,b.source,b.type,b.thread,b.received,b.repeats,b.last_repeat lastRepeat,
-  b.item,b.run,b.task,b.final,i.status,r.rule_name rule,r.reason,
+  b.item,b.run,b.task,b.final,i.status,r.rule_id ruleId,r.rule_name rule,r.reason,
   ${messageTitle} title,
   (SELECT count(*) FROM sr_inputs x WHERE x.ref=b.ref) rounds,
   EXISTS(SELECT 1 FROM sr_task_ops WHERE item=b.item AND state='pending') pending`

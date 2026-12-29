@@ -13,6 +13,8 @@ import type { ManagedAgent } from "../src/agent/acp/registry.js"
 import type { RoutingExecutor, RoutingExecutorInput } from "../src/smart-routing/executor.js"
 import type { RoutingEvent, RoutingRule } from "../src/smart-routing/models.js"
 import { createSmartRoutingRuntime, type HostPresence, type SmartRoutingRuntime } from "../src/smart-routing/runtime.js"
+import { events } from "../src/smart-routing/ledger.js"
+import { validStrategyReply, validDiscussionReply } from "../src/smart-routing/strategy.js"
 import { SmartRoutingStore } from "../src/smart-routing/store.js"
 
 const OWNER = 11
@@ -636,7 +638,7 @@ describe("超级助理", () => {
 
 })
 
-it.each(["减免10%", "下周五交付", "减免300元"])("模拟和实际处理都拦截无依据的方案 %s", async invented => {
+it.each(["减免10%", "下周五交付", "减免300元", "1 月 8 日"])("模拟和实际处理都拦截无依据的方案 %s", async invented => {
   const prompts: string[] = []
   const w = world({ personal: () => ({
     id: "@personal", name: "小李", fingerprint: "model",
@@ -1016,7 +1018,33 @@ it("连续格式异常按 30 秒和 120 秒恢复，第三次仍失败只生成�
     expect(w.store.pendingCount(OWNER)).toBe(0)
     await vi.advanceTimersByTimeAsync(180000)
     expect(infer).toHaveBeenCalledTimes(6)
+    expect(w.store.db.prepare("SELECT * FROM sr_steps WHERE kind='自动恢复'").all()).toHaveLength(2)
     expect(w.store.pendingCount(OWNER)).toBe(1)
     expect(w.store.items.list(OWNER,1).total).toBe(1)
   }finally{vi.useRealTimers()}
+})
+
+it("本人原文中带空格的日期可照录，未命中规则时保留接手者且不伪造规则编号", async () => {
+  const infer = vi.fn(async () => ({ text: JSON.stringify({ action:"ask", reason:"请核对", options:["1月8日", "待定"] }) }))
+  const w = world({ personal: () => ({ id:"@personal", name:"秘书", fingerprint:"model", infer }) })
+  enable(w, [])
+  w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled: true, agentId: "@personal" })
+  await settle(w.store, w.runtime.ingest(OWNER, { ...event(), body: "客户提出 1 月 8 日，尚未确定" }).id)
+  expect(infer).toHaveBeenCalledTimes(1)
+  expect(w.store.listAttention(OWNER, 1).items[0]?.options).toContain("1月8日")
+  expect(events(w.store.db, OWNER, 1, "").items[0]).toMatchObject({ruleId:null, rule:"超级助理"})
+})
+
+it("方案生成和讨论只对纯模型格式错误补试一次，不再次委派给电脑助手", async () => {
+  const valid = '{"question":"请明确通道"}'
+  const infer = vi.fn(async () => ({ text: "{" })).mockResolvedValueOnce({text:'{"unexpected":1}'}).mockResolvedValueOnce({text:valid})
+  const behavior = vi.fn(async () => ({text:"{"}))
+  const w = world({ personal: () => ({ id:"@personal", name:"秘书", fingerprint:"model", infer }), behavior })
+  expect(await w.runtime.consult(OWNER, "@personal", "生成方案", validStrategyReply)).toBe(valid)
+  expect(infer).toHaveBeenCalledTimes(2)
+  expect(await w.runtime.consult(OWNER, "@personal", "讨论", validDiscussionReply)).toBe("{")
+  expect(infer).toHaveBeenCalledTimes(4)
+  await w.runtime.consult(OWNER, w.agent.id, "生成方案", validStrategyReply)
+  expect(behavior).toHaveBeenCalledTimes(1)
+  expect(w.store.settings(OWNER).rules).toHaveLength(0)
 })

@@ -466,8 +466,14 @@ export class WorkItems {
   wake() {
     const rows = this.db.prepare("SELECT id FROM sr_items WHERE status='waiting' AND wake_at<=? LIMIT 50").all(this.now())
     for (const row of rows) {
-      const recovering=this.db.prepare("SELECT 1 FROM sr_steps s JOIN sr_items i ON i.current_run=s.run WHERE i.id=? AND s.kind='等待自动恢复'").get(row.id!)
-      this.log(String(row.id), "system", recovering?"到期，重新核对授权并尝试自动恢复":"到期复查")
+      const recovery = this.db.prepare(
+        `INSERT INTO sr_steps(owner,item,run,kind,at,detail)
+         SELECT owner_id,id,current_run,'自动恢复',?,'到期，重新核对授权'
+         FROM sr_items i WHERE id=? AND EXISTS (
+           SELECT 1 FROM sr_steps s WHERE s.owner=i.owner_id AND s.item=i.id AND s.run=i.current_run AND s.kind='等待自动恢复'
+         )`,
+      ).run(this.now(), row.id!)
+      this.log(String(row.id), "system", recovery.changes ? "到期，重新核对授权并尝试自动恢复" : "到期复查")
       this.resume(String(row.id))
     }
   }

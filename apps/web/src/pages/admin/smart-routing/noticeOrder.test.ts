@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { noticeOrder } from './noticeOrder'
+import { noticeOrder, waitLabel } from './noticeOrder'
 import { ruleSamples, previewRule } from './smartRoutingFlow'
 import { eventQuery } from '../../../../../smbot/src/smart-routing/eventQuery'
 
@@ -52,4 +52,10 @@ it('正反例通过真实优先级判断，反例不残留关键词，全通道�
   expect(check(samples[0]!, [broad, rule])).toBe(broad)
   expect(ruleSamples(broad)).toHaveLength(1)
   expect(eventQuery('Issue #11、#23、#11 怎么样了')?.terms).toEqual(['#11', '#23'])
+})
+
+it('合并提醒列表按分钟、小时和天显示等待时长', () => {
+  expect([0, 59, 60, 1439, 1748].map((m) => waitLabel(m * 60000))).toEqual([
+    '刚刚', '59 分钟前', '1 小时前', '23 小时前', '1 天前',
+  ])
 })

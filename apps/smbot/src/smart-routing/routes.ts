@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises"
 import { noticeAction } from "./notices.js"
-import { proposeRequest, publishRequest, strategyPrompt, strategyDraft, discussionRequest, discussPrompt, parseDiscussion } from "./strategy.js"
+import { proposeRequest, publishRequest, strategyPrompt, strategyDraft, discussionRequest, discussPrompt, parseDiscussion, validStrategyReply, validDiscussionReply } from "./strategy.js"
 import { events, trace } from "./ledger.js"
 import { routingTrace } from "./matcher.js"
 /**
@@ -216,7 +216,7 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
         throw new RoutingError(409, "revision_conflict", "策略已更新，请重新生成")
       if (agentId === PERSONAL ? !state.personal?.ready : !state.agents.some(a => a.id === agentId))
         throw new RoutingError(400, "agent_unavailable", "请选择可用的本人助手")
-      const text = await active.consult(who.userId, agentId, strategyPrompt(state, input.data))
+      const text = await active.consult(who.userId, agentId, strategyPrompt(state, input.data), validStrategyReply)
       return strategyDraft(state, input.data, text)
     })
   })
@@ -276,7 +276,7 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
       const history = active.store.items.detail(who.userId, item.itemId).history
       const context = history.filter(row=>["event","answer","result"].includes(String(row.kind))).slice(-8)
         .map(row=>({ kind: row.kind, text:String(row.text).slice(0,1500) }))
-      const text = await active.consult(who.userId, PERSONAL, discussPrompt(item, input.data,context))
+      const text = await active.consult(who.userId, PERSONAL, discussPrompt(item, input.data, context), validDiscussionReply)
       active.store.question(who.userId, req.params.id)
       return parseDiscussion(text, input.data.text)
     })

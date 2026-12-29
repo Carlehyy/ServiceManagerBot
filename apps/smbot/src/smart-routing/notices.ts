@@ -75,14 +75,16 @@ export function recordNotice(db: DatabaseSync, owner: number, id: string, input:
   ).get(owner, id)
   if (!row || (row.due ?? null) !== input.generation || (row.due !== null ? Number(row.due) : Number(row.updated)+(row.attention==="needed"&&row.reason!=="task_conflict"?300000:0)) > now)
     throw new RoutingError(409, "notice_changed", "提醒已变化，请查看最新待办")
+  const surface = input.surface === "chat" ? "超级助理对话" : "工作区右下角"
   if (input.action === "opened") {
     const result = db.prepare("INSERT OR IGNORE INTO sr_notice_views VALUES(?,?)").run(id, now)
     if (result.changes && row.item)
-      db.prepare("INSERT INTO sr_steps(owner,item,run,kind,at) VALUES(?,?,?,'查看提醒',?)").run(
+      db.prepare("INSERT INTO sr_steps(owner,item,run,kind,at,detail) VALUES(?,?,?,'查看提醒',?,?)").run(
         owner,
         row.item,
         row.run!,
         now,
+        surface,
       )
     return
   }
@@ -106,6 +108,6 @@ export function recordNotice(db: DatabaseSync, owner: number, id: string, input:
       row.run!,
       shown ? "已展示提醒" : minutes ? "稍后提醒" : "收起提醒",
       now,
-      shown ? (input.surface === "chat" ? "超级助理对话" : "工作区右下角") : minutes ? minutes + " 分钟后" : "保留待办",
+      shown ? surface : minutes ? minutes + " 分钟后" : "保留待办",
     )
 }

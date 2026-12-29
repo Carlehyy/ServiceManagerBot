@@ -43,7 +43,7 @@ export interface SmartRoutingRuntimeOptions {
 }
 
 export interface SmartRoutingRuntime {
-  consult(owner: number, agentId: string, prompt: string): Promise<string>
+  consult(owner: number, agentId: string, prompt: string, validate?: (text: string) => boolean): Promise<string>
   personal(owner: number): { name: string; ready: boolean } | undefined
   draft(ownerId: number, agentId: string, description: string): Promise<ReturnType<typeof parseDraft>>
   optimize(ownerId: number, profile: AssistantSettings): Promise<{ principles: string }>
@@ -170,7 +170,8 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
   const retryPlan = "\n上轮格式无效，请重新输出单个合法 JSON，正文中的引号用中文引号。委派必须原样填写名单内的 agentId。"
 
   // 起草和预览使用同一组并发名额，但不写规则、事项或业务执行记录。
-  async function interactive(ownerId: number, agentId: string, prompt: string, preview?: { event?: RoutingEvent; profile: AssistantSettings }): Promise<string> {
+  async function interactive(ownerId: number, agentId: string, prompt: string,
+    preview?: { event?: RoutingEvent; profile: AssistantSettings }, validate?: (text: string) => boolean): Promise<string> {
     const independent = agentId === PERSONAL && !preview
     const id = (independent ? "consult-" : "interactive-") + ownerId
     if (closed || (independent ? active.has(id) : activeOwners.has(ownerId)) || active.size >= maxActive) {
@@ -193,7 +194,13 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
         if ("reason" in checked) throw new RoutingError(400, checked.reason, REASONS[checked.reason])
         return checked.agent
       }
-      if (!preview?.event) return inferToolFree(agent, prompt, signal, authorize, { phase: "draft", topic: "" })
+      if (!preview?.event) return inferToolFree(agent, prompt, signal, authorize, {
+        phase: "draft", topic: "",
+        review: validate ? (text, last) => last || validate(text)
+          ? { text }
+          : { correction: "\n上一轮数据格式无法解析。按上述格式重新输出单个 JSON，保留本人的所有限定，不加额外字段、说明或代码围栏。" }
+          : undefined,
+      })
       return inferPersonal({ event: preview.event, phase: "plan", context: "", rule: null }, agent,
         prompt, signal, preview.profile.principles, authorize)
     })
@@ -267,6 +274,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       run.rule?.instruction, principles].join("\n")
     // Check whole expressions. A delivery "下周" and parts arriving "周五" do not imply delivery "下周五".
     const facts = (text: string) => text.replaceAll("％", "%").replace(/(\d)\s+(?=%|万元|元)/gu, "$1")
+      .replace(/(\d{1,2})[ \t　]*月[ \t　]*(\d{1,2})[ \t　]*日/gu, "$1月$2日")
       .match(/(?:今|明|昨|后|前)(?:天|日)?(?:凌晨|早上?|上午|中午|下午|傍晚|晚上?|夜)|(?:[01]?\d|2[0-3]):[0-5]\d|\d{1,2}月\d{1,2}日|(?:下下|上上|下|上|本|这)?(?:周|星期)[一二三四五六日天末]|\d+(?:\.\d+)?(?:%|万元|元)/gu) ?? []
     const allowed = new Set(facts(source))
     const constraint = "\n草稿只用外部原文和本人决定已明确的事实。诉求没有说明原因时写原因待核实，不要自行补上事故类型、故障、服务中断等背景。依据中用“本人决定”，不要写字段名 answer。选项和建议也不得自行提出减免比例、金额、具体日期或承诺。时间只可照录原消息与本人决定。未确认的时间写待确认，不改写相对日期或凭空补充时刻。回执中的 evidence 只写简短来源和事实，控制在 100 字内，不重复草稿或自评。历史安排和助手提议均不能作为事实依据。"
@@ -280,7 +288,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
         if (!last) return { correction: "\n上轮有无依据的时间、金额或比例，请删去推断，改为先核实或提请审批，重新按协议输出。" }
         return { text: run.phase === "execute"
           ? JSON.stringify({ status: "blocked", summary: "无法核实时间或费用，请核对原消息并补充要求。" })
-          : JSON.stringify({ action: "ask", reason: "时间或费用存在不确定信息，是否先整理已知事实？", options: ["仅整理已确认的事实", "列出需要核实的信息"] }) }
+          : JSON.stringify({ action: "ask", reason: "助理提出的时间、金额或比例无法与原文核对。是否先整理已知事实？", options: ["仅整理已确认的事实", "列出需要核实的信息"] }) }
       },
     })
   }
@@ -507,7 +515,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
 
   return {
     store,
-    consult: interactive,
+    consult: (owner, agent, prompt, validate) => interactive(owner, agent, prompt, undefined, validate),
     personal(owner) {
       if (!options.personal || (options.allowsPersonal && !options.allowsPersonal(owner))) return undefined
       const lead = options.personal(owner)

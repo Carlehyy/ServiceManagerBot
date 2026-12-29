@@ -732,7 +732,7 @@ it("使用真实项目库验收分流、样本、草稿竞争、受限公开字�
   const path = api("/events/" + first.eventRef)
   expect((await w.call("GET", path, other)).statusCode).toBe(404)
   const trace = (await w.call("GET", path, owner)).json()
-  expect(trace).toMatchObject({ event: { rounds: 1, repeats: 1 }, task: { projectId, progress: 0, title: "处理反馈" } })
+  expect(trace).toMatchObject({ event: { rounds: 1, repeats: 1, ruleId: rules[0]!.id }, task: { projectId, progress: 0, title: "处理反馈" } })
   expect(trace.steps.map((s: { kind: string }) => s.kind)).toEqual(["创建任务", "开始办理", "本轮结束", "项目已同步"])
   expect((await w.call("GET", api("/events/" + second.eventRef), owner)).json().task.progress).toBe(100)
   expect((await w.call("GET", api("/events?search=" + encodeURIComponent("敏感")), owner)).json().total).toBe(2)
@@ -874,7 +874,7 @@ describe("本人核对事件处理方案", () => {
     const owner = await w.login(OWNER),
       other = await w.login(OTHER)
     const token = await w.ready(owner, [rule({ attention: "urgent" })])
-    const run = (await w.send(token, event())).json().run
+    const run = (await w.send(token, event({ body: "需要一名值班人" }))).json().run
     await w.settled(owner, run.id)
     const path = ADMIN_PATH + "/notices"
     const read = path + "?username=" + OWNER.username
@@ -883,12 +883,14 @@ describe("本人核对事件处理方案", () => {
     const response = await w.call("GET", read, owner)
     expect(response.statusCode, response.body).toBe(200)
     const notice = response.json().ready[0]
-    expect(notice).toMatchObject({ urgent: true, item: { summary: "需要选值班人" } })
+    expect(notice).toMatchObject({ urgent: true, item: { summary: "需要选值班人", excerpt: "需要一名值班人" } })
     const action = path + "/" + notice.id
     const input = { generation: null, surface: "chat", action: "shown" }
     expect((await w.call("POST", action, other, input)).statusCode).toBe(409)
     for (let i = 0; i < 2; i++) expect((await w.call("POST", action, owner, input)).statusCode).toBe(200)
     expect(w.store.db.prepare("SELECT * FROM sr_steps WHERE kind='已展示提醒'").all()).toHaveLength(1)
+    expect((await w.call("POST", action, owner, { ...input, action: "opened", surface: "workspace" })).statusCode).toBe(200)
+    expect(w.store.db.prepare("SELECT detail FROM sr_steps WHERE kind='查看提醒'").get()).toMatchObject({detail: "工作区右下角"})
     expect((await w.call("POST", action, owner, { ...input, action: "quarter" })).statusCode).toBe(200)
     expect((await w.call("POST", action, owner, { ...input, action: "dismiss" })).statusCode).toBe(409)
     expect((await w.call("GET", read, owner)).json().ready).toEqual([])

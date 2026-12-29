@@ -112,7 +112,7 @@ export interface RunView {
 }
 export interface KeyView { kinds?: {source:string; type:string}[]; sample?:RoutingEvent; separate?:boolean; sources: string[]; received24h: number; revision: number; verifiedAt: number | null; expired: boolean; id: string; name: string; createdAt: number; lastUsedAt: number | null; active: boolean }
 export type Answer = string | number | { choice:"reuse"|"split"|"retry" }
-export interface AttentionView { retry?:boolean; origin?:string; previous?:string; conflict?: Destination; itemId?: string; id: string; runId: string; title: string; summary: string; options: string[]; brief?: DecisionBrief; createdAt: number }
+export interface AttentionView { excerpt?: string; retry?:boolean; origin?:string; previous?:string; conflict?: Destination; itemId?: string; id: string; runId: string; title: string; summary: string; options: string[]; brief?: DecisionBrief; createdAt: number }
 export interface PendingRun {
   itemId: string
   ticket?: import("../admin/event-tasks.js").Ticket
@@ -1309,9 +1309,15 @@ export class SmartRoutingStore {
     const brief = readDecisionBrief(row.decision_json)
     const destination=this.db.prepare("SELECT detail FROM sr_destinations WHERE run=? AND choice IS NULL").get(String(row.run_id))
     const source=itemId && this.db.prepare(`SELECT b.ref,
+      CASE WHEN ? AND json_valid(e.payload_json) THEN substr(coalesce(nullif(json_extract(e.payload_json,'$.body'),''),
+        json_extract(e.payload_json,'$.summary')),1,241) END excerpt,
       (SELECT p.ref FROM sr_inbox p WHERE p.owner=b.owner AND p.task=b.task AND p.rowid<b.rowid
-       ORDER BY p.rowid DESC LIMIT 1) previous FROM sr_inbox b WHERE item=? ORDER BY rowid DESC LIMIT 1`).get(itemId)
+       ORDER BY p.rowid DESC LIMIT 1) previous FROM sr_inbox b
+       LEFT JOIN smart_routing_events e ON e.id=b.ref AND e.owner_id=b.owner
+       WHERE b.item=? ORDER BY b.rowid DESC LIMIT 1`).get(brief ? 0 : 1, itemId)
+    const excerpt = source && text(source.excerpt)
     return {
+      ...(excerpt ? { excerpt: Array.from(excerpt).length > 240 ? Array.from(excerpt).slice(0, 240).join("") + "…" : excerpt } : {}),
       ...(source ? {origin:String(source.ref),previous:source.previous?String(source.previous):undefined}:{}),
       ...(destination ? { conflict:JSON.parse(String(destination.detail)) } : this.canRetry(String(row.run_id))?{retry:true}:{}),
       itemId,

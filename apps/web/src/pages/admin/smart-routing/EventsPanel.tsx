@@ -26,6 +26,7 @@ type Entry = {
   eventId: string
   status?: string
   final?: string
+  ruleId?: string | null
   rule?: string
   reason?: string
   pending: number
@@ -156,7 +157,11 @@ function HistoryDialog({ id, close }: { id: string; close: () => void }) {
               </p>
             ))}
             <p>
-              {data.event.rule ? '命中「'+data.event.rule+'」' : labels[data.event.reason ?? ''] || '未命中直接规则，沿用收到时的处理策略'}
+              {data.event.ruleId
+                ? '命中「' + data.event.rule + '」'
+                : data.event.rule
+                  ? '未命中直接规则，由超级助理接手'
+                  : labels[data.event.reason ?? ''] || '未命中直接规则，沿用收到时的处理策略'}
             </p>
             {data.previous && <Button asChild variant="outline"><a href={'/smart-routing#runs/event/'+data.previous.ref}>
               <span className="truncate">前序消息 · {data.previous.eventId}</span>
@@ -186,7 +191,7 @@ function HistoryDialog({ id, close }: { id: string; close: () => void }) {
             {data.steps.map((s) => (
               <div key={s.seq} className="flex flex-col gap-1">
                 <p className="text-xs text-muted-foreground">
-                  {formatRoutingTime(s.at)} · {s.kind}
+                  {formatRoutingTime(s.at)} · {s.kind === '已展示提醒' ? '首次展示提醒' : s.kind}
                   {s.kind === '开始办理' && (s.consumed ? ' · 含本消息' : ' · 其他轮次')}
                 </p>
                 {s.kind==='项目已同步' && data.versions?.filter(v=>v.op===s.run).map(v=><p key={v.op}>助手交稿 V{v.version} · {v.adopted?'已采纳到任务资料':'未采纳'}</p>)}
