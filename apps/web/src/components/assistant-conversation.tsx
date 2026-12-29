@@ -24,11 +24,11 @@ export type Conversation = { id: string; title: string; pending?: boolean; chatP
 // 延后加载 Markdown、HTML 清洗及代码高亮。等待时只显示 React 转义的纯文本。
 const AIContent = lazy(() => import('@/components/ai-content/AIContent').then(m => ({ default: m.AIContent })))
 
-export function AssistantMessageBody({ message }: { message: AssistantMessage }) {
+export function AssistantMessageBody({ message, question }: { message: AssistantMessage; question?: string }) {
   const plain = <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{message.text}</BubbleContent>
   if (message.role !== 'assistant') return plain
   return <Suspense fallback={plain}>
-    <BubbleContent className="w-full min-w-0"><AIContent text={message.text} appearance="assistant" /></BubbleContent>
+    <BubbleContent className="w-full min-w-0"><AIContent question={question} text={message.text} appearance="assistant" /></BubbleContent>
   </Suspense>
 }
 

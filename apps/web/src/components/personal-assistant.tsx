@@ -288,6 +288,8 @@ function Processing({ status }: { status: Observation | null }) {
   </div>
 }
 
+const AssistantSources = lazy(() => import('./assistant-sources'))
+
 function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, displayName, assistantName, setAssistantName, mode, setMode, title, close, status, track, layoutControls, origin, refreshStatus }: WorkspaceProps & {
   title: React.RefObject<HTMLHeadingElement | null>; layoutControls: ReturnType<typeof useAssistantWindow>
 }) {
@@ -307,6 +309,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
   const [file, setFile] = useState('')
   const [drafts, setDrafts] = useState(() => readDrafts(username))
   const [pane, setPane] = useState('对话')
+  const [briefSource, setBriefSource] = useState<import('../../../smbot/src/personal-assistant/references').BriefSource>()
   const [strategy,setStrategy]=useState<string>()
   const [itemCount, setItemCount] = useState<number>()
   useEffect(() => { setItemCount(status?.routingCount) }, [status?.routingCount])
@@ -609,6 +612,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
   }
   function changePane(next: string) {
     setPreview(undefined)
+    if (next !== '简报') setBriefSource(undefined)
     setPane(next)
     title.current?.focus()
   }
@@ -622,7 +626,9 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
     const turn = { id: requestId(), room: current?.id, stopping: false }
     sending.current = turn
     setDrafts(previous => ({ ...previous, pending: { ...turn } }))
-    void submit('send', { taskId: !file && !plugin ? following?.id : undefined, installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: message, room: turn.room, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
+    const selectedReport = !file && !plugin && !following && edition && /\.md$/i.test(edition.name) &&
+      /(?:这份|该|这版|当前|正在看|打开的)(?:[^，。\n]{0,8})(?:报告|简报|周报|纪要|方案)/u.test(message) ? edition.id : undefined
+    void submit('send', { edition: selectedReport, taskId: !file && !plugin ? following?.id : undefined, installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: message, room: turn.room, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
   }
 
   const interpretBrief = useEffectEvent((question: string) => {
@@ -867,7 +873,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
     <div className={minimized ? 'hidden' : 'flex min-h-0 flex-1 flex-col gap-3'}>
       {!settings && alert}
       {(pane === '事项' || pane === '简报') && <Suspense fallback={<Spinner aria-label="正在加载事项" />}>
-        <AssistantItems username={username}
+        <AssistantItems username={username} initial={briefSource}
           briefs={pane === '简报'} setBriefs={open => changePane(open ? '简报' : '事项')}
           ask={busy || !space.model || draft || file || plugin || following ? undefined : message => { changePane('对话'); send(message) }}
           back={() => changePane('对话')} onCount={setItemCount} navigate={() => setMode('minimized')} />
@@ -932,7 +938,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
                       onClick={() => void loadPage(earlier.index + 1)}>后续消息</Button>}
                     {earlier && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setHit(undefined); setEarlier(undefined) }}>回到最新</Button>}
                   </div>}
-                  {(earlier?.messages ?? current?.messages)?.map((m, i) => <MessageScrollerItem key={i} messageId={String(i)}>
+                  {(earlier?.messages ?? current?.messages)?.map((m, i, messages) => <MessageScrollerItem key={i} messageId={String(i)}>
                     <Message ref={hit === i ? matched : undefined} align={m.role === 'user' ? 'end' : 'start'}>
                       {m.role === 'assistant' && full && <span className="hidden shrink-0 sm:block"><AssistantCat portrait /></span>}
                       <Bubble className={m.role === 'assistant' ? 'w-full gap-2' : undefined} variant={m.role === 'user' ? 'default' : 'ghost'} align={m.role === 'user' ? 'end' : 'start'}>
@@ -943,7 +949,11 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
                         {m.requestId&&space.pluginCalls?.filter(c=>c.room===current?.id&&c.requestId===m.requestId).map(c=><PluginCall key={c.id} row={c} detail/>)}
                         {!earlier && current?.chatPreview && i === current.messages.length - 1
                           ? <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{m.text}</BubbleContent>
-                          : <AssistantMessageBody message={m} />}
+                          : <AssistantMessageBody message={m} question={messages[i-1]?.role === 'user' ? messages[i-1]?.text : undefined} />}
+                        {m.references && <Suspense fallback={<Skeleton className="min-h-20" aria-label="加载来源" />}>
+                          <AssistantSources key={m.requestId} references={m.references} navigate={close}
+                            open={value => { setBriefSource(value); changePane('简报') }} />
+                        </Suspense>}
                         {m.content && <ReplyArtifact message={m} items={artifacts} show={showEdition} />}
                         {m.outcome && current && <Outcome message={m} room={current.id} busy={busy}
                           submit={submit} archived={!!earlier} />}

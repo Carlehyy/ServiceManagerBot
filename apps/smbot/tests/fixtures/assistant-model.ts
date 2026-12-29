@@ -36,6 +36,18 @@ function projectStep(
   toolText?: string,
 ): string | { name: string; args: object } | undefined {
   if (toolText?.startsWith("已加入预览")) return "已准备好变更。"
+  if (text === "生成一份数据分析报告") return "# 交付统计\n\n## 核对范围\n\n第一批 25 件，第二批 75 件。"
+  if (text === "修订这份报告，增加合计" || text === "这份报告里第一批多少件") {
+    const file = JSON.parse(context.split("\n")[1]!).file
+    if (!file?.text.includes("第一批 25 件")) return "未收到原报告"
+    return text.startsWith("修订") ? file.text + "\n\n合计 100 件。" : "第一批共 25 件。"
+  }
+  if (text === "查询统计演练项目") {
+    if (!toolText) return { name: "list_projects", args: { q: "统计演练" } }
+    const item = JSON.parse(toolText).items?.[0]
+    if (item && !item.taskId) return { name: "list_tasks", args: { projectId: item.projectId } }
+    return "查询完成。"
+  }
   if (text === "生成验收周报.md 文件" || text === "把上一份文件改为复核通过") {
     if (toolText) return "周报已整理。"
     const edit = text.startsWith("把")

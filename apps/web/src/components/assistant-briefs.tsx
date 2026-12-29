@@ -15,7 +15,8 @@ type Period = 'morning' | 'evening'
 const labels = { morning: '晨报', evening: '晚报' }
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
-export function AssistantBriefs({ username, back, open, navigate, ask }: {
+export function AssistantBriefs({ username, back, open, navigate, ask, initial }: {
+  initial?: { day: string; period: Period }
   username: string; back?: () => void; open: (id: string) => void; navigate: () => void; ask?: (text: string) => void
 }) {
   const [view, setView] = useState<BriefView>()
@@ -37,9 +38,9 @@ export function AssistantBriefs({ username, back, open, navigate, ask }: {
   }
   useEffect(() => {
     const controller = new AbortController()
-    void load(undefined, undefined, undefined, controller.signal)
+    void load(initial?.day, undefined, initial?.period, controller.signal)
     return () => controller.abort()
-  }, [username])
+  }, [username, initial?.day, initial?.period])
   const refresh = () => void load(view?.day, undefined, view && period)
   const report = view?.[period]
   const evening = period === 'evening'

@@ -128,7 +128,7 @@ function ThinkingStatus({ waiting, startedAt }: { waiting: boolean; startedAt: n
 }
 
 /** 助手的一条回复：正文到达前显示等待状态，失败显示原因，被停止时保留停止前已生成的内容。 */
-function AssistantBody({ message, waiting }: { message: DigitalEmployeeMessage; waiting: boolean }) {
+function AssistantBody({ message, waiting, question }: { question?: string; message: DigitalEmployeeMessage; waiting: boolean }) {
   const shown = message.text
   if (message.status === 'failed') {
     return <Bubble variant="destructive" className={MESSAGE_WIDTH}><BubbleContent className="whitespace-pre-wrap">{message.text || '助手运行失败，请稍后重试'}</BubbleContent></Bubble>
@@ -138,7 +138,7 @@ function AssistantBody({ message, waiting }: { message: DigitalEmployeeMessage; 
   if (message.status === 'running') return <Bubble variant="muted" className={MESSAGE_WIDTH}><BubbleContent><ThinkingStatus startedAt={message.createdAt} waiting={waiting} /></BubbleContent></Bubble>
   return <Bubble variant="muted" className={MESSAGE_WIDTH}>
     <BubbleContent>
-      <AIContent text={shown} />
+      <AIContent text={shown} question={question} />
     </BubbleContent>
   </Bubble>
 }
@@ -193,7 +193,7 @@ function QuotedMessage({ value, remove, locate }: { locate?: () => void; value: 
   </div>
 }
 
-function ChatMessageRow({ agent, locate, quote, branch, regenerate, ownerAgent, message, waiting, answered, latest, runtimeError, onRetry, retryDisabled }: { agent: DigitalEmployeeAgent | null; locate?: () => void; quote?: () => void; branch?: () => void; regenerate?: () => void; ownerAgent?: string; message: DigitalEmployeeMessage; waiting: boolean; answered: DigitalEmployeeAsk[]; latest: boolean; runtimeError?: string | null; onRetry?: () => void; retryDisabled?: boolean }) {
+function ChatMessageRow({ question, agent, locate, quote, branch, regenerate, ownerAgent, message, waiting, answered, latest, runtimeError, onRetry, retryDisabled }: { question?: string; agent: DigitalEmployeeAgent | null; locate?: () => void; quote?: () => void; branch?: () => void; regenerate?: () => void; ownerAgent?: string; message: DigitalEmployeeMessage; waiting: boolean; answered: DigitalEmployeeAsk[]; latest: boolean; runtimeError?: string | null; onRetry?: () => void; retryDisabled?: boolean }) {
   const mine = message.role === 'user'
   const parts = splitAttachments(message.text)
   const quoted = splitQuote(parts.text)
@@ -225,7 +225,7 @@ function ChatMessageRow({ agent, locate, quote, branch, regenerate, ownerAgent, 
           {message.status === 'complete' && elapsed !== undefined && <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
             <Clock className="size-3" />用时 {elapsed}
           </span>}
-          <AssistantBody message={{ ...message, text: display }} waiting={waiting} />
+          <AssistantBody question={question} message={{ ...message, text: display }} waiting={waiting} />
           {showFooter && ownerAgent && message.status === 'complete' && <MessageDeliveries
             agent={ownerAgent} cid={message.conversationId} mid={message.id} text={message.text} />}
         </>}
@@ -769,7 +769,7 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
                     {message.id === anchorMessageId && <MessageScrollerItem messageId={`unread-${message.id}`} className={positioningVisibility}><Marker variant="separator"><MarkerContent>新消息</MarkerContent></Marker></MessageScrollerItem>}
                     <MessageScrollerItem messageId={message.id} data-question={message.role === 'user' ? '' : undefined} data-history-id={message.id}
                       className={cn(positioningVisibility, windowed.hit === message.id && 'bg-accent ring-1 ring-ring [content-visibility:visible]')}>
-                      <ChatMessageRow agent={agent}
+                      <ChatMessageRow agent={agent} question={messages[index - 1]?.role === 'user' ? messages[index - 1]?.text : undefined}
                         locate={onLocate && message.quoteId ? () => onLocate(message.quoteId!) : undefined}
                         quote={!readOnly && !composerLocked && message.text && message.status === 'complete' ? () => quote(message) : undefined}
                         branch={onBranch && agentBlock === null && message.status === 'complete' && !sending && !creating && !uploading ? () => onBranch(message.id) : undefined}

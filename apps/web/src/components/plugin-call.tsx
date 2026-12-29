@@ -1,3 +1,4 @@
+import { Card, CardContent, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import type { CallSummary } from '../../../smbot/src/integrations/plugins/calls'
@@ -15,7 +16,7 @@ export const statuses = {
 }
 export function PluginCall({ row, detail = false }: { row: Call; detail?: boolean }) {
   const status = row.status
-  return (
+  const body = (
     <div className="flex min-w-0 flex-col gap-1 text-sm wrap-anywhere">
       <div className="flex flex-wrap items-center gap-2">
         <span>
@@ -56,6 +57,12 @@ export function PluginCall({ row, detail = false }: { row: Call; detail?: boolea
       )}
     </div>
   )
+  return detail ? <Card size="sm" className="min-w-0">
+    <CardContent className="flex min-w-0 flex-col gap-1">
+      <CardTitle>插件回执</CardTitle>
+      {body}
+    </CardContent>
+  </Card> : body
 }
 export function Receipt({ text }: { text: string }) {
   const href = text.match(

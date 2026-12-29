@@ -219,7 +219,7 @@ export class DailyBriefs {
 export type BriefView = ReturnType<DailyBriefs["view"]>
 
 // No private webhook bodies, task descriptions, credentials or unrelated room history.
-export function briefQuery(briefs: DailyBriefs, id: number, question: string) {
+export function briefQuery(briefs: DailyBriefs, id: number, question: string, capture?: (value: import("./references.js").BriefSource) => void) {
   if (!/晨报|晚报|工作简报/.test(question) || !/解读|总结|哪些|什么|如何|怎么样|进度|情况|查看|核对|安排|签收|完成|结果|计划|优先|明天|看[看下]/.test(question)) return
   try {
     const day = question.match(/\d{4}-\d{2}-\d{2}/)?.[0]
@@ -230,6 +230,7 @@ export function briefQuery(briefs: DailyBriefs, id: number, question: string) {
     if (!report) return { notice: "没有找到 " + view.day + " 的" + (evening ? "晚报" : "晨报") + "。可在「工作事项 → 工作简报」切换日期查看。" }
     if (!report.rows.length) return { notice: view.day + " 的这期简报没有可查看的工作记录。" }
     const pm = report === view.evening
+    capture?.({ day: view.day, period: pm ? "evening" : "morning", count: report.rows.length })
     return JSON.stringify({
       日期: view.day, 查询日期: view.today, 简报: pm ? "晚报" : "晨报", 生成时间: new Date(report.at + 8 * hour).toISOString().slice(11,16),
       有晨报: !!view.morning, 仅部分记录: report.truncated || view.hidden || report.rows.length > 12,

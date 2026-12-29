@@ -634,7 +634,7 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
           items: result.items.map(i => {
             const task = linked.get(String(i.id))
             return task
-              ? { ...i, task: { awaiting:pending.has(String(i.id)),submitted: task.submitted, projectId:task.projectId,taskId:task.taskId,project:task.project,title: task.title, progress: task.progress, cancelled: task.cancelled, blocked: task.blocked } }
+              ? { ...i, task: { awaiting:pending.has(String(i.id)),submitted: task.submitted, resultVersion: task.resultVersion, projectId:task.projectId,taskId:task.taskId,project:task.project,title: task.title, progress: task.progress, cancelled: task.cancelled, blocked: task.blocked } }
               : i
           }),
         }

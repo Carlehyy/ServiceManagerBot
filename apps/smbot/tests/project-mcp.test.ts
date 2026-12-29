@@ -1,3 +1,8 @@
+import { randomUUID } from "node:crypto"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { ReplySources } from "../src/personal-assistant/references.js"
 import Fastify from "fastify"
 import { afterEach, expect, it } from "vitest"
 import type { PlatformAccount } from "../src/admin/auth.js"
@@ -49,6 +54,26 @@ function setup() {
   }
   return { turn, owner, accounts, projectId, taskId, data, access }
 }
+
+it("rechecks membership for linked cards and never reuses a reference across rooms, owners or forgotten chats", async () => {
+  const { access, projectId, taskId } = setup()
+  const root = mkdtempSync(join(tmpdir(), "reply-sources-"))
+  cleanups.push(async () => rmSync(root, { recursive: true, force: true }))
+  const request = randomUUID(), room = randomUUID()
+  const sources = new ReplySources(root, 2, "member")
+  sources.capture({ items: [{ projectId, taskId, title: "不可信名称" }, { projectId: "other" }] })
+  sources.commit(room, request)
+  const read = (member: number, owner = "member") => new ReplySources(root, 2, owner).reader(() => access(member).workspace())
+  const result = read(2)(room, request)
+  expect(result?.rows).toMatchObject([{ title: "联调", project: "验收", overdue: 1 }])
+  expect(JSON.stringify(result)).not.toContain("内部说明")
+  expect(read(2)(randomUUID(), request)).toBeUndefined()
+  expect(read(2, "other")(room, request)).toBeUndefined()
+  expect(read(3)(room, request)).toBeUndefined()
+  expect(sources.reader(() => { throw Error("unavailable") })(room, request)).toBeUndefined()
+  sources.commit(room)
+  expect(read(2)(room, request)).toBeUndefined()
+})
 
 it("paginates only visible tasks, filters deadlines, and returns descriptions only on a detail request", async () => {
   const { turn, owner, projectId, taskId, data } = setup()

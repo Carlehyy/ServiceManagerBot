@@ -55,7 +55,8 @@ import { runtimeDataPath } from "../paths.js"
 import type { DigitalEmployeeRuntime } from "../admin/digital-employee.js"
 import { activeMemory, editMemory, edits, items, memoryProvider } from "./memory.js"
 import { choices, contextBase } from "./agent.js"
-import { Artifacts, deliveryRequested, fileBlocks, fileName, workspaceFile } from "./artifacts.js"
+import { ReplySources } from "./references.js"
+import { Artifacts, reportRequested, reportFile, deliveryRequested, fileBlocks, fileName, workspaceFile } from "./artifacts.js"
 
 const MAX_SPACE_BYTES = 1536 * 1024
 const derive = promisify(scrypt)
@@ -128,6 +129,7 @@ const command = z.discriminatedUnion("action", [
     room: z.uuid().optional(),
     text: z.string().trim().min(1).max(4096),
     file: fileName.optional(),
+    edition: z.uuid().optional(),
     model: z.string().max(80),
     modelRevision: revision,
   }),
@@ -292,6 +294,7 @@ export function registerAssistant(
         return deny(429, "有任务正在执行，请稍后重试")
       }
       if (!reading && !replay) busy.add(id)
+      const sources = new ReplySources(directoryPath, id, owner)
       const history = new History(directoryPath, id)
       const providers: Provider[] = []
       let qrCode: string | undefined
@@ -324,7 +327,7 @@ export function registerAssistant(
             if (provider) providers.push(provider)
           }
           if (!only || only === "memory") providers.push(memoryProvider(d))
-          if (!only || only === "projects") providers.push(await projectProvider(projects(id), check, signal))
+          if (!only || only === "projects") providers.push(await projectProvider(projects(id), check, signal, sources.capture))
           snapshot = extensions.forMember?.(id, selected)
           const binding = createHash("sha256")
             .update(JSON.stringify([id, owner, token, roomId, requestId]))
@@ -367,6 +370,7 @@ export function registerAssistant(
             if (extra) visible.push(extra)
           }
           const editions = artifacts.list(d)
+          const references = sources.reader(() => projects(id).workspace())
           const reflection = reflectionView(d)
           const config = catalog(id)
           const delegates = roster()
@@ -434,17 +438,18 @@ export function registerAssistant(
             roomCount: d.rooms.length + (d.archive?.length ?? 0),
             rooms: visible.map(({ pending, plan, committing, cursor, ...room }) => ({
               ...room,
-              messages: room.messages.map((m) =>
-                m.outcome?.canConfirm && !m.outcome.feedback && m.requestId && !canConfirm(d, room.id, m.requestId)
-                  ? { ...m, outcome: { ...m.outcome, canConfirm: false } }
-                  : fileBlocks(editions, room.id, m),
-              ),
+              messages: room.messages.map((m) => ({
+                ...fileBlocks(editions, room.id, m),
+                ...(m.outcome?.canConfirm && !m.outcome.feedback && m.requestId && !canConfirm(d, room.id, m.requestId)
+                  ? { outcome: { ...m.outcome, canConfirm: false } } : {}),
+                references: m.role === "assistant" && m.requestId ? references(room.id, m.requestId) : undefined,
+              })),
               summarized: cursor?.pages === (room.pages ?? 0) ? cursor.offset : 0,
               ...((pending || plan) && !committing && { pending: true }),
               ...(plan?.provider === "team_chat" && !committing && { chatPreview: true }),
             })),
             artifacts: editions.map(({ id, name, series, version, text }) =>
-              ({ id, name, series, version, size: Buffer.byteLength(text) })),
+              ({ id, name, series, version, size: Buffer.byteLength(text), report: /\.md$/i.test(name) && /^#[ \t]+/.test(text) || undefined })),
             files: d.files,
             modelRevision: config.revision,
             models: choices(config).map(({ id, label, preferred, m }) => {
@@ -519,13 +524,18 @@ export function registerAssistant(
           const current = lookup(doc, history, cmd.room)
           if (!current || cmd.index > (current.pages ?? 0)) return deny(404, "历史记录不存在")
           const editions = artifacts.list(doc)
-          return { messages: history.page(current, cmd.index).map(m => fileBlocks(editions, current.id, m)) }
+          const references = sources.reader(() => projects(id).workspace())
+          return { messages: history.page(current, cmd.index).map(m => ({
+            ...fileBlocks(editions, current.id, m),
+            references: m.role === "assistant" && m.requestId ? references(current.id, m.requestId) : undefined,
+          })) }
         }
         const targetRoom = "room" in cmd ? cmd.room : undefined
         if (targetRoom) activate(doc, history, targetRoom)
         const state = doc
         const priorMemory = JSON.stringify(items(state))
         let projectChanged = false
+        let cited: [string, string] | undefined
         let delivered = false
         let completedTurn = false
         let savedTurn: [string, string] | undefined
@@ -818,12 +828,22 @@ export function registerAssistant(
               }
               const scope = turnScope(main, current.messages)
               const canDeliver = scope === "normal" && !intentOf(main).mutation && !cmd.readOnly && !selected && !todo && !continuation && !cmd.simulateRateLimit
-              const base = canDeliver ? artifacts.revision(state, current.id, main, cmd.file) : undefined
-              const input = file ?? (base && { name: base.name, text: base.text })
-              const delivery = base ? "revision" : canDeliver && deliveryRequested(main) ? "new" : undefined
+              const readingReport = (scope === "normal" || scope === "read") && !cmd.file && !selected && !continuation && !todo && !cmd.simulateRateLimit
+              const focused = readingReport && cmd.edition
+                ? artifacts.list(state).find(f => f.room === current.id && f.id === cmd.edition && /\.md$/i.test(f.name)) : undefined
+              if (cmd.edition && readingReport && !focused) throw new TurnError("所选报告已不可用，请重新打开。")
+              const base = canDeliver ? artifacts.revision(state, current.id, main, cmd.file || focused?.name) : undefined
+              if (base && focused && base.id !== focused.id) throw new TurnError("请切换至最新版本后再修订。")
+              const report = canDeliver && !/(?:委派|委托|交给|让.{0,8}助手)/u.test(main) && (base
+                ? /\.md$/i.test(base.name) && /报告|简报|周报|纪要|方案/u.test(main)
+                : reportRequested(main))
+              const context = base ?? focused ?? (readingReport && !report ? artifacts.report(state, current.id, main) : undefined)
+              const input = file ?? (context && { name: context.name, text: context.text })
+              const delivery = report ? undefined : base ? "revision" : canDeliver && deliveryRequested(main) ? "new" : undefined
               if (scope !== "none" && !input && !cmd.simulateRateLimit) {
-                await connect(state, signal, check, current.id, undefined, requestId)
-                if (!selected && current.messages.length) providers.push(history.search(current))
+                if (report) providers.push(await projectProvider(projects(id), check, signal, sources.capture))
+                else await connect(state, signal, check, current.id, undefined, requestId)
+                if (!report && !selected && current.messages.length) providers.push(history.search(current))
               }
               const result = await executeTurn(
                 state,
@@ -833,9 +853,10 @@ export function registerAssistant(
                   explicit: !!selected,
                   httpAliases: snapshot?.extensions.httpAliases,
                   providers,
-                  delegates: input || selected || cmd.simulateRateLimit ? [] : roster(),
-                  skills: input || cmd.simulateRateLimit ? [] : skills(state),
-                  readOnly: !!cmd.readOnly || !!todo,
+                  delegates: report || input || selected || cmd.simulateRateLimit ? [] : roster(),
+                  skills: report || input || cmd.simulateRateLimit ? [] : skills(state),
+                  report,
+                  readOnly: report || (!!context && !base) || !!cmd.readOnly || !!todo,
                   summary: current.summary ?? "",
                   model,
                   fallback,
@@ -844,7 +865,7 @@ export function registerAssistant(
                   ...history.workingSet(current),
                   text: main,
                   eventBrief: scope !== "none" && routing && !selected && !input && !continuation && !cmd.simulateRateLimit
-                    ? (briefs && briefQuery(briefs, id, main)) ?? eventBrief(routing, projects(id), id, main) : undefined,
+                    ? (briefs && briefQuery(briefs, id, main, sources.capture)) ?? eventBrief(routing, projects(id), id, main) : undefined,
                   file: input,
                   delivery,
                   signal,
@@ -858,10 +879,21 @@ export function registerAssistant(
               check()
               if (cmd.simulateRateLimit && !result.fallbackLabel)
                 throw new TurnError("本轮未完成模型演练，请用简单的只读问题重试。")
+              // Publish only a verified read-only answer. Incomplete output or
+              // a clarification remains ordinary text and consumes no file slot.
+              if (report && result.outcome.evidence === "reply") {
+                const file = reportFile(result.text, state.files, base)
+                if (file && (base || state.files.length < 32)) {
+                  result.generated = file
+                  result.text = "个人报告「" + file.name.slice(0, -3) + "」已整理好，可打开阅读或继续追问。"
+                  result.outcome = { goal: "fulfilled", effect: "none", evidence: "artifact" }
+                }
+              }
               if (result.generated && result.outcome.evidence === "artifact") {
                 artifacts.prepare(state, current.id, requestId, result.generated, base)
                 delivered = true
               }
+              if (result.outcome.evidence === "reply" || result.outcome.evidence === "artifact") cited = [current.id, requestId]
               current.pending = undefined
               current.plan = result.plan
               const target = result.delegate
@@ -976,10 +1008,12 @@ export function registerAssistant(
           // the stage if finalization is interrupted.
           try { artifacts.reconcile(state) } catch { /* preserve the original encrypted catalog */ }
         }
+        if (cited) sources.commit(...cited)
         if (savedTurn) observeTurn?.(id, ...savedTurn)
         if (owner) hindsight.sync(state)
         if (completedTurn) activity.record(id)
         if (cmd.action === "forget") {
+          sources.commit(cmd.room)
           history.remove(cmd.room)
           extensions.forget?.(id, cmd.room)
         }
