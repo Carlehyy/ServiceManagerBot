@@ -1,5 +1,6 @@
 // Shared offline replies so both chat surfaces can be inspected side by side.
 const preview = {
+  "展示成果样例": ["已整理好文件。", "[读取表格](记录.csv) · [示意图](示意图.png) · [文档](说明.pdf) · [数据](配置.json) · [归档](备份.zip)"],
   "展示表格": [
     "## 本周交付", "", "**风险：**联调延期一天，请**今天（周五）**确认排期。", "",
     "| 工作项 | 负责人 | 完成率 | 下一步 |", "| --- | --- | ---: | --- |",

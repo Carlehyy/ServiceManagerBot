@@ -36,6 +36,13 @@ function projectStep(
   toolText?: string,
 ): string | { name: string; args: object } | undefined {
   if (toolText?.startsWith("已加入预览")) return "已准备好变更。"
+  if (text === "生成验收周报.md 文件" || text === "把上一份文件改为复核通过") {
+    if (toolText) return "周报已整理。"
+    const edit = text.startsWith("把")
+    const input = JSON.parse(context.split("\n")[1]!).file
+    return { name: "deliver_file", args: { name: "验收周报.md",
+      text: edit ? input.text.replace("待复核", "复核通过") : "## 进展\n\n待复核" } }
+  }
   if (text === "整理会话摘要" && context.includes('"previous":')) {
     const { previous, history } = JSON.parse(context.split("\n")[1]!)
     const pending = history.map((m: { text: string }) => m.text.match(/待确认事项：[^。]+/u)?.[0]).filter(Boolean)

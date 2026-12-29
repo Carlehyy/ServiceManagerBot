@@ -1211,7 +1211,7 @@ it('离线聊天仅对已保存的文件提供云端下载，未同步文件不�
   const {DeliveryContext,MessageDeliveries} = await import('./Deliveries')
   const file = {id:'file1',path:'周报.docx',messageId:'reply',size:2048,createdAt:1,cloud:true,syncing:false,failed:false}
   const value = {cid:'c',agent:'test',online:false,files:[file,{...file,id:'file2',path:'报告.pdf',cloud:false},
-    {...file,id:'file3',messageId:'other',path:'另一轮.docx'}],save:vi.fn(),retry:vi.fn(),locate:vi.fn()}
+    {...file,id:'file3',messageId:'other',path:'另一轮.docx'}],save:vi.fn(),retry:vi.fn(),locate:vi.fn(),show:vi.fn()}
   const body = render(createElement(DeliveryContext.Provider,{value},createElement(MessageDeliveries,
     {agent:'test',cid:'c',mid:'reply',text:'完成'})))
   expect(body).toContain('已存云端')
@@ -1220,4 +1220,20 @@ it('离线聊天仅对已保存的文件提供云端下载，未同步文件不�
   expect(body).toContain('下载 周报.docx')
   expect(body).toContain('电脑离线')
   expect(body).not.toMatch(/另一轮|下载 报告.pdf|在工作空间中查看|path=/)
+})
+
+it('只对当前会话同一相对路径的已保存副本编号，已被覆盖的旧链接不可下载', async () => {
+  const { DeliveryContext, MessageDeliveries } = await import('./Deliveries')
+  const file = {id:'v3',path:'A/成果.md',messageId:'last',size:12,createdAt:3,cloud:true,syncing:false,failed:false}
+  const value = {cid:'c', agent:'a', online:true, save:vi.fn(), locate:vi.fn(), show:vi.fn(), retry:vi.fn(), files:[
+    file, {...file,path:'B/成果.md',id:'other',messageId:'other'},
+    {...file,cloud:false,id:'v2',messageId:'missing'}, {...file,id:'v1',messageId:'first'},
+  ]}
+  const card = (mid: string) => render(createElement(DeliveryContext.Provider,{value},createElement(MessageDeliveries,
+    {agent:'a',cid:'c',mid,text:'完成'})))
+  expect(card('first')).toMatch(/delivery=v1/)
+  expect(card('first')).toContain('第 1 版')
+  expect(card('last')).toContain('第 2 版')
+  expect(card('missing')).toContain('原版本未保存')
+  expect(card('missing')).not.toMatch(/下载|预览|保存到云端/)
 })

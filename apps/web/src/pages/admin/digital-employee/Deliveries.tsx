@@ -1,15 +1,13 @@
 import { createContext, useContext, useEffect, useState } from 'react'
-import { CloudUpload, Download, FolderSearch } from 'lucide-react'
+import { CloudUpload, FolderSearch } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { Badge } from '@/components/reui/badge'
-import { FileType, getFileType } from '@/components/reui/file-type'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { ArtifactCard } from '@/components/file-preview/ArtifactCard'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
 import { DIGITAL_EMPLOYEE_PATH } from './digitalEmployeeApi'
 import { fileUrl } from './EmployeeTools'
-import { FilePreview } from './FilePreview'
+import { FilePreview } from '@/components/file-preview/FilePreview'
 import { MessageFile, isImage } from './MessageFile'
 import { deliveredFiles, externalLocation } from './employeeAttachments'
 
@@ -20,6 +18,7 @@ export type Delivery = {
 type Listing = { files: Delivery[]; indexing: boolean }
 type Desk = {
   cid: string; agent: string; cwd?: string; online: boolean; switching?: boolean; files?: Delivery[]; error?: string
+  preview?: Delivery; show: (id?: string) => void; retry: () => void
   locate: (path: string) => void; save: (id: string) => void
 }
 export const DeliveryContext = createContext<Desk | null>(null)
@@ -27,6 +26,8 @@ export const DeliveryContext = createContext<Desk | null>(null)
 export function useDeliveries(agent: string | undefined, cid: string | undefined, revision: string,
   online: boolean, switching: boolean, cwd: string | undefined, locate: Desk['locate']): Desk | null {
   const base = agent && cid ? DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(cid) + '/deliveries' : ''
+  const [selected, select] = useState<string>()
+  useEffect(() => { select(undefined) }, [base])
   const [tick, setTick] = useState(0)
   const [state,setState] = useState<Pick<Desk,'files' | 'error'> & { base: string }>({ base: '' })
   useEffect(() => {
@@ -54,57 +55,73 @@ export function useDeliveries(agent: string | undefined, cid: string | undefined
     catch (error) { toast.error(error instanceof Error ? error.message : '保存失败') }
     finally { setTick(i => i + 1) }
   }
-  return { agent,cid,cwd,online,switching,locate,save,...(state.base === base ? state : {}) }
+  const item = state.base === base && state.files?.find(f => f.id === selected)
+  const preview = item && (item.cloud || (online && !replaced(item, state.files))) ? item : undefined
+  return { agent,cid,cwd,online,switching,locate,save,preview,show:select,retry:() => setTick(i => i + 1),...(state.base === base ? state : {}) }
 }
 
-function sizeLabel(bytes: number) {
-  if (bytes < 1024) return bytes + ' B'
-  return bytes < 1024 * 1024 ? (bytes / 1024).toFixed(1) + ' KB' : (bytes / 1024 / 1024).toFixed(1) + ' MB'
+// The API returns the newest message first. A newer delivery of the same
+// workspace path invalidates an older live link, never a saved snapshot.
+function replaced(file: Delivery, files?: Delivery[]) {
+  return !file.cloud && files?.find(f => f.path === file.path)?.id !== file.id
 }
 
-function DeliveryItem({ file, desk }: { file: Delivery; desk: Desk }) {
-  const [open,setOpen] = useState(false)
+function deliveryUrl(file: Delivery, desk: Desk) {
   const name = file.path.split('/').at(-1)!
   const external = externalLocation(file.path)
-  const url = file.cloud
+  return file.cloud
     ? fileUrl(desk.agent,desk.cid) + '&delivery=' + encodeURIComponent(file.id)
     : external ? fileUrl(desk.agent,desk.cid,name) + '&directory=' + encodeURIComponent(external.directory)
     : fileUrl(desk.agent,desk.cid,file.path)
-  const available = file.cloud || (desk.online && !desk.switching)
+}
+
+function versions(file: Delivery, desk: Desk) {
+  return desk.files?.filter(f => f.path === file.path && f.cloud).reverse().map((f, i) => ({ id: f.id, version: i + 1 }))
+}
+
+export function DeliveryPreview({ desk, docked }: { desk: Desk; docked: boolean }) {
+  const file = desk.preview
+  if (!file) return null
+  const preview = <FilePreview key={file.id} path={file.path} url={deliveryUrl(file,desk)}
+    docked={docked} versions={file.cloud ? versions(file,desk) : undefined} selected={file.id}
+    choose={desk.show} close={() => desk.show()} />
+  return docked ? <div className="grid w-1/3 min-w-0 shrink-0 grid-rows-1 py-3 pr-3">{preview}</div> : preview
+}
+
+function DeliveryItem({ file, desk }: { file: Delivery; desk: Desk }) {
+  const name = file.path.split('/').at(-1)!
+  const external = externalLocation(file.path)
+  const url = deliveryUrl(file,desk)
+  const stale = replaced(file, desk.files)
+  const available = file.cloud || (!stale && desk.online && !desk.switching)
   const large = (file.size ?? 0) > 32 * 1024 * 1024
-  const preview = /\.(?:pdf|docx?|xlsx?|pptx?|od[tsp]|png|jpe?g|gif|webp|txt|md|markdown|csv|tsv|json|xml|ya?ml|toml|ini|css|jsx?|tsx?|py|java|go|rs|sh|sql|html|c|cpp|h|cs)$/i.test(name)
-  const icon = <FileType type={getFileType(name)} size="xs" aria-hidden="true" />
-  const content = <div className="flex min-w-0 flex-col gap-1">
-    <div className="flex min-w-0 items-center gap-1">
-      {available && (!external || file.cloud) && isImage(name) && !large
-        ? <Avatar><AvatarImage alt="" src={url + '&preview=1'} /><AvatarFallback>{icon}</AvatarFallback></Avatar> : icon}
-      {preview ? <Button variant="ghost" size="sm" className="min-w-0 flex-1 justify-start" title={file.path} aria-label={'预览 ' + name}
-        disabled={!available && !desk.switching} onClick={() => setOpen(true)}><span className="truncate">{name}</span></Button>
-        : <span className="min-w-0 flex-1 truncate text-sm" title={file.path}>{name}</span>}
-      {desk.online && !desk.switching && <Button variant="ghost" size="icon-sm" title="在工作空间中查看" aria-label={'在工作空间中查看 ' + name}
-        onClick={() => desk.locate(file.path)}><FolderSearch /></Button>}
-      {available && <Button variant="outline" size="icon-sm" asChild>
-        <a href={url + '&download=1'} download={name} title="下载" aria-label={'下载 ' + name}><Download /></a>
-      </Button>}
-    </div>
-    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-      {file.size !== null && <span>{sizeLabel(file.size)}</span>}
-      {file.cloud ? <Badge variant="success-light">已存云端</Badge>
-        : file.syncing ? <span role="status">正在保存…</span>
-        : desk.switching ? <span>升级后可下载</span>
-        : !desk.online ? <span>电脑离线，尚无云端副本</span>
-        : large ? <span>超过 32 MiB，仅限本机</span>
-        : <Button variant="ghost" size="xs" onClick={() => desk.save(file.id)} title="保存工作空间中的文件，电脑离线时仍可下载">
-          <CloudUpload />{file.failed ? '保存失败，重试' : '保存到云端'}</Button>}
-    </div>
-    {open && <FilePreview path={file.path} edit={false} url={url} close={() => setOpen(false)} />}
-  </div>
-  return <Card size="sm" className="w-full min-w-0 max-w-sm"><CardContent>{content}</CardContent></Card>
+  const preview = /\.(?:pdf|docx?|xlsx?|pptx?|od[tsp]|png|jpe?g|gif|webp|txt|log|md|markdown|csv|tsv|json|xml|ya?ml|toml|ini|css|jsx?|tsx?|py|java|go|rs|sh|sql|html|c|cpp|h|cs)$/i.test(name)
+  const saved = file.cloud && versions(file,desk)
+  return <ArtifactCard path={file.path} size={file.size}
+    preview={preview && available ? () => desk.show(file.id) : undefined}
+    download={available ? url + '&download=1' : undefined}
+    thumbnail={available && (!external || file.cloud) && isImage(name) && !large ? url + '&preview=1' : undefined}
+    actions={desk.online && !desk.switching && <Button type="button" variant="ghost" size="icon-sm" title="在工作空间中查看" aria-label={'在工作空间中查看 ' + name}
+      onClick={() => { desk.show(); desk.locate(file.path) }}><FolderSearch /></Button>}>
+    {file.cloud ? <Badge variant="success-light">已存云端</Badge>
+      : stale ? <span>原版本未保存，已不可用</span>
+      : file.syncing ? <span role="status">正在保存…</span>
+      : desk.switching ? <span>升级后可下载</span>
+      : !desk.online ? <span>电脑离线，尚无云端副本</span>
+      : large ? <span>超过 32 MiB，仅限本机</span>
+      : <Button type="button" variant="ghost" size="xs" onClick={() => desk.save(file.id)} title="保存工作空间中的文件，电脑离线时仍可下载">
+        <CloudUpload />{file.failed ? '保存失败，重试' : '保存到云端'}</Button>}
+    {saved && saved.length > 1 && <span>第 {saved.find(f => f.id === file.id)?.version} 版</span>}
+  </ArtifactCard>
 }
 
 export function MessageDeliveries({ agent, cid, mid, text }: { agent: string; cid: string; mid: string; text: string }) {
   const desk = useContext(DeliveryContext)
-  if (!desk || desk.cid !== cid || desk.agent !== agent || desk.error)
+  if (!desk || desk.cid !== cid || desk.agent !== agent)
     return deliveredFiles(text).map(path => <MessageFile key={path} agent={agent} conversation={cid} path={path} />)
+  if (desk.error) return deliveredFiles(text).length ? <div role="alert" className="flex items-center gap-2">
+    <span className="text-sm">{desk.error}</span>
+    <Button type="button" variant="outline" size="sm" onClick={desk.retry}>重试</Button>
+  </div> : null
   return desk.files?.filter(file => file.messageId === mid).map(file => <DeliveryItem key={file.id} file={file} desk={desk} />)
 }

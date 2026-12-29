@@ -1426,6 +1426,42 @@ it("私聊需本人确认，支持取消、刷新、多人发送与查历史，�
   expect(await notices()).toBeUndefined()
 }, 60000)
 
+it("binds immutable files to completed replies and prevents rebinding after deletion", async () => {
+  const first = { ...send((await openSpace()).json()), text: "生成验收周报.md 文件", requestId: randomUUID() }
+  const response = await post(first)
+  expect(response.statusCode, response.body.slice(0, 90)).toBe(200)
+  const initial = response.json()
+  const room = initial.rooms[0].id
+  const original = initial.rooms[0].messages[1]
+  expect(original.text).toBe("周报已整理。")
+  expect(original.content).toMatchObject({ version: 1, blocks: [{ type: "markdown" }, { type: "file" }] })
+  const id = original.content.blocks[1].id
+  const read = (key: string, cookie = owner, mode = "preview") =>
+    app.inject({ url: url + "?artifact=" + key + "&" + mode + "=1", headers: { cookie } })
+  await openSpace(other)
+  expect((await read(id, other)).statusCode).toBe(404)
+  expect((await read(id, admin)).statusCode).toBe(403)
+  const second = { ...send(initial), room, text: "把上一份文件改为复核通过", requestId: randomUUID() }
+  const revised = await post(second)
+  expect(revised.statusCode, revised.body.slice(0, 90)).toBe(200)
+  const reopened = (await post(second)).json()
+  expect(reopened.artifacts).toHaveLength(2)
+  const [a,b] = reopened.artifacts
+  expect(a).toMatchObject({ id, version: 1, name: "验收周报.md" })
+  expect(b).toMatchObject({ series: a.series, version: 2 })
+  expect((await read(id)).body).toContain("待复核")
+  const download = await read(b.id, owner, "download")
+  expect(download.headers["content-disposition"]).toContain("attachment")
+  expect(download.body).toContain("复核通过")
+  expect((await post({ ...send(reopened), text: first.text })).statusCode).toBe(422)
+  const removed = (await post({ revision: reopened.revision, action: "remove", name: a.name })).json()
+  const upload = await post({ revision: removed.revision, action: "upload", file: { name: a.name, text: "另一份文件" } })
+  expect(upload.statusCode).toBe(200)
+  expect(upload.json().artifacts).toEqual([])
+  expect((await read(id)).statusCode).toBe(404)
+  expect((await read(b.id)).statusCode).toBe(404)
+}, 15000)
+
 it("a login reset revokes old sessions but preserves account data, damaged data stays closed", async () => {
   const old = owner
   const reset = auth.resetPlatformPassword(ownerId)

@@ -1,4 +1,4 @@
-import { DeliveryContext, useDeliveries } from './Deliveries'
+import { DeliveryContext, DeliveryPreview, useDeliveries } from './Deliveries'
 import { PresenceContext } from './EmployeeAvatar'
 import { EmployeeBranches } from './EmployeeBranches'
 import { EmployeeSearch, type SearchTarget } from './EmployeeSearch'
@@ -298,7 +298,7 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
     <h1 className="sr-only">数字员工</h1>
     {stream.operationError && <Alert variant="destructive" className="shrink-0"><AlertTitle>操作失败</AlertTitle><AlertDescription>{stream.operationError}</AlertDescription></Alert>}
     <PresenceContext.Provider value={workspaceLoading ? 'checking' : workspaceError || refreshError ? 'unknown' : null}>
-    <EmployeeColumns mobileChatOpen={mobileChatOpen} collapsed={collapsed} history={wide ? history : null}
+    <EmployeeColumns mobileChatOpen={mobileChatOpen} collapsed={collapsed || !!deliveries?.preview} history={wide ? history : null}
       roster={
         <DigitalEmployeeSidebar
           onSearch={initial => setSearch({ initial })}
@@ -352,8 +352,12 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
           mobileChatOpen={mobileChatOpen}
           managing={dialogBusy}
           onBack={() => { setMobileChatOpen(false); setFocusOnOpen(false) }}
-          onHistory={() => wide ? setCollapsed(value => !value) : setHistoryOpen(true)}
-          collapsed={!wide || collapsed}
+          onHistory={() => {
+            if (deliveries?.preview) { deliveries.show(); setCollapsed(false) }
+            else if (wide) setCollapsed(value => !value)
+            else setHistoryOpen(true)
+          }}
+          collapsed={!wide || collapsed || !!deliveries?.preview}
           onRestore={() => { if (selectedConversationId) void preference(selectedConversationId, { archived: false }) }}
           onAttach={path => {
             refreshFiles(value => value + 1)
@@ -386,6 +390,7 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
           onSuggestion={(text: string) => { void stream.sendMessage(text) }}
         />
       </div>
+      {deliveries?.preview && <DeliveryPreview desk={deliveries} docked={wide} />}
     </EmployeeColumns>
     </PresenceContext.Provider>
     {settings.confirmation}

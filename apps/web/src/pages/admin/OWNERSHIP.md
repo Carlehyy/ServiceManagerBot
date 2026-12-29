@@ -60,7 +60,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | `employeeExport.ts`、`employeePdfBlocks.ts`、`employeePdf.ts` | 获取会话快照，生成 Markdown、PDF 或 JSON 下载 |
 | `components/ai-content/AIContent.tsx`、`MessageFile.tsx` | 共用回复正文，附件预览和下载仍由数字员工管理 |
 | `../daemonProgress.ts` | 数字员工会话和「我的电脑」共用的 Daemon 升级阶段与传输百分比。预览遇到升级切换时由 `workspaceRead.ts` 等待并重试只读请求。 |
-| `Deliveries.tsx` | 本人会话回复下的交付文件卡片，读取云端状态、触发保存、定位到工作空间。与工作空间共用只读预览。 |
+| `Deliveries.tsx` | 本人会话回复下的交付文件卡片，读取云端状态、触发保存、定位到工作空间。宽屏右栏查看已存云端的同路径交付版本，目录编辑保留在数字员工模块。 |
 | `QuestionRail.tsx` | 按提问轮次显示刻度、预览和滚动定位 |
 | `EmployeeSettings.tsx`、`useEmployeeSettings.ts` | 本人助手的配置侧栏与抽屉、默认模型和思考深度、运行环境下方的归档入口，处理配置草稿、放弃确认、带版本的工作区或身份提交与头像更新 |
 | `EmployeeConfig.tsx` | 只读展示目标电脑上的 Skills 和 MCP 服务，按预设能力显示，合并 DeepSeek 运行时技能 |
@@ -193,6 +193,8 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 普通成员从账户菜单「用户画像」下方的「远程控制」打开 `components/remote-access-dialog.tsx`。`lib/mobile-access.ts` 仅将当前数字员工会话编号放入扫码地址片段。`App.tsx` 在 `/mobile-login` 直接显示账号密码登录页，成功后按角色替换地址，仍由数字员工校验会话归属。`components/mobile-navigation.tsx` 在成员窄屏底部提供「数字员工」「项目」「笔记」「更多」，前三项复用工作区跳转和离开前检查，更多打开原导航抽屉。管理员导航保持不变。
 
 ### 超级助理
+
+`components/assistant-artifacts.tsx` 按回复中的文件 ID 显示个人成果和历史版本。`personal-assistant/artifacts.ts` 负责本人版本、归属和请求关联。`components/file-preview/` 提供两个聊天入口共用的卡片、文档预览、只读加载与 PDF 渲染。各业务模块负责生成经授权的预览和下载地址。
 
 `components/personal-assistant.tsx` 展示团队私聊的纯文本确认预览，在设置中管理「自动概括新私聊」，通过助理状态接收本人未读摘要并跳转原会话。`personal-assistant/team-chat.ts` 负责按本人点名查私聊及准备发送，`chat-digests.ts` 按收件人设置和新消息编号分批概括，摘要不写入助理对话。另行开启「自动拟回复」后，同一次模型调用可参考该会话近期文字。`components/assistant-chat-replies.tsx` 展示摘要与可编辑草稿，核对原发件人后确认或丢弃。新消息使双方的旧稿失效，已读只清理摘要。
 

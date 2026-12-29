@@ -1,4 +1,5 @@
 import { ChatNotices, type ChatNotice } from './assistant-chat-replies'
+import { AssistantPreview, ReplyArtifact, ReplyQr, usePreviewDock, type Artifact } from './assistant-artifacts'
 import { EventLinks } from "@/pages/admin/smart-routing/EventLinks"
 import { useContext } from 'react'
 import { isStrategyIntent } from '@/pages/admin/smart-routing/smartRoutingFlow'
@@ -16,7 +17,7 @@ import { useSidebar } from '@/components/ui/sidebar'
 import { AssistantContext, type AssistantMessage, type ContextBase } from '@/components/assistant-context'
 import { DialogContent } from '@/components/dialog-content'
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowUp, ChevronRight, ChevronUp, Copy, Download, FolderOpen, History, Maximize2, Minimize2, Minus, Plus, Settings, Square, SquarePen, X, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, ArrowUp, ChevronRight, ChevronUp, Copy, Download, Eye, FolderOpen, History, Maximize2, Minimize2, Minus, Plus, Settings, Square, SquarePen, X, type LucideIcon } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -42,7 +43,6 @@ import { Alert, AlertDescription } from '@/components/reui/alert'
 import { Spinner } from '@/components/spinner'
 import { toast } from 'sonner'
 
-import { QRCodeSVG } from 'qrcode.react'
 import { requestId } from '@/lib/request-id'
 import { editDraft, readDrafts, reconcileDrafts, saveDrafts } from '@/lib/assistantDrafts'
 import { lastAssistantRoom, rememberAssistantRoom, restoreAssistantRoom } from '@/lib/assistantRoom'
@@ -76,6 +76,7 @@ type Space = PersonalLearning & {
   models: { id: string; preferred: boolean; label: string; contextWindow?: number; defaultWindow?: boolean }[]
   roomCount?: number
   rooms: Conversation[]
+  artifacts?: Artifact[]
   files: { name: string; text: string }[]
 }
 
@@ -327,6 +328,15 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
     '提醒我',
   ]
   const current = space?.rooms.find(r => r.id === room)
+  const [preview, setPreview] = useState<{ id?: string; name?: string; room?: string; image?: Blob }>()
+  const docked = usePreviewDock(full)
+  const artifacts = space?.artifacts ?? []
+  const activePreview = !minimized && preview?.room === room && (pane === '对话' || pane === '文件')
+  const edition = activePreview ? artifacts.find(item => item.id === preview?.id) : undefined
+  const localFile = !activePreview ? undefined : preview?.image ? { name: '二维码.png', image: preview.image }
+    : space?.files.find(item => item.name === preview?.name)
+  const showing = !!edition || !!localFile
+  const showEdition = (id: string) => { setPane('对话'); setPreview({ id, room }) }
   const draft = drafts.texts.get(current?.id ?? 'new') ?? ''
   function setDraft(text: string) {
     setDrafts(previous => editDraft(previous, current?.id, text))
@@ -518,7 +528,13 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
         if (next.chatSummaries !== space?.chatSummaries || next.chatReplies !== space?.chatReplies) refreshStatus()
         setSettings(null)
       }
-      if (action === 'send') setRoom(next.rooms[0]?.id)
+      if (action === 'send') {
+        setRoom(next.rooms[0]?.id)
+        const delivered = next.rooms[0]?.messages.at(-1)?.content?.blocks?.find(b => b?.type === 'file')
+        if (edition && delivered && next.artifacts?.some(i => i.id === delivered.id && i.series === edition.series))
+          setPreview({ id: delivered.id, room })
+      }
+      if (action === 'remove' || action === 'upload') setPreview(undefined)
       if (action === 'forget') {
         setDrafts(previous => {
           const restored = reconcileDrafts(previous, next)
@@ -586,11 +602,13 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
     setEarlier(undefined)
     setPlugin('')
     setRoom(id)
+    setPreview(undefined)
     setFile('')
     setPane('对话')
     setError('')
   }
   function changePane(next: string) {
+    setPreview(undefined)
     setPane(next)
     title.current?.focus()
   }
@@ -854,7 +872,9 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
           ask={busy || !space.model || draft || file || plugin || following ? undefined : message => { changePane('对话'); send(message) }}
           back={() => changePane('对话')} onCount={setItemCount} navigate={() => setMode('minimized')} />
       </Suspense>}
-      <div className={pane === '事项' || pane === '简报' ? 'hidden' : 'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + (full ? pane === '文件'
+      <div className={pane === '事项' || pane === '简报' ? 'hidden' : 'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + (showing && docked
+        ? 'lg:grid-cols-[clamp(13rem,17vw,18rem)_minmax(0,1fr)_minmax(0,35vw)]'
+        : full ? pane === '文件'
         ? 'lg:grid-cols-[clamp(15rem,21vw,21rem)_minmax(0,1fr)_clamp(14rem,20vw,20rem)]'
         : 'lg:grid-cols-[clamp(15rem,21vw,21rem)_minmax(0,1fr)]' : '')}>
         <section aria-label="历史对话" className={layout('历史') + (full ? ' lg:border-r lg:pr-4' : '')}>
@@ -924,10 +944,12 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
                         {!earlier && current?.chatPreview && i === current.messages.length - 1
                           ? <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{m.text}</BubbleContent>
                           : <AssistantMessageBody message={m} />}
+                        {m.content && <ReplyArtifact message={m} items={artifacts} show={showEdition} />}
                         {m.outcome && current && <Outcome message={m} room={current.id} busy={busy}
                           submit={submit} archived={!!earlier} />}
                         {!earlier&&m.role==='assistant'&&current&&i===current.messages.length-1&&current.messages[i-1]?.role==='user'&&<EventLinks key={current.id+i} question={current.messages[i-1]!.text} navigate={close}/>}
-                        {m.role==='assistant'&&m.qrCode&&<QRCodeSVG title="本次生成的二维码" className="max-w-full self-start" value={m.qrCode} size={240} level="M" marginSize={4}/>}
+                        {m.role === 'assistant' && m.qrCode && <ReplyQr key={m.requestId} value={m.qrCode}
+                          show={image => { setPane('对话'); setPreview({ image, room }) }} />}
                         {m.requestId&&space.pluginCalls?.some(c=>c.room===current?.id&&c.requestId===m.requestId&&c.effect==='write'&&c.status==='ok')&&<Receipt text={m.text}/>}
                         {m.drill && <span className="text-xs wrap-anywhere text-muted-foreground">
                           {m.drill.simulated ? '限流演练 · 模拟 ' + m.drill.primary + ' 返回 HTTP 429'
@@ -999,17 +1021,23 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
             {!space.model && <p role="status" className="text-center text-xs text-muted-foreground">请先在顶部的超级助理设置中选择对话模型</p>}
           </div>
         </section>
-        <section aria-label="工作文件" className={layout('文件') + ' overflow-auto' + (full ? ' lg:border-l lg:pl-4' : '')}>
+        <section aria-label="工作文件" className={showing && docked ? 'hidden' : layout('文件') + ' overflow-auto' + (full ? ' lg:border-l lg:pl-4' : '')}>
           {back}
           <Label htmlFor="private-file">工作文件</Label>
-          <Input id="private-file" type="file" accept=".txt,.csv,.json,.md" disabled={busy} onChange={e => void upload(e.target)} />
-          <p className="text-xs text-muted-foreground">UTF-8 的 TXT、CSV、JSON 或 MD，单个不超过 64 KiB。点击文件名附到本轮对话。</p>
+          <Input id="private-file" type="file" accept=".txt,.csv,.tsv,.json,.md" disabled={busy} onChange={e => void upload(e.target)} />
+          <p className="text-xs text-muted-foreground">UTF-8 的 TXT、CSV、TSV、JSON 或 MD，单个不超过 64 KiB。点击文件名附到本轮对话。</p>
           {space.files.map(f => <div key={f.name} className="flex items-center gap-1">
             <Button type="button" size="sm" className="min-w-0 flex-1 justify-start" disabled={busy} variant={file === f.name ? 'secondary' : 'ghost'} onClick={() => { setFile(f.name); setPane('对话') }}><span className="truncate">{f.name}</span></Button>
+            <Button type="button" size="icon-sm" variant="ghost" aria-label={'预览 ' + f.name} onClick={() => {
+              const latest = artifacts.filter(item => item.name === f.name).at(-1)
+              setPreview(latest ? { id: latest.id, room } : { name: f.name, room })
+            }}><Eye /></Button>
             <Button type="button" size="icon-sm" variant="ghost" aria-label={'下载' + f.name} onClick={() => download(f)}><Download /></Button>
             <Remove title={f.name} busy={busy} remove={() => void submit('remove', { name: f.name })} />
           </div>)}
         </section>
+        {showing && <AssistantPreview item={edition} items={artifacts} file={localFile} docked={docked}
+          choose={id => setPreview({ id, room })} close={() => setPreview(undefined)} />}
       </div>
     </div>
   </>

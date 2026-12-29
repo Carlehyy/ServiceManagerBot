@@ -35,6 +35,8 @@
 
 超级助理和数字员工都支持[阅读和导出回复](docs/guides/personal-assistant-preview.md#阅读和导出回复)。可以在对话里查看公式、放大流程图、复制代码，或把表格粘贴到 Excel。
 
+想保留可下载的文档，可以让超级助理「生成一份周报.md 文件」，再在同一对话中要求修订。点回复下方的[成果卡片](docs/guides/personal-assistant-preview.md#文件成果和历史版本)预览、切换版本或下载。数字员工交付的图片、表格和 PDF 也可以直接打开。
+
 [了解记忆与技能](docs/guides/personal-assistant-preview.md#主会话记忆和个人技能) · [跨会话跟进](docs/guides/personal-assistant-preview.md#跨对话跟进) · [委派任务](docs/guides/personal-assistant-preview.md#委派与上下文) · [按成员开通试用](docs/guides/configuration.md#超级助理按成员试用)
 
 在账户菜单打开[用户画像](docs/guides/personal-assistant-preview.md#用户画像)，可手动分析近期发言，也可选择自己的模型开启自动分析。数字员工和超级助理的不同会话里出现新的工作习惯时，入口会提醒你查看原文依据。

@@ -55,7 +55,8 @@ export async function executeTurn(
     experience: suggestions.map((s) => s.label),
     providers: method ? [] : turn.providers,
     delegates: method ? [] : turn.delegates,
-    readOnly: turn.readOnly || pureDraft,
+    readOnly: turn.readOnly || (pureDraft && !turn.delivery),
+    draftDelivery: pureDraft && !!turn.delivery,
     task: task ? [task.due, task.text].filter(Boolean).join(" ") : undefined,
     memory: turn.simulateRateLimit ? "" : memory,
   })

@@ -28,6 +28,7 @@ import {
   delegated,
   interrupted,
   recordRequest,
+  intentOf,
   requestBinding,
   settle,
   supersede,
@@ -53,7 +54,8 @@ import { documentSchema } from "../model-config/contract.js"
 import { runtimeDataPath } from "../paths.js"
 import type { DigitalEmployeeRuntime } from "../admin/digital-employee.js"
 import { activeMemory, editMemory, edits, items, memoryProvider } from "./memory.js"
-import { choices, contextBase, fileName, workspaceFile } from "./agent.js"
+import { choices, contextBase } from "./agent.js"
+import { Artifacts, deliveryRequested, fileBlocks, fileName, workspaceFile } from "./artifacts.js"
 
 const MAX_SPACE_BYTES = 1536 * 1024
 const derive = promisify(scrypt)
@@ -221,7 +223,21 @@ export function registerAssistant(
         return current?.id === id && access.allows(id) && current.role === "user" && !current.mustChangePassword
       }
       const owner = auth.pluginIdentity?.(id)?.owner
+      const artifacts = new Artifacts(directoryPath, id)
       if (req.method === "GET") {
+        const query = req.query as Record<string, unknown>
+        if ("artifact" in query) {
+          const key = z.uuid().safeParse(query.artifact)
+          const doc = read(id)
+          if (doc?.version !== 2 || doc.owner !== owner || !valid()) return deny(403, "账号归属已变化")
+          const item = key.success && artifacts.list(doc).find(i => i.id === key.data)
+          if (!item) return deny(404, "成果已删除或不可用")
+          reply.header("x-content-type-options", "nosniff")
+          if (query.download === "1")
+            reply.header("content-disposition", "attachment; filename*=UTF-8''" + encodeURIComponent(item.name))
+          else if (query.preview !== "1") return deny(400, "请选择预览或下载")
+          return reply.type("text/plain; charset=utf-8").send(item.text)
+        }
         if (!names.has(id)) {
           const doc = read(id)
           if (doc?.owner && doc.owner !== owner) return deny(403, "账号归属已变化")
@@ -350,6 +366,7 @@ export function registerAssistant(
             const extra = lookup(d, history, key)
             if (extra) visible.push(extra)
           }
+          const editions = artifacts.list(d)
           const reflection = reflectionView(d)
           const config = catalog(id)
           const delegates = roster()
@@ -420,12 +437,14 @@ export function registerAssistant(
               messages: room.messages.map((m) =>
                 m.outcome?.canConfirm && !m.outcome.feedback && m.requestId && !canConfirm(d, room.id, m.requestId)
                   ? { ...m, outcome: { ...m.outcome, canConfirm: false } }
-                  : m,
+                  : fileBlocks(editions, room.id, m),
               ),
               summarized: cursor?.pages === (room.pages ?? 0) ? cursor.offset : 0,
               ...((pending || plan) && !committing && { pending: true }),
               ...(plan?.provider === "team_chat" && !committing && { chatPreview: true }),
             })),
+            artifacts: editions.map(({ id, name, series, version, text }) =>
+              ({ id, name, series, version, size: Buffer.byteLength(text) })),
             files: d.files,
             modelRevision: config.revision,
             models: choices(config).map(({ id, label, preferred, m }) => {
@@ -499,13 +518,15 @@ export function registerAssistant(
         if (cmd.action === "page") {
           const current = lookup(doc, history, cmd.room)
           if (!current || cmd.index > (current.pages ?? 0)) return deny(404, "历史记录不存在")
-          return { messages: history.page(current, cmd.index) }
+          const editions = artifacts.list(doc)
+          return { messages: history.page(current, cmd.index).map(m => fileBlocks(editions, current.id, m)) }
         }
         const targetRoom = "room" in cmd ? cmd.room : undefined
         if (targetRoom) activate(doc, history, targetRoom)
         const state = doc
         const priorMemory = JSON.stringify(items(state))
         let projectChanged = false
+        let delivered = false
         let completedTurn = false
         let savedTurn: [string, string] | undefined
         const save = () => {
@@ -660,6 +681,7 @@ export function registerAssistant(
         }
         if (cmd.action === "upload") {
           if (occupied(cmd.file.name)) return deny(422, "文件名已存在，请换一个名称")
+          artifacts.reconcile(doc)
           doc.files.push(cmd.file)
         }
         if (cmd.action === "remove") doc.files = doc.files.filter((f) => f.name !== cmd.name)
@@ -795,7 +817,11 @@ export function registerAssistant(
                 return
               }
               const scope = turnScope(main, current.messages)
-              if (scope !== "none" && !file && !cmd.simulateRateLimit) {
+              const canDeliver = scope === "normal" && !intentOf(main).mutation && !cmd.readOnly && !selected && !todo && !continuation && !cmd.simulateRateLimit
+              const base = canDeliver ? artifacts.revision(state, current.id, main, cmd.file) : undefined
+              const input = file ?? (base && { name: base.name, text: base.text })
+              const delivery = base ? "revision" : canDeliver && deliveryRequested(main) ? "new" : undefined
+              if (scope !== "none" && !input && !cmd.simulateRateLimit) {
                 await connect(state, signal, check, current.id, undefined, requestId)
                 if (!selected && current.messages.length) providers.push(history.search(current))
               }
@@ -807,8 +833,8 @@ export function registerAssistant(
                   explicit: !!selected,
                   httpAliases: snapshot?.extensions.httpAliases,
                   providers,
-                  delegates: file || selected || cmd.simulateRateLimit ? [] : roster(),
-                  skills: file || cmd.simulateRateLimit ? [] : skills(state),
+                  delegates: input || selected || cmd.simulateRateLimit ? [] : roster(),
+                  skills: input || cmd.simulateRateLimit ? [] : skills(state),
                   readOnly: !!cmd.readOnly || !!todo,
                   summary: current.summary ?? "",
                   model,
@@ -817,9 +843,10 @@ export function registerAssistant(
                   switched: (label) => switched.set(id, label),
                   ...history.workingSet(current),
                   text: main,
-                  eventBrief: scope !== "none" && routing && !selected && !file && !continuation && !cmd.simulateRateLimit
+                  eventBrief: scope !== "none" && routing && !selected && !input && !continuation && !cmd.simulateRateLimit
                     ? (briefs && briefQuery(briefs, id, main)) ?? eventBrief(routing, projects(id), id, main) : undefined,
-                  file,
+                  file: input,
+                  delivery,
                   signal,
                   check,
                   previewFetch,
@@ -831,9 +858,9 @@ export function registerAssistant(
               check()
               if (cmd.simulateRateLimit && !result.fallbackLabel)
                 throw new TurnError("本轮未完成模型演练，请用简单的只读问题重试。")
-              if (result.generated) {
-                if (occupied(result.generated.name)) throw new TurnError("生成的文件重名，请指定新文件名")
-                state.files.push(result.generated)
+              if (result.generated && result.outcome.evidence === "artifact") {
+                artifacts.prepare(state, current.id, requestId, result.generated, base)
+                delivered = true
               }
               current.pending = undefined
               current.plan = result.plan
@@ -847,7 +874,7 @@ export function registerAssistant(
                   result.outcome.followUpError = error.message
                 }
               }
-              if (owner && !file && !selected && !cmd.readOnly && !todo && !cmd.simulateRateLimit && !continuation) {
+              if (owner && !input && !selected && !cmd.readOnly && !todo && !cmd.simulateRateLimit && !continuation) {
                 if (prior?.requestId && result.outcome.evidence === "reply" && !result.calls.length)
                   followUpEffect(state, current.id, prior.requestId, main)
                 trackDelivery(state, current.id, requestId, result.deliveries, result)
@@ -869,7 +896,7 @@ export function registerAssistant(
                 executor,
                 usage: result.usage,
               }
-              if (owner && !file && !selected && !cmd.readOnly && !todo && !cmd.simulateRateLimit && !continuation) {
+              if (owner && !input && !selected && !cmd.readOnly && !todo && !cmd.simulateRateLimit && !continuation) {
                 const cue = reflectTurn(state, current, main, answer)
                 if (cue && prior?.outcome) correctMethod(state, prior.outcome, cue)
               }
@@ -941,6 +968,11 @@ export function registerAssistant(
         if (hadReplies && doc.replySince === undefined) {
           try { chat().prepare("DELETE FROM chat_replies WHERE recipient=?").run(id) }
           catch { /* Disabled drafts are also excluded by the next opt-in watermark. */ }
+        }
+        if (delivered || cmd.action === "remove" || cmd.action === "forget") {
+          // The workspace is already committed. A subsequent read can recover
+          // the stage if finalization is interrupted.
+          try { artifacts.reconcile(state) } catch { /* preserve the original encrypted catalog */ }
         }
         if (savedTurn) observeTurn?.(id, ...savedTurn)
         if (owner) hindsight.sync(state)

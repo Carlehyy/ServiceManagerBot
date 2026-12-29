@@ -1,0 +1,197 @@
+// Run from the repository root after building the web client. Uses only the synthetic ACP preview.
+import { DatabaseSync } from "node:sqlite"
+import { PDFDocument } from "pdf-lib"
+import { dirname } from "node:path"
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as pause } from 'node:timers/promises'
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright')
+const work = mkdtempSync(join(tmpdir(), 'artifacts-browser-'))
+const stop = join(work, 'STOP')
+const env = Object.fromEntries(
+  Object.entries(process.env).filter(([k]) => !k.startsWith('ACP_PREVIEW_') && !k.startsWith('SMBOT_')),
+)
+const child = spawn(process.execPath, ['--import', 'tsx', 'apps/smbot/tests/fixtures/acp-preview.ts', '--assistant'], {
+  env: {
+    ...env,
+    SMBOT_DATA_MODE: 'isolated',
+    SMBOT_CONNECT_GATEWAY: '0',
+    ACP_PREVIEW_STOP_FILE: stop,
+    ACP_PREVIEW_WEB_DIR: process.env.ACP_PREVIEW_WEB_DIR || '',
+  },
+  stdio: ['ignore', 'pipe', 'ignore'],
+})
+let log = ''
+child.stdout.setEncoding('utf8')
+child.stdout.on('data', (chunk) => {
+  if (log.length < 1000000) log += chunk
+})
+const exited = once(child, 'exit')
+try {
+  for (let n = 0; n < 300 && !log.includes('  成员二：') && child.exitCode === null; n++) await pause(100)
+  if (!log.includes('  成员二：') || child.exitCode !== null) throw Error('Isolated ACP preview failed to start')
+  const url = log.match(/后台 UI：(http:\/\/localhost:\d+)/)[1]
+  const [, user, pass] = log.match(/成员账号：(\S+) \/ ([^（\s]+)/)
+  // The fixture sends a synthetic ACP greeting before opening the HTTP listeners.
+  const outbox = log.match(/出站回信：([^\r\n]+)/)[1].trim()
+  const startup = readFileSync(outbox, 'utf8')
+  assert(startup.includes('你好！'), 'Missing fixture self-check')
+  const browser = await chromium.launch({ channel: 'chrome', headless: true })
+  const context = await browser.newContext({ viewport: { width: 1512, height: 930 } })
+  await context.route('**/*', (route) => (new URL(route.request().url()).origin === url ? route.continue() : route.abort()))
+  const page = await context.newPage()
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(9000)
+  const button = (name, scope = page) => scope.getByRole('button', { name, exact: true })
+  const click = (name, scope) => button(name, scope).click()
+  const panel = page.getByRole('complementary', { name: '成果预览' })
+  const assistant = page.getByRole('region', { name: '当前对话' })
+  const chat = page.getByRole('region', { name: '当前聊天' })
+  const prompt = assistant.getByRole('textbox', { name: '消息' })
+  const draft = chat.getByRole('textbox', { name: '发送消息' })
+  const verifyWidth = async area => assert(await area.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  const openAssistant = async () => {
+    if (page.viewportSize().width < 768) await click('更多')
+    await click('超级助理')
+    await prompt.waitFor()
+  }
+  const preview = '预览 验收周报.md'
+  const file = page.getByRole('dialog', { name: '验收周报.md', exact: true })
+  try {
+    await page.goto(url + '/digital-employee')
+    await page.locator('#username').fill(user)
+    await page.locator('#password').fill(pass)
+    await page.locator('[form=login-form]').click()
+    const agent = page.getByRole('button', { name: /^可用 预览成员助手一/ })
+    await agent.click()
+    await draft.fill('展示成果样例')
+    await click('发送',chat)
+    await button('预览 记录.csv', chat).waitFor()
+    // This fixture has no target daemon. Seed only its private synthetic delivery BLOBs.
+    assert(outbox.includes('smbot-acp-preview-'))
+    const db = new DatabaseSync(join(dirname(outbox), 'smbot_digital_employee.db'))
+    try {
+      const pdf = await PDFDocument.create()
+      pdf.addPage().drawText('Page 1')
+      pdf.addPage().drawText('Page 2')
+      const image = await page.evaluate(() => {
+        const canvas = document.createElement('canvas')
+        canvas.getContext('2d').fillRect(0,0,80,80)
+        return canvas.toDataURL().split(',')[1]
+      })
+      const files = {
+        '说明.pdf': await pdf.save(),
+        '示意图.png': Buffer.from(image, 'base64'),
+        '配置.json': Buffer.from('{"rows":[1,2]}'),
+        '记录.csv': Buffer.from('事项,结果\n"测试,一",通过'),
+        '备份.zip': Buffer.from('sample'),
+      }
+      for (const [name, bytes] of Object.entries(files)) {
+        const result = db.prepare('UPDATE employee_deliveries SET content=?,size=? WHERE path=?').run(bytes,bytes.length,name)
+        assert.equal(result.changes,1)
+      }
+    } finally { db.close() }
+    await page.reload()
+    await chat.getByText('已存云端').first().waitFor()
+    assert.equal(await button('预览 备份.zip').count(),0)
+    await page.getByRole('link',{name:'下载 备份.zip'}).waitFor()
+    await click('预览 记录.csv')
+    await panel.getByRole('cell',{name:'测试,一'}).waitFor()
+    await verifyWidth(panel)
+    if (process.env.ARTIFACT_SCREENSHOTS) await page.screenshot({ path: join(process.env.ARTIFACT_SCREENSHOTS, 'csv.png'), animations: 'disabled' })
+    await draft.fill('保留草稿')
+    await click('预览 示意图.png')
+    await panel.getByRole('img',{name:'示意图.png'}).waitFor()
+    await click('放大',panel)
+    await panel.getByText('125%').waitFor()
+    await click('预览 配置.json')
+    await panel.getByText('json',{exact:true}).first().waitFor()
+    await click('预览 说明.pdf')
+    await click('下一页',panel)
+    await panel.locator('canvas[aria-label="第 2 页"]').waitFor()
+    await click('全屏预览',panel)
+    await click('退出全屏预览')
+    await click('关闭预览',panel)
+    assert.equal(await draft.inputValue(),'保留草稿')
+    console.log('Digital employee cloud snapshots, image zoom, PDF paging, fullscreen, CSV, JSON, fallback and draft PASS')
+
+    await openAssistant()
+    await prompt.fill('生成验收周报.md 文件')
+    await click('发送',assistant)
+    await click(preview,assistant)
+    await file.getByText('待复核').waitFor()
+    await click('关闭预览',file)
+    await click('全屏')
+    await click(preview,assistant)
+    await panel.getByText('待复核').waitFor()
+    await verifyWidth(panel)
+    if (process.env.ARTIFACT_SCREENSHOTS) await page.screenshot({ path: join(process.env.ARTIFACT_SCREENSHOTS, 'weekly.png'), animations: 'disabled' })
+    await prompt.fill('把上一份文件改为复核通过')
+    await click('发送',assistant)
+    await panel.getByText('复核通过').waitFor()
+    await panel.getByRole('combobox',{name:'成果版本'}).click()
+    await page.getByRole('option',{name:'第 1 版'}).click()
+    await panel.getByText('待复核').waitFor()
+    const down = page.waitForEvent('download')
+    await panel.getByRole('link',{name:'下载'}).click()
+    const download = await down
+    assert.equal(download.suggestedFilename(),'验收周报.md')
+    assert.match(readFileSync(await download.path(),'utf8'),/待复核/)
+    await verifyWidth(assistant)
+    await click('关闭预览',panel)
+    console.log('Assistant new file, floating and docked preview, revision, previous edition and verified download PASS')
+    for (const [width, theme] of [[1440,'dark'], [390,'light'], [390,'dark']]) {
+      await page.setViewportSize({width,height:844})
+      await page.evaluate(t => localStorage.setItem('smbot-theme', t), theme)
+      await page.reload()
+      await openAssistant()
+      if (await button('全屏').isVisible()) await click('全屏')
+      await button(preview,assistant).nth(1).click()
+      const area = width === 390 ? file : panel
+      await area.getByText('复核通过').waitFor()
+      await verifyWidth(area)
+      if (process.env.ARTIFACT_SCREENSHOTS) await page.screenshot({path:join(process.env.ARTIFACT_SCREENSHOTS, "file-"+width+"-"+theme+".png")})
+      if (width === 390) assert((await area.boundingBox()).height >= 838)
+      await click('关闭预览',area)
+      await click('关闭超级助理')
+      await click('预览 记录.csv')
+      const sheet = width === 390 ? page.getByRole('dialog',{name:'记录.csv'}) : panel
+      await sheet.getByRole('cell',{name:'通过'}).waitFor()
+      await verifyWidth(sheet)
+      await click('关闭预览',sheet)
+      console.log('Reload', width, theme, 'both previews PASS')
+    }
+    await openAssistant()
+    await click('工作文件')
+    await page.locator('#private-file').setInputFiles({ name:'验收.tsv', mimeType:'text/plain', buffer:Buffer.from('任务\t分数\n验证\t100') })
+    await button('移除附件验收.tsv').waitFor()
+    await click('工作文件')
+    await click('预览 验收.tsv')
+    await page.getByRole('cell',{name:'100'}).waitFor()
+    await click('关闭预览')
+    await click('删除验收周报.md')
+    await click('删除',page.getByRole('alertdialog'))
+    await button('删除验收周报.md').waitFor({state:'hidden'})
+    await click('返回对话')
+    await assistant.getByText('成果已删除或不可用').nth(1).waitFor()
+    assert.equal(await button(preview,assistant).count(),0)
+    assert.equal(readFileSync(outbox,'utf8'),startup)
+    assert.deepEqual(errors,[])
+    console.log('TSV upload, preview, deletion, no page errors or gateway frames PASS')
+  } catch (error) {
+    console.error((await page.locator('body').innerText()).slice(-490),errors)
+    throw error
+  } finally { await browser.close() }
+} finally {
+  writeFileSync(stop, '')
+  for (let i = 0; i < 200 && child.exitCode === null && !child.signalCode; i++) await pause(50)
+  if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM')
+  const [code] = await exited
+  rmSync(work, { recursive: true, force: true })
+  assert.equal(code, 0, 'preview did not shut down cleanly')
+}
