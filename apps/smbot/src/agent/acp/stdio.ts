@@ -320,6 +320,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+// Codex ACP v1 exposes the session index via the negotiated AIR extension.
+// Without it an archived session and a missing session are indistinguishable.
+function codexIndex(value: unknown) {
+  const meta = isRecord(value) ? value._meta : undefined
+  const air = isRecord(meta) && isRecord(meta.jetbrains) ? meta.jetbrains.air : undefined
+  return isRecord(air) && air.version === 1 ? air : undefined
+}
+
+interface CodexArchiveRecovery {
+  sessionId: string
+  authorize: () => void
+}
+
 /** 调用方用 AbortSignal.timeout() 触发的取消归为超时，其余归为取消。 */
 function abortCode(signal: AbortSignal): string {
   const reason: unknown = signal.reason
@@ -934,15 +947,21 @@ export class AcpConnection {
     this.formElicitation = true
   }
 
-  /** ACP v1 握手：默认不声明能力；显式启用后才声明表单 elicitation，始终不声明 fs / terminal。 */
   supportsLoad = false
+  private archiveRecovery?: CodexArchiveRecovery
 
-  async initialize(signal: AbortSignal): Promise<void> {
+  /** Only a verified Codex owner resume opts into the session index. Never advertise fs or terminal. */
+  async initialize(signal: AbortSignal, recovery?: CodexArchiveRecovery): Promise<void> {
+    this.archiveRecovery = undefined
+    const index = this.preset === "codex" && recovery
     await this.request(
       METHOD_INITIALIZE,
       {
         protocolVersion: ACP_PROTOCOL_VERSION,
-        clientCapabilities: this.formElicitation ? { elicitation: { form: {} } } : {},
+        clientCapabilities: {
+          ...(this.formElicitation ? { elicitation: { form: {} } } : {}),
+          ...(index ? { _meta: { jetbrains: { air: { version: 1, capabilities: ["sessionIndex"] } } } } : {}),
+        },
         clientInfo: CLIENT_INFO,
       },
       signal,
@@ -952,6 +971,10 @@ export class AcpConnection {
           result.agentInfo.name === "deepseek-harness-acp" && caps?.loadSession !== true &&
           isRecord(caps?.sessionCapabilities) && isRecord(caps.sessionCapabilities.resume)
         this.supportsLoad = this.nativeHarness || caps?.loadSession === true
+        const supported = codexIndex(result)?.capabilities
+        if (index && this.supportsLoad && Array.isArray(supported) &&
+            ["sessionIndex", "sessionBatchGet", "sessionArchive"].every(key => supported.includes(key)))
+          this.archiveRecovery = index
         return validateInitialize(result)
       },
     )
@@ -974,6 +997,27 @@ export class AcpConnection {
 
   async loadSession(id: string, signal: AbortSignal): Promise<string> {
     if (!this.supportsLoad || !id) throw new AcpError("session_restore_failed")
+    try {
+      return await this.openSession(signal, id, false)
+    } catch (err) {
+      const recovery = this.archiveRecovery
+      if (!recovery || id !== recovery.sessionId || !(err instanceof AcpError) ||
+          err.accepted || err.code !== "codex_session_archived") throw err
+      // Consume this permission before changing anything. Never retry a
+      // mutation after a lost acknowledgement or a second archive.
+      this.archiveRecovery = undefined
+      const check = (archived: boolean) => this.request("_session/batch_get", { sessionIds: [id] }, signal, result => {
+        const rows = isRecord(result) ? result.sessions : undefined
+        const row = Array.isArray(rows) && rows.length === 1 ? rows[0] : undefined
+        return isRecord(row) && row.sessionId === id && row.cwd === this.sessionCwd &&
+          codexIndex(row)?.archived === archived ? true : null
+      })
+      await check(true)
+      recovery.authorize()
+      await this.request("_session/unarchive", { sessionId: id }, signal, result => isRecord(result) ? true : null)
+      await check(false)
+      recovery.authorize()
+    }
     return this.openSession(signal, id, false)
   }
 
@@ -1612,6 +1656,12 @@ export class AcpConnection {
       // Codex ACP 的 session/new 可只返回标准认证错误码，省略 data。
       if (error.code === -32000 || (isRecord(data) && data.reason === AUTH_REQUIRED_REASON)) {
         this.fail(ACP_ERROR.AUTH_REQUIRED)
+        return
+      }
+      if (entry.method === "session/load" && this.archiveRecovery && error.code === -32600 &&
+          isRecord(data) && data.reason === "archived" && data.sessionId === this.archiveRecovery.sessionId) {
+        this.detach(entry)
+        entry.reject(new AcpError("codex_session_archived"))
         return
       }
       if ((entry.method === "session/load" || (this.nativeHarness && entry.method === "session/resume")) && (

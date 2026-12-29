@@ -441,7 +441,17 @@ export class TurnRunner {
       if (!job.session) {
         restoring = !!native || frame.required
         connection.enableFormElicitation()
-        await connection.initialize(signal)
+        await connection.initialize(signal, resumeEmployee ? {
+          sessionId: native,
+          authorize: () => {
+            signal.throwIfAborted()
+            if (!personal() || !this.isOwner(frame) || this.background(scope) ||
+                this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native !== native ||
+                !(pinned ? checkCodexOwner(this.db, this.options, frame)
+                  : this.db.prepare("SELECT 1 FROM codex_personal_scopes WHERE scope=?").get(scope)))
+              throw new AcpError("session_restore_failed")
+          },
+        } : undefined)
         const policy = SESSION_POLICY[frame.preset].resume
         if ((frame.required && !native) || (policy !== "optional" && !connection.supportsLoad))
           throw new AcpError("session_restore_failed")
