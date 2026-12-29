@@ -1,7 +1,17 @@
 import { join } from "node:path"
 import { readdirSync, statSync } from "node:fs"
 import { setImmediate as yieldTurn } from "node:timers/promises"
-import { alerts, automation, batch, budget, due, enrolled, mergeItems } from "./automatic.js"
+import {
+  alerts,
+  automation,
+  batch,
+  budget,
+  due,
+  enrolled,
+  failureCode,
+  failureMessage,
+  mergeItems,
+} from "./automatic.js"
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import { z } from "zod"
 import { isSameOriginRequest, type AuthService } from "../admin/auth.js"
@@ -173,6 +183,7 @@ export function registerPortrait(
         saved.auto.processed = [...new Set([...saved.auto.processed, ...mode.fresh])].slice(-512)
         delete saved.auto.pending
         delete saved.auto.failed
+        delete saved.auto.reason
       }
       if (!items.length) {
         if (!manual) save(id, saved)
@@ -188,6 +199,9 @@ export function registerPortrait(
       }
       save(id, next)
       return { next, rows }
+    } catch (error) {
+      signal.throwIfAborted()
+      throw error
     } finally {
       busy.delete(id)
     }
@@ -235,10 +249,13 @@ export function registerPortrait(
     save(id, doc)
     try {
       await analyze(id, doc, model, settings.revision, selected, { fresh })
-    } catch {
+    } catch (error) {
+      if (closed) return
       const latest = read(id, owner)
       if (latest.revision === doc.revision && latest.auto?.model === auto.model) {
         latest.auto!.failed = true
+        latest.auto!.reason = failureCode(error)
+        latest.revision++
         save(id, latest)
       }
     }
@@ -343,6 +360,7 @@ export function registerPortrait(
             model: selectedModel(saved)?.label,
             id: auto?.model,
             failed: auto?.failed,
+            reason: auto?.failed ? failureMessage(auto.reason) : undefined,
             pending: !!auto?.pending,
             next: next > now ? next : 0,
           },
@@ -379,11 +397,9 @@ export function registerPortrait(
       const result = await analyze(id, doc, model, settings.revision, selected, { token })
       if (!result) return deny(422, "没有找到依据充分的内容，画像未更新。请尝试选择更多相关发言。")
       return view(result.next, result.rows)
-    } catch {
-      return deny(
-        503,
-        req.method === "GET" ? "暂时无法读取画像，请稍后重试" : "操作未完成，原画像已保留。请检查模型配置或稍后重试。",
-      )
+    } catch (error) {
+      if (req.method === "GET") return deny(503, "暂时无法读取画像，请稍后重试")
+      return deny(503, "操作未完成，原画像已保留。" + failureMessage(failureCode(error)) + "。")
     }
   }
   return {

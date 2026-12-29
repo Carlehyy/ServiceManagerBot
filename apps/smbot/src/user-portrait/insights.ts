@@ -60,13 +60,21 @@ const candidate = z.object({
   text: statement,
   refs: z.array(z.int().positive()).min(1).max(4),
 })
-function decode(text: string) {
-  return JSON.parse(
-    text
-      .trim()
-      .replace(/^```(?:json)?\s*/i, "")
-      .replace(/\s*```$/, ""),
-  )
+export class PortraitFormatError extends Error {
+  constructor() {
+    super("invalid_portrait_format")
+  }
+}
+
+function decode<T>(schema: z.ZodType<T>, text: string) {
+  // Some chat endpoints put a delimited reasoning preface in the text channel.
+  // Never search that preface for JSON or extract a fragment of a broken response.
+  const body = text.trim().replace(/^<think>[\s\S]*?<\/think>\s*/i, "")
+  try {
+    return schema.parse(JSON.parse(body.replace(/^```(?:json)?\s*|\s*```$/gi, "")))
+  } catch {
+    throw new PortraitFormatError()
+  }
 }
 
 export async function generate(
@@ -92,7 +100,7 @@ export async function generate(
     JSON.stringify({ messages }),
     "生成用户画像",
   )
-  const raw = z.object({ items: z.array(z.unknown()).max(32) }).parse(decode(draft))
+  const raw = decode(z.object({ items: z.array(z.unknown()).max(32) }), draft)
   const candidates = raw.items
     .flatMap((value) => {
       const item = candidate.safeParse(value).data
@@ -110,7 +118,7 @@ export async function generate(
     JSON.stringify({ messages, candidates }),
     "复核用户画像",
   )
-  const { keep } = z.object({ keep: z.array(z.int().positive()).max(32) }).parse(decode(review))
+  const { keep } = decode(z.object({ keep: z.array(z.int().positive()).max(32) }), review)
   const counts = new Map<string, number>()
   const seen = new Set<string>()
   return keep.flatMap((id) => {

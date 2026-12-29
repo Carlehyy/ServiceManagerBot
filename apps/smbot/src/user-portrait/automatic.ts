@@ -1,8 +1,26 @@
 import { z } from "zod"
-import { entry, fingerprint, key, type Sample } from "./insights.js"
+import { InferenceError, inferenceReasons } from "../model-config/inference-error.js"
+import { PortraitFormatError, entry, fingerprint, key, type Sample } from "./insights.js"
 
 const hour = 3600000
 const instant = z.int().nonnegative()
+const failures = {
+  ...inferenceReasons,
+  invalid_format: "模型回复的画像格式不完整，请重试或换用其他模型",
+  timeout: "画像分析超时，请稍后再试",
+  unknown: "请检查模型配置或稍后重试",
+}
+
+export function failureCode(error: unknown) {
+  if (error instanceof InferenceError) return error.code
+  if (error instanceof PortraitFormatError) return "invalid_format"
+  if (error instanceof Error && error.name === "TimeoutError") return "timeout"
+  return "unknown"
+}
+
+const reason = z.enum(Object.keys(failures) as (keyof typeof failures)[])
+export const failureMessage = (code?: keyof typeof failures) => failures[code ?? "unknown"]
+
 export const automation = z.strictObject({
   model: key.optional(),
   since: instant,
@@ -11,6 +29,7 @@ export const automation = z.strictObject({
   pending: instant.optional(),
   attempts: z.array(instant).max(3),
   failed: z.boolean().optional(),
+  reason: reason.optional(),
 })
 export type Automation = z.infer<typeof automation>
 type Item = z.infer<typeof entry>

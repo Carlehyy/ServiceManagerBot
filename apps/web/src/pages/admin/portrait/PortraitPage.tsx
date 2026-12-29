@@ -30,7 +30,7 @@ type Portrait = {
   selection: string[]
   hidden: number
   choices: { id: string; label: string }[]
-  auto: { enabled: boolean; model?: string; id?: string; failed?: boolean; pending: boolean; next: number }
+  auto: { enabled: boolean; model?: string; id?: string; failed?: boolean; reason?: string; pending: boolean; next: number }
   unread: boolean
   items: { category: string; text: string; refs: string[] }[]
 }
@@ -99,7 +99,7 @@ function Automatic({ data, pending, change, onModels }: {
             </Select> : <div><Button type="button" variant="outline" size="sm" onClick={onModels}>配置对话模型</Button></div>}
         <p className="text-sm text-muted-foreground">开启后，数字员工和超级助理中的新增发言将分批发送给所选模型，使用你的额度。每 24 小时最多 3 批，每批最多调用 2 次。暂停期间的发言不会补发。</p>
         {auto.model && <p className="text-sm text-muted-foreground" role="status">
-          {auto.failed ? '上次自动分析未完成，已保留原画像。' : auto.pending ? '新发言正在等待合并分析。' : '有新发现时，账户菜单会提醒你。'}
+          {auto.failed ? '上次自动分析未完成，已保留原画像。' + (auto.reason ? auto.reason + '。' : '') : auto.pending ? '新发言正在等待合并分析。' : '有新发现时，账户菜单会提醒你。'}
           {auto.next > 0 && ' 最早下次分析时间为 ' + new Date(auto.next).toLocaleString('zh-CN')}
         </p>}
       </div>

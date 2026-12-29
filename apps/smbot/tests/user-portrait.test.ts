@@ -137,6 +137,11 @@ it("uses two tool-free passes only on selection, saves independently, retains th
   const failed = await send({ ...payload, revision: 1 })
   expect(failed.statusCode).toBe(503)
   expect(failed.body).not.toContain("sensitive")
+  expect(failed.json().error).toContain("无法连接模型服务")
+  infer.mockResolvedValueOnce(new Response("private upstream detail", { status: 429 }))
+  const limited = await send({ ...payload, revision: 1 })
+  expect(limited.json().error).toContain("模型请求受限")
+  expect(limited.body).not.toContain("private upstream")
   expect((await read()).items).toEqual(result.json().items)
   agents.length = 0
   expect((await read()).hidden).toBeGreaterThan(0)
@@ -254,6 +259,7 @@ it("persists the attempt budget, never silently changes provider, and stops on p
   infer.mockRejectedValue(Error("down"))
   await worker.sweep(now + 31000)
   expect((await read()).auto.failed).toBe(true)
+  expect((await read()).auto.reason).toContain("无法连接模型服务")
   await worker.sweep(now + 2 * hour)
   expect(infer).toHaveBeenCalledTimes(1)
   await worker.sweep(now + 5 * hour)
@@ -336,3 +342,17 @@ it("manual analysis keeps its explicit scope and prevents reprocessing the same 
   expect(infer).toHaveBeenCalledTimes(2)
   expect(infer.mock.calls[0]?.[1]?.body).not.toContain("本周准备读书会的议程")
 }, 30000)
+
+it("accepts a delimited reasoning prefix but rejects ambiguous or incomplete JSON without using it as evidence", async () => {
+  const rows = [{ source: "数字员工" as const, id: "example", room: "room", text: "本周我正在筹备读书会" }]
+  const answer = '{"items":[{"category":"focus","text":"本周筹备读书会","refs":[1]}]}'
+  const infer = vi
+    .fn()
+    .mockResolvedValueOnce('<think>{"items":[]}</think>\n' + answer)
+    .mockResolvedValueOnce('{"keep":[1]}')
+  expect(await generate(rows, infer)).toEqual([{ category: "focus", text: "本周筹备读书会", refs: ["example"] }])
+  expect(infer).toHaveBeenCalledTimes(2)
+  for (const bad of ["<think>" + answer, answer + answer, "private upstream detail"]) {
+    await expect(generate(rows, async () => bad)).rejects.toThrow("invalid_portrait_format")
+  }
+})
