@@ -150,6 +150,7 @@ export function App() {
   const [pendingFeedback, setPendingFeedback] = useState(0)
   const [chatUnread, setChatUnread] = useState(0)
   // 平台用户侧栏的事件中枢待办计数：只有需要本人处理的事项才计数，助手顺利完成的不打扰。
+  const [teamNoticeSlot, setTeamNoticeSlot] = useState<HTMLDivElement | null>(null)
   const [decisionSlot, setDecisionSlot] = useState<HTMLDivElement | null>(null)
   const [pendingRouting, setPendingRouting] = useState(0)
   // 弹窗的触发按钮：关闭后把焦点交还给它。强制改密时没有工作区，保持为 null。
@@ -470,7 +471,7 @@ export function App() {
                 {/* 用户管理页要知道当前登录账号：自己所在的一行不给重置密码与停用（规则见 PlatformUsersTable 的 accountActions）。 */}
                 <div key={route} className={fillsWorkspace || fitProjectView ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
                   {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
-                    : route === '/todo' ? <ProjectsPage drafts={chatDrafts} key={user.username} username={user.username} unread={chatUnread} onUnread={setChatUnread} />
+                    : route === '/todo' ? <ProjectsPage noticeSlot={setTeamNoticeSlot} drafts={chatDrafts} key={user.username} username={user.username} unread={chatUnread} onUnread={setChatUnread} />
                     : route === '/user-portrait' ? <PortraitPage revision={portrait?.revision} key={user.username} username={user.username} onModels={() => navigate('/models')} />
                     : route === '/notes' ? <NotesPage key={user.username} username={user.username} />
                     : route === '/integrations' ? <IntegrationsPage key={user.username} username={user.username} />
@@ -481,7 +482,7 @@ export function App() {
             {user.role === 'user' && <MobileNavigation route={route} navigate={navigate} unread={chatUnread} />}
           </SidebarInset>
         </WorkspaceShell>
-        {user.role === 'user' && <Suspense fallback={null}><DecisionNotices key={user.username} username={user.username} slot={decisionSlot}/></Suspense>}
+        {user.role === 'user' && <Suspense fallback={null}><DecisionNotices key={user.username} username={user.username} slot={decisionSlot} workspaceSlot={teamNoticeSlot} /></Suspense>}
         </DecisionSlot.Provider>
       </CurrentAvatar.Provider>}
       {user && !needLogin && <ChangePasswordDialog

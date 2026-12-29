@@ -129,7 +129,11 @@ function useFeed(username: string, focus: string) {
   return { batch, active, refresh: () => refresh((v) => v + 1) }
 }
 
-export function DecisionNotices({ username, slot }: { username: string; slot: HTMLElement | null }) {
+export function DecisionNotices({ username, slot, workspaceSlot }: {
+  username: string
+  slot: HTMLElement | null
+  workspaceSlot?: HTMLElement | null
+}) {
   const [focus, select] = useState('')
   const [expanded, expand] = useState(false)
   const [reading, read] = useState<{ entry: Delivery; edit: boolean }>()
@@ -387,8 +391,10 @@ export function DecisionNotices({ username, slot }: { username: string; slot: HT
       </Card>
     )
   }
-  return slot ? (
-    createPortal(card, slot)
+  // Keep the assistant's own dialog first. An inline workspace card still reports the workspace surface.
+  const target = slot ?? workspaceSlot
+  return target ? (
+    createPortal(card, target)
   ) : (
     <aside className="fixed inset-x-3 bottom-20 z-40 max-h-[65dvh] overflow-y-auto sm:inset-x-auto sm:right-5 sm:bottom-5 sm:w-96">
       {card}

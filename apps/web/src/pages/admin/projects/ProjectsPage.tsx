@@ -46,13 +46,13 @@ function Loading() {
   )
 }
 
-type Props = { drafts: ChatDrafts; username: string; unread: number; onUnread: (count: number) => void }
+type Props = { noticeSlot?: (node: HTMLDivElement | null) => void; drafts: ChatDrafts; username: string; unread: number; onUnread: (count: number) => void }
 
 export default function ProjectsPage(props: Props) {
   return <DraftProvider username={props.username}><ProjectsContent {...props} /></DraftProvider>
 }
 
-function ProjectsContent({ username, unread, onUnread, drafts }: Props) {
+function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Props) {
   const [route, select] = useHashTabs(tabs, 'overview')
   const tab = route === 'mine' ? 'projects' : route
   const chatting = tab === 'members'
@@ -251,7 +251,7 @@ function ProjectsContent({ username, unread, onUnread, drafts }: Props) {
         >
           {chatting ? (
             <Suspense fallback={<Skeleton className="flex-1" />}>
-              <TeamChat viewer={username} onUnread={onUnread} peer={chatPeer(address)} drafts={drafts}
+              <TeamChat noticeSlot={noticeSlot} viewer={username} onUnread={onUnread} peer={chatPeer(address)} drafts={drafts}
                 data={data} failedProjects={failed} edit={edit} refreshProjects={refresh} />
             </Suspense>
           ) : failed ? (

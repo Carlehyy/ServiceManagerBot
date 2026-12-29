@@ -18,6 +18,7 @@ import { SaveFile } from './SaveFile'
 import { Thread } from './Thread'
 
 type Props = {
+  noticeSlot?: (node: HTMLDivElement | null) => void
   viewer: string
   onUnread: (count: number) => void
   peer: string
@@ -46,21 +47,22 @@ export default function TeamChat(props: Props) {
     if (fromList.current) history.back()
     else location.replace(chatAddress())
   }
-  return <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-1 md:grid-cols-[19rem_minmax(0,1fr)] xl:grid-cols-[21rem_minmax(0,1fr)]">
+  return <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_auto] md:grid-cols-[19rem_minmax(0,1fr)] xl:grid-cols-[21rem_minmax(0,1fr)]">
     <Contacts input={input} viewer={viewer} peer={peer} recent={recent} select={select} failed={failed} refresh={refresh}
       projects={data?.projects ?? []} drafts={all} current={contact} retryProjects={props.failedProjects ? props.refreshProjects : undefined} />
-    {!peer ? <div className="hidden items-center justify-center md:flex">
+    {!peer ? <div className="hidden items-center justify-center md:col-start-2 md:row-span-2 md:row-start-1 md:flex">
       <EmptyState icon={<MessagesSquare />} title="与同事私聊"
         desc="可以发送消息、图片和文件，也可以关联共同项目中的任务"
         action={<Button type="button" variant="outline" onClick={() => input.current?.focus()}>
           <Search data-icon="inline-start" />搜索同事
         </Button>} />
-    </div> : <section aria-label="私聊" className="flex min-h-0 min-w-0 flex-col md:pl-5">
+    </div> : <section aria-label="私聊" className="flex min-h-0 min-w-0 flex-col md:col-start-2 md:row-span-2 md:row-start-1 md:pl-5">
       {failed && <ChatError title="会话更新失败" retry={refresh} />}
       {!selected ? !failed && <Skeleton className="h-20 w-full" /> : !contact ?
         <EmptyState title="该成员已不可用" action={<Button type="button" variant="outline" onClick={back}>返回会话列表</Button>} /> :
         <Conversation key={peer} {...props} contact={contact} back={back} chat={chat} refresh={refresh} draft={all.get(peer)} />}
     </section>}
+    <div ref={props.noticeSlot} className="col-start-1 row-start-2 max-h-[27dvh] min-w-0 overflow-y-auto overscroll-contain pt-2 empty:hidden md:border-r md:pr-4" />
   </div>
 }
 
