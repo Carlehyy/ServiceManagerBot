@@ -65,7 +65,11 @@ export function saveMessages(db: DatabaseSync, me: number, time: number, batch: 
 
 function insertMessage(db: DatabaseSync, me: number, other: number, time: number,
   { clientId, text, files = [], task, reply, requireDraft }: Outgoing) {
-  const saved = db.prepare("SELECT id,recipient,text FROM messages WHERE sender=? AND client_id=?").get(me, clientId)
+  // Both forms identify the same confirmation on retries, including after the draft is gone.
+  const saved = requireDraft
+    ? db.prepare("SELECT id,recipient,text FROM messages WHERE sender=? AND client_id IN (?,?)")
+      .get(me, clientId, clientId + "/edited")
+    : db.prepare("SELECT id,recipient,text FROM messages WHERE sender=? AND client_id=?").get(me, clientId)
   let id: number
   if (saved) {
     if (saved.recipient !== other || saved.text !== text) throw new ReplayConflict()
@@ -78,9 +82,12 @@ function insertMessage(db: DatabaseSync, me: number, other: number, time: number
       throw new ReplayConflict()
   } else {
     // Check under the same write lock as the insert and the draft expiry trigger.
-    if (requireDraft && (!reply || !db.prepare(
-      "SELECT 1 FROM chat_replies WHERE recipient=? AND sender=? AND last=?"
-    ).get(me, other, reply))) throw new ReplayConflict()
+    if (requireDraft) {
+      const pending = reply && db.prepare("SELECT draft FROM chat_replies WHERE recipient=? AND sender=? AND last=?")
+        .get(me, other, reply)
+      if (!pending) throw new ReplayConflict()
+      if (text !== pending.draft) clientId += "/edited"
+    }
     id = Number(db.prepare("INSERT INTO messages(sender,recipient,client_id,text,time) VALUES(?,?,?,?,?)")
       .run(me, other, clientId, text, time).lastInsertRowid)
     if (task || reply) db.prepare("INSERT INTO message_links(message,task,reply) VALUES(?,?,?)")

@@ -798,7 +798,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
               <Switch id="chat-replies" checked={settings.chatReplies} disabled={busy}
                 onCheckedChange={chatReplies => setSettings({ ...settings, chatReplies })} />
             </div>
-            <FieldDescription>主模型会参考你和发件人此前最多 20 条私聊文字。你可以修改草稿，确认后才会发送。</FieldDescription>
+            <FieldDescription>助理会参考双方最近 20 条私聊，学习你对这位同事的称呼、语气和用词。草稿可修改，确认后才发送。</FieldDescription>
           </Field>}
           <section aria-labelledby="memory-heading" className="flex min-w-0 flex-col gap-3">
             <div className="flex flex-wrap items-center gap-2">

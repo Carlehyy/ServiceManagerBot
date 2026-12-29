@@ -303,8 +303,12 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
   function chatStep() {
     if (text === "概括并拟回复") {
       const data = messages.find((m: { role: string }) => m.role === "user").content
-      const { incoming, history } = JSON.parse(data.slice(data.indexOf("\n") + 1))
-      const previous = history.findLast((m: { from: string }) => m.from === "我")?.text
+      const { incoming, history, style } = JSON.parse(data.slice(data.indexOf("\n") + 1))
+      const previous = history.findLast((m: { sample?: string }) => m.sample)?.text
+      if (style?.openings?.length) return JSON.stringify({
+        summary: "同事提到" + incoming.join("、").slice(0, 100),
+        draft: style.openings[0] + "，我先看一下" + (style.emoji[0] ?? "。"),
+      })
       return JSON.stringify({ summary: "同事提到" + incoming.join("、").slice(0, 100),
         draft: previous ? "关于之前说的“" + previous.slice(0, 50) + "”，我再核对一下。" : "收到，我先看一下。" })
     }

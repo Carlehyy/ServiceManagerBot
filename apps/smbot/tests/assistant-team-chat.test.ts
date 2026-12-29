@@ -9,6 +9,7 @@ import { teamChatStore } from "../src/admin/team-chat.js"
 import { saveMessage } from "../src/admin/team-chat-files.js"
 import { Registry } from "../src/personal-assistant/registry.js"
 import { chatReceipt, teamChatProvider } from "../src/personal-assistant/team-chat.js"
+import { replyContext } from "../src/personal-assistant/chat-style.js"
 import { ChatDigests } from "../src/personal-assistant/chat-digests.js"
 import { documentSchema } from "../src/model-config/contract.js"
 import { ModelStorage } from "../src/model-config/storage.js"
@@ -230,4 +231,72 @@ it("拟稿时看过原消息不再提醒未读，仍保留草稿；中途关闭�
     expect(notices()[0]).toMatchObject({ count: 1, summary: "同事提到还有个问题" })
   }, { timeout: 10000 })
   expect(store().prepare("SELECT * FROM chat_replies").all()).toHaveLength(0)
+}, 35000)
+
+it("按收件人区分语气，不模仿来信、链接和批量通知，发相同问题得到不同草稿", async () => {
+  const { queue, send, doc, transport, notices, registry } = drafts()
+  for (const topic of ["方案", "资料", "时间"]) {
+    send(1, 2, "好嘞，" + topic + "我来看看哈～😊")
+    send(1, 3, "周工，麻烦您核对" + topic + "。")
+    send(2, 1, "烦请确认。")
+    send(1, 2, "劳烦，见 https://example.invalid")
+  }
+  const r = registry("告诉王明和周舟，提醒")
+  await r.invoke("prepare_team_message", { recipients: ["王明", "周舟"], text: "统一通知，提醒" })
+  await registry().commit(r.plan()!)
+  doc.chatSince = doc.replySince = queue.watermark()
+  send(2, 1, "帮忙看看？")
+  send(3, 1, "帮忙看看？")
+  queue.tick()
+  await vi.waitFor(() => expect(notices()).toMatchObject([
+    { username: "user3", draft: "周工，我先看一下。" }, { username: "user2", draft: "好嘞，我先看一下😊" },
+  ]), { timeout: 10000 })
+  expect(transport).toHaveBeenCalledTimes(2)
+  const input = transport.mock.calls.map(([, init]) => {
+    const request = JSON.parse(String(init!.body))
+    const raw = request.messages.find((m: { role: string }) => m.role === "user").content
+    return JSON.parse(raw.slice(raw.indexOf("\n") + 1))
+  })
+  const informal = input.find(i => i.style.openings[0] === "好嘞")
+  expect(informal.style).toMatchObject({ sampleCount: 3, expressions: ["好嘞"], particles: ["哈"],
+    punctuation: ["～"], emoji: ["😊"] })
+  expect(JSON.stringify(informal)).not.toContain("周工")
+  expect(informal.history.filter((m: { sample?: string }) => m.sample)).toHaveLength(3)
+  expect(input.find(i => i.style.openings[0] === "周工").style).toMatchObject({
+    sampleCount: 3, expressions: ["麻烦您"], punctuation: ["。"], emoji: [],
+  })
+}, 15000)
+
+it("长期习惯只传统计，不扩大原文窗口；样本少不把单句当偏好", () => {
+  const { store, send } = setup()
+  const profile = () => replyContext(store(), 1, 2, 1000, 1001)
+  send(1, 2, "好呀好呀好呀")
+  send(1, 2, "哈哈，单次用词")
+  expect(profile().style).toBeUndefined()
+  for (let i = 0; i < 65; i++) send(1, 2, "独特旧称，辛苦啦～")
+  for (let i = 0; i < 22; i++) send(2, 1, "确认收到此条")
+  const ctx = profile()
+  expect(ctx.history).toHaveLength(20)
+  expect(ctx.style).toMatchObject({ sampleCount: 60, expressions: ["辛苦啦"], openings: [], punctuation: ["～"] })
+  expect(JSON.stringify(ctx)).not.toContain("独特旧称")
+  for (let i = 0; i < 22; i++) send(1, 2, "好的，今天确认。")
+  expect(profile().style?.expressions[0]).toBe("好的")
+})
+
+it("只把发出的改稿作为新样本，取消、原样发送、改稿重试都不会重复学习", async () => {
+  const { queue, send, store, notices } = drafts()
+  for (const action of ["dismiss", "unchanged", "edit"]) {
+    const last = send(2, 1, action).id
+    queue.tick()
+    await vi.waitFor(() => expect(notices()[0]?.draft).toBeTruthy(), { timeout: 10000 })
+    const text = action === "dismiss" ? undefined : action === "edit" ? "好滴，等我一下哈" : notices()[0]!.draft
+    expect(queue.decide(1, last, "user2", "王明", text)).toBe(true)
+    if (text) {
+      expect(queue.decide(1, last, "user2", "王明", text)).toBe(true)
+      expect(queue.decide(1, last, "user2", "王明", text + "！")).toBe(false)
+    }
+  }
+  const { history } = replyContext(store(), 1, 2, 1000, 1001)
+  expect(history.filter(m => m.from === "我")).toHaveLength(2)
+  expect(history.filter(m => m.sample)).toEqual([expect.objectContaining({ text: "好滴，等我一下哈", sample: "本人改稿" })])
 }, 35000)
