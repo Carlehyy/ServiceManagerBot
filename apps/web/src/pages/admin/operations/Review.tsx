@@ -1,3 +1,4 @@
+import { LabelEditor } from './Quality'
 import { useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
@@ -93,6 +94,7 @@ export function Evidence({
           {data.source} · {time(data.at)} · {data.status}
           {data.aiModel && ' · ' + data.aiModel}
           {data.mode && ' · ' + data.mode}
+          {data.analysisVersion && ' · ' + data.analysisVersion}
         </DialogDescription>
       </DialogHeader>
       {back && (
@@ -104,7 +106,10 @@ export function Evidence({
         </div>
       )}
       <Lines
-        items={Object.entries(refs).map(([k, label]) => [label, data.evidence[k as keyof typeof refs] || '未采集'])}
+        items={Object.entries(refs).map(([k, label]) => [
+          label,
+          data.evidence[k as keyof typeof refs] || '未采集',
+        ])}
       />
       {!!data.attempts?.length && (
         <Lines
@@ -126,13 +131,30 @@ export function Evidence({
           {data.previous && (
             <Lines
               items={[
-                ['上次判断', [data.previous.mode, verdictLabel(data.previous.verdict)].filter(Boolean).join(' · ')],
+                [
+                  '上次判断',
+                  [
+                    data.previous.mode,
+                    verdictLabel(data.previous.verdict),
+                    data.previous.model,
+                    data.previous.version,
+                  ]
+                    .filter(Boolean)
+                    .join(' · '),
+                ],
               ]}
             />
           )}
           {data.modelVerdict && <Lines items={[['模型判断', verdictLabel(data.modelVerdict)]]} />}
           {!!data.checks?.length && <Lines items={[['核对记录', data.checks.join('\n')]]} />}
           <Diagnosis finding={data.analysis} ai={data.ai} />
+        </>
+      )}
+      {!!data.indicators?.length && <Lines items={[['需求与线索', data.indicators.join('、')]]} />}
+      {data.reference && (
+        <>
+          <Separator />
+          <LabelEditor data={data} save={save} busy={busy} />
         </>
       )}
       {mark && (
@@ -170,11 +192,13 @@ export function Review({
     [version, setVersion] = useState(''),
     [expected, setExpected] = useState('')
   const [pick, setPick] = useState(d.primary)
-  const targets = issues.filter((i) => i.source === d.source && d.id !== i.id && ['待复核', '已确认'].includes(i.state))
+  const targets = issues.filter(
+    (i) => i.source === d.source && d.id !== i.id && ['待复核', '已确认'].includes(i.state),
+  )
   const [target, setTarget] = useState(targets[0]?.id ?? '')
   const [feedback, setFeedback] = useState(d.feedback ?? 'none')
   const actions = [
-    ...(['待复核', '误报', '疑似复发'].includes(d.state) ? ['确认'] : []),
+    ...(['待复核', '误报', '疑似复发', '重评未复现'].includes(d.state) ? ['确认'] : []),
     ...(['已确认', '待验证', '疑似复发'].includes(d.state) ? ['登记改动'] : []),
     ...(d.state === '待验证'
       ? ['回归通过', '回归失败', ...(change?.passed && stats.observed && !stats.failed ? ['验证通过'] : [])]
@@ -227,6 +251,9 @@ export function Review({
           查看依据原文
         </Button>
       </div>
+      {d.state === '重评未复现' && (
+        <p className="text-sm text-muted-foreground">此处保留原告警。最新判断见依据原文。</p>
+      )}
       {d.correction && <Lines items={[['人工纠正', d.correction]]} />}
       {change && (
         <>
@@ -272,7 +299,9 @@ export function Review({
         ))}
       </div>
       {d.feedback && (
-        <p className="text-sm [overflow-wrap:anywhere]">反馈 · {d.options.find((o) => o.id === d.feedback)?.label}</p>
+        <p className="text-sm [overflow-wrap:anywhere]">
+          反馈 · {d.options.find((o) => o.id === d.feedback)?.label}
+        </p>
       )}
       <Separator />
       <SectionHead title="复核与跟进" />
@@ -290,7 +319,12 @@ export function Review({
         <>
           <Field>
             <FieldLabel htmlFor="ops-version">生效版本</FieldLabel>
-            <Input id="ops-version" value={version} maxLength={80} onChange={(e) => setVersion(e.target.value)} />
+            <Input
+              id="ops-version"
+              value={version}
+              maxLength={80}
+              onChange={(e) => setVersion(e.target.value)}
+            />
           </Field>
           <Field>
             <FieldLabel htmlFor="ops-expected">预期结果</FieldLabel>
@@ -318,7 +352,10 @@ export function Review({
           label="成员反馈"
           value={feedback}
           change={setFeedback}
-          options={[{ label: '不关联', value: 'none' }, ...d.options.map((o) => ({ label: o.label, value: o.id }))]}
+          options={[
+            { label: '不关联', value: 'none' },
+            ...d.options.map((o) => ({ label: o.label, value: o.id })),
+          ]}
         />
       )}
       {(compare || action === '拆分') && key && (

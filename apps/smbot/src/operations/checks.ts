@@ -1,7 +1,10 @@
 import type { Diagnosis } from "./diagnosis.js"
 import type { Evidence, Sources } from "./sources.js"
 
-export type Observation = { kind: "交稿版次" | "耗时异常" | "回复格式" | "文件一致性"; result: string }
+export type Observation = {
+  kind: "交稿版次" | "耗时异常" | "回复格式" | "文件一致性" | "历史状态" | "任务未达成" | "时区待核"
+  result: string
+}
 const hidden = "（敏感内容已隐藏）"
 
 export function versionCheck(question: string, answer: string, n: string, index: number, version?: number) {
@@ -29,19 +32,30 @@ export function versionCheck(question: string, answer: string, n: string, index:
     ),
   ])
   const label = "第" + index + "项"
-  if (!versions.length && parts.some((p) => /(?:无法|不能|未能)(?:核实|确定|获取|查到)|版次未知|没有权限/.test(p)))
+  if (
+    !versions.length &&
+    parts.some((p) => /(?:无法|不能|未能)(?:核实|确定|获取|查到)|版次未知|没有权限/.test(p))
+  )
     return
   if (!versions.length) return label + "未明确版次" + (version ? "，当时最新交稿为 V" + version : "")
   const found = versions
     .map((m) => m[1] ?? m[2] ?? "1")
     .map((x) =>
-      /^\d+$/.test(x) ? Number(x) : ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"].indexOf(x),
+      /^\d+$/.test(x)
+        ? Number(x)
+        : ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"].indexOf(x),
     )
   if (version && found.every((x) => x > 0) && !found.includes(version))
     return label + "答复版次与记录不符，当时最新交稿为 V" + version
 }
 
-export function checkTiming(times: number[], question: string, checks: string[], observations: Observation[]) {
+export function checkTiming(
+  times: number[],
+  question: string,
+  checks: string[],
+  observations: Observation[],
+  indicators?: string[],
+) {
   const elapsed = times[0]
   if (
     !elapsed ||
@@ -58,10 +72,15 @@ export function checkTiming(times: number[], question: string, checks: string[],
   if (median <= 0) return
   const fact = "同一成员近一天同类请求共 " + n + " 次，耗时中位数 " + median + " ms，执行环境可能不同"
   checks.push(fact)
+  if (elapsed >= 15000 && elapsed >= 3 * median && elapsed - median >= 10000 && elapsed < 90000) {
+    indicators?.push("相对偏慢")
+    checks.push("短任务相对偏慢，仅观察，需在相同环境复测")
+  }
   if (elapsed >= 90000 && elapsed >= 2 * median && elapsed - median >= 60000) {
     observations.push({
       kind: "耗时异常",
-      result: "耗时异常，本次 " + elapsed + " ms，为中位数的 " + (elapsed / median).toFixed(2) + " 倍。" + fact,
+      result:
+        "耗时异常，本次 " + elapsed + " ms，为中位数的 " + (elapsed / median).toFixed(2) + " 倍。" + fact,
     })
   }
 }
@@ -92,7 +111,9 @@ export function inspectDelivery(
         q,
       )
     const two =
-      /(?:第[一1]行|只[回复输出返回]{2}[两二2]行)[\s\S]{0,160}第[二2]行[^，,。；;\n]{0,30}(?:链接|下载|link)/i.test(q)
+      /(?:第[一1]行|只[回复输出返回]{2}[两二2]行)[\s\S]{0,160}第[二2]行[^，,。；;\n]{0,30}(?:链接|下载|link)/i.test(
+        q,
+      )
     if (one && lines.length > 1 && !/(?:不要|不用|无需)(?:只|仅)/.test(q))
       observations.push({ kind: "回复格式", result: "要求仅回复一行，实际" + info })
     else if (
@@ -102,7 +123,10 @@ export function inspectDelivery(
       !lines[1]?.trim() &&
       lines.slice(2).some((l) => /\]\([^)]*\)/.test(l))
     )
-      observations.push({ kind: "回复格式", result: "指定第二行放下载链接，实际第二行为空，链接出现在后续行" })
+      observations.push({
+        kind: "回复格式",
+        result: "指定第二行放下载链接，实际第二行为空，链接出现在后续行",
+      })
   }
   const files = sources.digital
     .prepare(
@@ -111,7 +135,9 @@ export function inspectDelivery(
     )
     .all(id)
   if (!files.length) return
-  const failed = files.filter((f) => !f.saved && (f.failed || sources.failedDeliveries?.has(String(f.id)))).length
+  const failed = files.filter(
+    (f) => !f.saved && (f.failed || sources.failedDeliveries?.has(String(f.id))),
+  ).length
   const sent = files.filter((f) => f.sent).length
   checks.push(
     "登记文件 " +
@@ -140,6 +166,24 @@ export function inspectDelivery(
 export function ruleFinding(o: Observation): Diagnosis {
   const timing = o.kind === "耗时异常"
   const [title, cause, suggestion, test] = {
+    任务未达成: [
+      "请求执行失败，任务未达成",
+      "会话可能被占用、无法确认空闲或执行端不可用",
+      "保留安全保护，提示可恢复条件，跟踪后续重试是否成功",
+      "模拟会话忙和恢复空闲，检查首次未发送、恢复后仅执行一次并可见结果",
+    ],
+    历史状态: [
+      "问候中主动提及未经核实的历史文件状态",
+      "可能沿用了旧快照，缺少本轮读取证据",
+      "简单问候不主动带出文件位置，引用旧结果时标明时点",
+      "上轮操作文件后单独问候，核对不回显位置、不保证当前状态",
+    ],
+    时区待核: [
+      "聊天消息时间未标时区，需核对",
+      "工具返回 UTC，显示时间可能未转换",
+      "按使用者时区显示并注明换算口径，区分碰面和活动开始时间",
+      "用跨日消息比对原始 UTC 和本地显示，核对日期、时区和活动安排",
+    ],
     交稿版次: [
       "查询交稿版次时遗漏或误报版本号",
       "可能用稿件描述替代了版次，或把修改中理解为未交稿",
@@ -153,10 +197,10 @@ export function ruleFinding(o: Observation): Diagnosis {
       "用同类请求重复测量，核对中位数和慢请求，并排除主动等待",
     ],
     回复格式: [
-      "回复行数或链接位置不符合要求",
+      "回复格式与交付要求不符",
       "可能由自动附加链接或段落分隔引起",
-      "生成最终答复时校验行数和链接位置",
-      "分别要求仅一行和第二行放链接，核对实际行数及空行",
+      "交付前核对正文长度、句数、行数与链接位置",
+      "分开测试限字限句、仅一行和第二行放链接，单列依据不计入正文",
     ],
     文件一致性: [
       "回复与归档文件不一致",
@@ -166,12 +210,16 @@ export function ruleFinding(o: Observation): Diagnosis {
     ],
   }[o.kind] as [string, string, string, string]
   return {
-    verdict: timing ? "疑似问题" : "问题",
+    verdict: timing || o.kind === "时区待核" || o.kind === "历史状态" ? "疑似问题" : "问题",
     title,
-    category: timing ? "效率与成本" : "任务达成",
+    category: timing ? "效率与成本" : o.kind === "任务未达成" ? "可靠性" : "任务达成",
     severity: o.kind === "回复格式" ? "低" : "中",
     scene: o.kind,
-    refs: timing ? ["question", "receipt"] : ["question", "answer", "receipt"],
+    refs: timing
+      ? ["question", "receipt"]
+      : o.kind === "时区待核"
+        ? ["answer", "steps"]
+        : ["question", "answer", "receipt"],
     goal: "核对" + o.kind,
     result: o.result,
     cause,

@@ -1,8 +1,21 @@
-import { attach, Conflict, verification, type Command, type Entry, type Review, type Snapshot } from "./ledger.js"
+import {
+  attach,
+  Conflict,
+  verification,
+  type Command,
+  type Entry,
+  type Review,
+  type Snapshot,
+} from "./ledger.js"
 import { rule } from "./diagnosis.js"
 
-export const related = (s: Snapshot, id: string) => Array.from(s.entries.values()).filter((r) => r.issue === id)
-export function review(s: Snapshot, c: Exclude<Command, { action: "设置" | "分析" }>, now: number) {
+export const related = (s: Snapshot, id: string) =>
+  Array.from(s.entries.values()).filter((r) => r.issue === id)
+export function review(
+  s: Snapshot,
+  c: Exclude<Command, { action: "设置" | "分析" | "评估标注" }>,
+  now: number,
+) {
   const r = "key" in c ? s.entries.get(c.key) : undefined
   const record = (issue: Review, action: string, note: string) => {
     issue.events = [...issue.events.slice(-49), { at: now, action, note }]
@@ -35,6 +48,26 @@ export function review(s: Snapshot, c: Exclude<Command, { action: "设置" | "�
   const rows = related(s, v.id)
   const origin = rows.find((e) => !e.positive)!
   let note = "note" in c ? c.note : ""
+  // A group decision is not a ground-truth label for every member or secondary signal.
+  if (
+    (c.action === "确认" || c.action === "误报") &&
+    rows.length === 1 &&
+    !origin.parent &&
+    !origin.extras?.length &&
+    !origin.concealed &&
+    !origin.recheck &&
+    origin.ai &&
+    (!origin.label || origin.label.generated)
+  ) {
+    origin.label = {
+      origin: "管理员",
+      expected: c.action === "确认" ? "应告警" : "不告警",
+      signals: [],
+      at: now,
+      generated: true,
+    }
+    origin.labelVersion = (origin.labelVersion ?? 0) + 1
+  }
   switch (c.action) {
     case "确认":
       v.state = "已确认"
@@ -75,7 +108,8 @@ export function review(s: Snapshot, c: Exclude<Command, { action: "设置" | "�
       return record(target, "合并", "已人工核对并合并同类案例")
     }
     case "拆分": {
-      if (!r || r.issue !== v.id || rows.filter((e) => !e.positive).length < 2 || r.positive) throw new Conflict()
+      if (!r || r.issue !== v.id || rows.filter((e) => !e.positive).length < 2 || r.positive)
+        throw new Conflict()
       r.manual = true
       const split = attach(s, r, now)
       record(v, c.action, note)
@@ -120,6 +154,7 @@ export function review(s: Snapshot, c: Exclude<Command, { action: "设置" | "�
 }
 
 export function mainFinding(rows: Entry[]) {
-  const active = rows.filter((r) => !r.positive)
+  const current = rows.filter((r) => !r.positive && !r.superseded)
+  const active = current.length ? current : rows.filter((r) => !r.positive)
   return active.find((r) => r.ai?.verdict === "问题") ?? active.find((r) => r.finding) ?? active[0]!
 }

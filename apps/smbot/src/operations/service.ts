@@ -1,5 +1,6 @@
+import { alarming, facts, indicators, verdict, labelRevision, quality, snapshot } from "./quality.js"
 import { ruleFinding } from "./checks.js"
-import { assess, eligible, recordChecks, verdict } from "./assessment.js"
+import { assess, eligible, recordChecks } from "./assessment.js"
 import type { Attempt, Detail, Original, Overview } from "./contract.js"
 import { randomInt } from "node:crypto"
 import { setImmediate as yieldTurn } from "node:timers/promises"
@@ -23,12 +24,26 @@ import { redactor } from "./semantic.js"
 import { hash, mask, sources } from "./sources.js"
 
 const today = (now: number) => Math.floor((now + 8 * 3600000) / day)
-const states = { 疑似复发: 5, 待复核: 4, 已确认: 3, 待验证: 2, 已验证: 1, 误报: 0 }
+const rubric = "语义核验 3"
+function canRun(r: Entry, s: Snapshot) {
+  return r.benchmark ? !!r.label && !!r.ai && !r.concealed && !r.parent : eligible(r, s)
+}
+function viewState(v: import("./ledger.js").Review, rows: Entry[]): keyof typeof states {
+  return v.state === "待复核" &&
+    !v.events.length &&
+    !v.change &&
+    rows.length &&
+    rows.every((r) => r.superseded)
+    ? "重评未复现"
+    : v.state
+}
+const states = { 重评未复现: -1, 疑似复发: 5, 待复核: 4, 已确认: 3, 待验证: 2, 已验证: 1, 误报: 0 }
 function candidates(s: Snapshot, r: Entry, semantic: boolean) {
   const result: Candidate[] = []
   for (const v of [...s.reviews.values()].sort((a, b) => Number(!!b.change) - Number(!!a.change))) {
     if (v.state === "误报" || v.id === r.issue) continue
     const rows = related(s, v.id)
+    if (viewState(v, rows) === "重评未复现") continue
     const e = mainFinding(rows)
     const d = e?.finding
     if (
@@ -63,7 +78,7 @@ const signalVersion = 2
 function needsAnalysis(r: Entry, s: Snapshot, active?: Selection, semantic = false) {
   if (r.concealed || r.parent) return false
   if (!r.checked) return true
-  if (semantic) return !!active && r.recheck === active.id && eligible(r, s)
+  if (semantic) return !!active && r.recheck === active.id && canRun(r, s)
   // Only retry inconclusive, unreviewed assessments on their original provider.
   return (
     active?.scope === "signals" &&
@@ -105,7 +120,9 @@ export class Operations {
     return next?.id === m.id && next.revision === m.revision
   }
   private charge() {
-    this.ledger.db.prepare("INSERT INTO calls VALUES(?,1) ON CONFLICT(date) DO UPDATE SET n=n+1").run(today(this.now()))
+    this.ledger.db
+      .prepare("INSERT INTO calls VALUES(?,1) ON CONFLICT(date) DO UPDATE SET n=n+1")
+      .run(today(this.now()))
   }
   async trial(modelId: string, key: string, revision: number, semantic = false) {
     const settings = this.ledger.settings()
@@ -141,7 +158,11 @@ export class Operations {
         !this.valid(this.ledger.reconcile(this.now()), entry, context)
       )
         throw new Conflict()
-      return { result: assess(result, context?.observations ?? []), model: chosen.label, used: this.used() }
+      return {
+        result: assess(result, context?.observations ?? [], context),
+        model: chosen.label,
+        used: this.used(),
+      }
     } finally {
       this.active = undefined
     }
@@ -164,7 +185,8 @@ export class Operations {
   assistant = (uid: number, room: string, id: string) => {
     try {
       const user = this.ledger.sources.auth.pluginIdentity(uid)
-      if (user) this.ledger.remember({ source: "超级助理", uid, room, id, owner: hash(user.owner), at: this.now() })
+      if (user)
+        this.ledger.remember({ source: "超级助理", uid, room, id, owner: hash(user.owner), at: this.now() })
     } catch {
       this.error = true
     }
@@ -172,7 +194,9 @@ export class Operations {
   search = (hits: number) => {
     try {
       this.ledger.db
-        .prepare(`INSERT INTO searches VALUES(?,1,?) ON CONFLICT(date) DO UPDATE SET n=n+1,empty=empty+excluded.empty`)
+        .prepare(
+          `INSERT INTO searches VALUES(?,1,?) ON CONFLICT(date) DO UPDATE SET n=n+1,empty=empty+excluded.empty`,
+        )
         .run(today(this.now()), Number(!hits))
     } catch {
       this.error = true
@@ -210,6 +234,13 @@ export class Operations {
         analysis: r.decision ?? r.ai ?? r.finding,
         modelVerdict: origin.ai?.verdict,
         attempts: origin.attempts,
+        quality: quality(origin),
+        indicators: facts(origin),
+        reference:
+          origin.ai && !origin.recheck && !origin.concealed
+            ? { key: origin.key, revision: labelRevision(origin), options: indicators }
+            : undefined,
+        analysisVersion: origin.analysisVersion,
         observations: origin.observations?.map((o) => ({
           ...o,
           issue:
@@ -239,9 +270,14 @@ export class Operations {
         (manual || (r.tries < 3 && (r.retry ?? 0) <= this.now())),
     )
     // Finish the explicitly selected cohort first, oldest evidence first.
-    const requested = pending.filter((e) => e.recheck).sort((a, b) => a.tries - b.tries || a.ref.at - b.ref.at)
+    const requested = pending
+      .filter((e) => e.recheck)
+      .sort((a, b) => a.tries - b.tries || a.ref.at - b.ref.at)
     if (requested.length) return requested[0]
-    if (semantic && [...s.entries.values()].some((e) => e.recheck === active.id && eligible(e, s) && e.tries < 3))
+    if (
+      semantic &&
+      [...s.entries.values()].some((e) => e.recheck === active.id && canRun(e, s) && e.tries < 3)
+    )
       return
     const priority = pending.filter((e) => e.issue || e.signal)
     const normal = pending.filter((e) => !e.issue && !e.signal && !["已取消", "已替代"].includes(e.status))
@@ -342,7 +378,7 @@ export class Operations {
           continue
         }
         const observations = context?.observations ?? []
-        const d = assess(raw, observations)
+        const d = assess(raw, observations, context)
         const target = d.match ? list[d.match - 1]?.id : undefined
         if (target && s.reviews.get(target)?.revision !== revisions[d.match - 1]) {
           attempt.status = "上下文变化"
@@ -350,11 +386,14 @@ export class Operations {
           continue
         }
         attempt.status = "成功"
+        const protect = !!r.benchmark && !eligible(r, s)
         const preserve = !!(r.recheck && r.issue)
         this.failure = undefined
-        if (r.recheck && r.ai)
-          r.previous = { verdict: verdict(r)!, mode: r.mode ?? (r.signalVersion ? "分类分析" : undefined) }
+        if (r.recheck && r.ai) r.previous = snapshot(r)
         delete r.recheck
+        delete r.benchmark
+        r.indicators = context?.indicators
+        r.analysisVersion = context ? rubric : undefined
         r.mode = semantic ? "脱敏语义" : active.scope === "signals" ? "分类分析" : "私有分析"
         if (context) {
           const redact = redactor(context.identities)
@@ -368,18 +407,29 @@ export class Operations {
         r.checked = this.now()
         r.tries = 0
         delete r.retry
+        if (protect) {
+          r.observations = observations
+          this.ledger.save(s)
+          db.prepare("UPDATE settings SET last=? WHERE id=1").run(this.now())
+          await yieldTurn()
+          continue
+        }
         const current = r.issue ? s.reviews.get(r.issue) : undefined
         const keepSignal =
-          !!r.signal && ["执行失败", "执行中断", "操作结果不确定", "仅有受理回执", "成员纠正"].includes(r.signal)
+          !!r.signal &&
+          ["执行失败", "执行中断", "操作结果不确定", "仅有受理回执", "成员纠正"].includes(r.signal)
         if (preserve && current) {
           // An explicit recheck must never delete, move or merge the original review.
-          if ((d.verdict === "问题" || d.verdict === "疑似问题") && d.category === r.finding?.category) r.finding = d
+          r.superseded = !alarming(d.verdict) && !keepSignal
+          if (alarming(d.verdict)) r.finding = d
+          for (const x of r.extras ?? []) x.superseded = !observations.some((o) => o.kind === x.ruleKind)
           current.revision++
         } else if (keepSignal && d.verdict === "正常") {
           if (current) current.revision++
         } else if (
           !r.manual &&
-          (!current || (current.state === "待复核" && !current.events.length && related(s, current.id).length === 1))
+          (!current ||
+            (current.state === "待复核" && !current.events.length && related(s, current.id).length === 1))
         ) {
           if (current && (target || d.verdict === "正常")) {
             s.reviews.delete(current.id)
@@ -407,6 +457,36 @@ export class Operations {
     }
   }
   command(c: Command) {
+    if (c.action === "评估标注") {
+      const s = this.ledger.reconcile(this.now())
+      const used = new Set<string>()
+      for (const item of c.items) {
+        const r = s.entries.get(item.key)
+        if (
+          !r ||
+          r.parent ||
+          r.concealed ||
+          !r.ai ||
+          r.recheck ||
+          used.has(item.key) ||
+          item.revision !== labelRevision(r) ||
+          (c.origin === "独立复核" && (r.label?.origin === "管理员" || !item.expected))
+        )
+          throw new Conflict()
+        used.add(item.key)
+        r.labelVersion = (r.labelVersion ?? 0) + 1
+        r.label = item.expected
+          ? {
+              expected: item.expected,
+              signals: [...new Set(item.signals)],
+              origin: c.origin ?? "管理员",
+              at: this.now(),
+            }
+          : undefined
+      }
+      this.ledger.save(s)
+      return
+    }
     if (c.action === "设置") {
       const { options, selection, semantic } = this.catalog()
       const selected = c.model === undefined ? selection : c.model
@@ -423,13 +503,20 @@ export class Operations {
           for (const r of s.entries.values())
             if (r.recheck) {
               delete r.recheck
+              delete r.benchmark
               r.tries = 0
               delete r.retry
               updates.set(r.key, r)
             }
         for (const key of new Set(c.recheck)) {
           const r = s.entries.get(key)
-          if (!r || !eligible(r, s, !!c.includePending) || r.recheck) throw new Conflict()
+          if (
+            !r ||
+            r.recheck ||
+            (c.benchmark ? !r.label || !r.ai || r.parent || r.concealed : !eligible(r, s, !!c.includePending))
+          )
+            throw new Conflict()
+          r.benchmark = c.benchmark
           r.recheck = selected!
           r.attempts = []
           r.tries = 0
@@ -437,9 +524,14 @@ export class Operations {
           updates.set(key, r)
         }
       }
-      this.ledger.configure(c.revision, c.paused, c.limit, next ? "semantic:" + selected : selected, changed, [
-        ...updates.values(),
-      ])
+      this.ledger.configure(
+        c.revision,
+        c.paused,
+        c.limit,
+        next ? "semantic:" + selected : selected,
+        changed,
+        [...updates.values()],
+      )
       this.failure = undefined
       this.active?.abort()
       return
@@ -479,12 +571,18 @@ export class Operations {
         return [
           {
             id: v.id,
-            state: v.state,
+            state: viewState(v, all),
             revision: v.revision,
             source: r.ref.source,
             title: correction?.slice(0, 80) ?? r.finding?.title ?? "来源更新，需复核",
             severity,
-            strength: r.manual ? "人工标记" : r.parent || r.decision ? "规则核验" : r.ai ? "AI 研判" : "规则线索",
+            strength: r.manual
+              ? "人工标记"
+              : r.parent || r.decision
+                ? "规则核验"
+                : r.ai
+                  ? "AI 研判"
+                  : "规则线索",
             count: distinct(subset),
             members: new Set(subset.map((e) => e.ref.owner)).size,
             recent,
@@ -519,7 +617,10 @@ export class Operations {
         positive: r.positive,
         verdict: verdict(r),
         mode: r.mode,
-        requested: !!r.recheck && eligible(r, s),
+        requested: !!r.recheck && canRun(r, s),
+        labelRevision: labelRevision(r),
+        indicators: facts(r),
+        quality: quality(r),
         eligible: eligible(r, s) && !r.recheck,
         concealed: r.concealed,
         scene: r.concealed ? "问答内容已遮盖" : (r.ai?.scene ?? "场景待分析"),
@@ -586,15 +687,25 @@ export class Operations {
     const feedback = this.feedback?.list() ?? []
     const link = v.feedback && feedback.find((x) => x.id === v.feedback)
     const correction = [...v.events].reverse().find((e) => e.action === "纠正")?.note
-    const refs = (r: Entry) => ({ key: r.key, at: r.ref.at, status: r.status, positive: r.positive, checked: !!r.ai })
+    const refs = (r: Entry) => ({
+      key: r.key,
+      at: r.ref.at,
+      status: r.status,
+      positive: r.positive,
+      checked: !!r.ai,
+    })
     return {
       ...v,
+      state: viewState(v, rows),
       correction,
       feedback: link ? link.id : undefined,
       options: feedback
         .filter((f) => f.id === v.feedback || rows.some((r) => r.ref.uid === f.userId))
         .slice(0, 50)
-        .map((f) => ({ id: f.id, label: f.createdAt.slice(0, 10) + " · " + mask(f.description).slice(0, 60) })),
+        .map((f) => ({
+          id: f.id,
+          label: f.createdAt.slice(0, 10) + " · " + mask(f.description).slice(0, 60),
+        })),
       source: main.ref.source,
       analysis: main.finding,
       ai: !!main.ai && !main.decision,
@@ -603,7 +714,9 @@ export class Operations {
       rows: rows.map(refs),
       available: v.change
         ? [...s.entries.values()]
-            .filter((r) => !r.parent && !r.issue && r.ref.source === main.ref.source && r.ref.at > v.change!.at)
+            .filter(
+              (r) => !r.parent && !r.issue && r.ref.source === main.ref.source && r.ref.at > v.change!.at,
+            )
             .map(refs)
         : [],
     }

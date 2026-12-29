@@ -1,3 +1,4 @@
+import { labeling, type Label, type snapshot } from "./quality.js"
 import type { Attempt } from "./contract.js"
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync } from "node:fs"
@@ -31,6 +32,7 @@ export interface Entry {
   positive?: boolean
   concealed?: boolean
   recheck?: string
+  benchmark?: boolean
   attempts?: Attempt[]
   observations?: { kind: string; result: string; issue?: string }[]
   decision?: Diagnosis
@@ -39,7 +41,12 @@ export interface Entry {
   extras?: Entry[]
   ruleKind?: string
   mode?: string
-  previous?: { verdict: string; mode?: string }
+  previous?: ReturnType<typeof snapshot>
+  label?: Label
+  labelVersion?: number
+  indicators?: string[]
+  analysisVersion?: string
+  superseded?: boolean
   checks?: string[]
   signalVersion?: number
   aiModel?: string
@@ -67,11 +74,13 @@ const text = z
 const edit = { id: z.uuid(), revision: z.int().nonnegative() }
 const key = z.hex().length(64)
 export const command = z.discriminatedUnion("action", [
+  labeling,
   z.strictObject({
     action: z.literal("设置"),
     model: key.nullable().optional(),
     semantic: z.boolean().optional(),
     includePending: z.boolean().optional(),
+    benchmark: z.boolean().optional(),
     recheck: z.array(key).min(1).max(capacity).optional(),
     revision: z.int(),
     paused: z.boolean(),
@@ -186,7 +195,8 @@ export class Ledger {
       if (!result.changes) throw new Conflict()
       this.db.prepare("INSERT OR REPLACE INTO selection VALUES (1,?)").run(selected)
       const update = this.db.prepare("UPDATE records SET data=? WHERE k=?")
-      for (const row of updates) if (!update.run(this.cipher.seal(1, row, true), row.key).changes) throw new Conflict()
+      for (const row of updates)
+        if (!update.run(this.cipher.seal(1, row, true), row.key).changes) throw new Conflict()
       this.db.exec("COMMIT")
     } catch (error) {
       this.db.exec("ROLLBACK")

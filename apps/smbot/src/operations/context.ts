@@ -1,3 +1,4 @@
+import { deliveryFacts, turnFacts, factSet } from "./facts.js"
 import { versionCheck, checkTiming, inspectDelivery, type Observation } from "./checks.js"
 import { day, type Entry, type Snapshot } from "./ledger.js"
 import { hash, type Evidence, type Sources } from "./sources.js"
@@ -25,9 +26,12 @@ function progress(
       .all(r.ref.uid, "%" + n + "%")
       .filter((i) => new RegExp("#\\s*" + n + "(?!\\d)").test(String(i.title)))
     const item = items[0]?.id
-    if (items.length !== 1 || !item || !rows.some((e) => e.ref.source === "事件中枢" && e.ref.id === item)) continue
+    if (items.length !== 1 || !item || !rows.some((e) => e.ref.source === "事件中枢" && e.ref.id === item))
+      continue
     const delivered = db
-      .prepare("SELECT count(*) n,max(created) latest FROM sr_deliveries WHERE owner=? AND item=? AND created<=?")
+      .prepare(
+        "SELECT count(*) n,max(created) latest FROM sr_deliveries WHERE owner=? AND item=? AND created<=?",
+      )
       .get(r.ref.uid, item, r.ref.at)!
     const version = sources.versionAt?.(r.ref.uid, String(item), r.ref.at)
     if (version) facts.push("#" + n + " 当时最新交稿版次为 V" + version)
@@ -61,8 +65,9 @@ export function contextFor(sources: Sources, s: Snapshot, r: Entry, e: Evidence)
   const rows = [...s.entries.values()].filter(
     (x) => x.ref.uid === uid && x.ref.owner === owner && !x.concealed && !x.parent,
   )
-  const checks: string[] = []
-  const observations: Observation[] = []
+  const facts = factSet()
+  const { checks, observations } = facts
+  const past: Parameters<typeof turnFacts>[2] = []
   const previous: NonNullable<Context["previous"]> = []
   if (sources.routing) {
     for (const row of sources.routing
@@ -72,6 +77,7 @@ export function contextFor(sources: Sources, s: Snapshot, r: Entry, e: Evidence)
   }
   if (source === "超级助理") checks.push(...progress(sources, rows, r, e, observations))
   const redact = redactor(identities)
+  if (source === "事件中枢") deliveryFacts(sources, r, e, facts)
   if (source !== "事件中枢") {
     const member = sources.auth.pluginIdentity(uid)
     if (!member || hash(member.owner) !== owner) throw Error("owner changed")
@@ -94,10 +100,14 @@ export function contextFor(sources: Sources, s: Snapshot, r: Entry, e: Evidence)
       // Digital timestamps are start times. Concurrent runs may start later and finish earlier.
       const finished = x.ref.at + (x.elapsed ?? 0)
       if (finished > at + (r.elapsed ?? 0)) continue
+      if (x.ref.at < at - day && previous.length >= 2 && past.length >= 40) break
+      const sameRoom = !!(conversation
+        ? cid && conversation.get(x.ref.id)?.conversation_id === cid
+        : x.ref.room && x.ref.room === r.ref.room)
       const prior =
         finished < at &&
-        previous.length < 2 &&
-        (conversation ? cid && conversation.get(x.ref.id)?.conversation_id === cid : x.ref.room === r.ref.room)
+        ((sameRoom && previous.length < 2) ||
+          (past.length < 40 && (sameRoom || (x.ref.at >= at - day && x.environment === r.environment))))
       const compare =
         source === "数字员工" &&
         r.elapsed &&
@@ -110,15 +120,18 @@ export function contextFor(sources: Sources, s: Snapshot, r: Entry, e: Evidence)
       if (!prior && !compare) continue
       const p = get(x)
       if (!p) continue
-      if (prior) previous.unshift({ question: p.question, answer: p.answer })
+      if (prior) past.push({ entry: x, evidence: p, sameRoom })
+      if (prior && sameRoom && previous.length < 2)
+        previous.unshift({ question: p.question, answer: p.answer })
       if (compare) {
         compared++
         if (template(p.question) === target) similar.push(x.elapsed!)
       }
     }
-    checkTiming(similar, e.question, checks, observations)
+    turnFacts(r, e, past, facts)
+    checkTiming(similar, e.question, checks, observations, facts.indicators)
   }
   if (source === "数字员工") inspectDelivery(sources, id, e, checks, observations)
   checks.push(...observations.map((o) => o.kind + "核验：" + o.result))
-  return { identities, previous, checks, observations }
+  return { ...facts, identities, previous }
 }

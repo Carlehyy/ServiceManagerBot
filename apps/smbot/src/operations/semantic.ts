@@ -4,6 +4,9 @@ import { candidateSignals, categories } from "./models.js"
 import type { Candidate } from "./diagnosis.js"
 
 export type Context = {
+  draft?: { body: string; evidence: string }
+  indicators?: string[]
+  constraints?: string[]
   identities: string[]
   previous?: Pick<Evidence, "question" | "answer">[]
   checks?: string[]
@@ -19,6 +22,7 @@ export function redactor(identities: string[] = []) {
     (name) => new RegExp(name.normalize("NFKC").replace(/[.*+?^$\x7b\x7d()|[\]\\]/g, "\\$&"), "gi"),
   )
   const aliases = new Map<string, string>()
+  const files = new Map<string, string>()
   return (value: string) => {
     if (value === hidden || value.length > 128000) return hidden
     let text = value.normalize("NFKC").replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu, "")
@@ -33,6 +37,13 @@ export function redactor(identities: string[] = []) {
       .replace(/\b(?:gh[pousr]_|github_pat_|xox[baprs]-|AKIA|sk-|eyJ)[\w.-]{8,}/gi, "〔凭证〕")
       .replace(/(?:\+?86[- ]?)?1[3-9]\d(?:[ -]?\d){8}|\d{6}(?:19|20)\d{9}[\dXx]/g, "〔个人信息〕")
       .replace(/\b(?:https?|ftp|file|wss?|smb):\/\/[^\s\u4e00-\u9fff,;)\]<>]+/gi, "〔地址〕")
+      .replace(
+        /(^|[^\w./\\@-])([\w\p{L}.-]{1,160}\.(?:txt|csv|md|json|pdf|docx?|xlsx?|pptx?|zip|log|jpe?g|png|tsv|yaml|yml|xml|html?))(?=$|[^\w./\\@-])/giu,
+        (_, lead: string, name: string) => {
+          if (!files.has(name)) files.set(name, "〔文件名" + (files.size + 1) + "〕")
+          return lead + files.get(name)
+        },
+      )
       .replace(/[\w.+%-]{1,128}@[\w.-]+|@[\w.-]+/g, "〔账号〕")
       .replace(
         /(?:[A-Za-z]:[\\/]|\\\\|\.{0,2}\/)(?:[^\s"'()<>|,;，。\]\n\\/]+[\\/])*[^\s"'()<>|,;，。\]\n\\/]*/gu,
@@ -90,7 +101,9 @@ export const semanticRequest = z
       .max(8),
   })
   .refine((d) =>
-    [d.material.question, d.material.answer].some((t) => t.trim() && t !== hidden && t !== hidden.normalize("NFKC")),
+    [d.material.question, d.material.answer].some(
+      (t) => t.trim() && t !== hidden && t !== hidden.normalize("NFKC"),
+    ),
   )
 
 export function semanticData(source: Source, e: Evidence, list: Candidate[], context: Context) {
@@ -100,14 +113,27 @@ export function semanticData(source: Source, e: Evidence, list: Candidate[], con
     return s.length <= n ? s : s.slice(0, n / 2 - 8) + "...省略..." + s.slice(-n / 2)
   }
   const question = text(e.question, 3000),
-    answer = text(e.answer, 3000)
-  const receipt = text([e.receipt, ...(context.checks ?? [])].join("\n"), 1500)
-  const trail = e.steps?.replace(/(^|\n)\d{4}-\d\d-\d\dT[\d:.]+Z /g, "$1").replace(/\{[^{}\n]*\}/g, "〔结构数据省略〕")
+    answer = text(context.draft?.body ?? e.answer, 3000)
+  const receipt = text(
+    [
+      e.receipt,
+      ...(context.checks ?? []),
+      ...(context.draft ? ["另列依据（不计入正文）：" + text(context.draft.evidence, 400)] : []),
+    ].join("\n"),
+    1500,
+  )
+  const trail = e.steps
+    ?.replace(/(^|\n)\d{4}-\d\d-\d\dT[\d:.]+Z /g, "$1")
+    .replace(/\{[^{}\n]*\}/g, "〔结构数据省略〕")
   const steps = [
     trail && text(trail, 2400),
+    context.previous?.length ? "仅附部分历史，不代表会话起点。" : undefined,
     ...(context.previous ?? [])
       .slice(-2)
-      .map((p, i) => "此前第" + (i + 1) + "轮提问：" + text(p.question, 300) + "\n此前回复：" + text(p.answer, 440)),
+      .map(
+        (p, i) =>
+          "最近片段" + (i + 1) + "提问：" + text(p.question, 300) + "\n此前回复：" + text(p.answer, 440),
+      ),
   ]
     .filter(Boolean)
     .join("\n")

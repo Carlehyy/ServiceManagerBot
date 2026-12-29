@@ -41,7 +41,13 @@ export function Settings({
   const [history, setHistory] = useState('new')
   const semantic = current?.scope === 'signals' && method === '脱敏语义'
   const eligible = samples.filter((r) => r.eligible).map((r) => r.key)
-  const recheck = semantic && history === 'all' && eligible.length ? eligible : undefined
+  const labelled = samples.filter((s) => s.quality && !s.requested && s.verdict).map((s) => s.key)
+  const recheck =
+    semantic && history === 'labelled' && labelled.length
+      ? labelled
+      : semantic && history === 'all' && eligible.length
+        ? eligible
+        : undefined
   const missing = model !== 'none' && !current
   const selected = samples.find((r) => r.key === key)
   function clear() {
@@ -121,14 +127,19 @@ export function Settings({
               setHistory('new')
             }}
           />
-          {semantic && eligible.length > 0 && (
+          {semantic && (eligible.length > 0 || labelled.length > 0) && (
             <Choice
               visible
               label="历史案例"
               value={history}
               options={[
                 { value: 'new', label: '不追加重评' },
-                { value: 'all', label: '重评近 ' + data.days + ' 天可用的 ' + eligible.length + ' 条' },
+                ...(eligible.length
+                  ? [{ value: 'all', label: '重评近 ' + data.days + ' 天可用的 ' + eligible.length + ' 条' }]
+                  : []),
+                ...(labelled.length
+                  ? [{ value: 'labelled', label: '重评评估样本 ' + labelled.length + ' 条' }]
+                  : []),
               ]}
               change={setHistory}
             />
@@ -137,7 +148,7 @@ export function Settings({
       )}
       <p className="text-sm text-muted-foreground">
         {semantic
-          ? '向所选公网模型发送脱敏后的问答、必要前文和执行证据。重评计入每日额度，包含尚未人工复核的事项，保留原有关联。'
+          ? '向所选公网模型发送脱敏后的问答、必要前文和执行证据。重评计入每日额度，包含尚未人工复核的事项，保留原有关联。评估样本不发送标注，不改变人工复核状态。'
           : current?.scope === 'signals'
             ? '复用平台模型，仅向模型服务商发送本地提取的固定分类和状态。原文、备注和身份信息留在本地，具体原因需对照原文核实。'
             : current?.scope === 'private'
@@ -152,7 +163,9 @@ export function Settings({
         </a>
       )}
       <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-        {current && <Choice visible label="定时分析" value={state} options={['自动', '暂停']} change={setState} />}
+        {current && (
+          <Choice visible label="定时分析" value={state} options={['自动', '暂停']} change={setState} />
+        )}
         <Field>
           <FieldLabel htmlFor="ops-limit">每日调用上限</FieldLabel>
           <Input
@@ -186,6 +199,7 @@ export function Settings({
             model: current?.id ?? null,
             semantic,
             recheck,
+            benchmark: recheck && history === 'labelled' ? true : undefined,
             includePending: recheck ? true : undefined,
             limit: Number(limit),
             paused: state === '暂停',
@@ -229,7 +243,13 @@ export function Settings({
                 disabled={stale || busy || a.busy || running || !selected || a.used >= a.limit}
               >
                 {running && <Spinner data-icon="inline-start" />}
-                {running ? '正在试分析' : a.busy ? '其他分析进行中' : a.used >= a.limit ? '今日额度已用完' : '试分析'}
+                {running
+                  ? '正在试分析'
+                  : a.busy
+                    ? '其他分析进行中'
+                    : a.used >= a.limit
+                      ? '今日额度已用完'
+                      : '试分析'}
               </Button>
               {error && (
                 <Alert variant="warning">

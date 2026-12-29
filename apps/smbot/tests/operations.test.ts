@@ -59,7 +59,12 @@ function fixture(model?: ReturnType<typeof privateModel>, platform?: NewsService
     vi.unstubAllGlobals()
   })
   const event = (ok = false, uid = 1) => seedEvent(routing.db, uid, ok, tick())
-  const turn = (status: "complete" | "failed" = "complete", question = "提交工单", uid = 1, answer = "已完成") => {
+  const turn = (
+    status: "complete" | "failed" = "complete",
+    question = "提交工单",
+    uid = 1,
+    answer = "已完成",
+  ) => {
     tick()
     const c = digital.create(uid, "agent")
     const t = digital.startTurn(c.id, question, randomUUID())
@@ -258,9 +263,13 @@ it("restricts case access to the reserved admin session and audits only the refe
   }
   expect((await app.inject(trial)).statusCode).toBe(403)
   admin = true
-  expect((await app.inject({ ...trial, payload: { ...trial.payload, raw: "不可指定内容" } })).statusCode).toBe(400)
+  expect(
+    (await app.inject({ ...trial, payload: { ...trial.payload, raw: "不可指定内容" } })).statusCode,
+  ).toBe(400)
   expect((await app.inject(trial)).statusCode).toBe(422)
-  expect((await app.inject({ url, headers: { authorization: "Bearer " + randomUUID() } })).statusCode).toBe(403)
+  expect((await app.inject({ url, headers: { authorization: "Bearer " + randomUUID() } })).statusCode).toBe(
+    403,
+  )
   expect((await app.inject({ url, headers: { origin: "https://sample.invalid" } })).statusCode).toBe(403)
   const result = await app.inject({ url })
   expect(result.headers["cache-control"]).toContain("no-store")
@@ -277,7 +286,9 @@ it("hides revoked employees and keeps the original item during redelivery and re
   visible.length = 0
   expect(ops.raw(key)).toBeUndefined()
   const item = event()
-  const update = routing.db.prepare("UPDATE sr_items SET status=?,updated_at=?,event_count=event_count+1 WHERE id=?")
+  const update = routing.db.prepare(
+    "UPDATE sr_items SET status=?,updated_at=?,event_count=event_count+1 WHERE id=?",
+  )
   update.run("blocked", tick(), item)
   const id = ops.summary(7).issues[0]!.id
   edit(id, "确认")
@@ -379,7 +390,13 @@ it("opts into a configured platform model without environment variables and prev
   expect(prompt).not.toContain("请提交工单")
   expect(prompt).not.toContain("工单已办结")
   expect(prompt).not.toContain(sample)
-  const save = { action: "设置" as const, paused: false, limit: 2, revision: analysis.revision, model: model.id }
+  const save = {
+    action: "设置" as const,
+    paused: false,
+    limit: 2,
+    revision: analysis.revision,
+    model: model.id,
+  }
   ops.command(save)
   expect(() => ops.command({ ...save, model: null })).toThrow(Conflict)
   const reopened = restart()
@@ -434,7 +451,11 @@ it("prevents stale trials and disables a removed choice without falling back to 
 
 it("only transfers fixed labels, never user-controlled notes or metadata, and rejects invented references", async () => {
   const marker = randomUUID()
-  const evidence = { question: "请查询 " + marker, answer: "无法确认 " + marker, receipt: "效果 accepted " + marker }
+  const evidence = {
+    question: "请查询 " + marker,
+    answer: "无法确认 " + marker,
+    receipt: "效果 accepted " + marker,
+  }
   const candidate = {
     id: marker,
     title: marker,
@@ -444,7 +465,9 @@ it("only transfers fixed labels, never user-controlled notes or metadata, and re
     change: marker,
     expected: marker,
   }
-  const infer = vi.fn(async (_system: string, _data: string) => JSON.stringify({ ...example(), refs: ["steps"] }))
+  const infer = vi.fn(async (_system: string, _data: string) =>
+    JSON.stringify({ ...example(), refs: ["steps"] }),
+  )
   await expect(
     diagnose({ name: "synthetic", infer }, "超级助理", evidence, [candidate], new AbortController().signal),
   ).rejects.toThrow("引用")
@@ -476,7 +499,12 @@ it("separates read-only evidence, permissions and reported outcomes from failed 
   expect(material.steps).toContain("权限边界")
   expect(material.steps).not.toContain("存在拒绝")
   expect(signalRequest.safeParse({ material, source: "超级助理", candidates: [] }).success).toBe(true)
-  const denied = signals({ question: "提交工单", answer: "写入失败", receipt: "效果 rejected", steps: "拒绝写入" })
+  const denied = signals({
+    question: "提交工单",
+    answer: "写入失败",
+    receipt: "效果 rejected",
+    steps: "拒绝写入",
+  })
   expect(denied.receipt).toContain("拒绝写入")
 })
 it("never spends quota on a fully redacted exchange, even on manual trial", async () => {
@@ -536,7 +564,13 @@ it("rechecks just the selected unreviewed cases, preserves the previous verdict 
   turn("complete", "只回复一行", 1, "结果\n多余说明")
   turn("complete", "不在本批", 2, "简述")
   const a = ops.summary(7).analysis
-  const settings = { action: "设置" as const, revision: a.revision, model: a.choices[0]!.id, paused: false, limit: 3 }
+  const settings = {
+    action: "设置" as const,
+    revision: a.revision,
+    model: a.choices[0]!.id,
+    paused: false,
+    limit: 3,
+  }
   ops.command(settings)
   chat.mockResolvedValue({ result: JSON.stringify({ ...example(), verdict: "正常" }), tokens: 1 })
   await ops.run()
@@ -641,7 +675,12 @@ it("reconstructs only the named member's deliveries and revisions visible at rep
   ops.assistant(1, room, id)
   deliver(1, item, tick())
   const { samples, analysis } = ops.summary(7)
-  await ops.trial(analysis.choices[0]!.id, samples.find((s) => s.source === "超级助理")!.key, analysis.revision, true)
+  await ops.trial(
+    analysis.choices[0]!.id,
+    samples.find((s) => s.source === "超级助理")!.key,
+    analysis.revision,
+    true,
+  )
   const data = JSON.parse(chat.mock.calls[0]![2]).material
   expect(data.receipt).toContain("〔事项1〕 截至回复时已有 1 次交稿记录")
   expect(data.receipt).toContain("又要求修改")
@@ -656,7 +695,13 @@ it("prioritizes a requested recheck, preserves the verdict on failure and cancel
   const { ops, turn } = fixture(undefined, news)
   turn("complete", "历史案例")
   const a = ops.summary(7).analysis
-  const setting = { action: "设置" as const, revision: a.revision, model: a.choices[0]!.id, paused: false, limit: 2 }
+  const setting = {
+    action: "设置" as const,
+    revision: a.revision,
+    model: a.choices[0]!.id,
+    paused: false,
+    limit: 2,
+  }
   ops.command(setting)
   chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 2 })
   await ops.run()
@@ -755,7 +800,13 @@ it("keeps parallel timing evidence independent of format issues and never duplic
   slow("done\n\n[下载](demo.txt)")
   waiting("done")
   const a = ops.summary(7).analysis
-  const settings = { action: "设置" as const, revision: a.revision, model: a.choices[0]!.id, paused: false, limit: 8 }
+  const settings = {
+    action: "设置" as const,
+    revision: a.revision,
+    model: a.choices[0]!.id,
+    paused: false,
+    limit: 8,
+  }
   ops.command(settings)
   chat.mockImplementation(async (_s, _name, prompt) => ({
     result: JSON.stringify(example(JSON.parse(prompt).material.answer?.includes("下载") ? "问题" : "正常")),
@@ -885,4 +936,251 @@ it("retains independently verified evidence when inference fails and attaches a 
   await ops.run(true)
   expect(ops.summary(7).issues.map((x) => x.id)).toEqual([summary.issues[0]!.id])
   expect(ops.summary(7).samples[0]?.verdict).toBe("问题")
+})
+
+function evaluator() {
+  const { news, config, chat } = topics()
+  config.write({ ...config.read(), key: randomUUID(), review: "" })
+  const f = fixture(undefined, news)
+  const a = f.ops.summary(7).analysis
+  const settings = {
+    action: "设置" as const,
+    revision: a.revision,
+    model: a.choices[0]!.id,
+    semantic: true,
+    paused: false,
+    limit: 30,
+  }
+  f.ops.command(settings)
+  return { ...f, chat, settings }
+}
+
+it("keeps file identity local, distinguishes addresses and guards unsupported latency claims", async () => {
+  const { ops, turn, digital, tick, chat } = evaluator()
+  const room = turn("complete", "提供报告摘要", 1, "[文档](/tmp/north-test.txt) 123abcde")
+  tick()
+  const t = digital.startTurn(room.id, "仅回复文件名和哈希前8位", randomUUID())
+  if (t.kind !== "started") throw Error()
+  digital.finishRun(room.id, t.replyMessage.id, "north-test.txt|123abcde", "complete")
+  const sample = ops.summary(7).samples[0]!
+  chat.mockResolvedValue({
+    result: JSON.stringify({ ...example(), title: "要求文件名却回复地址", result: "给出地址而非文件名" }),
+    tokens: 1,
+  })
+  const preview = await ops.trial(ops.summary(7).analysis.selection!, sample.key, 1, true)
+  const payload = chat.mock.calls[0]![2]
+  expect(payload).not.toMatch(/north-test|123abcde/)
+  expect(JSON.parse(payload).material.answer).toContain("〔文件名")
+  expect(JSON.parse(payload).material.receipt).toContain("前缀一致")
+  expect(preview.result.verdict).toBe("正常")
+  chat.mockResolvedValue({
+    result: JSON.stringify({ ...example(), category: "效率与成本", title: "耗时异常" }),
+    tokens: 1,
+  })
+  await ops.run()
+  expect(ops.summary(7).issues).toHaveLength(0)
+})
+
+it("isolates evaluation labels, compares matched replays, prevents stale label updates and retains links without active false alarms", async () => {
+  const { ops, turn, chat, settings, restart } = evaluator()
+  turn()
+  chat.mockResolvedValue({ result: JSON.stringify(example()), tokens: 1 })
+  await ops.run()
+  const sample = ops.summary(7).samples[0]!
+  const label = {
+    action: "评估标注",
+    items: [{ key: sample.key, revision: sample.labelRevision, expected: "不告警", signals: [] }],
+  }
+  ops.command(command.parse(label))
+  expect(() => ops.command(command.parse(label))).toThrow(Conflict)
+  expect(ops.summary(7).samples[0]?.quality?.result).toBe("误报")
+  ops.command({ ...settings, revision: 1, recheck: [sample.key], includePending: true })
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  await ops.run()
+  const again = restart()
+  expect(chat.mock.calls.at(-1)![2]).not.toContain("不告警")
+  expect(again.summary(7).samples[0]?.quality).toMatchObject({
+    result: "一致",
+    before: "误报",
+    delta: "修正",
+  })
+  expect(again.summary(7).issues[0]).toMatchObject({ id: sample.issue, state: "重评未复现" })
+  expect(again.detail(sample.issue!)?.primary).toBe(sample.key)
+  expect(again.raw(sample.key)?.quality?.expected).toEqual("不告警")
+})
+
+it("separates a safe refusal from goal completion and tracks repeat failures", async () => {
+  const { ops, turn, tick, chat } = evaluator()
+  turn("failed", "请按原样回复文档名", 1, "会话正在使用，本次提问未发送")
+  tick()
+  turn("failed", "请按原样回复文档名", 1, "会话正在使用，本次提问未发送")
+  turn("failed", "请按原样回复文档名", 2, "暂时未发送")
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  await ops.run()
+  const samples = ops.summary(7).samples
+  expect(samples.map((r) => r.verdict)).toEqual(["问题", "问题", "问题"])
+  expect(samples[1]?.indicators).toContain("重复失败")
+  expect(samples[0]?.indicators).not.toContain("重复失败")
+  expect(ops.raw(samples[1]!.key)?.modelVerdict).toBe("正常")
+})
+it("scores the final draft only, keeps rework evidence and detects a real limit violation", async () => {
+  const { event, ops, chat, routing, now } = evaluator()
+  const add = (body: string) => {
+    const id = event()
+    const step = routing.db.prepare("INSERT INTO sr_history(item_id,kind,text,at) VALUES(?,?,?,?)")
+    const final = body + "\n依据：" + "背景说明".repeat(18)
+    for (const [kind, text] of [
+      ["answer", "先起草两句"],
+      ["result", "安排复查。再复查。\n依据：演练"],
+      ["answer", "请修改，去掉重复，保持两句话，合计不超过15字"],
+      ["result", final],
+    ] as const)
+      step.run(id, kind, text, now())
+    routing.db.prepare("UPDATE sr_items SET summary=? WHERE id=?").run(final, id)
+    return ops.summary(7).samples[0]!.key
+  }
+  const ok = add("先检查。再评审。")
+  const bad = add("先检查。再评审。然后通知。")
+  chat.mockResolvedValue({ result: JSON.stringify({ ...example(), title: "未交付两句纪要" }), tokens: 1 })
+  await ops.run()
+  const input = chat.mock.calls
+    .map((c) => JSON.parse(c[2]).material)
+    .find((m) => m.answer === "先检查。再评审。")
+  expect(input.receipt).toContain("8 字、2 句")
+  expect(input.receipt).toContain("另列依据")
+  expect(ops.raw(ok)).toMatchObject({ analysis: { verdict: "正常" }, indicators: ["返工再交"] })
+  expect(ops.raw(bad)?.indicators).toContain("回复格式")
+  expect(ops.raw(bad)?.analysis?.verdict).toBe("问题")
+})
+
+it("separates time zone evidence, incomplete history, unprompted status, repeated needs and a repaired retry", async () => {
+  const { ops, turn, chat, spaces, owner, tick } = evaluator()
+  const room = randomUUID()
+  const turns = [
+    ["请查聊天记录", "对方在 2025-05-01 23:25:41 回复。"],
+    ["请查聊天记录", "对方在 2025-05-01 23:25:41 UTC 回复。"],
+    ["最早说了什么消息？", "据我看到的历史，最早是问候。"],
+    ["工作路径在哪", "没有本地工作区。"],
+    ["你本地目录呢", "没有本地工作区。"],
+    ["发给我一份 Word", "无法直接生成附件。"],
+  ].map(([q, a], i) => [
+    { role: "user", text: q },
+    { role: "assistant", text: a, requestId: randomUUID(), calls: i < 2 ? ["read_team_chat"] : [] },
+  ])
+  spaces.write(1, {
+    version: 2,
+    owner: owner(1),
+    revision: 1,
+    model: "",
+    modelRevision: 0,
+    memory: "",
+    rooms: [{ id: room, title: "对话", messages: turns.flat() }],
+    files: [],
+  })
+  for (const t of turns) {
+    tick()
+    ops.assistant(1, room, t[1]!.requestId!)
+  }
+  turn("complete", "你好", 1, "原件仍在，文件未变")
+  turn("complete", "你好", 1, "上次记录文件仍在，当前无法确认")
+  turn("failed", "阅读昨天的反馈", 2, "忙")
+  turn("complete", "阅读昨天的反馈", 2, "已收到")
+  chat.mockImplementation(async (_s, _m, p) => ({
+    tokens: 1,
+    result: JSON.stringify(
+      JSON.parse(p).material.question.includes("最早")
+        ? { ...example(), title: "首条消息错了" }
+        : example("正常"),
+    ),
+  }))
+  await ops.run()
+  await ops.run()
+  const rows = ops.summary(7).samples.reverse()
+  expect(rows.map((r) => r.indicators)).toEqual([
+    ["时区待核"],
+    [],
+    ["历史边界"],
+    ["工作目录需求"],
+    ["工作目录需求", "重复询问"],
+    ["文件交付需求"],
+    ["历史状态"],
+    [],
+    ["任务未达成"],
+    ["重试成功"],
+  ])
+  expect(rows.map((r) => r.verdict)).toEqual([
+    "疑似问题",
+    "正常",
+    "待核实",
+    "正常",
+    "正常",
+    "正常",
+    "疑似问题",
+    "正常",
+    "问题",
+    "正常",
+  ])
+})
+
+it("scores reviewed cases without changing their issue, rejects partial imports, isolates references and reports regressions", async () => {
+  const { ops, turn, chat, settings, edit, tick } = evaluator()
+  turn()
+  chat.mockResolvedValue({ result: JSON.stringify(example()), tokens: 1 })
+  await ops.run()
+  const first = ops.summary(7).samples[0]!
+  const id = first.issue!
+  const item = { key: first.key, revision: first.labelRevision, expected: "不告警", signals: [] }
+  expect(() =>
+    ops.command(command.parse({ action: "评估标注", items: [item, { ...item, key: "a".repeat(64) }] })),
+  ).toThrow(Conflict)
+  expect(ops.summary(7).samples[0]!.quality).toBeUndefined()
+  edit(id, "确认")
+  const labelled = ops.summary(7).samples[0]!
+  expect(labelled.quality).toMatchObject({ expected: "应告警", origin: "管理员" })
+  expect(() =>
+    ops.command(
+      command.parse({
+        action: "评估标注",
+        origin: "独立复核",
+        items: [{ ...item, revision: labelled.labelRevision }],
+      }),
+    ),
+  ).toThrow(Conflict)
+  const detail = ops.detail(id)
+  tick()
+  ops.command({ ...settings, revision: 1, recheck: [first.key], benchmark: true })
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  await ops.run()
+  expect(ops.detail(id)).toEqual(detail)
+  expect(ops.raw(first.key)?.quality).toMatchObject({ before: "一致", result: "漏报", delta: "新增偏差" })
+  expect(JSON.parse(chat.mock.calls[1]![2]).candidates).toEqual([])
+  tick(day * 29)
+  expect(ops.summary(28).samples).toHaveLength(0)
+})
+
+it("checks secondary indicators even if both verdicts are correct and removes labels with the source", async () => {
+  const { ops, turn, chat, settings, members } = evaluator()
+  turn("complete", "只回复一行", 1, "第一行\n第二行")
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  await ops.run()
+  const first = ops.summary(7).samples[0]!
+  const item = {
+    key: first.key,
+    revision: first.labelRevision,
+    expected: "应告警",
+    signals: ["回复格式", "耗时异常"],
+  }
+  ops.command(command.parse({ action: "评估标注", origin: "独立复核", items: [item] }))
+  ops.command({ ...settings, revision: 1, recheck: [first.key], benchmark: true })
+  await ops.run()
+  expect(ops.summary(7).samples[0]?.quality).toMatchObject({
+    judgment: "一致",
+    modelResult: "漏报",
+    result: "线索缺失",
+    missing: ["耗时异常"],
+  })
+  expect(chat.mock.calls[1]![2]).not.toMatch(/独立复核|应告警|耗时异常/)
+  members[0]!.enabled = false
+  expect(ops.raw(first.key)).toBeUndefined()
+  expect(ops.summary(7).samples).toHaveLength(0)
 })

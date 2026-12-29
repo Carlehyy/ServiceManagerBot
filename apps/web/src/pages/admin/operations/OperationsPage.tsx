@@ -1,3 +1,4 @@
+import { QualityPanel, matchesQuality } from './Quality'
 import { useEffect, useState, useRef } from 'react'
 import { RefreshCw, Settings2, ScanSearch, Activity } from 'lucide-react'
 import { toast } from 'sonner'
@@ -30,7 +31,8 @@ import { Evidence, Review } from './Review'
 import { Settings } from './Settings'
 
 const tabs = ['改进事项', '使用与需求', '运行健康']
-const conclusion = (r: SampleRow) => (r.concealed ? '已遮盖' : r.requested ? '待重评' : verdictLabel(r.verdict))
+const conclusion = (r: SampleRow) =>
+  r.concealed ? '已遮盖' : r.requested ? '待重评' : verdictLabel(r.verdict)
 const all = '全部来源'
 function issueParam() {
   return new URLSearchParams(window.location.search).get('issue') ?? ''
@@ -42,6 +44,7 @@ export default function OperationsPage() {
     [status, setStatus] = useState('全部状态'),
     [verdict, setVerdict] = useState('全部判断'),
     [filter, setFilter] = useState(''),
+    [score, setScore] = useState('全部案例'),
     [scene, setScene] = useState('全部场景')
   const [data, setData] = useState<Overview>(),
     [error, setError] = useState(''),
@@ -175,11 +178,12 @@ export default function OperationsPage() {
   const pending = data?.issues.filter((i) => ['待复核', '疑似复发'].includes(i.state)).length ?? 0
   const changeSource = (v: string) => {
     setSource(v)
+    setScore('全部案例')
     setScene('全部场景')
   }
   const list = (rows: SampleRow[], health = false) => (
     <Grid
-      key={source + scene + selectedVerdict + days + tab}
+      key={source + scene + selectedVerdict + days + tab + score}
       rows={rows}
       title={health ? '异常记录' : '任务案例'}
       empty={health ? '所选范围没有规则异常' : '所选范围暂无案例'}
@@ -197,11 +201,27 @@ export default function OperationsPage() {
         [
           health ? '异常线索' : '任务场景',
           180,
-          (r) => <span className="whitespace-normal [overflow-wrap:anywhere]">{health ? r.signal : r.scene}</span>,
+          (r) => (
+            <span className="whitespace-normal [overflow-wrap:anywhere]">{health ? r.signal : r.scene}</span>
+          ),
         ],
         ['可见结果', 180, (r) => r.status],
         ['耗时', 85, (r) => (r.elapsed === undefined ? '未知' : r.elapsed + ' ms')],
-        ['分析', 110, (r) => <Status value={conclusion(r)} />],
+        [
+          '分析',
+          130,
+          (r) => (
+            <div className="grid justify-items-start gap-1">
+              <Status value={conclusion(r)} />
+              {r.quality && (
+                <span className="text-xs text-muted-foreground">
+                  {r.quality.result}
+                  {r.quality.delta && r.quality.delta !== '持平' ? ' · ' + r.quality.delta : ''}
+                </span>
+              )}
+            </div>
+          ),
+        ],
         [
           '跟进',
           110,
@@ -305,7 +325,9 @@ export default function OperationsPage() {
               </TabsList>
               <div className="flex flex-wrap items-center gap-2" role="status">
                 <Badge
-                  variant={!a.model || a.paused || a.failed || a.used >= a.limit ? 'warning-light' : 'success-light'}
+                  variant={
+                    !a.model || a.paused || a.failed || a.used >= a.limit ? 'warning-light' : 'success-light'
+                  }
                 >
                   {mode}
                 </Badge>
@@ -359,7 +381,16 @@ export default function OperationsPage() {
                           <Choice
                             label="事项状态"
                             value={status}
-                            options={['全部状态', '待复核', '疑似复发', '已确认', '待验证', '已验证', '误报']}
+                            options={[
+                              '全部状态',
+                              '待复核',
+                              '疑似复发',
+                              '已确认',
+                              '待验证',
+                              '已验证',
+                              '误报',
+                              '重评未复现',
+                            ]}
                             change={setStatus}
                           />
                         )}
@@ -460,18 +491,30 @@ export default function OperationsPage() {
                                   </Badge>
                                 </div>
                                 <span>
-                                  {c.total} {c.source === '事件中枢' ? '件事项' : '个任务或轮次'} · {c.members} 人
+                                  {c.total} {c.source === '事件中枢' ? '件事项' : '个任务或轮次'} ·{' '}
+                                  {c.members} 人
                                 </span>
                                 <span>
                                   {c.repeat} 人多次使用 · {c.flags} 条规则线索
                                 </span>
-                                {c.latest && <span className="text-muted-foreground">最近记录 {time(c.latest)}</span>}
+                                {c.latest && (
+                                  <span className="text-muted-foreground">最近记录 {time(c.latest)}</span>
+                                )}
                               </div>
                             ))}
                         </div>
                       </FramePanel>
                       {i === 1 ? (
                         <>
+                          <QualityPanel
+                            rows={samples}
+                            filter={score}
+                            select={(v) => {
+                              setScore(v)
+                              setVerdict('全部判断')
+                              setScene('全部场景')
+                            }}
+                          />
                           <FramePanel>
                             <SectionHead
                               title="案例抽查"
@@ -489,6 +532,7 @@ export default function OperationsPage() {
                           {list(
                             samples.filter(
                               (r) =>
+                                matchesQuality(r, score) &&
                                 (selectedVerdict === '全部判断' || conclusion(r) === selectedVerdict) &&
                                 (selectedScene === '全部场景' || selectedScene === r.scene),
                             ),
@@ -554,7 +598,7 @@ export default function OperationsPage() {
             <Settings data={data} busy={busy} save={save} reload={reload} />
           ) : sample && original ? (
             <Evidence
-              key={sample}
+              key={sample + (original.reference?.revision ?? '')}
               data={original}
               back={issue ? () => inspect('') : undefined}
               save={save}

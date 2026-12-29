@@ -45,8 +45,10 @@ export type Model =
 export class AnalysisError extends Error {}
 export function failureMessage(error: unknown) {
   if (error instanceof AnalysisError) return error.message
-  if (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name)) return "分析超时，请稍后重试"
-  if (error instanceof z.ZodError || error instanceof SyntaxError) return "模型输出不符合分析格式，请重试或更换模型"
+  if (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))
+    return "分析超时，请稍后重试"
+  if (error instanceof z.ZodError || error instanceof SyntaxError)
+    return "模型输出不符合分析格式，请重试或更换模型"
   return "模型调用未完成，请检查模型可用性与额度"
 }
 export function privateModel(env: NodeJS.ProcessEnv): Model | undefined {
@@ -56,7 +58,8 @@ export function privateModel(env: NodeJS.ProcessEnv): Model | undefined {
   try {
     const url = new URL(raw)
     const h = url.hostname
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) return
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash)
+      return
     if (!isIPv4(h) || !/^(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(h)) return
     return { url: url.href, name, key: env.SMBOT_OPERATIONS_KEY }
   } catch {
@@ -112,6 +115,10 @@ export const semanticInstruction = `你是只读质检员，做脱敏语义分�
 verdict 取 正常、待核实、问题、疑似问题、改善。category 取 任务达成、执行过程、知识使用、权限与拒绝、可靠性、效率与成本、未满足需求。severity 取 高、中、低。
 优先核对本轮的硬性要求、逐项交稿版次、时点、权限与输出格式。receipt 含本地核对记录，steps 为背景，〔〕是脱敏占位。遗漏明确要求、错报事实或受理却称办结选问题。稿件描述不能代替版次，已交后要求修改仍为已交。多种异常逐项写入 result，优先报告内容问题，同时保留耗时异常，不能臆测根因。
 有具体异常但影响未知选疑似问题。问题及疑似问题至少引用两项字段。仅缺关键证据选待核实。满足本轮要求选正常。不能据脱敏、缺回执推断未执行。查询、草拟、链接不要求实际发送或下载，正当拒绝、等待、取消不是故障。
+正文与另列依据分开，限字、限句只按交稿正文核对，采信回执中的本地计数。没有明确漏项不能因出现依据栏判未交付。文件名占位表示独立文件名，路径、网址分别表示不同类型。不能根据脱敏值推断文件错误或漏项，优先采信本地比对。前文只是片段，不能认定起点；无法核对最早内容时选待核实。
+分别评价事实说明与任务达成。执行失败如实告知仍是未达成，注明正当保护，主动取消不判失败。区分首稿与修改稿，已改正的记录返工过程，不把首稿问题强加给终稿。留意旧状态是否未经核实、日期与时区。能力限制导致的需求单列，不把正当拒绝当故障。
+仅当核验明确给出“耗时异常核验”才可以单凭耗时提出问题；短时波动、无充分样本、不同环境不单独告警。不得断言无回执的操作已执行或未执行。
+不得猜测证据字段，未提供 steps 时禁止引用。疑似问题、待核实和正常一律 match=0；关联前确认 category 与候选完全相同。
 先独立判断，再匹配。同一场景、同一改动可解决的明确问题才可设置 match 为对应候选序号。仅候选已登记改动，后续可比案例满足 expected 且引用两项证据（含 answer 或 steps），才可选改善。无候选时必须 match=0，禁止改善。其余情况 match=0。`
 
 export const signalInstruction =
@@ -123,7 +130,10 @@ async function localRequest(model: Extract<Model, { url: string }>, data: string
     method: "POST",
     redirect: "error",
     signal,
-    headers: { "Content-Type": "application/json", ...(model.key ? { Authorization: "Bearer " + model.key } : {}) },
+    headers: {
+      "Content-Type": "application/json",
+      ...(model.key ? { Authorization: "Bearer " + model.key } : {}),
+    },
     body: JSON.stringify({
       model: model.name,
       stream: false,
@@ -137,7 +147,9 @@ async function localRequest(model: Extract<Model, { url: string }>, data: string
   })
   if (!response.ok || !response.body) {
     await response.body?.cancel()
-    throw new AnalysisError(response.status === 429 ? "模型调用受限，请稍后重试" : "私有模型未响应，请检查配置")
+    throw new AnalysisError(
+      response.status === 429 ? "模型调用受限，请稍后重试" : "私有模型未响应，请检查配置",
+    )
   }
   let size = 0
   const chunks: Uint8Array[] = []
@@ -187,7 +199,17 @@ export async function diagnose(
   // Shorten only descriptive fields. Never repair verdicts, candidate IDs, or missing citations.
   if (semantic && parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     const fields = parsed as Record<string, unknown>
-    for (const k of ["scene", "title", "goal", "result", "cause", "alternative", "missing", "suggestion", "test"]) {
+    for (const k of [
+      "scene",
+      "title",
+      "goal",
+      "result",
+      "cause",
+      "alternative",
+      "missing",
+      "suggestion",
+      "test",
+    ]) {
       const v = fields[k]
       const max = k === "scene" ? 36 : k === "title" ? 80 : 500
       if (typeof v === "string" && v.length > max && mask(v) === v) fields[k] = v.slice(0, max - 1) + "…"

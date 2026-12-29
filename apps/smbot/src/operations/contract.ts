@@ -35,10 +35,26 @@ export interface CaseRef {
   positive?: boolean
   checked: boolean
 }
+export interface Quality {
+  expected: "应告警" | "不告警" | "需核实"
+  signals: string[]
+  origin: "独立复核" | "管理员"
+  at: number
+  result: string
+  modelResult: string
+  judgment: string
+  priorJudgment?: string
+  before?: string
+  delta?: string
+  missing: string[]
+}
 export interface SampleRow extends CaseRef {
   verdict?: string
   mode?: string
   requested?: boolean
+  labelRevision: string
+  indicators?: string[]
+  quality?: Quality
   eligible?: boolean
   concealed?: boolean
   source: string
@@ -115,7 +131,19 @@ export interface Original {
   observations?: { kind: string; result: string; issue?: string }[]
   aiModel?: string
   mode?: string
-  previous?: { verdict: string; mode?: string }
+  previous?: {
+    verdict: string
+    mode?: string
+    modelVerdict?: string
+    model?: string
+    at?: number
+    version?: string
+    indicators?: string[]
+  }
+  reference?: { key: string; revision: string; options: readonly string[] }
+  quality?: Quality
+  indicators?: string[]
+  analysisVersion?: string
   checks?: string[]
   ai: boolean
   source: string
