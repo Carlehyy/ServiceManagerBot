@@ -874,6 +874,8 @@ it("opens a 41st room and searches older encrypted conversations without losing 
   old.messages = Array.from({ length: 66 }, (_, n) => ({
     role: n % 2 ? "assistant" : "user", text: n === 0 ? "早期SearchHit" : "旧消息" + n,
   }))
+  old.messages[1]!.text = '```smbot-chart\n{"version":1,"type":"bar","title":"项目统计","points":[' +
+    '{"label":"一月","value":12},{"label":"ChartNeedle","value":19}]}\n```'
   history.compact(old)
   const config = documentSchema.parse(new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated")).read(ownerId))
   spaces.write(ownerId, { ...previous, rooms, main: rooms[0]!.id, memory: "保留这条记忆", memories: undefined,
@@ -897,6 +899,8 @@ it("opens a 41st room and searches older encrypted conversations without losing 
   let found = (await post(query)).json()
   if (found.next) found = (await post({ ...query, cursor: found.next })).json()
   expect(found.items).toMatchObject([{ id: old.id, page: 1, match: 0, preview: "早期SearchHit" }])
+  const chartHit = (await post({ ...list, query: "chartneedle", cursor: head.next })).json()
+  expect(chartHit.items).toMatchObject([{ id: old.id, page: 1, match: 1, preview: "柱状图 · 项目统计" }])
   expect((await post({ ...list, revision: s.revision })).statusCode).toBe(409)
   expect((await post({ ...list, cursor: { offset: -1 } })).statusCode).toBe(400)
   const foreign = (await post({ action: "open", focus: old.id }, other)).json()

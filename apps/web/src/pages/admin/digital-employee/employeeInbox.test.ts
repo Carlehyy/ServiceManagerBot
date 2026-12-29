@@ -116,6 +116,28 @@ describe('会话摘要的纯文本显示', () => {
     ]) expect(contactPreviewText(text)).toBe(text)
   })
 
+  it('折成单行或截在数据中间时只显示图表类型和完整标题', () => {
+    const raw = '```smbot-chart\n{"version":1,"type":"donut","title":"甲乙占比","points":[{"label":"甲","value":25},{"label":"乙","value":75}]}\n```'
+    const preview = raw.slice(0, 100).replace(/\s+/g, ' ')
+    expect(contactPreviewText(preview)).toBe('环形图 · 甲乙占比')
+    expect(contactPreviewText(raw.slice(0, raw.indexOf('占比')))).toBe('环形图')
+    expect(contactPreviewText('结论 ' + raw + ' ```s')).toBe('结论 环形图 · 甲乙占比')
+    expect(contactPreviewText('本月业绩 ```smbot-cha')).toBe('本月业绩')
+    expect(contactPreviewText('```smbot-chart {"type":"line","title":"标记 ``` 示例","points":[]} ```')).toBe('折线图 · 标记 ``` 示例')
+    expect(contactPreviewText('~~~smbot-chart\n{"version":2,"unknown":true}')).toBe('图表')
+    expect(contactPreviewText('**进度** ' + raw + ' 已复核')).toBe('进度 环形图 · 甲乙占比 已复核')
+    const item = conversation('chart', 'writer', 100, { replyPreview: preview })
+    expect(matchesEmployeeConversation(item, '环形图')).toBe(true)
+    expect(matchesEmployeeConversation(item, 'donut')).toBe(true)
+  })
+
+  it('多个图表不吞掉中间说明，也不改动普通代码或正文中的图表名称', () => {
+    const mixed = '总览 ```SMBOT-CHART {"title":"一季度","type":"bar"} ``` 路径 ```mermaid graph LR; A-->B ``` 结束'
+    expect(contactPreviewText(mixed)).toBe('总览 柱状图 · 一季度 路径 流程图 结束')
+    for (const other of ['smbot-chart 示例', '```json {"title":"普通 JSON"} ```', '使用 `mermaid` 语法', '```mermaid-extra x ```'])
+      expect(contactPreviewText(other)).toBe(other)
+  })
+
   it('空摘要统一回退为空字符串，由界面显示占位说明', () => {
     expect(contactPreviewText()).toBe('')
     expect(contactPreviewText('  ')).toBe('')

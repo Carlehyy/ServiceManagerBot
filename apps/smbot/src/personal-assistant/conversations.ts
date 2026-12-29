@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { chartPreview } from "../chart-preview.js"
 import type { History } from "./history.js"
 import { TurnError } from "./registry.js"
 import type { Workspace } from "./workspace.js"
@@ -44,7 +45,7 @@ function snippet(text: string, term: string) {
   const index = text.toLowerCase().indexOf(term)
   if (index < 0) return
   const start = Math.max(0, index - 40)
-  return (start ? "…" : "") + text.slice(start, start + 256)
+  return chartPreview(text.slice(0, start + 256), start)
 }
 
 export function conversations(doc: Workspace, history: History, query = "", start: z.infer<typeof cursor> = { offset: 0 }) {

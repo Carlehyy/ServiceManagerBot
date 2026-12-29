@@ -1,3 +1,4 @@
+import { chartPreview } from '../../../../../smbot/src/chart-preview'
 import type { DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 
 export type ReadPositions = Record<string, string>
@@ -16,9 +17,9 @@ export function hasUnread(item: DigitalEmployeeConversation, positions: ReadPosi
   return Boolean(item.manualUnread || (item.lastReplyId && item.lastReplyId !== positions[item.id]))
 }
 
-/** 列表摘要只去掉明确的短 Markdown 标记；原文、普通星号、井号和裸网址保持不变。 */
+/** 摘要将图表显示为类型与标题，去掉明确的短 Markdown 标记，消息正文保持不变。 */
 export function contactPreviewText(text?: string) {
-  return (text ?? '')
+  return chartPreview(text ?? '')
     .replace(/(^|\n)[ \t]{0,3}#{1,6}[ \t]+/g, '$1')
     .replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^)\s]+)\)/g, '$1')
     .replace(/\*\*([^*\n]+)\*\*/g, (token, content: string) => content && content.trim() === content ? content : token)
