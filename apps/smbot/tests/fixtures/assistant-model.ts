@@ -304,6 +304,9 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
     if (text === "概括并拟回复") {
       const data = messages.find((m: { role: string }) => m.role === "user").content
       const { incoming, history, style } = JSON.parse(data.slice(data.indexOf("\n") + 1))
+      if (incoming[0] === "拟稿重试演练" && !JSON.stringify(messages).includes("请紧凑回答")) {
+        return JSON.stringify({ summary: "正在演练私聊拟稿重试" })
+      }
       const previous = history.findLast((m: { sample?: string }) => m.sample)?.text
       if (style?.openings?.length) return JSON.stringify({
         summary: "同事提到" + incoming.join("、").slice(0, 100),

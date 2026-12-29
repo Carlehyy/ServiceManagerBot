@@ -53,6 +53,21 @@ function open(file: string) {
         recipient INTEGER NOT NULL, sender INTEGER NOT NULL, last INTEGER NOT NULL,
         draft TEXT NOT NULL, PRIMARY KEY(recipient, sender)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS chat_reply_attempts(
+        recipient INTEGER NOT NULL, sender INTEGER NOT NULL, last INTEGER NOT NULL,
+        batch TEXT NOT NULL CHECK(json_valid(batch)), model TEXT NOT NULL, revision INTEGER NOT NULL,
+        attempts INTEGER NOT NULL CHECK(attempts BETWEEN 1 AND 3), reason TEXT NOT NULL, due INTEGER,
+        PRIMARY KEY(recipient, sender)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS retry_due ON chat_reply_attempts(due) WHERE due IS NOT NULL;
+      CREATE TRIGGER IF NOT EXISTS cancel_chat_retry AFTER INSERT ON messages BEGIN
+        DELETE FROM chat_reply_attempts WHERE (recipient=new.recipient AND sender=new.sender)
+          OR (recipient=new.sender AND sender=new.recipient);
+      END;
+      CREATE TRIGGER IF NOT EXISTS clear_chat_failure AFTER DELETE ON chat_digests BEGIN
+        DELETE FROM chat_reply_attempts WHERE recipient=old.recipient AND sender=old.sender
+          AND last=old.last AND due IS NULL;
+      END;
       CREATE TRIGGER IF NOT EXISTS expire_chat_reply AFTER INSERT ON messages BEGIN
         DELETE FROM chat_replies WHERE (recipient=new.recipient AND sender=new.sender)
           OR (recipient=new.sender AND sender=new.recipient);

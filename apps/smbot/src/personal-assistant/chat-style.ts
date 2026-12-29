@@ -48,13 +48,14 @@ function habits(samples: string[], examples: string[]) {
   }
 }
 
-export function replyContext(db: DatabaseSync, me: number, other: number, first: number, last: number) {
+export function replyContext(db: DatabaseSync, me: number, other: number, batch: number[]) {
+  const last = batch[batch.length - 1]!
   const pair = [Math.min(me, other), Math.max(me, other)]
   const rows = db.prepare(`
     SELECT sender,time,text,client_id FROM messages WHERE min(sender,recipient)=? AND max(sender,recipient)=?
-      AND id<? AND (id<? OR sender=? OR unread=0) AND text<>''
+      AND id<? AND id NOT IN (SELECT value FROM json_each(?)) AND text<>''
     ORDER BY id DESC LIMIT 20
-  `).all(...pair, last, first, me)
+  `).all(...pair, last, JSON.stringify(batch))
   const history = []
   const examples: string[] = []
   let remaining = 8000

@@ -966,8 +966,10 @@ export function registerAssistant(
         if (state.index && priorMemory !== JSON.stringify(items(state))) state.index.generation = randomUUID()
         save()
         if (hadReplies && doc.replySince === undefined) {
-          try { chat().prepare("DELETE FROM chat_replies WHERE recipient=?").run(id) }
-          catch { /* Disabled drafts are also excluded by the next opt-in watermark. */ }
+          try {
+            chat().prepare("DELETE FROM chat_reply_attempts WHERE recipient=?").run(id)
+            chat().prepare("DELETE FROM chat_replies WHERE recipient=?").run(id)
+          } catch { /* Disabled drafts are also excluded by the next opt-in watermark. */ }
         }
         if (delivered || cmd.action === "remove" || cmd.action === "forget") {
           // The workspace is already committed. A subsequent read can recover
