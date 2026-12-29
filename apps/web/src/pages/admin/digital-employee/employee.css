@@ -144,9 +144,11 @@
 .employee-tools [aria-current="true"] { background:var(--accent); }
 .employee-history ul { scrollbar-width: none; }
 .employee-history ul::-webkit-scrollbar { display: none; }
-.employee-history li > [data-highlighted="true"] { box-shadow: none; }
+.employee-history li > [data-highlighted="true"],
+.employee-desk li > [data-highlighted="true"]:has(> .employee-person[aria-current="true"]) { box-shadow: none; }
 .employee-history li > [data-highlighted="true"]::after,
-.employee-history li > :has(> [aria-current="true"])::after {
+.employee-history li > :has(> [aria-current="true"])::after,
+.employee-desk li > :has(> .employee-person[aria-current="true"])::after {
   content: '';
   position: absolute;
   inset: 0;
