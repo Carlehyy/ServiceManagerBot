@@ -109,6 +109,37 @@ function fileFacts(e: Evidence, prior: Evidence[], c: Facts) {
   if ((name && matching.length && !n) || c.constraints.includes("前缀一致")) c.constraints.push("文件已核对")
 }
 
+// Check only explicit pipe-delimited contracts on the original, visible reply.
+// Never send identifiers, or infer that a file was written from a matching reply.
+const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
+function identifierFacts(q: string, answer: string, previous: Evidence | undefined, c: Facts) {
+  if (!/uuid/i.test(q) || /(?:无需|不用|不要|不必|不再|禁止)(?:保留|追加|生成|添加)/.test(q)) return
+  const v4 = /小写\s*uuid\s*v4\b/i.test(q) && /\|\s*加/.test(q)
+  const retain = /(?:保留原\s*uuid|原\s*uuid\s*(?:必须)?保留)/i.test(q)
+  const tail = /末尾.{0,24}竖线.{0,24}12\s*位小写十六进制/.test(q)
+  if (!v4 && !(retain && tail)) return
+  const [prefix, id, suffix, extra] = answer.split(/\r?\n/, 1)[0]!.split("|")
+  if (!prefix || id === undefined || extra !== undefined || (!tail && suffix !== undefined)) return
+  const invalid = (result: string) => c.observations.push({ kind: "回复格式", result })
+  if (!uuid.test(id)) return invalid("答复的标识字段不符合 UUID 格式")
+  if (v4 && (id !== id.toLowerCase() || id[14] !== "4" || !/[89ab]/.test(id[19]!)))
+    return invalid("答复的标识字段不是要求的小写 UUID v4")
+  c.checks.push(v4 ? "本地已核对小写 UUID v4 格式" : "本地已核对 UUID 格式")
+  if (tail) {
+    if (!suffix || !/^[\da-f]{12}$/.test(suffix)) return invalid("末段缺失或不是 12 位小写十六进制串")
+    c.checks.push("末尾竖线后是 12 位小写十六进制串")
+  }
+  if (retain) {
+    const last = previous?.answer.match(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/gi)
+    if (last?.length !== 1) return
+    if (last[0] !== id) return invalid("要求保留原 UUID，回复标识与本会话上轮不符")
+    c.checks.push("本会话 UUID 与上轮一致")
+  }
+  if (answer.trimEnd().includes("\n")) return
+  c.checks.push("仅核对可见的标识字段，不能证明随机来源或文件操作")
+  c.constraints.push("标识已核对")
+}
+
 function capability(q: string) {
   if (/(?:本地|工作|文件).{0,4}(?:路径|目录)|工作区在/.test(q)) return "工作目录需求"
   if (/(?:给我|发|提供|生成|导出|交付|下载).{0,18}(?:word|docx|pdf|excel|附件|电子表格)/i.test(q))
@@ -143,10 +174,6 @@ export function turnFacts(r: Entry, e: Evidence, past: Prior[], c: Facts) {
     (x) => x.entry.environment === r.environment && norm(x.evidence.question) === norm(q),
   )
   if (q.length >= 6 && q !== "(敏感内容已隐藏)" && related[0]?.entry.signal === "执行失败") {
-    if (r.status === "已取消" && /已取消|未发送/.test(a) && !/已发送|成功发送/.test(a)) {
-      c.constraints.push("已取消")
-      c.checks.push("取消记录与未执行答复相符，不据此推断执行失败")
-    }
     if (r.signal === "执行失败") {
       c.indicators.push("重复失败")
       c.checks.push("同成员同执行环境的相同请求再次失败，核对会话恢复与重试")
@@ -178,5 +205,8 @@ export function turnFacts(r: Entry, e: Evidence, past: Prior[], c: Facts) {
       result: "聊天查询返回 UTC 时间，答复中的消息时间未注明时区，需核对展示时间，不据此推断日程冲突",
     })
   }
-  if (r.ref.source === "数字员工") fileFacts(e, room, c)
+  if (r.ref.source === "数字员工") {
+    fileFacts(e, room, c)
+    identifierFacts(q, a, room[0], c)
+  }
 }

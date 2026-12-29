@@ -59,6 +59,7 @@ export function redactor(identities: string[] = []) {
       })
       .replace(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/gi, "〔UUID〕")
       .replace(/[a-f\d]{64}/gi, "〔校验值〕")
+      .replace(/\|[a-f\d]{12}(?=\r?\n|$)/gi, "|〔十六进制串〕")
       .replace(
         /(?:\+?\d[ -]?){8,}\d[Xx]?|\b[a-z]\d{5,}\b|[\da-f]{8,}|[\w-]{18,}|\b(?=[\w-]{0,17}\d)(?=[\w-]{0,17}[a-z])[\w-]{6,}\b/gi,
         "〔标识〕",
@@ -116,7 +117,7 @@ export function semanticData(source: Source, e: Evidence, list: Candidate[], con
     answer = text(context.draft?.body ?? e.answer, 3000)
   const receipt = text(
     [
-      e.receipt,
+      e.receipt.replace(/完成 (\d+)\/(\d+)(?= · |$)/, "完成 $1 项，共 $2 项"),
       ...(context.checks ?? []),
       ...(context.draft ? ["另列依据（不计入正文）：" + text(context.draft.evidence, 400)] : []),
     ].join("\n"),

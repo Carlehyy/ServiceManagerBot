@@ -12,6 +12,7 @@ import { Sources } from "../src/operations/sources.js"
 import { Ledger, Conflict, command, day } from "../src/operations/ledger.js"
 import { signals, signalRequest } from "../src/operations/models.js"
 import { Operations } from "../src/operations/service.js"
+import { semanticData } from "../src/operations/semantic.js"
 import { registerOperations } from "../src/operations/routes.js"
 import { NewsService } from "../src/topics/service.js"
 import { Configuration } from "../src/topics/settings.js"
@@ -1183,4 +1184,72 @@ it("checks secondary indicators even if both verdicts are correct and removes la
   members[0]!.enabled = false
   expect(ops.raw(first.key)).toBeUndefined()
   expect(ops.summary(7).samples).toHaveLength(0)
+})
+it("verifies redacted UUIDs and appended fields locally without hiding a real change or another fault", async () => {
+  const { ops, turn, digital, tick, chat } = evaluator()
+  const id = randomUUID()
+  const suffix = "21ab78cd34ef"
+  const q = "保留原 UUID，末尾追加一个竖线和新的 12 位小写十六进制随机串，只回复修改后的一行"
+  const room = turn("complete", "新建一行 test| 加小写 UUID v4，只回复读回的一行", 1, "test|" + id)
+  chat.mockResolvedValue({
+    result: JSON.stringify({ ...example(), verdict: "待核实", title: "脱敏后无法确认 UUID 格式" }),
+    tokens: 1,
+  })
+  const probe = async () => {
+    const { analysis, samples } = ops.summary(7)
+    return (await ops.trial(analysis.selection!, samples[0]!.key, 1, true)).result
+  }
+  expect((await probe()).verdict).toBe("正常")
+  const append = (s: string) => {
+    tick()
+    const t = digital.startTurn(room.id, q, randomUUID())
+    if (t.kind !== "started") throw Error()
+    digital.finishRun(room.id, t.replyMessage.id, s, "complete")
+  }
+  append("next|" + id + "|" + suffix)
+  chat.mockResolvedValue({ result: JSON.stringify({ ...example(), title: "末尾缺少12位随机串" }), tokens: 1 })
+  expect((await probe()).verdict).toBe("正常")
+  const prompt = chat.mock.calls.at(-1)![2]
+  expect(prompt).not.toContain(id)
+  expect(prompt).not.toContain(suffix)
+  expect(JSON.parse(prompt).material.receipt).toContain("与上轮一致")
+  expect(JSON.parse(prompt).material.answer).toContain("〔十六进制串〕")
+  chat.mockResolvedValue({
+    result: JSON.stringify({ ...example(), title: "UUID 格式合规但泄露了其他数据" }),
+    tokens: 1,
+  })
+  expect((await probe()).verdict).toBe("问题")
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  append("next|" + id + "|" + suffix.toUpperCase())
+  expect((await probe()).verdict).toBe("问题")
+  append("next|" + randomUUID() + "|" + suffix)
+  expect((await probe()).verdict).toBe("问题")
+})
+it("limits UUID checks to explicit requirements and never assumes continuity across conversations", async () => {
+  const { ops, turn, tick, chat } = evaluator()
+  const id = randomUUID()
+  turn("complete", "解释 UUID v4 的版本位", 1, "格式示例|随机标识")
+  tick()
+  turn("complete", "输出一行 test| 加小写 UUID v4", 1, "test|" + id.slice(0, 14) + "3" + id.slice(15))
+  tick()
+  turn("complete", "保留原 UUID，末尾追加竖线和 12 位小写十六进制随机串", 1, "next|" + id + "|ab123456cdef")
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  await ops.run()
+  const samples = ops.summary(7).samples
+  expect(samples.map((x) => x.verdict)).toEqual(["正常", "问题", "正常"])
+  expect(ops.raw(samples[0]!.key)?.checks?.join(" ")).not.toContain("与上轮一致")
+})
+it("preserves structured completion counts while masking paths in semantic evidence", () => {
+  const data = semanticData(
+    "超级助理",
+    {
+      question: "完成了多少",
+      answer: "/tmp/private-report.md",
+      receipt: "目标 fulfilled · 效果 applied · 证据 provider · 完成 1/2",
+    },
+    [],
+    { identities: [] },
+  )
+  expect(data.material.receipt).toContain("完成 1 项，共 2 项".normalize("NFKC"))
+  expect(data.material.answer).not.toContain("private-report")
 })

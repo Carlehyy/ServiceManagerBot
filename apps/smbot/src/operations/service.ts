@@ -24,7 +24,7 @@ import { redactor } from "./semantic.js"
 import { hash, mask, sources } from "./sources.js"
 
 const today = (now: number) => Math.floor((now + 8 * 3600000) / day)
-const rubric = "语义核验 3"
+const rubric = "语义核验 3.1"
 function canRun(r: Entry, s: Snapshot) {
   return r.benchmark ? !!r.label && !!r.ai && !r.concealed && !r.parent : eligible(r, s)
 }

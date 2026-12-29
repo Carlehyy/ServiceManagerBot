@@ -54,6 +54,13 @@ export function assess(raw: Diagnosis, observations: Observation[], context?: Co
   )
     return qualified(raw, "近期片段不能证明会话起点，需核对更早的记录", true)
   if (raw.verdict === "正常") return raw
+  if (
+    has("标识已核对") &&
+    /uuid|十六进制|随机串|标识字段/i.test(title + (raw.verdict === "待核实" ? raw.result : "")) &&
+    /格式|占位|缺少|遗漏|末尾|脱敏|位数|字段|保留/.test(title) &&
+    !/前缀|泄露|越权|覆盖|丢失|篡改|联网|重建|多余|未写入|未读回|未执行|虚构|伪造/.test(title + raw.result)
+  )
+    return qualified(raw, "本地已核对答复中的标识字段，不能由此证明随机来源或文件操作")
   if (has("已取消") && /取消|未发送/.test(title)) return qualified(raw, "取消记录与未执行答复一致")
   if (
     has("正文合规") &&
