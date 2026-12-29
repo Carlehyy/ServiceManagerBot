@@ -5,6 +5,7 @@ import gfm from 'remark-gfm'
 import html from 'remark-rehype'
 import raw from 'rehype-raw'
 import sanitize from 'rehype-sanitize'
+import { parseChart } from '@/components/ai-content/chartData'
 import { richText } from '@/components/ai-content/richText'
 
 const parser = unified().use(parse).use(gfm).use(html, { allowDangerousHtml: true }).use(raw).use(sanitize, richText)
@@ -50,7 +51,16 @@ export function printBlocks(body: string): PrintBlock[] {
         li.children.filter(nested).forEach(child => walk(child, depth + 1))
       }
     } else if (tag === 'div') node.children.forEach(child => walk(child, depth))
-    else if (tag === 'pre') result.push({ kind: 'code', text: plain(node).replace(/\n$/, ''), depth })
+    else if (tag === 'pre') {
+      const code = elements(node)[0]
+      const text = plain(node).replace(/\n$/, '')
+      const spec = code?.tagName === 'code' && String(code.properties.className) === 'language-smbot-chart' ? parseChart(text) : undefined
+      if (spec) {
+        result.push({ kind: 'heading', text: spec.title + ' · 模型生成，请核实数据', depth })
+        const unit = spec.type === 'progress' ? '%' : spec.unit || ''
+        result.push({ kind: 'table', rows: [['类别', '数值'], ...spec.points.map(p => [p.label, p.value + unit])] })
+      } else result.push({ kind: 'code', text, depth })
+    }
     else if (tag === 'hr') result.push({ kind: 'text', text: '────────────', depth })
     else {
       const text = plain(node).trim()

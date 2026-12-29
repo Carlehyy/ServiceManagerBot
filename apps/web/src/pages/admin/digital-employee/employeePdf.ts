@@ -35,7 +35,15 @@ function unpackFont(bytes: Uint8Array) {
   return result
 }
 
-export async function transcriptPdf(title: string, blocks: string[]) {
+export function transcriptPdf(title: string, blocks: string[]) {
+  return createPdf(title, blocks)
+}
+
+export function reportPdf(title: string, markdown: string) {
+  return createPdf(title, [markdown], true)
+}
+
+async function createPdf(title: string, blocks: string[], report = false) {
   const response = await fetch(fontUrl)
   if (!response.ok) throw Error('font')
   const pdf = await PDFDocument.create()
@@ -170,12 +178,16 @@ export async function transcriptPdf(title: string, blocks: string[]) {
     }
     y -= 5
   }
-  await render({ kind: 'title', text: blocks[0].replace(/^# /, '') })
-  for (const message of blocks.slice(1)) {
-    const split = message.indexOf('\n')
-    await render({ kind: 'speaker', text: message.slice(0, split) })
-    const content = message.slice(split + 1)
-    for (const block of printBlocks(content)) await render(block)
+  if (report) {
+    for (const block of printBlocks(blocks[0])) await render(block)
+  } else {
+    await render({ kind: 'title', text: blocks[0].replace(/^# /, '') })
+    for (const message of blocks.slice(1)) {
+      const split = message.indexOf('\n')
+      await render({ kind: 'speaker', text: message.slice(0, split) })
+      const content = message.slice(split + 1)
+      for (const block of printBlocks(content)) await render(block)
+    }
   }
   const pages = pdf.getPages()
   pages.forEach((p, i) => p.drawText((i + 1) + ' / ' + pages.length, { x: right - 36, y: 24, size: 9, font }))

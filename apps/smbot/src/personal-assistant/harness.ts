@@ -45,6 +45,7 @@ export function requestBinding(cmd: {
   text: string
   room?: string
   file?: string
+  edition?: string
   installationId?: string
   readOnly?: boolean
   model: string
@@ -64,6 +65,7 @@ export function requestBinding(cmd: {
         cmd.modelRevision,
         !!cmd.simulateRateLimit,
         cmd.taskId,
+        ...(cmd.edition ? [cmd.edition] : []),
       ]),
     )
     .digest("hex")

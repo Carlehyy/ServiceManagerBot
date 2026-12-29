@@ -19,7 +19,7 @@ export async function executeTurn(
   task?: FollowUp,
   work?: { report: PracticeReport; memberId: number },
 ) {
-  const ordinary = !turn.file && !turn.explicit && !turn.simulateRateLimit
+  const ordinary = !turn.report && !turn.file && !turn.explicit && !turn.simulateRateLimit
   const started = performance.now()
   const recall =
     ordinary && index

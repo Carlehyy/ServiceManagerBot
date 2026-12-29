@@ -6,7 +6,7 @@ import { ArtifactCard } from './file-preview/ArtifactCard'
 import type { AssistantMessage } from './assistant-context'
 
 const FilePreview = lazy(() => import('./file-preview/FilePreview').then(m => ({ default: m.FilePreview })))
-export type Artifact = { id: string; series: string; name: string; version: number; size: number }
+export type Artifact = { id: string; series: string; name: string; version: number; size: number; report?: boolean }
 type WorkingFile = { name: string; text: string }
 const resource = (id: string) => '/api/personal-assistant?artifact=' + encodeURIComponent(id)
 
@@ -21,7 +21,7 @@ export function ReplyArtifact({ message, items, show }: {
   if (!item) return <span className="text-xs text-muted-foreground">成果已删除或不可用</span>
   return <ArtifactCard path={item.name} size={item.size} preview={() => show(item.id)}
     download={resource(item.id) + '&download=1'}>
-    <Badge variant="secondary">个人工作文件</Badge><span>第 {item.version} 版</span>
+    <Badge variant="secondary">{item.report ? '个人报告 · Markdown' : '个人工作文件'}</Badge><span>第 {item.version} 版</span>
   </ArtifactCard>
 }
 

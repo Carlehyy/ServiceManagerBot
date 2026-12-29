@@ -207,7 +207,7 @@ export function smartRoutingErrorMessage(error: unknown, fallback: string): stri
 
 export interface RoutingItem {
   hasAttention?: boolean
-  task?: { awaiting?:boolean;submitted?:boolean;projectId:string;taskId:string;project:string;title: string; progress: number; cancelled: boolean; blocked: boolean }
+  task?: { awaiting?:boolean;submitted?:boolean;resultVersion?:number;projectId:string;taskId:string;project:string;title: string; progress: number; cancelled: boolean; blocked: boolean }
   id: string
   title: string
   source: string

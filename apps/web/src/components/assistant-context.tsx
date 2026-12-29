@@ -7,6 +7,7 @@ import { breakdown } from '../../../smbot/src/personal-assistant/context'
 export type AssistantMessage = {
   role: 'user' | 'assistant'
   content?: { version: number; blocks: { type: string; id?: string }[] }
+  references?: import('../../../smbot/src/personal-assistant/references').ReplyReferences
   qrCode?:string
   requestId?:string
   outcome?: {

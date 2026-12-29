@@ -52,7 +52,11 @@ it("工作日按人保存一次，重启、不同时区、重复触发、撤权�
     { group: "临时新增" },
   ])
   expect(JSON.stringify(saved)).not.toMatch(/另一成员|内部原文/)
-  expect(briefQuery(recovered, 1, "请解读今天的晚报")).toContain("缺签收单")
+  const capture = vi.fn()
+  expect(briefQuery(recovered, 1, "请解读今天的晚报", capture)).toContain("缺签收单")
+  expect(capture).toHaveBeenCalledWith({ day, period: "evening", count: expect.any(Number) })
+  briefQuery(recovered, 1, "请解读昨天的晚报", capture)
+  expect(capture).toHaveBeenCalledTimes(1)
   expect(briefQuery(recovered, 1, "请解读今天的晚报")).toContain('"明日建议":"核实阻碍"')
   expect(briefQuery(recovered, 1, "请解读昨天的晚报")).toMatchObject({ notice: expect.stringContaining("2026-12-27") })
   clock.mockReturnValue(at("08:00") + 86400000)

@@ -430,8 +430,14 @@ it("reads and writes the real project workspace through Pi and MCP, confirms fir
   await run("在「例会」新建任务「整理纪要」，截止2020-01-01")
   const found = await run("列出我负责的逾期任务，按截止日期排序")
   expect(found.rooms[0].messages.at(-1).text).toContain("整理纪要")
+  expect(found.rooms[0].messages.at(-1).references.rows).toMatchObject([
+    { title: "整理纪要", project: "例会", overdue: 1, progress: 0 },
+  ])
   await run("把「整理纪要」进度更新为100%")
   expect((await list())[0].tasks[0].progress).toBe(100)
+  const reopened = (await openSpace()).json()
+  const updated = reopened.rooms.find((r: { id: string }) => r.id === found.rooms[0].id)
+  expect(updated.messages.at(-1).references.rows[0]).toMatchObject({ overdue: 0, progress: 100 })
   const text = "在「例会」新建任务「回访」，截止2028-01-01，分派给t00900012"
   const pending = await run(text, owner, false)
   expect(pending.rooms[0].pending).toBe(true)
@@ -1460,6 +1466,30 @@ it("binds immutable files to completed replies and prevents rebinding after dele
   expect(upload.json().artifacts).toEqual([])
   expect((await read(id)).statusCode).toBe(404)
   expect((await read(b.id)).statusCode).toBe(404)
+}, 15000)
+
+it("publishes personal report revisions only for the selected room and reads the selected edition on follow-up", async () => {
+  const start = (await openSpace()).json()
+  const make = { ...send(start), text: "生成一份数据分析报告", requestId: randomUUID() }
+  const result = await post(make)
+  expect(result.statusCode).toBe(200)
+  const first = result.json()
+  const edition = first.artifacts.at(-1)
+  expect(edition).toMatchObject({ name: "交付统计.md", version: 1, report: true })
+  const room = first.rooms[0].id
+  const question = { ...send(first), text: "这份报告里第一批多少件", room, edition: edition.id }
+  const follow = (await post(question)).json()
+  expect(follow.rooms[0].messages.at(-1).text).toContain("第一批共 25 件")
+  expect(follow.artifacts).toEqual(first.artifacts)
+  const revise = { ...send(follow), room, text: "修订这份报告，增加合计", edition: edition.id, requestId: randomUUID() }
+  const updated = (await post(revise)).json()
+  expect(updated.artifacts.at(-1)).toMatchObject({ series: edition.series, version: 2 })
+  expect(updated.files.at(-1).text).toContain("合计 100 件")
+  expect((await post(revise)).json().artifacts).toEqual(updated.artifacts)
+  expect((await post({ ...revise, edition: updated.artifacts.at(-1).id })).statusCode).toBe(409)
+  const stale = await post({ ...revise, revision: updated.revision, requestId: randomUUID() })
+  expect(stale.statusCode).toBe(422)
+  expect((await openSpace()).json().artifacts).toEqual(updated.artifacts)
 }, 15000)
 
 it("a login reset revokes old sessions but preserves account data, damaged data stays closed", async () => {

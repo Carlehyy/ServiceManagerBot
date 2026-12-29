@@ -12,7 +12,8 @@ import { Pages, QueryState, useLiveQuery } from '@/pages/admin/smart-routing/Liv
 import { ItemStatus } from '@/pages/admin/smart-routing/RoutingItems'
 import { getSmartRouting, onAssistantSaved, saveAssistant, smartRoutingErrorMessage, type AssistantSettings, type SmartRoutingView, listRoutingItems, SMART_ROUTING_CHANGED_EVENT } from '@/pages/admin/smart-routing/smartRoutingApi'
 
-export function AssistantItems({ back, onCount, navigate, username, ask, briefs, setBriefs }: {
+export function AssistantItems({ back, onCount, navigate, username, ask, briefs, initial, setBriefs }: {
+  initial?: { day: string; period: 'morning' | 'evening' }
   username: string; ask?: (text: string) => void
   briefs: boolean; setBriefs: (open: boolean) => void
   back: () => void; onCount: (count: number) => void; navigate: () => void
@@ -52,7 +53,7 @@ export function AssistantItems({ back, onCount, navigate, username, ask, briefs,
     window.dispatchEvent(new Event(SMART_ROUTING_CHANGED_EVENT))
   }
   if (briefs) return <>
-    <AssistantBriefs username={username} ask={ask} back={() => setBriefs(false)} open={setDetail} navigate={navigate} />
+    <AssistantBriefs initial={initial} username={username} ask={ask} back={() => setBriefs(false)} open={setDetail} navigate={navigate} />
     {detail && <Timeline id={detail} refresh={refresh} close={() => setDetail('')} navigate={() => { setDetail(''); navigate() }} />}
   </>
   if (config && draft) return <section className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">

@@ -21,6 +21,28 @@ const catalog = z.strictObject({
   pending: z.strictObject({ revision: z.int().nonnegative(), item: edition }).optional(),
 })
 
+const reportKind = /工作简报|风险分析报告|会议纪要|回访方案|报告|周报|月报/u
+
+// A normal writing request can still be reviewed and adopted in chat.
+// Only explicit report delivery produces a private, independently readable edition.
+export function reportRequested(text: string) {
+  const subject = commandText(text)
+  if (/不要|不用|无需|别再|禁止|请勿|怎么|如何|示例代码|只在对话|只回复|只输出|仅回复|委派|交给|发送|上传|共享|只读|别(?:写|做|生成|导出|保存)|\.(?:txt|json|csv|tsv|md)\b/iu.test(subject)) return false
+  return reportKind.test(subject) &&
+    /生成|出具|撰写|制作|整理成|导出|(?:写|做|给我|整理|拟|交付)(?:一份|个)|(?:写|做|整理)(?:项目周报|工作简报|会议纪要|回访方案|风险分析报告|数据分析报告)/u.test(subject)
+}
+
+export function reportFile(text: string, files: FileData[], base?: FileData) {
+  const markdown = text.trim()
+  const title = markdown.match(/^#[ \t]+([^\n]{1,120})\n+\s*\S/u)?.[1]
+  if (!title) return
+  const prefix = title.replace(/[^\p{L}\p{N}_-]+/gu, "").slice(0, 60) || "工作报告"
+  let name = base?.name ?? prefix + ".md"
+  for (let n = 2; !base && files.some(f => f.name.toLowerCase() === name.toLowerCase()); n++) name = prefix + "-" + n + ".md"
+  const result = workspaceFile.safeParse({ name, text: markdown })
+  return result.success ? result.data : undefined
+}
+
 export function deliveryRequested(text: string) {
   const subject = commandText(text)
   return !/(?:不要|不用|无需|禁止|别|请勿).{0,10}(?:生成|文件|导出|下载)/u.test(subject) &&
@@ -62,6 +84,12 @@ export class Artifacts {
 
   // Read only the explicit attachment or the last delivered file of this room
   // on a revision request. Do not attach previous files on unrelated turns.
+  report(doc: Workspace, room: string, text: string) {
+    const subject = commandText(text)
+    if (!/(?:上一份|上一个|之前|刚才|这份|上一版|上版|这版|刚生成的|该)(?:[^，。\n]{0,8})(?:报告|简报|周报|纪要|方案)|(?:报告|简报|周报|纪要|方案)(?:里|中|的内容)/u.test(subject)) return
+    return this.list(doc).reverse().find(i => i.room === room && /\.md$/i.test(i.name) && /^#[ \t]+/.test(i.text))
+  }
+
   revision(doc: Workspace, room: string, text: string, selected?: string) {
     const subject = commandText(text)
     if (!/(?:修改|修订|改成|改为|改一下|更新|追加|补充|重写|新版|一版|优化|润色|调整|改下|加一|增加|精简|缩短|扩写)/u.test(subject)) return
@@ -70,6 +98,8 @@ export class Artifacts {
     if (selected) return items.find(i => i.name === selected)
     const named = items.find(i => subject.includes(i.name))
     if (named) return named
+    const report = this.report(doc, room, text)
+    if (report) return report
     if (/\.(?:md|txt|csv|tsv|json)\b/iu.test(subject)) return
     const recent = doc.rooms.find(r => r.id === room)?.messages.at(-1)
     if (recent?.requestId === items[0]?.request && /^(?:请)?(?:再|继续|帮我再|把它|把这份)/u.test(subject)) return items[0]

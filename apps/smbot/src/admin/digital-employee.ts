@@ -1,3 +1,4 @@
+import { chartGuidance } from "../chart-guidance.js"
 import { registerDeliveries, savedDelivery } from "./employee-deliveries.js"
 import { posix, win32 } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
@@ -224,6 +225,7 @@ function planningRequest(text: string) {
 }
 
 function withFiles(agent: EmployeeAgent, conversation: EmployeeConversation, text: string, promptText: string) {
+  promptText += chartGuidance(text)
   if (
     agent.ownerId === conversation.ownerId &&
     /文件|附件|下载|发给我|发我|导出|周计划|周报|文档|表格|演示稿|幻灯片|图片|word|excel|ppt|pdf|生成.{0,8}(表格|文档|图片)|\.(pdf|txt|xlsx?|docx?|pptx?|csv|md|png|zip)\b/i.test(text)

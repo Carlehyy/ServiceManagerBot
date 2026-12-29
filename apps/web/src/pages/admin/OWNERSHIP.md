@@ -198,6 +198,8 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 `components/personal-assistant.tsx` 展示团队私聊的纯文本确认预览，在设置中管理「自动概括新私聊」，通过助理状态接收本人未读摘要并跳转原会话。`personal-assistant/team-chat.ts` 负责按本人点名查私聊及准备发送，`chat-digests.ts` 按收件人设置和新消息编号分批概括，摘要不写入助理对话。另行开启「自动拟回复」后，同一次模型调用可参考该会话近期文字。`personal-assistant/chat-style.ts` 按会话筛选本人输入和已发送的改稿，统计个人表达习惯。`components/assistant-chat-replies.tsx` 展示摘要与可编辑草稿，核对原发件人后确认或丢弃。新消息使双方的旧稿失效，已读只清理摘要。
 
+`components/ai-content/DataChart.tsx` 在两种聊天中展示数值图表。`assistant-sources.tsx` 接收服务端按会话和请求核对的项目、任务及简报引用。项目链接仍进入日程管理，事项决策沿用 `Timeline`，事件成果版本进入原任务。个人报告通过 `file-preview/FilePreview.tsx` 导出选定版次，沿用数字员工的 PDF 排版器和本地字库。
+
 `components/assistant-briefs.tsx` 归属「工作事项 → 工作简报」。「事件总览」工具栏通过 `components/assistant-briefs-drawer.tsx` 在右侧抽屉打开同一个按日期查看晨报和晚报的视图。可保存当期记录，设置工作日自动生成和是否纳入本人项目任务。事项详情和待办弹窗共用 `smart-routing/DecisionReview.tsx` 的决策表单。历史简报打开当前待办，项目任务仍在日程管理修改。
 
 `components/assistant-items.tsx` 展示本人的待决策、处理设置和跟进结果，通过 `AttentionPanel` 显示待办卡片，与事件中枢共用 `DecisionReview`、`AssistantPanel` 和 `Timeline`。事件总览由 `Workbench` 将办理入口放在 `RoutingItems` 表格的操作列。两个入口共享已保存的经办人和委派名单，保留本地未提交草稿。试用成员可改用个人助理或改回原助手。事项内的 `smart-routing/ProjectLink.tsx` 提供任务选择和确认，正式办理先自动登记或复用任务。日程管理按地址中的项目、任务编号打开详情并保存进展。任务详情可反查本人的关联消息。并行窗口的待办变化提示和跨项目选择由 `DecisionReview` 负责。`smart-routing/navigation.ts` 按账号保留当前浏览历史条目的筛选与页码，`EventsPanel` 负责消息历程、任务反查和分诊归档。`smart-routing/EventLinks.tsx` 展示对话下的本人事项入口。`DecisionNotices` 和 `DeliveryDialog` 共用前台提醒区域，查看和退改不共享。`projects/EventResults.tsx` 负责私人成果版本比对、正文和依据预览及采纳到任务资料。

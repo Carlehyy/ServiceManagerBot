@@ -410,7 +410,7 @@ export function projectReceipt(store: Projects, plan: Plan) {
   return store.receipt(plan.id, digest(plan))
 }
 
-export async function projectProvider(store: Projects, check: () => void, signal: AbortSignal): Promise<Provider> {
+export async function projectProvider(store: Projects, check: () => void, signal: AbortSignal, capture?: (data: unknown) => void): Promise<Provider> {
   const server = new McpServer({ name: "smbot-projects", version: "2.0.0" })
   const client = new Client({ name: "super-assistant", version: "2.0.0" })
   const [clientPort, serverPort] = InMemoryTransport.createLinkedPair()
@@ -456,6 +456,7 @@ export async function projectProvider(store: Projects, check: () => void, signal
             const result = await client.callTool({ name, arguments: args }, undefined, { signal })
             const first = (result.content as { text?: string }[])[0]
             if (!first?.text || result.isError) throw new ProjectError(400, "无法读取项目，请核对条件和权限。")
+            if (!steps.length && capture && name !== "search_project_members") capture(JSON.parse(first.text))
             return first.text
           },
         }

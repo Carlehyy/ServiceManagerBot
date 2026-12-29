@@ -27,6 +27,8 @@
 
 **换个话题，工作也能接着做。** 超级助理记住你的偏好，跨会话跟进未完成的事项。你可以把任务交给已授权的数字员工，直接在对话里查看结果。
 
+在超级助理或数字员工中输入「画柱状图：一月 12，二月 19，三月 15」，可以在图表中核对数值、切换表格并下载。超级助理还能从本人可见的项目记录打开任务，生成个人报告，按版本追问并导出 Markdown 或 PDF。见[图表、业务来源与报告](docs/guides/personal-assistant-preview.md#图表业务来源与报告)。
+
 [![在项目甘特图旁打开超级助理，查看任务进展和待办](docs/assets/readme/workspace.webp)](docs/assets/readme/workspace.webp)
 
 <p align="center"><sub>工作区实拍 · 示例数据和对话均为模拟 · 点击查看原图</sub></p>

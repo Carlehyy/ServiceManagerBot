@@ -1,3 +1,4 @@
+import { toast } from 'sonner'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { ChevronLeft, ChevronRight, Download, Maximize2, Minimize2, Minus, Plus, X } from 'lucide-react'
@@ -11,6 +12,30 @@ import { workspaceRead } from './workspaceRead'
 import { loadRenderer, usesPdf } from './pdfRenderer'
 
 const DocumentText = lazy(() => import('./DocumentText').then(m => ({ default: m.DocumentText })))
+
+function ReportExport({ name, text }: { name: string; text: string }) {
+  const [busy, setBusy] = useState(false)
+  const live = useRef(true)
+  useEffect(() => { live.current = true; return () => { live.current = false } }, [])
+  async function save() {
+    setBusy(true)
+    try {
+      const { reportPdf } = await import('@/pages/admin/digital-employee/employeePdf')
+      const title = name.slice(0, -3)
+      const pdf = await reportPdf(title, text)
+      if (!live.current) return
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(pdf)
+      link.download = title + '.pdf'
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    } catch { if (live.current) toast.error('PDF 导出失败，请重试或下载 Markdown') }
+    finally { if (live.current) setBusy(false) }
+  }
+  return <Button type="button" size="sm" variant="outline" disabled={busy} onClick={save}>
+    {busy ? '正在导出…' : '导出 PDF'}
+  </Button>
+}
 
 type Content = { image: string; width: number; height: number } | { text: string } | { pdf: PDFDocumentProxy }
 
@@ -113,7 +138,13 @@ export function FilePreview({ path, url, close, previewUrl, docked, versions, se
           <Button type="button" variant="ghost" size="icon-sm" aria-label="放大" disabled={zoom >= 3} onClick={() => setZoom(zoom + 0.25)}><Plus /></Button>
         </>}
         <Button type="button" variant="ghost" size="icon-sm" className="hidden sm:inline-flex" aria-label={full ? '退出全屏预览' : '全屏预览'} onClick={() => setFull(!full)}>{full ? <Minimize2 /> : <Maximize2 />}</Button>
-        {!waiting && <Button type="button" variant="ghost" size="icon-sm" asChild><a title="下载" aria-label="下载" href={previewUrl ? url : url + '&download=1'} download={name}><Download /></a></Button>}
+        {selected && /\.md$/i.test(name) && content && 'text' in content && <>
+          <Button type="button" size="sm" variant="outline" asChild>
+            <a href={url + '&download=1'} download={name}>导出 Markdown</a>
+          </Button>
+          <ReportExport key={selected} name={name} text={content.text} />
+        </>}
+        {!waiting && !(selected && /\.md$/i.test(name) && content && 'text' in content) && <Button type="button" variant="ghost" size="icon-sm" asChild><a title="下载" aria-label="下载" href={previewUrl ? url : url + '&download=1'} download={name}><Download /></a></Button>}
         <Button type="button" variant="ghost" size="icon-sm" aria-label="关闭预览" onClick={close}><X /></Button>
       </div>
       <div key={page} className="min-w-0 overflow-auto rounded-lg bg-muted/30 p-3">
