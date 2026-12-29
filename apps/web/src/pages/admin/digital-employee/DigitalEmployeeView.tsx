@@ -673,7 +673,6 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
   const welcome = !island && showStarters && !conversation?.archived && !pollingError && !sendError && !queue.length
 
 
-  const directory = conversation?.cwd ?? agent?.cwd
   const previousPrompt = [...liveMessages].reverse().find(m => m.role === 'user')?.text
   const compacting = active && previousPrompt === '/compact'
   const compact = useContext(EmployeeCatalogContext)?.state?.compact
@@ -886,10 +885,9 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
         <InputGroupAddon align="block-end">
           {agent && !agent.shared && agent.description !== 'OpenBot' && onAttach && <AttachFiles receive={receive} conversation={conversation?.id} onCompact={onCompact}
             compactDisabled={compactDisabled} agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />}
-          {!island && onDirectory && <Button variant="outline" type="button" size="sm" className="min-w-0 max-w-[38%] shrink"
-            title={directory ? '选择新会话的工作目录 · ' + directory : '选择新会话的工作目录'}
-            aria-label="选择新会话的工作目录" aria-description={directory} disabled={createDisabled || sending} onClick={onDirectory}>
-            <FolderOpen /><span className="truncate">{directory?.split(/[\\/]/).filter(Boolean).at(-1) || directory || '工作目录'}</span>
+          {!island && onDirectory && <Button variant="outline" type="button" size="icon-sm"
+            title="选择新会话的工作目录" aria-label="选择新会话的工作目录" disabled={createDisabled || sending} onClick={onDirectory}>
+            <FolderOpen aria-hidden />
           </Button>}
           {island && canPick && <div className="min-w-0">
             <ModelPicker session={session} key={conversation?.id ?? agent.id} thought={conversation ? conversation.thought : agent.defaultThought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />

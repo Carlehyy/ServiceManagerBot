@@ -518,6 +518,19 @@ describe('对话区', () => {
     expect(chat('fast','high')).toContain('fast · 高')
   })
 
+  it('输入区保留目录选择入口，但不展示助手或会话路径', () => {
+    const agent = { ...agents[0], cwd: 'C:\\preview\\assistant-workspace' }
+    const conversation = { ...conversations[0], cwd: 'C:\\preview\\session-workspace' }
+    for (const current of [null, conversation]) {
+      const html = renderToStaticMarkup(createElement(ConversationView, {
+        ...base, agent, conversation: current, messages: [], asks: [], notice: null, askHistory: [], draft: '', onDirectory: noop,
+      }))
+      expect(html).toContain('aria-label="选择新会话的工作目录"')
+      expect(html).not.toContain('assistant-workspace')
+      expect(html).not.toContain('session-workspace')
+    }
+  })
+
   it('OpenBot 可直接新建会话，不显示 ACP 模型和工作目录附件控件', () => {
     const renderAgent = (description: string) => renderToStaticMarkup(createElement(ConversationView, {
       ...base, conversation: conversations[0], messages: [], asks: [], notice: null, askHistory: [], draft: '',
