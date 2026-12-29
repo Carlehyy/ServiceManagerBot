@@ -194,7 +194,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 ### 超级助理
 
-`components/personal-assistant.tsx` 展示团队私聊的纯文本确认预览，在设置中管理「自动概括新私聊」，通过助理状态接收本人未读摘要并跳转原会话。`personal-assistant/team-chat.ts` 负责按本人点名查私聊及准备发送，`chat-digests.ts` 按收件人设置和新消息编号分批概括，摘要不写入助理对话。
+`components/personal-assistant.tsx` 展示团队私聊的纯文本确认预览，在设置中管理「自动概括新私聊」，通过助理状态接收本人未读摘要并跳转原会话。`personal-assistant/team-chat.ts` 负责按本人点名查私聊及准备发送，`chat-digests.ts` 按收件人设置和新消息编号分批概括，摘要不写入助理对话。另行开启「自动拟回复」后，同一次模型调用可参考该会话近期文字。`components/assistant-chat-replies.tsx` 展示摘要与可编辑草稿，核对原发件人后确认或丢弃。新消息使双方的旧稿失效，已读只清理摘要。
 
 `components/assistant-briefs.tsx` 归属「工作事项 → 工作简报」。「事件总览」工具栏通过 `components/assistant-briefs-drawer.tsx` 在右侧抽屉打开同一个按日期查看晨报和晚报的视图。可保存当期记录，设置工作日自动生成和是否纳入本人项目任务。事项详情和待办弹窗共用 `smart-routing/DecisionReview.tsx` 的决策表单。历史简报打开当前待办，项目任务仍在日程管理修改。
 

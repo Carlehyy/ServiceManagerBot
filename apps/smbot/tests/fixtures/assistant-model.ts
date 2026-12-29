@@ -294,6 +294,13 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
     }
   }
   function chatStep() {
+    if (text === "概括并拟回复") {
+      const data = messages.find((m: { role: string }) => m.role === "user").content
+      const { incoming, history } = JSON.parse(data.slice(data.indexOf("\n") + 1))
+      const previous = history.findLast((m: { from: string }) => m.from === "我")?.text
+      return JSON.stringify({ summary: "同事提到" + incoming.join("、").slice(0, 100),
+        draft: previous ? "关于之前说的“" + previous.slice(0, 50) + "”，我再核对一下。" : "收到，我先看一下。" })
+    }
     if (text === "概括新私聊") {
       const data = messages.find((m: { role: string }) => m.role === "user").content
       const rows = JSON.parse(data.slice(data.indexOf("\n") + 1)) as string[]

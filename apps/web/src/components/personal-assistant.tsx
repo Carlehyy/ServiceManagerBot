@@ -1,4 +1,4 @@
-import { chatAddress } from '@/pages/admin/projects/team-chat/conversation'
+import { ChatNotices, type ChatNotice } from './assistant-chat-replies'
 import { EventLinks } from "@/pages/admin/smart-routing/EventLinks"
 import { useContext } from 'react'
 import { isStrategyIntent } from '@/pages/admin/smart-routing/smartRoutingFlow'
@@ -53,10 +53,10 @@ import { PluginCall, Receipt, type Call } from './plugin-call'
 const AssistantItems = lazy(() => import('./assistant-items').then(m => ({ default: m.AssistantItems })))
 const url = '/api/personal-assistant'
 type Run = { id: string; state: 'queued' | 'running'; text?: string; room?: string }
-type ChatNotice = { username: string; name: string; last: number; count: number; summary: string }
 type Status = { chatNotices?: ChatNotice[]; routingCount?: number; pluginCalls?:Call[]; activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor']; fallbackLabel?: string }
 type Space = PersonalLearning & {
   chatSummaries: boolean
+  chatReplies: boolean
   plugins?:{id:string;name:string}[]
   pluginCalls?:Call[]
   assistantName: string
@@ -150,23 +150,30 @@ export function usePersonalAssistant(member?: Member) {
   }, [])
   const opened = mode !== null
   const notified = useRef(0)
-  const latest = status?.username === username ? status?.chatNotices?.[0] : undefined
+  const chatToast = useRef<string | number | undefined>(undefined)
+  const dismissChatToast = useCallback(() => {
+    // Sonner schedules dismissal on the next frame. Dismissing an absent toast on
+    // mount can remove the first notice if the status request returns immediately.
+    if (chatToast.current !== undefined) toast.dismiss(chatToast.current)
+    chatToast.current = undefined
+  }, [])
+  const latest = status?.username === username ? status?.chatNotices?.find(n => n.count > 0) : undefined
   useEffect(() => {
     if (!latest || latest.last <= notified.current || !username) return
     notified.current = latest.last
     if (mode && mode !== 'minimized') return
-    toast(assistantName || DEFAULT_ASSISTANT_NAME, {
+    chatToast.current = toast(assistantName || DEFAULT_ASSISTANT_NAME, {
       id: 'team-chat-digest', description: latest.name + ' · ' + (latest.summary || '私聊暂时无法概括，请查看原消息。'),
       action: { label: '查看摘要', onClick: () => setMode('floating') },
     })
   }, [latest, mode, username, assistantName])
   useEffect(() => {
     notified.current = 0
-    return () => { toast.dismiss('team-chat-digest') }
-  }, [username])
+    return dismissChatToast
+  }, [username, dismissChatToast])
   useEffect(() => {
-    if (!latest || (mode && mode !== 'minimized')) toast.dismiss('team-chat-digest')
-  }, [latest, mode])
+    if (!latest || (mode && mode !== 'minimized')) dismissChatToast()
+  }, [latest, mode, dismissChatToast])
   useEffect(() => {
     if (!username) return
     let timer: ReturnType<typeof setTimeout>
@@ -293,7 +300,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
   const [phrase, setPhrase] = useState('')
   const [space, setSpace] = useState<Space>()
   const [room, setRoom] = useState<string>()
-  const [settings, setSettings] = useState<Pick<Space, 'assistantName' | 'model' | 'fallback' | 'memories' | 'skill' | 'indexing' | 'chatSummaries'> & { readOnly: boolean } | null>(null)
+  const [settings, setSettings] = useState<Pick<Space, 'assistantName' | 'model' | 'fallback' | 'memories' | 'skill' | 'indexing' | 'chatSummaries' | 'chatReplies'> & { readOnly: boolean } | null>(null)
   const [follow, setFollow] = useState<string>()
   const following = space?.tasks.find(t => t.id === follow && !t.done)
   const [file, setFile] = useState('')
@@ -508,7 +515,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
       if (action === 'choose' || action === 'memory') {
         if (settings) setReadOnly(settings.readOnly)
         setAssistantName(next.assistantName)
-        if (next.chatSummaries !== space?.chatSummaries) refreshStatus()
+        if (next.chatSummaries !== space?.chatSummaries || next.chatReplies !== space?.chatReplies) refreshStatus()
         setSettings(null)
       }
       if (action === 'send') setRoom(next.rooms[0]?.id)
@@ -641,7 +648,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
       </div>}
       <WindowAction label="超级助理设置" icon={Settings} disabled={busy} onClick={() => {
         setError('')
-        setSettings({ readOnly, chatSummaries: space.chatSummaries, indexing: space.indexing, assistantName: space.assistantName, model: space.model, fallback: space.fallback, memories: space.memories, skill: space.skill })
+        setSettings({ readOnly, chatSummaries: space.chatSummaries, chatReplies: space.chatReplies, indexing: space.indexing, assistantName: space.assistantName, model: space.model, fallback: space.fallback, memories: space.memories, skill: space.skill })
       }} />
       <Separator orientation="vertical" className="my-1" />
     </>}
@@ -683,7 +690,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
     if (settings) setSettings({ ...settings, memories: rows.map((row, i) => i === index ? { ...row, ...update } : row) })
   }
   const profileChanged = settings && (name !== space.assistantName || settings.model !== space.model || settings.fallback !== space.fallback ||
-    memoryChanged || settings.chatSummaries !== space.chatSummaries || settings.indexing !== space.indexing || settings.skill !== space.skill)
+    memoryChanged || settings.chatSummaries !== space.chatSummaries || settings.chatReplies !== space.chatReplies || settings.indexing !== space.indexing || settings.skill !== space.skill)
   const changed = settings && (profileChanged || settings.readOnly !== readOnly)
   function saveSettings() {
     if (!settings || !space || busy || !changed) return
@@ -692,16 +699,17 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
       dismissSettings()
       return
     }
+    const chatReplies = settings.chatReplies === space.chatReplies ? undefined : settings.chatReplies
     const chatSummaries = settings.chatSummaries === space.chatSummaries ? undefined : settings.chatSummaries
     const indexing = settings.indexing === space.indexing ? undefined : settings.indexing
     if (settings.model !== space.model || settings.fallback !== space.fallback) {
       void submit('choose', {
-        fallback: settings.fallback, indexing, chatSummaries,
+        fallback: settings.fallback, indexing, chatSummaries, chatReplies,
         assistantName: name, model: settings.model, skill: settings.skill, modelRevision: space.modelRevision,
         ...memoryEdit,
       })
     } else {
-      void submit('memory', { indexing, chatSummaries, assistantName: name, ...(memoryChanged ? memoryEdit : { memory: space.memory }), skill: settings.skill })
+      void submit('memory', { indexing, chatSummaries, chatReplies, assistantName: name, ...(memoryChanged ? memoryEdit : { memory: space.memory }), skill: settings.skill })
     }
   }
   function dismissSettings() {
@@ -762,10 +770,18 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
               <FieldLabel htmlFor="chat-summaries">自动概括新私聊</FieldLabel>
               <Switch id="chat-summaries" checked={settings.chatSummaries}
                 disabled={busy || (!settings.model && !settings.chatSummaries)}
-                onCheckedChange={chatSummaries => setSettings({ ...settings, chatSummaries })} />
+                onCheckedChange={chatSummaries => setSettings({ ...settings, chatSummaries, chatReplies: chatSummaries && settings.chatReplies })} />
             </div>
             <FieldDescription>开启后，即使关闭网页，助理也会用你的主模型概括「团队沟通」新收到的未读正文。不会标为已读或自动回复。</FieldDescription>
           </Field>
+          {settings.chatSummaries && <Field>
+            <div className="flex items-center justify-between gap-2">
+              <FieldLabel htmlFor="chat-replies">自动拟回复</FieldLabel>
+              <Switch id="chat-replies" checked={settings.chatReplies} disabled={busy}
+                onCheckedChange={chatReplies => setSettings({ ...settings, chatReplies })} />
+            </div>
+            <FieldDescription>主模型会参考你和发件人此前最多 20 条私聊文字。你可以修改草稿，确认后才会发送。</FieldDescription>
+          </Field>}
           <section aria-labelledby="memory-heading" className="flex min-w-0 flex-col gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <h3 id="memory-heading" className="text-sm font-medium">长期记忆</h3>
@@ -940,18 +956,9 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
           </MessageScrollerProvider>
           {!minimized && (pane === '对话' || (full && (pane === '文件' || pane === '历史'))) &&
             <ChatNoticeSlot register={slot} />}
-          {space.chatSummaries && !minimized && !!status?.chatNotices?.length &&
-            <section aria-label="新私聊摘要" aria-live="polite" className="flex min-h-14 max-h-fit min-w-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain">
-              {status.chatNotices.map(n => <div key={n.last} className="flex min-w-0 items-start gap-2">
-                <div className="min-w-0 flex-1 text-sm wrap-anywhere">
-                  <p className="font-medium">{n.name} · {n.count} 条新私聊</p>
-                  <p>{n.summary || '暂时无法概括，请查看原消息。'}</p>
-                </div>
-                <Button type="button" variant="outline" size="sm" asChild>
-                  <a href={'/todo' + chatAddress(n.username)} onClick={close}>查看原文</a>
-                </Button>
-              </div>)}
-            </section>}
+          {space.chatSummaries && !minimized && <ChatNotices username={username} revision={space.revision}
+            notices={status?.username === username ? status.chatNotices : undefined} enabled={space.chatReplies}
+            busy={busy} readOnly={readOnly} refresh={refreshStatus} close={close} />}
           <div className="flex shrink-0 flex-col gap-2">
             {following && !file && !plugin && <div className="flex min-w-0 items-center gap-2">
               <span className="truncate text-xs text-muted-foreground">跟进 · {following.text}</span>

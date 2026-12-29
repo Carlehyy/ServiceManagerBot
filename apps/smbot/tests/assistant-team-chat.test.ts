@@ -126,3 +126,108 @@ it("开启后离线概括新私聊，模型拿不到旧记录、其他人的消�
   again.tick()
   expect(transport).toHaveBeenCalledTimes(2)
 }, 25000)
+
+function drafts() {
+  const env = setup()
+  const { root, store, auth } = env
+  seedAssistantModel(root, 1)
+  const config = documentSchema.parse(new ModelStorage(runtimeDataPath(root, "modelConfig", "isolated")).read(1))
+  const transport = vi.fn(assistantPreviewFetch)
+  const doc = { version: 2 as const, owner: "owner1", modelRevision: config.revision,
+    model: config.providers[0]!.id + "/0", chatSince: 0, replySince: 0 as number | undefined }
+  const queue = new ChatDigests(store, auth, id => id === 1 ? doc : undefined, () => config, transport)
+  onTestFinished(() => queue.close())
+  const notices = () => queue.notices(1, doc.chatSince, doc.replySince)
+  return { ...env, doc, queue, notices, transport }
+}
+
+it("拟回复只读与发件人最近的双向文字，已读后仍能编辑并确认一次，自动引用原文", async () => {
+  const { doc, store, queue, send, notices, transport, people } = drafts()
+  send(1, 2, "超过20条的秘密")
+  for (let i = 0; i < 18; i++) send(1, 2, "早先的话" + i)
+  send(2, 1, "之前定在银杏厅")
+  send(1, 2, "我带打印稿")
+  send(1, 3, "另一会话")
+  send(2, 3, "别人的私聊")
+  doc.chatSince = doc.replySince = queue.watermark()
+  const last = send(2, 1, "你之前说带什么？").id
+  queue.tick()
+  await vi.waitFor(() => expect(notices()[0]).toMatchObject({ draft: "关于之前说的“我带打印稿”，我再核对一下。", last }), { timeout: 10000 })
+  const body = JSON.parse(String(transport.mock.calls[0]![1]!.body))
+  expect(body.tools ?? []).toEqual([])
+  const input = body.messages.find((m: { role: string }) => m.role === "user").content
+  expect(input).toContain("之前定在银杏厅")
+  expect(input).not.toMatch(/另一会话|别人的私聊|超过20条的秘密/)
+  const replies = () => store().prepare("SELECT text,reply FROM messages m JOIN message_links ON id=message WHERE m.sender=1 AND recipient=2").all()
+  expect(replies()).toEqual([])
+  store().prepare("UPDATE messages SET unread=0 WHERE id=?").run(last)
+  expect(notices()[0]).toMatchObject({ count: 0, original: "你之前说带什么？" })
+  const confirm = () => queue.decide(1, last, "user2", "王明", "我带打印稿。")
+  people[1]!.enabled = false
+  expect(confirm()).toBe(false)
+  people[1]!.enabled = true
+  expect(queue.decide(1, last, "user2", "其他人", "错误")).toBe(false)
+  expect(confirm()).toBe(true)
+  expect(confirm()).toBe(true)
+  expect(replies()).toEqual([{ text: "我带打印稿。", reply: last }])
+  expect(notices()).toEqual([])
+}, 15000)
+
+it("追发、自己先回复、关闭拟回复或丢弃草稿都不能再确认旧稿", async () => {
+  const { store, queue, doc, send, notices } = drafts()
+  for (const action of ["incoming", "outgoing", "disable", "dismiss"]) {
+    const last = send(2, 1, action).id
+    queue.tick()
+    await vi.waitFor(() => expect(notices()[0]?.draft).toBeTruthy(), { timeout: 10000 })
+    if (action === "incoming") send(2, 1, "等等")
+    if (action === "outgoing") send(1, 2, "已经回复")
+    if (action === "disable") doc.replySince = undefined
+    if (action === "dismiss") expect(queue.decide(1, last, "user2", "王明")).toBe(true)
+    expect(queue.decide(1, last, "user2", "王明", "旧稿")).toBe(false)
+    expect(notices().some(n => n.draft)).toBe(false)
+    doc.replySince = queue.watermark()
+  }
+  expect(store().prepare("SELECT text FROM messages WHERE sender=1").all()).toEqual([{ text: "已经回复" }])
+}, 45000)
+
+it("模型返回时会话已变化，或输出格式异常，均不暴露可发送的旧草稿", async () => {
+  const { queue, send, notices, transport } = drafts()
+  transport.mockImplementationOnce(async (...args) => {
+    send(2, 1, "计划取消")
+    return assistantPreviewFetch(...args)
+  })
+  send(2, 1, "请确认原计划")
+  queue.tick()
+  await vi.waitFor(() => expect(notices()).toHaveLength(1), { timeout: 10000 })
+  expect(notices()[0]?.draft).toBeUndefined()
+  transport.mockImplementationOnce(async (...args) => {
+    const response = await assistantPreviewFetch(...args)
+    return new Response((await response.text()).replaceAll("draft", "bad"))
+  })
+  queue.tick()
+  await vi.waitFor(() => expect(notices()).toHaveLength(2), { timeout: 10000 })
+  expect(notices().some(n => n.draft)).toBe(false)
+}, 25000)
+
+it("拟稿时看过原消息不再提醒未读，仍保留草稿；中途关闭会丢弃在途结果", async () => {
+  const { queue, doc, send, store, notices, transport } = drafts()
+  const first = send(2, 1, "我等你回复").id
+  transport.mockImplementationOnce(async (...args) => {
+    store().prepare("UPDATE messages SET unread=0 WHERE id=?").run(first)
+    return assistantPreviewFetch(...args)
+  })
+  queue.tick()
+  await vi.waitFor(() => expect(notices()[0]).toMatchObject({ count: 0, draft: "收到，我先看一下。" }), { timeout: 10000 })
+  send(2, 1, "还有个问题")
+  transport.mockImplementationOnce(async (...args) => {
+    doc.replySince = undefined
+    return assistantPreviewFetch(...args)
+  })
+  queue.tick()
+  await vi.waitFor(() => expect(doc.replySince).toBeUndefined(), { timeout: 10000 })
+  await vi.waitFor(() => {
+    queue.tick()
+    expect(notices()[0]).toMatchObject({ count: 1, summary: "同事提到还有个问题" })
+  }, { timeout: 10000 })
+  expect(store().prepare("SELECT * FROM chat_replies").all()).toHaveLength(0)
+}, 35000)

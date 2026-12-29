@@ -44,7 +44,7 @@ export function listAttachments(db: DatabaseSync, ids: number[]) {
 export class ReplayConflict extends Error {}
 
 // 新消息、双方最近会话和原件一起提交。网络重试也必须核对文件名、顺序和文件内容。
-type Outgoing = { clientId: string; text: string; task?: string; reply?: number; files?: z.infer<typeof uploads> }
+type Outgoing = { clientId: string; text: string; task?: string; reply?: number; requireDraft?: boolean; files?: z.infer<typeof uploads> }
 
 export function saveMessage(db: DatabaseSync, me: number, other: number, time: number, body: Outgoing) {
   return saveMessages(db, me, time, [{ ...body, other }])[0]!
@@ -64,7 +64,7 @@ export function saveMessages(db: DatabaseSync, me: number, time: number, batch: 
 }
 
 function insertMessage(db: DatabaseSync, me: number, other: number, time: number,
-  { clientId, text, files = [], task, reply }: Outgoing) {
+  { clientId, text, files = [], task, reply, requireDraft }: Outgoing) {
   const saved = db.prepare("SELECT id,recipient,text FROM messages WHERE sender=? AND client_id=?").get(me, clientId)
   let id: number
   if (saved) {
@@ -77,6 +77,10 @@ function insertMessage(db: DatabaseSync, me: number, other: number, time: number
       row.name !== files[i]!.name || !(row.content instanceof Uint8Array) || !files[i]!.bytes.equals(row.content)))
       throw new ReplayConflict()
   } else {
+    // Check under the same write lock as the insert and the draft expiry trigger.
+    if (requireDraft && (!reply || !db.prepare(
+      "SELECT 1 FROM chat_replies WHERE recipient=? AND sender=? AND last=?"
+    ).get(me, other, reply))) throw new ReplayConflict()
     id = Number(db.prepare("INSERT INTO messages(sender,recipient,client_id,text,time) VALUES(?,?,?,?,?)")
       .run(me, other, clientId, text, time).lastInsertRowid)
     if (task || reply) db.prepare("INSERT INTO message_links(message,task,reply) VALUES(?,?,?)")

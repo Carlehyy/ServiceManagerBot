@@ -9,9 +9,10 @@ import { commandText } from "./action-scope.js"
 import { TurnError, type Plan, type Provider, type Tool } from "./registry.js"
 
 const person = z.string().trim().min(1).max(128)
+export const privateMessage = chatText.refine(text => !!text && !/[\u202a-\u202e\u2066-\u2069]/u.test(text))
 const outgoing = z.strictObject({
   recipients: z.array(person).min(1).max(20),
-  text: chatText.refine(text => !!text && !/[\u202a-\u202e\u2066-\u2069]/u.test(text)),
+  text: privateMessage,
 })
 const lookup = z.strictObject({
   peer: person, keyword: z.string().trim().min(1).max(100).optional(), before: z.int().positive().optional(),

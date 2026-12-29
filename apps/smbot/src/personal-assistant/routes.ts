@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs"
 import { teamChatStore } from "../admin/team-chat.js"
-import { chatReceipt, teamChatProvider } from "./team-chat.js"
+import { chatReceipt, privateMessage, teamChatProvider } from "./team-chat.js"
 import { ChatDigests } from "./chat-digests.js"
 import { turnScope } from "./action-scope.js"
 import { DailyBriefs, briefAction, briefQuery } from "./briefs.js"
@@ -61,7 +61,10 @@ const derive = promisify(scrypt)
 // the latest send receipt and the pinned conversation.
 const focus = z.uuid().nullable().optional()
 const mutation = { username: z.string(), revision, focus }
+const replyTarget = { ...mutation, last: z.int().positive(), peer: z.string().min(1), name: z.string().min(1) }
 const command = z.discriminatedUnion("action", [
+  z.strictObject({ ...replyTarget, action: z.literal("confirm-chat-reply"), text: privateMessage }),
+  z.strictObject({ ...replyTarget, action: z.literal("dismiss-chat-reply") }),
   z.strictObject({ action: z.literal("stop"), username: z.string(), id: z.uuid() }),
   z.strictObject({
     ...mutation,
@@ -87,6 +90,7 @@ const command = z.discriminatedUnion("action", [
     memories: edits.optional(),
     indexing: z.boolean().optional(),
     chatSummaries: z.boolean().optional(),
+    chatReplies: z.boolean().optional(),
     skill: skill.optional(),
   }),
   z.strictObject({
@@ -96,6 +100,7 @@ const command = z.discriminatedUnion("action", [
     memories: edits.optional(),
     indexing: z.boolean().optional(),
     chatSummaries: z.boolean().optional(),
+    chatReplies: z.boolean().optional(),
     skill: skill.optional(),
     assistantName: assistantName.optional(),
   }),
@@ -153,7 +158,7 @@ export function registerAssistant(
   const models = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", access.mode))
   // Cache the name separately from daily counts. Avoid decrypting the entire space on every poll.
   const names = new Map<number, string>()
-  const chatSince = new Map<number, { owner: string; since: number }>()
+  const chatSince = new Map<number, { owner: string; since: number; replySince?: number }>()
   const attempts = new Map<number, number[]>()
   const scheduler = new Scheduler()
   const busy = new Set<number>()
@@ -220,13 +225,13 @@ export function registerAssistant(
         if (!names.has(id)) {
           const doc = read(id)
           if (doc?.owner && doc.owner !== owner) return deny(403, "账号归属已变化")
-          if (doc?.version === 2 && doc.owner && doc.chatSince !== undefined) chatSince.set(id, { owner: doc.owner, since: doc.chatSince })
+          if (doc?.version === 2 && doc.owner && doc.chatSince !== undefined) chatSince.set(id, { owner: doc.owner, since: doc.chatSince, replySince: doc.replySince })
           names.set(id, doc?.version === 2 ? (doc.assistantName ?? "") : "")
         }
         const subscription = chatSince.get(id)
         let chatNotices
         try {
-          if (subscription && subscription.owner === owner) chatNotices = digests.notices(id, subscription.since)
+          if (subscription && subscription.owner === owner) chatNotices = digests.notices(id, subscription.since, subscription.replySince)
         } catch { /* Team chat is unavailable. */ }
         let routingCount: number | undefined
         try { routingCount = routing?.store.pendingCount(id) } catch { /* Chat remains available during a routing outage. */ }
@@ -353,6 +358,7 @@ export function registerAssistant(
           return {
             assistantName: d.assistantName ?? "",
             chatSummaries: d.chatSince !== undefined,
+            chatReplies: d.chatSince !== undefined && d.replySince !== undefined,
             plugins: extensions.choices?.(id),
             pluginCalls: extensions
               .activity?.(id)
@@ -482,6 +488,13 @@ export function registerAssistant(
         }
         if (doc.revision !== cmd.revision || (!reading && (doc.run || doc.rooms.some((r) => r.committing))))
           return conflict()
+        if (cmd.action === "confirm-chat-reply" || cmd.action === "dismiss-chat-reply") {
+          if (!valid() || !owner || doc.owner !== owner) return expired()
+          const text = cmd.action === "confirm-chat-reply" ? cmd.text : undefined
+          if (!digests.decide(id, cmd.last, cmd.peer, cmd.name, text))
+            return deny(409, "会话或回复草稿已变化，请查看最新消息。")
+          return { ok: true }
+        }
         if (cmd.action === "conversations") return conversations(doc, history, cmd.query, cmd.cursor)
         if (cmd.action === "page") {
           const current = lookup(doc, history, cmd.room)
@@ -503,7 +516,7 @@ export function registerAssistant(
           state.revision++
           spaces.write(id, state)
           names.set(id, state.assistantName ?? "")
-          if (state.chatSince !== undefined && owner) chatSince.set(id, { owner, since: state.chatSince })
+          if (state.chatSince !== undefined && owner) chatSince.set(id, { owner, since: state.chatSince, replySince: state.replySince })
           else chatSince.delete(id)
         }
         if (cmd.action === "assignment" || cmd.action === "decision") {
@@ -571,6 +584,7 @@ export function registerAssistant(
           delete current.plan
         }
         const occupied = (name: string) => doc.files.some((f) => f.name.toLowerCase() === name.toLowerCase())
+        const hadReplies = doc.replySince !== undefined
         if (cmd.action === "choose") {
           const config = catalog(id)
           const available = choices(config)
@@ -594,11 +608,17 @@ export function registerAssistant(
             else delete doc.assistantName
           }
           if (cmd.chatSummaries === false) delete doc.chatSince
-          if (cmd.chatSummaries && doc.chatSince === undefined) {
+          if (cmd.chatReplies === false || cmd.chatSummaries === false) delete doc.replySince
+          if ((cmd.chatSummaries && doc.chatSince === undefined) || (cmd.chatReplies && doc.replySince === undefined)) {
             const config = catalog(id)
             if (!owner || doc.modelRevision !== config.revision || !choices(config).some(m => m.id === doc.model))
               return deny(422, "请先选择可用的对话模型。")
-            doc.chatSince = digests.watermark()
+            const watermark = digests.watermark()
+            if (cmd.chatSummaries) doc.chatSince ??= watermark
+            if (cmd.chatReplies) {
+              if (doc.chatSince === undefined) return deny(422, "请先开启自动概括新私聊。")
+              doc.replySince = watermark
+            }
           }
           if (cmd.indexing !== undefined) {
             if (cmd.indexing && (!owner || !hindsight.config)) return deny(422, "记忆检索服务未配置。")
@@ -918,6 +938,10 @@ export function registerAssistant(
         if (!valid()) return expired()
         if (state.index && priorMemory !== JSON.stringify(items(state))) state.index.generation = randomUUID()
         save()
+        if (hadReplies && doc.replySince === undefined) {
+          try { chat().prepare("DELETE FROM chat_replies WHERE recipient=?").run(id) }
+          catch { /* Disabled drafts are also excluded by the next opt-in watermark. */ }
+        }
         if (savedTurn) observeTurn?.(id, ...savedTurn)
         if (owner) hindsight.sync(state)
         if (completedTurn) activity.record(id)

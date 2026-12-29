@@ -26,6 +26,7 @@ export const space = z.strictObject({
   fallback: z.string().min(1).max(80).optional(),
   modelRevision: revision,
   chatSince: revision.optional(),
+  replySince: revision.optional(),
   assistantName: assistantName.optional(),
   skill: skill.optional(),
   main: z.uuid().optional(),

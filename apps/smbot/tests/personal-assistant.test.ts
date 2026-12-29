@@ -1390,7 +1390,9 @@ it("私聊需本人确认，支持取消、刷新、多人发送与查历史，�
   expect((await inbox()).unread).toBe(0)
   expect(await notices()).toBeUndefined()
   const config = (await openSpace(other)).json()
-  const toggle = { action: "memory", revision: config.revision, memory: config.memory, chatSummaries: true }
+  expect(config.chatReplies).toBe(false)
+  const toggle = { action: "memory", revision: config.revision, memory: config.memory, chatSummaries: true, chatReplies: true }
+  expect((await post({ ...toggle, chatSummaries: false }, other)).statusCode).toBe(422)
   expect((await post(toggle, other)).json().chatSummaries).toBe(true)
   expect((await post(toggle, other)).statusCode).toBe(409)
   await ask(text)
@@ -1405,7 +1407,22 @@ it("私聊需本人确认，支持取消、刷新、多人发送与查历史，�
   expect((await inbox()).unread).toBe(1)
   const history = await ask("查看我和t00900012的聊天记录，搜索评审")
   expect(history.rooms[0].messages.at(-1).text).toContain("本人 · 三点评审")
-  expect((await post({ ...toggle, revision: config.revision + 1, chatSummaries: false }, other)).json().chatSummaries).toBe(false)
+  const [notice] = await notices()
+  expect(notice).toMatchObject({ draft: "收到，我先看一下。", original: "三点评审" })
+  const confirmation = { action: "confirm-chat-reply", revision: config.revision + 1,
+    peer: notice.username, name: notice.name, last: notice.last, text: "改过的回复" }
+  expect((await post({ ...confirmation, peer: "t00900013" }, other)).statusCode).toBe(409)
+  expect((await post({ ...confirmation, username: "t00900011" }, other)).statusCode).toBe(403)
+  expect((await post({ ...confirmation, text: " " }, other)).statusCode).toBe(400)
+  expect((await post({ ...confirmation, revision: config.revision }, other)).statusCode).toBe(409)
+  expect((await post(confirmation, other)).json()).toEqual({ ok: true })
+  expect((await post(confirmation, other)).json()).toEqual({ ok: true })
+  expect((await post({ ...confirmation, text: "重复" }, other)).statusCode).toBe(409)
+  expect((await notices())[0].draft).toBeUndefined()
+  expect((await inbox()).unread).toBe(1)
+  expect((await inbox()).recent[0].preview).toBe("改过的回复")
+  const disabled = await post({ ...toggle, revision: config.revision + 1, chatReplies: undefined, chatSummaries: false }, other)
+  expect(disabled.json()).toMatchObject({ chatReplies: false, chatSummaries: false })
   expect(await notices()).toBeUndefined()
 }, 60000)
 

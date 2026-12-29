@@ -495,7 +495,7 @@ export async function respond(turn: Turn) {
 }
 
 // Independent tool-free job. It gets no ambient chat, credentials or plugins.
-export async function extractMethod(model: Choice, system: string, data: string, signal: AbortSignal, previewFetch?: typeof fetch, task: "提炼已采用的个人技能"|"反思表达偏好"|"处理事件中枢事项"|"生成用户画像"|"复核用户画像"|"概括新私聊"="提炼已采用的个人技能",
+export async function extractMethod(model: Choice, system: string, data: string, signal: AbortSignal, previewFetch?: typeof fetch, task: "提炼已采用的个人技能"|"反思表达偏好"|"处理事件中枢事项"|"生成用户画像"|"复核用户画像"|"概括新私聊"|"概括并拟回复"="提炼已采用的个人技能",
   beforeRequest?: () => void) {
   const spec = modelSpec(model)
   let requested = false
@@ -506,9 +506,8 @@ export async function extractMethod(model: Choice, system: string, data: string,
     const body = JSON.parse(event.body)
     if (body.model !== model.m.name) throw Error("invalid_model")
     validateThinkingBudget(spec, body)
-    // Only portrait extraction and review use JSON mode on supported GLM chat endpoints.
-    const portrait = task === "生成用户画像" || task === "复核用户画像"
-    if (portrait && spec.zai && /^glm-5\.(?:3(?:-flash)?|4)$/i.test(model.m.name))
+    const structured = task === "生成用户画像" || task === "复核用户画像" || task === "概括并拟回复"
+    if (structured && spec.zai && /^glm-5\.(?:3(?:-flash)?|4)$/i.test(model.m.name))
       body.response_format = { type: "json_object" }
     try {
       beforeRequest?.()

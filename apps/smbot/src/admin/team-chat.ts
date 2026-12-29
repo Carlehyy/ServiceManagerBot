@@ -49,6 +49,14 @@ function open(file: string) {
         last INTEGER NOT NULL, count INTEGER NOT NULL, summary TEXT NOT NULL,
         PRIMARY KEY(recipient, sender, last)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS chat_replies(
+        recipient INTEGER NOT NULL, sender INTEGER NOT NULL, last INTEGER NOT NULL,
+        draft TEXT NOT NULL, PRIMARY KEY(recipient, sender)
+      ) STRICT;
+      CREATE TRIGGER IF NOT EXISTS expire_chat_reply AFTER INSERT ON messages BEGIN
+        DELETE FROM chat_replies WHERE (recipient=new.recipient AND sender=new.sender)
+          OR (recipient=new.sender AND sender=new.recipient);
+      END;
       CREATE TRIGGER IF NOT EXISTS discard_chat_digest AFTER UPDATE OF unread ON messages
       WHEN new.unread=0 BEGIN
         DELETE FROM chat_digests WHERE recipient=new.recipient AND sender=new.sender
