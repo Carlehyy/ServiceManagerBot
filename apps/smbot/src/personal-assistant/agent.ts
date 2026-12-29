@@ -505,9 +505,13 @@ export async function extractMethod(model: Choice, system: string, data: string,
     const body = JSON.parse(event.body)
     if (body.model !== model.m.name) throw Error("invalid_model")
     validateThinkingBudget(spec, body)
+    // Only portrait extraction and review use JSON mode on supported GLM chat endpoints.
+    const portrait = task === "生成用户画像" || task === "复核用户画像"
+    if (portrait && spec.zai && /^glm-5\.(?:3(?:-flash)?|4)$/i.test(model.m.name))
+      body.response_format = { type: "json_object" }
     try {
       const response = previewFetch
-        ? await previewFetch("https://model.invalid", { method: "POST", body: event.body, signal })
+        ? await previewFetch("https://model.invalid", { method: "POST", body: JSON.stringify(body), signal })
         : await requestModelStream({ ...model.p, model: model.m.name, apiMode: model.m.apiMode }, body, signal)
       if (!response.ok) throw InferenceError.http(response.status)
       const text = await response.text()

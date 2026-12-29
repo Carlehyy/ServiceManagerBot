@@ -55,10 +55,18 @@ const policy = [
   "按下次工作能否节省重复说明、避免遗漏排序。每类最多三条，发现最多两条。只返回JSON对象，不要解释。",
 ].join("\n")
 
+// Accept only exact decimal IDs. Coercion would treat true as candidate 1.
+const reference = z.union([
+  z.int().positive(),
+  z
+    .string()
+    .regex(/^[1-9][0-9]?$/)
+    .transform(Number),
+])
 const candidate = z.object({
   category,
   text: statement,
-  refs: z.array(z.int().positive()).min(1).max(4),
+  refs: z.array(reference).min(1).max(4),
 })
 export class PortraitFormatError extends Error {
   constructor() {
@@ -96,7 +104,7 @@ export async function generate(
       : "")
   const draft = await infer(
     instructions +
-      '\n用中文写给本人，每条一句话。返回 {"items":[{"category":"focus","text":"...","refs":[1]}]}，refs 为直接支持整句话的发言 id。无证据返回空数组。',
+      '\n用中文写给本人，每条一句话。返回 {"items":[{"category":"focus","text":"...","refs":[1]}]}，category 只能用以上五个英文值，refs 是直接支持整句话的发言编号（正整数）。没有证据时返回 {"items":[]}。只输出一个 JSON 对象。',
     JSON.stringify({ messages }),
     "生成用户画像",
   )
@@ -114,11 +122,11 @@ export async function generate(
   if (!candidates.length) return []
   const review = await infer(
     instructions +
-      '\n独立逐条反证。核对每个候选的发言编号及所有限定词，查找反例、更正和过期信息。去重后仅按价值降序返回完全成立的候选 id（不是发言编号）：{"keep":[1,2]}。允许空数组。',
+      '\n独立逐条反证。核对每个候选的发言编号及所有限定词，查找反例、更正和过期信息。去重后仅按价值降序返回完全成立的候选 id（不是发言编号）：{"keep":[1,2]}。编号必须是正整数。无可保留项时返回 {"keep":[]}。只输出一个 JSON 对象。',
     JSON.stringify({ messages, candidates }),
     "复核用户画像",
   )
-  const { keep } = decode(z.object({ keep: z.array(z.int().positive()).max(32) }), review)
+  const { keep } = decode(z.object({ keep: z.array(reference).max(32) }), review)
   const counts = new Map<string, number>()
   const seen = new Set<string>()
   return keep.flatMap((id) => {

@@ -6,6 +6,8 @@ import Fastify from "fastify"
 import { expect, it, onTestFinished, vi } from "vitest"
 import type { AuthService, AuthUser } from "../src/admin/auth.js"
 import { DigitalEmployeeStore } from "../src/admin/digital-employee-store.js"
+import { choices, extractMethod } from "../src/personal-assistant/agent.js"
+import { documentSchema } from "../src/model-config/contract.js"
 import { ModelStorage } from "../src/model-config/storage.js"
 import { runtimeDataPath } from "../src/paths.js"
 import { generate, sample, type Sample } from "../src/user-portrait/insights.js"
@@ -355,4 +357,51 @@ it("accepts a delimited reasoning prefix but rejects ambiguous or incomplete JSO
   for (const bad of ["<think>" + answer, answer + answer, "private upstream detail"]) {
     await expect(generate(rows, async () => bad)).rejects.toThrow("invalid_portrait_format")
   }
+})
+
+it("requests provider-enforced JSON on both GLM portrait passes without changing other assistant tasks", async () => {
+  const { base, worker, infer, say, enable, read } = fixture()
+  const models = new ModelStorage(runtimeDataPath(base, "modelConfig", "isolated"))
+  seedAssistantModel(base, 1)
+  const config = documentSchema.parse(models.read(1))
+  const provider = config.providers[0]!
+  provider.endpoint = "https://open.bigmodel.cn/api/coding/paas/v4"
+  provider.models[1]!.name = "glm-5.4"
+  models.write(1, config)
+  await enable()
+  say(1, "visible", "读书会分组")
+  say(1, "visible", "读书会排期")
+  const now = Date.now()
+  await worker.sweep(now)
+  await worker.sweep(now + 31000)
+  expect((await read()).items).toHaveLength(2)
+  expect(infer).toHaveBeenCalledTimes(2)
+  for (const [, init] of infer.mock.calls) {
+    expect(JSON.parse(String(init?.body)).response_format).toEqual({ type: "json_object" })
+  }
+  await extractMethod(
+    choices(config)[1]!,
+    "仅测试",
+    JSON.stringify({ utterance: "整理" }),
+    new AbortController().signal,
+    infer,
+    "反思表达偏好",
+  )
+  expect(JSON.parse(String(infer.mock.calls[2]?.[1]?.body)).response_format).toBeUndefined()
+}, 30000)
+
+it("allows numeric text IDs without treating malformed review IDs as approval", async () => {
+  const rows = [{ source: "数字员工" as const, id: "example", room: "room", text: "本周我正在筹备读书会" }]
+  const draft = '{"items":[{"category":"focus","text":"本周筹备读书会","refs":["1"]}]}'
+  const run = (value: unknown) =>
+    generate(
+      rows,
+      vi
+        .fn()
+        .mockResolvedValueOnce(draft)
+        .mockResolvedValueOnce(JSON.stringify({ keep: [value] })),
+    )
+  expect(await run("1")).toEqual([{ category: "focus", text: "本周筹备读书会", refs: ["example"] }])
+  for (const bad of ["1.0", "1:拟通过", true, null, "01"])
+    await expect(run(bad)).rejects.toThrow("invalid_portrait_format")
 })
