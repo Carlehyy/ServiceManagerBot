@@ -2827,6 +2827,38 @@ it.each(["codex","zcode","deepseek","codeagent"] as const)("%s 的终态自动�
   } finally { await server.close() }
 })
 
+it.each(["macos","linux"] as const)("%s 手动归档历史链接时仅转换 Mac 的系统临时目录，保留原链接和分块校验", async os => {
+  const ownerId = OWNER.id, id = "archive-agent", hostId = "archive-host"
+  const agent = makeAgent(ownerId,{id,host:{id:hostId,name:hostId,ownerId,kind:"daemon",os},
+    profile:{id,name:id,ownerId,hostId,cwd:"/work",preset:"codex"}})
+  const workspace = vi.fn(async (_host:string, request:{offset:number}) =>
+    ({ size:3, data:request.offset === 0 ? "YWI=" : "Yw==" }))
+  const server = await start({agent,acpDaemon:{workspace,generation:()=>1} as never})
+  try {
+    const cid = await server.createConversation()
+    const route = CONVERSATIONS + "/" + cid + "/deliveries"
+    const paths = ["/tmp/子目录/归档 A.txt","/private/tmp/原件.txt","/tmp2/原件.txt","/work/tmp/原件.txt","/tmp/../越界.txt"]
+    const turn = server.store.startTurn(cid,"交付","tmp-archive")
+    if (turn.kind !== "started") throw Error("未开始")
+    server.store.finishRun(cid,turn.replyMessage.id,"交付","complete",paths.map(path => ({path})))
+    const files = (await server.get(route)).json().files
+    expect(files.map((f:{path:string}) => f.path)).toEqual(paths.slice(0,4))
+    expect(workspace).not.toHaveBeenCalled()
+    for (const file of files) {
+      const relative = file.path.slice(1)
+      const expected = os === "macos" && file.path === paths[0] ? "private/" + relative : relative
+      workspace.mockClear()
+      expect((await server.post(route + "/" + file.id,{})).statusCode).toBe(200)
+      expect(workspace.mock.calls).toEqual([0,2].map(offset =>
+        [hostId,{root:"/",path:expected,action:"read",offset}]))
+      expect((await server.get(AGENTS + "/" + id + "/files?conversationId="+cid+"&delivery="+file.id+"&download=1")).body).toBe("abc")
+      expect((await server.post(route + "/" + file.id,{})).statusCode).toBe(200)
+      expect(workspace).toHaveBeenCalledTimes(2)
+    }
+    expect((await server.get(route)).json().files).toMatchObject(paths.slice(0,4).map(path => ({path,cloud:true})))
+  } finally { await server.close() }
+})
+
 it("只有本人能看升级进度，传输期允许预览，切换时返回可重试状态，恢复后重新校验", async () => {
   const ownerId = OWNER.id, id = "reports", hostId = "mac"
   const agent = makeAgent(ownerId,{id,host:{id:hostId,name:hostId,ownerId,kind:"daemon",os:"macos"},

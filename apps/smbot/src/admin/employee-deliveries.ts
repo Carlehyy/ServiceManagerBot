@@ -67,6 +67,10 @@ export function registerDeliveries(app: FastifyInstance, store: DigitalEmployeeS
       const external = externalDelivery(path)
       if (external ? (agent.host.os === "windows") !== (external.root !== "/") : !deliveryPath(path)) throw Error()
       if (file.saved) return
+      // macOS maps /tmp to /private/tmp. Preserve the original delivery link
+      // and let the Daemon check every component from /, including nested links.
+      if (agent.host.os === "macos" && external?.root === "/" && external.path.startsWith("tmp/"))
+        external.path = "private/" + external.path
       const chunks: Buffer[] = []
       let size = file.size
       for (let offset = 0;;) {
