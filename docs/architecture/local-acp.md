@@ -505,7 +505,7 @@ Daemon 0.31.0 在 hello 声明 `turns`、`ownerTurns`、`employeeTurns` 和 `emp
 
 每轮新建或恢复 ACP 会话后，先应用模型和思考深度，再通过 `session/set_config_option` 设置并核对适配器声明的模式。Codex 用 `agent-full-access`，ZCode 用 `yolo`，DeepSeek Harness 用 `danger-full-access`。Mac 原生 DeepSeek Harness 仅公开模型和思考深度时，Daemon 0.30.1 通过临时 ACP 配置的原生权限服务核验预设的沙箱和审批策略，设置并回读当前会话。仅接受本次启动目录中与会话 ID 一致的确认记录，不改变个人默认配置。旧节点或模式不可验证时不发送。运行中降权或遇到工具授权请求时终止，保留 `elicitation/create` 业务追问。CodeAgent 3.x 的本人权限选择保持不变。
 
-平台只用本轮正文识别明确的计划请求，单独传递 `planOnly`，历史、附件说明和客户端字段不能切换模式。若引擎公开 `collaboration_mode`，核对本轮 `plan` 或 `default`。ZCode 通过 `mode` 在 `plan` 和 `yolo` 之间切换。没有独立计划选项时通过任务指令表达，不提供只读隔离。明确的计划轮遇到 Codex 或 ZCode 的结构化方案审批时取消实施，仅保留待审方案正文。下一轮按新消息重判。
+平台只用本轮正文识别明确的计划请求，单独传递 `planOnly`，历史、附件说明和客户端字段不能切换模式。若引擎公开 `collaboration_mode`，核对本轮 `plan` 或 `default`。ZCode 通过 `mode` 在 `plan` 和 `yolo` 之间切换。若切换后模型相同、选定档位仍可用但回读档位变化，Daemon 0.31.1 在提问前补写一次 `thought` 并重新核对全部选择。仍不一致时停止。没有独立计划选项时通过任务指令表达，不提供只读隔离。明确的计划轮遇到 Codex 或 ZCode 的结构化方案审批时取消实施，仅保留待审方案正文。下一轮按新消息重判。
 
 在最后一次模式写入后和提问前复核模型、档位与权限。运行时区分局部档位或速度通知与完整配置，完整配置撤回权限选项、出现歧义或选择发生变化时停止，不自动重试。
 

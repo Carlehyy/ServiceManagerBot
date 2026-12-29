@@ -774,14 +774,18 @@ export class AcpConnection {
     if (!session) this.thought = undefined
   }
 
-  checkSelection(strict = this.guarded) {
+  private checkModel(strict: boolean) {
     if (this.expectedModel && (this.ambiguousModels.has(this.expectedModel) ||
         (this.preset === "codex" && !this.availableModels.includes(this.expectedModel))))
       throw new AcpError(ACP_ERROR.MODEL_UNAVAILABLE)
     if (!strict) return
     if (this.expectedModel && (!this.reportedModel || resolveModelId(this.preset, this.availableModels, this.expectedModel) !== this.reportedModel))
       throw new AcpError(ACP_ERROR.SELECTION_MISMATCH)
-    if (this.expectedThought && this.thought?.current !== this.expectedThought)
+  }
+
+  checkSelection(strict = this.guarded) {
+    this.checkModel(strict)
+    if (strict && this.expectedThought && this.thought?.current !== this.expectedThought)
       throw new AcpError("thought_unavailable")
   }
 
@@ -1070,23 +1074,37 @@ export class AcpConnection {
         throw new AcpError("employee_plan_unavailable")
       }
     }
-    let error = "employee_mode_unavailable"
-    try {
-      await this.request("session/set_config_option", { sessionId, configId:"mode", value }, signal, result => {
-        if (!offersMode(result, value)) return null
-        const actual = collaboration(result)
-        if ((plan || actual !== undefined) && actual?.current !== target) {
-          error = "employee_plan_unavailable"
-          return null
-        }
-        this.collaborationOption = actual
-        this.readSelection(result)
-        this.confirmedMode = value
-        return true
-      })
-    } catch {
-      signal.throwIfAborted()
-      throw new AcpError(error)
+    const confirm = async (configId: "mode" | "thought", selection: string) => {
+      this.confirmedMode = undefined
+      let error = configId === "mode" ? "employee_mode_unavailable" : "thought_unavailable"
+      try {
+        await this.request("session/set_config_option", { sessionId, configId, value: selection }, signal, result => {
+          if (!offersMode(result, value)) {
+            error = "employee_mode_unavailable"
+            return null
+          }
+          const actual = collaboration(result)
+          if ((plan || this.collaborationOption || actual !== undefined) && actual?.current !== target) {
+            error = "employee_plan_unavailable"
+            return null
+          }
+          this.readSelection(result)
+          this.confirmedMode = value
+          return true
+        })
+      } catch {
+        signal.throwIfAborted()
+        throw new AcpError(error)
+      }
+    }
+    await confirm("mode", value)
+    // ZCode can reset the effort to the model default when switching Plan.
+    // Repair only an advertised level on the same model, before any prompt.
+    if (this.preset === "zcode" && this.confirmedMode === value && this.expectedThought &&
+        this.thought?.id === "thought" && this.thought.current !== this.expectedThought &&
+        this.thought.values.includes(this.expectedThought)) {
+      this.checkModel(true)
+      await confirm("thought", this.expectedThought)
     }
     this.checkEmployeeSelection()
   }

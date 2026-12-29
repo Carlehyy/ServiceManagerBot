@@ -8,7 +8,7 @@ type Option = ReturnType<typeof select>
 type Preset = "codex" | "zcode" | "deepseek"
 const presets: Preset[] = ["codex", "zcode", "deepseek"]
 
-async function session(preset: Preset, plan = false, mutate?: (options: Option[]) => Option[]) {
+async function session(preset: Preset, plan = false, mutate?: (options: Option[], id: string) => Option[]) {
   const signal = AbortSignal.timeout(5000)
   const mode = employeeMode(preset)!
   const sid = "thread"
@@ -33,7 +33,7 @@ async function session(preset: Preset, plan = false, mutate?: (options: Option[]
         item.currentValue = params.value
       }
       const result = method === "initialize" ? {protocolVersion:1,agentCapabilities:{loadSession:true}} :
-        { sessionId:sid, configOptions: params.configId === "mode" && mutate ? mutate(structuredClone(options)) : options }
+        { sessionId:sid, configOptions: params.configId && mutate ? mutate(structuredClone(options), params.configId) : options }
       queueMicrotask(() => deliver({id,result}))
       return true
     } }
@@ -144,6 +144,25 @@ it.each(presets)("%s 发出后模型或思考档位改变时不交付", async pr
       s.options[index]!.currentValue = index ? "low" : "b"
       s.update(index ? [s.options[index]] : s.options)
       await expect(result).rejects.toMatchObject({code:"employee_configuration_changed"})
+    } finally { s.conn.close() }
+  }
+})
+
+it.each([true,false])("ZCode 切换计划状态 %s 时重置档位，只补写一次并核对完整结果", async planOnly => {
+  for (const change of ["ok","mode","model","level"]) {
+    const s = await session("zcode", !planOnly, (opts, id) => {
+      if (id === "mode" || change === "level") opts[1]!.currentValue = "low"
+      if (id === "thought" && change === "mode") opts.splice(2,1)
+      if (id === "thought" && change === "model") opts[0]!.currentValue = "b"
+      return opts
+    })
+    try {
+      const prepared = s.prepare(planOnly)
+      if (change === "ok") await expect(prepared).resolves.toBeUndefined()
+      else await expect(prepared).rejects.toMatchObject({code: change === "mode" ? "employee_mode_unavailable" :
+        change === "model" ? "acp_selection_mismatch" : "thought_unavailable"})
+      expect(s.writes).toEqual(["mode=" + (planOnly ? "plan" : "yolo"), "thought=high"])
+      expect(s.sent()).toBe(0)
     } finally { s.conn.close() }
   }
 })
