@@ -114,9 +114,14 @@ export function trace(db: DatabaseSync, owner: number, ref: string, after: numbe
   const rows = db
     .prepare(
       `SELECT s.seq,s.kind,s.at,coalesce((SELECT h.text FROM sr_step_answers a JOIN sr_history h ON h.seq=a.history
-        WHERE a.step=s.seq AND h.item_id=s.item),s.detail) detail,s.run,r.result,
+        WHERE a.step=s.seq AND h.item_id=s.item),
+      CASE WHEN s.kind='开始办理' AND r.started_at IS NOT NULL THEN
+        coalesce(s.detail,'助手') || printf(' · 排队 %.1f 秒',max(0,r.started_at-r.received_at)/1000.0) ||
+        CASE WHEN r.finished_at IS NOT NULL THEN printf(' · 执行 %.1f 秒',max(0,r.finished_at-r.started_at)/1000.0) ELSE '' END
+        ELSE s.detail END) detail,s.run,CASE WHEN s.kind='本轮结束' THEN r.result END result,
     EXISTS(SELECT 1 FROM sr_inputs WHERE run=s.run AND ref=?) consumed
-    FROM sr_steps s LEFT JOIN smart_routing_runs r ON r.id=s.run AND s.kind='本轮结束'
+    FROM sr_steps s LEFT JOIN smart_routing_runs r ON s.kind IN ('开始办理','本轮结束')
+      AND r.id=s.run AND r.owner_id=s.owner AND r.item_id=s.item
     WHERE s.owner=? AND s.item=? AND s.seq>? ORDER BY s.seq LIMIT 51`,
     )
     .all(ref, owner, head.item!, after)

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AlarmClock, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -153,12 +153,6 @@ export function DecisionNotices({ username, slot, workspaceSlot, scheduleSlot }:
   const delivery = batch?.deliveries.find((d) => d.op === key)
   const others = rows.filter((r) => r.key !== key)
   useEffect(() => {
-    if (batch && !chosen && focus) select('')
-  }, [batch, chosen, focus])
-  useEffect(() => {
-    if (key && !current && !delivery && focus !== key) select(key)
-  }, [key, current, delivery, focus])
-  useEffect(() => {
     if (!current) {
       setBusyElsewhere(false)
       return
@@ -170,6 +164,13 @@ export function DecisionNotices({ username, slot, workspaceSlot, scheduleSlot }:
     return () => observer.disconnect()
   }, [current])
   const visible = active && !busyElsewhere && !timeline && !opened && !reading
+  // Pin even the automatically presented card before the next snapshot can reorder it.
+  // Request its detail by id too, since only the newest three are sent by default.
+  useLayoutEffect(() => {
+    if (!batch || !visible) return
+    const next = key ?? ''
+    if (next !== focus) select(next)
+  }, [batch, visible, key, focus])
   useEffect(() => {
     if (!visible || !delivery || lastShown.current === delivery.op) return
     const timer = setTimeout(() => {
@@ -222,7 +223,6 @@ export function DecisionNotices({ username, slot, workspaceSlot, scheduleSlot }:
         edit={reading.edit}
         close={() => {
           read(undefined)
-          select('')
           refresh()
         }}
       />
@@ -258,7 +258,6 @@ export function DecisionNotices({ username, slot, workspaceSlot, scheduleSlot }:
     try {
       await respond(entry.op, action)
       toast.success(action === 'later' ? '15 分钟后提醒' : '已收下，项目进度未改变')
-      select('')
       changed()
     } catch (e) {
       toast.error(smartRoutingErrorMessage(e, '成果已变化，请刷新'))
@@ -302,7 +301,7 @@ export function DecisionNotices({ username, slot, workspaceSlot, scheduleSlot }:
     </CardContent>
   )
   const card = delivery ? (
-    <Card size="sm" aria-label="成果提醒" className={layout}>
+    <Card key={delivery.op} size="sm" aria-label="成果提醒" className={layout}>
       <CardHeader className="flex min-w-0 flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="success-light">已交稿</Badge>
@@ -339,7 +338,7 @@ export function DecisionNotices({ username, slot, workspaceSlot, scheduleSlot }:
   ) : (
     <p role="status">正在读取提醒…</p>
   )
-  function decisionCard({ item, urgent }: Notice) {
+  function decisionCard({ item, urgent, generation }: Notice) {
     const Actions = docked ? CardContent : CardFooter
     const summary = (
       <>
@@ -350,7 +349,7 @@ export function DecisionNotices({ username, slot, workspaceSlot, scheduleSlot }:
       </>
     )
     return (
-      <Card size="sm" className={layout} aria-label="决策提醒">
+      <Card key={item.id + ':' + generation} size="sm" className={layout} aria-label="决策提醒">
         <CardHeader className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={urgent ? 'destructive-light' : 'warning-light'}>

@@ -9,7 +9,10 @@
 import type { AcpRegistry, ManagedAgent } from "../agent/acp/registry.js"
 import { RoutingError } from "./models.js"
 
+export type RoutingStage = "连接" | "建会话" | "等待正文" | "接收正文" | "等待回执" | "模型回复"
+
 export interface RoutingExecutorInput {
+  mark?: (stage: RoutingStage) => void
   agent: ManagedAgent
   fingerprint: string
   prompt: string
@@ -25,18 +28,28 @@ type RegistryPort = Pick<AcpRegistry, "catalog" | "open">
 export class AcpRoutingExecutor implements RoutingExecutor {
   constructor(private readonly registry: RegistryPort) {}
 
-  async run({ agent, fingerprint, prompt, signal, beforePrompt }: RoutingExecutorInput): Promise<{ text: string }> {
+  async run({ agent, fingerprint, prompt, signal, beforePrompt, mark }: RoutingExecutorInput): Promise<{ text: string }> {
     const connection = this.registry.open(agent)
     if (!connection) throw new RoutingError(503, "agent_unavailable", "助手启动失败")
     try {
       await connection.initialize(signal)
+      mark?.("连接")
       const sessionId = await connection.newSession(signal)
+      mark?.("建会话")
       // 送 prompt 之前再复核一次：等待期间助手被停用、改配或换电脑，都不再发送。
       const current = this.registry.catalog().agents.get(agent.id)
       if (!current || current.offline || current.ownerId !== agent.ownerId || current.fingerprint !== fingerprint) throw new RoutingError(409, "agent_changed", "助手配置已变化")
       signal.throwIfAborted()
       beforePrompt?.()
-      const result = await connection.prompt(sessionId, prompt, signal)
+      let started = false
+      const result = await connection.prompt(sessionId, prompt, signal, {
+        onText(text) {
+          if (started || !text.trim()) return
+          started = true
+          mark?.("等待正文")
+        },
+      })
+      mark?.(started ? "接收正文" : "等待回执")
       if (signal.aborted || result.stopReason === "cancelled") throw new RoutingError(499, "stopped", "本次执行已停止")
       if (!["end_turn", "max_tokens"].includes(result.stopReason) || !result.text.trim()) {
         throw new RoutingError(502, "empty_result", "助手没有返回结果")

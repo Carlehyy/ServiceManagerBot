@@ -350,7 +350,8 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
       const target=projects?.(who.userId).deliveryTargets([id]).get(id)
       if(!target || (cmd.data.action==="revise"&&!target.editable))
         return fail(reply,409,"delivery_changed","成果或任务已变化，请查看最新进展")
-      active.store.delivery(who.userId,id,cmd.data.action,cmd.data.instruction)
+      if (cmd.data.action === "revise") active.revise(who.userId, id, cmd.data.instruction!)
+      else active.store.delivery(who.userId, id, cmd.data.action)
       return {ok:true}
     })
   })

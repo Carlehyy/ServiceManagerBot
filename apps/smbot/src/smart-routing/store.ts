@@ -811,6 +811,13 @@ export class SmartRoutingStore {
     this.transaction(() => this.items.planResult(run.id, summary, target, options, brief))
   }
 
+  recordTiming(run: PendingRun, detail: string) {
+    this.db.prepare(`INSERT INTO sr_steps(owner,item,run,kind,at,detail)
+      SELECT owner_id,item_id,id,'办理用时',?,? FROM smart_routing_runs
+      WHERE owner_id=? AND id=? AND item_id=? AND status='running'`)
+      .run(this.now(), detail, run.ownerId, run.id, run.itemId)
+  }
+
   // Retained on success. A terminal error or interruption replaces this reason.
   recordFallback(id: string, reason: "fallback_rate" | "fallback_busy") {
     statement(this.db, "UPDATE smart_routing_runs SET reason=? WHERE id=? AND status='running'").run(reason, id)
@@ -1044,8 +1051,20 @@ export class SmartRoutingStore {
     this.items.finish(id, { status: "blocked", summary: reasonText(reason) ?? "处理未完成", options: [], recoverable })
   }
 
-  settle(id: string, outcome: RoutingOutcome, review?: { evidence?: string; note: string }, receipt?: { incomplete: boolean; body?: string; evidence?: string }) {
+  settle(id: string, outcome: RoutingOutcome, review?: { evidence?: string; note: string }, receipt?: { incomplete: boolean; body?: string; evidence?: string; personalDraft?: boolean }) {
     this.transaction(() => {
+      if (receipt?.personalDraft) {
+        const item = this.db.prepare(`SELECT i.id,i.dirty FROM sr_items i
+          JOIN smart_routing_runs r ON r.id=i.current_run AND r.owner_id=i.owner_id
+          JOIN sr_coordination c ON c.item_id=i.id
+          WHERE r.id=? AND r.status='running' AND r.agent_id=? AND r.rule_json IS NULL
+          AND c.supervisor_id=? AND c.phase='plan'`).get(id, PERSONAL, PERSONAL)
+        if (!item) throw new RoutingError(409, "assistant_changed", "助理安排已变化")
+        // A concurrent update invalidates this draft. Keep the normal re-triage path.
+        if (item.dirty) return this.items.planResult(id, "起草期间收到更新，按最新消息重新判断")
+        this.db.prepare(`UPDATE sr_coordination SET phase='execute',worker_fingerprint=supervisor_fingerprint,
+          instruction='按本人最新决定起草，仅供本人核对' WHERE item_id=?`).run(item.id!)
+      }
       const changed = statement(
         this.db,
         "UPDATE smart_routing_runs SET status='completed',result=?,finished_at=? WHERE id=? AND status='running'",

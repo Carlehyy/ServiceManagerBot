@@ -64,6 +64,16 @@ describe("事项执行契约", () => {
     expect(completed.summary).toContain("已附三步排查说明")
   })
 
+  it.each([
+    [{ kind: "answer", text: "先不要起草，仅分析差异" }],
+    [{ kind: "answer", text: "可以起草吗？" }],
+    [{ kind: "answer", text: "拟一条回复" }, { kind: "event", text: "需求有变" }],
+    [{ kind: "answer", text: "写一句…（已截断）" }],
+    [{ kind: "event", text: "给客户起草答复" }],
+  ].map(history => [JSON.stringify(history)] as const))("没有明确的最新写稿要求时保留全套请示协议 %s", history => {
+    expect(buildPrompt(event, rule.name, ruleSchema.parse(rule), history)).toContain('"recommended":0')
+  })
+
   it("给模型的四种回执样例能被平台直接读回，成稿与依据分开展示", () => {
     const examples = buildPrompt(event, rule.name, ruleSchema.parse(rule)).split("\n")
       .filter(line => line.startsWith('{"status":'))
