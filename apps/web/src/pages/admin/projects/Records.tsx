@@ -7,6 +7,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { useId, useEffect, useRef, useState } from 'react'
 import { ChevronDown, Download, Ellipsis, Paperclip, Link2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { cn } from '@/lib/utils'
 import { api, ApiError } from '@/lib/api'
 import {
   AlertDialog,
@@ -125,9 +126,9 @@ export function History({ project, task, openTask, change = 0 }: Scope & { chang
         <div key={e.id} className="flex flex-col gap-1 text-sm">
           <div className="flex flex-wrap items-center gap-2">
             <AccountAvatar name={e.actor} avatarRef={e.avatarRef} size="sm" />
-            <span className="font-medium">{e.actor}</span>
+            <span className="wrap-anywhere font-medium">{e.actor}</span>
             {e.action === '项目说明' ? '记录进展' : e.action}
-            <span className="text-xs text-muted-foreground">
+            <span className={cn('text-xs text-muted-foreground', task && 'ms-auto')}>
               {audit ? new Date(e.at).toLocaleString() : when(e.at)} · {e.source}
             </span>
           </div>
@@ -149,7 +150,11 @@ export function History({ project, task, openTask, change = 0 }: Scope & { chang
                 ))}
               </CollapsibleContent>
             </Collapsible>
-          ) : e.detail && <div className="whitespace-pre-wrap text-muted-foreground wrap-anywhere">{e.detail}</div>}
+          ) : e.detail && (
+            <div className={cn('whitespace-pre-wrap wrap-anywhere text-muted-foreground', task && 'ps-8')}>
+              {e.detail}
+            </div>
+          )}
         </div>
       ))}
       {state === 'loading' ? (

@@ -472,7 +472,8 @@ export function ProjectTimeline({
             </Button>
           ))}
       </GanttNav>
-      <GanttView />
+      {/* Span both date tiers without shifting the first task away from its bar. */}
+      <GanttView className="[&_[data-slot=gantt-tree-header]]:border-b-border [&_[data-slot=gantt-tree-header]>div]:h-full [&_[data-slot=gantt-tree-header]>div]:border-b-0" />
     </Gantt>
   )
 }

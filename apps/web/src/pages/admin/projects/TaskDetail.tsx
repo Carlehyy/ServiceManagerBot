@@ -1,4 +1,4 @@
-import { MessageCircle } from 'lucide-react'
+import { ArrowRight, CalendarDays, ChartNoAxesColumn, ChevronRight, FolderOpen, MessageCircle, Pencil, UserRound } from 'lucide-react'
 import { EventResults } from './EventResults'
 import { conflicts } from './coordination'
 import { TaskEvents } from '../smart-routing/EventsPanel'
@@ -8,6 +8,8 @@ import { ProgressEditor, useTaskProgress } from './TaskProgress'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet'
 import { Button } from '@/components/ui/button'
+import { Progress } from '@/components/ui/progress'
+import { Separator } from '@/components/ui/separator'
 import { Badge } from '@/components/reui/badge'
 import { ReturnFocusTarget, useReturnFocus } from '@/hooks/use-return-focus'
 import { ApiError } from '@/lib/api'
@@ -47,6 +49,8 @@ export function TaskDetail({
   const [posting, setPosting] = useState(false)
   const shift =
     task.originalDue && task.due ? differenceInCalendarDays(parseISO(task.due), parseISO(task.originalDue)) : 0
+  const [submitted, setSubmitted] = useState('')
+  const delivered = submitted === task.id && task.mine && project.owned && !task.cancelled
   const focus = useReturnFocus()
   const body = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -57,7 +61,6 @@ export function TaskDetail({
   const delay = delays.get(task.id)
   const canEdit = editable(project)
   const children = task.group ? project.tasks.filter((t) => t.parent === task.id && !t.cancelled) : []
-  const [submitted, setSubmitted] = useState('')
   const [change, setChange] = useState(0)
   const editor = useTaskProgress(task, refresh)
   const { composing, event, saving, setUploading, onFile } = editor
@@ -91,55 +94,44 @@ export function TaskDetail({
         onCloseAutoFocus={focus.onCloseAutoFocus}
       >
         <ReturnFocusTarget capture={focus.capture} />
-        <SheetHeader>
-          <SheetTitle className="me-5 wrap-anywhere">{task.title}</SheetTitle>
-          <SheetDescription className="wrap-anywhere">
-            <a className="underline underline-offset-4" href={'#projects/' + project.id}>
+        <SheetHeader className="min-w-0 gap-2 border-b">
+          <SheetDescription className="flex min-w-0 items-center gap-1.5 pe-8">
+            <FolderOpen className="size-4 shrink-0" aria-hidden />
+            <a className="truncate underline-offset-4 hover:underline" title={project.name} href={'#projects/' + project.id}>
               {project.name}
             </a>
-            {parent && <> / <Button type="button" size="xs" variant="link" className="max-w-full" disabled={busy}
-              onClick={() => edit({ type: 'detail', task: parent, parentScroll })}>
-              <span className="truncate">{parent.title}</span>
-            </Button></>}
+            {parent && (
+              <>
+                <ChevronRight className="size-3 shrink-0" aria-hidden />
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="min-w-0 max-w-1/2"
+                  title={parent.title}
+                  disabled={busy}
+                  onClick={() => edit({ type: 'detail', task: parent, parentScroll })}
+                >
+                  <span className="truncate">{parent.title}</span>
+                </Button>
+              </>
+            )}
           </SheetDescription>
-          {!task.group && <TaskEvents task={task.id} />}
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            {!task.group && (
-              <span className="flex min-w-0 items-center gap-1">
-                <Person member={task.assignee} /> 负责
-                {contact && task.assignee.username && (
-                  <Button type="button" variant="outline" size="xs" disabled={busy} onClick={() => contact(task)}>
-                    <MessageCircle />联系负责人
-                  </Button>
-                )}
-              </span>
-            )}
-            <span>{task.due ? '截止 ' + task.due : taskDate(task)}</span>
-            {!canEdit && project.phase && <Badge variant="secondary">{phaseNames[project.phase]}</Badge>}
-          </div>
-        </SheetHeader>
-        <div ref={body} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain p-4">
+          <SheetTitle className="max-h-[30dvh] overflow-y-auto wrap-anywhere">{task.title}</SheetTitle>
           <div className="flex flex-wrap items-center gap-2">
-            {submitted===task.id && task.mine && project.owned && !task.cancelled && <Badge variant="success-light">助手已交稿</Badge>}
-            {!task.blockedAt && (
-              <Badge variant={task.progress === 100 ? 'success-light' : 'secondary'}>
-                {submitted===task.id && task.mine && project.owned ? '项目进度 ' + task.progress + '%' : status(task)} {submitted!==task.id && task.progress > 0 ? task.progress + '%' : ''}
-              </Badge>
-            )}
-            {!!task.blockedAt && task.progress > 0 && <span>{task.progress}%</span>}
-            {canEdit && (!task.group || task.milestone) && late(task, projectDay()) && <Badge variant="destructive-light">已逾期</Badge>}
-            {delay && <Badge variant="warning-light">比里程碑晚 {delay.days} 天</Badge>}
-            {task.milestone && <Badge variant="info-light">里程碑</Badge>}
-            {task.priority !== 'normal' && <Badge variant="outline">{priorities[task.priority]}优先级</Badge>}
-            {task.start && <span className="text-xs text-muted-foreground">{task.start} 开始</span>}
-            {task.originalDue && task.due !== task.originalDue && (
-              <span className="text-xs text-muted-foreground">原定 {task.originalDue}</span>
-            )}
-            {shift !== 0 && (
-              <span className="text-xs text-muted-foreground">
-                比原定{shift > 0 ? '晚' : '早'} {Math.abs(shift)} 天
-              </span>
-            )}
+            <div className="flex flex-1 flex-wrap items-center gap-1.5">
+              {delivered && <Badge variant="success-light">助手已交稿</Badge>}
+              {(!delivered || !!task.blockedAt) && (
+                <Badge variant={task.blockedAt ? 'warning-light' : task.progress === 100 ? 'success-light' : 'secondary'}>
+                  {status(task)}
+                </Badge>
+              )}
+              {!canEdit && project.phase && <Badge variant="secondary">{phaseNames[project.phase]}</Badge>}
+              {canEdit && (!task.group || task.milestone) && late(task, projectDay()) && <Badge variant="destructive-light">已逾期</Badge>}
+              {delay && <Badge variant="warning-light">比里程碑晚 {delay.days} 天</Badge>}
+              {task.milestone && <Badge variant="outline">里程碑</Badge>}
+              {task.priority !== 'normal' && <Badge variant="outline">{priorities[task.priority]}优先级</Badge>}
+            </div>
             {!task.group && canEdit && project.owned && (
               <Button
                 type="button"
@@ -148,18 +140,68 @@ export function TaskDetail({
                 disabled={busy}
                 onClick={() => edit({ type: 'task', task, project })}
               >
+                <Pencil data-icon="inline-start" aria-hidden />
                 编辑任务
               </Button>
             )}
           </div>
-          {task.description && <p className="whitespace-pre-wrap wrap-anywhere text-sm">{task.description}</p>}
-          {task.blockedAt && (
-            <div className="flex flex-wrap items-center gap-2 text-sm wrap-anywhere">
-              <Badge variant="warning-light">受阻</Badge>
-              {task.reason || '等待协调'}
-            </div>
+        </SheetHeader>
+        <div ref={body} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-4">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-5 gap-y-3">
+            {!task.group && (
+              <>
+                <dt className="flex items-center gap-2 text-muted-foreground">
+                  <UserRound className="size-4" aria-hidden />负责人
+                </dt>
+                <dd className="flex items-center justify-between gap-2">
+                  <Person member={task.assignee} />
+                  {contact && task.assignee.username && (
+                    <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => contact(task)}>
+                      <MessageCircle data-icon="inline-start" aria-hidden />联系负责人
+                    </Button>
+                  )}
+                </dd>
+              </>
+            )}
+            <dt className="flex items-center gap-2 text-muted-foreground">
+              <CalendarDays className="size-4" aria-hidden />排期
+            </dt>
+            <dd className="flex flex-col gap-1 tabular-nums">
+              {task.start && task.due ? (
+                <span className="flex flex-wrap items-center gap-x-2">
+                  <span><span className="sr-only">开始日期</span>{task.start}</span>
+                  <ArrowRight className="size-4 text-muted-foreground" aria-hidden />
+                  <span><span className="sr-only">截止日期</span>{task.due}</span>
+                </span>
+              ) : (
+                <span>{task.start && task.start + ' 开始 · '}{taskDate(task)}{task.due && ' 截止'}</span>
+              )}
+              {task.originalDue && task.due !== task.originalDue && (
+                <span className="text-xs text-muted-foreground">
+                  原定 {task.originalDue}
+                  {shift !== 0 && <> · 比原定{shift > 0 ? '晚' : '早'} {Math.abs(shift)} 天</>}
+                </span>
+              )}
+            </dd>
+            <dt className="flex items-center gap-2 text-muted-foreground">
+              <ChartNoAxesColumn className="size-4" aria-hidden />{delivered ? '项目进度' : '进度'}
+            </dt>
+            <dd className="flex items-center gap-3">
+              <Progress value={task.progress} aria-valuenow={task.progress} aria-label={delivered ? '项目进度' : '任务进度'} />
+              <span className="font-medium tabular-nums">{task.progress}%</span>
+            </dd>
+          </dl>
+          {!task.group && <div className="flex flex-wrap gap-2 empty:hidden"><TaskEvents task={task.id} /></div>}
+          {task.description && <p className="whitespace-pre-wrap wrap-anywhere leading-relaxed">{task.description}</p>}
+          {!!task.blockedAt && (
+            <p className="wrap-anywhere border-s-2 ps-3">受阻原因 · {task.reason || '等待协调'}</p>
           )}
-          {task.mine && canEdit && <ProgressEditor task={task} editor={editor} />}
+          {task.mine && canEdit && (
+            <>
+              <Separator />
+              <ProgressEditor task={task} editor={editor} />
+            </>
+          )}
           {task.mine && project.owned && (
             <EventResults onAvailable={setSubmitted}
               key={task.id}
@@ -171,7 +213,15 @@ export function TaskDetail({
           )}
           {task.group && (
             <div className="flex flex-col gap-2">
-              <h3 className="font-medium">子任务</h3>
+              <Separator />
+              <h3 className="flex items-center gap-2 font-medium">
+                子任务
+                {children.length > 0 && (
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    已完成 {children.filter((child) => child.progress === 100).length}/{children.length}
+                  </span>
+                )}
+              </h3>
               {!children.length && <p className="text-sm text-muted-foreground">暂无有效子任务</p>}
               {children.map((child) => (
                 <div key={child.id} className="flex min-w-0 flex-col gap-1 border-b pb-2">
@@ -184,7 +234,10 @@ export function TaskDetail({
                     onClick={() => edit({ type: 'detail', task: { ...child, project }, parentScroll: body.current?.scrollTop })}
                   >
                     <span className="truncate">{child.title}</span>
-                    {child.progress === 100 ? '已完成' : child.progress + '%'}
+                    <span className="flex shrink-0 items-center gap-1 tabular-nums">
+                      {child.progress === 100 ? '已完成' : child.progress + '%'}
+                      <ChevronRight aria-hidden />
+                    </span>
                   </Button>
                   <div className="flex flex-wrap items-center gap-2 ps-2 text-xs text-muted-foreground">
                     <span className="truncate">{child.assignee.name} · {taskDate(child)}</span>
@@ -197,6 +250,7 @@ export function TaskDetail({
           {task.group && project.owned && canEdit && (
             <ProgressNote parent draft={editor.draft} busy={busy} save={saveNote} />
           )}
+          <Separator />
           <Files
             change={change}
             project={project}
@@ -208,6 +262,7 @@ export function TaskDetail({
             composing={composing}
             changed={() => setChange((c) => c + 1)}
           />
+          <Separator />
           <History project={project} task={task} change={change} />
         </div>
       </SheetContent>

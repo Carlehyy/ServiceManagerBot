@@ -155,40 +155,64 @@ export function ProgressEditor({
               }}
             />
           </Field>
-          <div className="flex flex-wrap items-end gap-2">
-            {!showPercent && !progress ? (
-              <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setShowPercent(true)}>
-                填写百分比
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div className="flex flex-wrap items-end gap-2">
+              {!showPercent && !progress ? (
+                <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setShowPercent(true)}>
+                  填写百分比
+                </Button>
+              ) : (
+                <Field className="max-w-32">
+                  <FieldLabel htmlFor={progressId}>进度（%）</FieldLabel>
+                  <Input
+                    id={progressId}
+                    autoFocus
+                    aria-invalid={invalidProgress}
+                    disabled={busy}
+                    type="number"
+                    placeholder="可不填"
+                    value={progress}
+                    min={0}
+                    max={100}
+                    onChange={(e) => {
+                      startDraft()
+                      setProgress(e.target.value)
+                    }}
+                  />
+                </Field>
+              )}
+              <Button
+                type="button"
+                size={inline || showPercent || progress ? 'default' : 'sm'}
+                variant={inline || progress ? 'default' : 'outline'}
+                disabled={busy || !!conflict || invalidProgress || (!note.trim() && !progress)}
+                onClick={() => update()}
+              >
+                {completing ? '完成任务' : '保存进展'}
               </Button>
-            ) : (
-              <Field className="max-w-32">
-                <FieldLabel htmlFor={progressId}>进度（%）</FieldLabel>
-                <Input
-                  id={progressId}
-                  autoFocus
-                  aria-invalid={invalidProgress}
-                  disabled={busy}
-                  type="number"
-                  placeholder="可不填"
-                  value={progress}
-                  min={0}
-                  max={100}
-                  onChange={(e) => {
-                    startDraft()
-                    setProgress(e.target.value)
-                  }}
-                />
-              </Field>
+              {inline && difficulty}
+            </div>
+            {!inline && (
+              <div className="flex flex-wrap items-center gap-2">
+                {!task.ongoing && !task.blockedAt && !progress && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy || !!conflict || !!progress}
+                    onClick={() => update('start')}
+                  >
+                    开始任务
+                  </Button>
+                )}
+                {difficulty}
+                {!progress && (
+                  <Button type="button" size="sm" disabled={busy || !!conflict} onClick={() => update('complete')}>
+                    完成任务
+                  </Button>
+                )}
+              </div>
             )}
-            <Button
-              type="button"
-              variant={inline ? 'default' : 'outline'}
-              disabled={busy || !!conflict || invalidProgress || (!note.trim() && !progress)}
-              onClick={() => update()}
-            >
-              {completing ? '完成任务' : '保存进展'}
-            </Button>
-            {inline && difficulty}
           </div>
           {composing && attachments.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -199,27 +223,6 @@ export function ProgressEditor({
             </div>
           )}
           {invalidProgress && <FieldError>请输入 0 到 100 的整数</FieldError>}
-          {!inline && (
-            <div className="flex flex-wrap items-center gap-2">
-              {!task.ongoing && !task.blockedAt && !progress && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={busy || !!conflict || !!progress}
-                  onClick={() => update('start')}
-                >
-                  开始任务
-                </Button>
-              )}
-              {difficulty}
-              {!progress && (
-                <Button type="button" size="sm" disabled={busy || !!conflict} onClick={() => update('complete')}>
-                  完成任务
-                </Button>
-              )}
-            </div>
-          )}
         </>
       ) : (
         <div className="flex gap-2">
