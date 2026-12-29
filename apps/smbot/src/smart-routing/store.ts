@@ -1008,7 +1008,7 @@ export class SmartRoutingStore {
     }
   }
 
-  startRun(id: string, fingerprint: string, promoted = false): boolean {
+  startRun(id: string, fingerprint: string, reselected = false): boolean {
     return this.transaction(() => {
       const changed = statement(
         this.db,
@@ -1016,8 +1016,8 @@ export class SmartRoutingStore {
       ).run(fingerprint, this.now(), id)
       if (!changed.changes) return false
       statement(this.db, "UPDATE sr_items SET status='running', updated_at=? WHERE current_run=?").run(this.now(), id)
-      if (promoted) this.db.prepare(`INSERT INTO sr_steps(owner,item,run,kind,at,detail)
-        SELECT owner_id,item_id,id,'核对模型',?,'原已授权的备用模型现为主模型，沿用原任务' FROM smart_routing_runs WHERE id=?`)
+      if (reselected) this.db.prepare(`INSERT INTO sr_steps(owner,item,run,kind,at,detail)
+        SELECT owner_id,item_id,id,'核对模型',?,'按本人当前选择的主模型继续办理原任务' FROM smart_routing_runs WHERE id=?`)
         .run(this.now(), id)
       return true
     })

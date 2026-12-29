@@ -64,10 +64,10 @@ export function personalLead(baseDir: string, auth: AuthService, previewFetch?: 
       }
       return {
         id: PERSONAL, name: doc?.assistantName || "超级助理",
-        // Queued work follows the current confirmed primary within this provider. Keep the
-        // exact snapshot for in-flight calls and for pre-upgrade items without a binding.
-        binding: provider(model),
-        fingerprint: selected(model),
+        // Only a validated workspace may follow the member across providers.
+        // A default choice without a saved workspace cannot authorize that switch.
+        binding: doc ? "member:" + hashText(JSON.stringify([id, owner])) : provider(model),
+        fingerprint: "model:" + selected(model),
         legacyFingerprint: hashText(JSON.stringify([owner, config.revision, model.id])),
         infer: inferWith(model),
         fallback: fallback && { id: selected(fallback), infer: inferWith(fallback) },

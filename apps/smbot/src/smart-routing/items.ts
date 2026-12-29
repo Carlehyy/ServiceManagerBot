@@ -40,7 +40,7 @@ export interface Receipt {
   keyId?: string
   fingerprint?: string | null
   legacyFingerprint?: string
-  personalSelection?: string
+  confirmedPersonal?: boolean
   reminder?: RoutingRule["attention"]
   supervisor?: Supervisor
 }
@@ -225,8 +225,8 @@ export class WorkItems {
     if (rule?.action === "archive" || (!supervisor && (!rule || rule.action === "assistant"))) return false
     // 真正规则只使用 UUID。保留固定的内部来源，让未匹配的同一工单沿用其原始事项。
     const ruleId = rule?.id ?? "assistant"
-    // i.fingerprint stores the original provider. Only its recorded backup
-    // (now the live primary) can also match this personal thread across providers.
+    // A verified member may continue an old personal thread after changing
+    // model. ACP and other members' threads remain bound to their original target.
     // 避免 SQLite 为 ORDER BY 选择 sr_recent，导致新工单逐条扫描该成员全部事项。
     const existing =
       event.thread_id && !this.db.prepare("SELECT separate FROM sr_preferences WHERE channel=?").get(keyId ?? "")?.separate
@@ -235,9 +235,10 @@ export class WorkItems {
             `SELECT i.id,i.status,i.current_run FROM sr_items i INDEXED BY sr_threads
       LEFT JOIN sr_coordination c ON c.item_id=i.id
       WHERE i.owner_id=? AND i.source=? AND i.thread_id=? AND i.key_id IS ? AND i.rule_id=? AND i.revision=?
-      AND (i.fingerprint IS ? OR i.fingerprint=? OR c.supervisor_fingerprint=i.fingerprint||':'||?)
+      AND (i.fingerprint IS ? OR i.fingerprint=? OR
+        (?=1 AND c.supervisor_id=? AND length(i.fingerprint)=64 AND i.fingerprint NOT GLOB '*[^0-9a-f]*'))
       AND c.revision IS ? AND i.status!='closed' AND NOT (i.status='completed' AND EXISTS(SELECT 1 FROM sr_inbox WHERE item=i.id AND task IS NOT NULL)) ORDER BY i.updated_at DESC LIMIT 1`,
-          ).get(ownerId, event.source, event.thread_id, keyId, ruleId, revision, fingerprint, input.legacyFingerprint ?? null, input.personalSelection ?? null, supervisor?.revision ?? null)
+          ).get(ownerId, event.source, event.thread_id, keyId, ruleId, revision, fingerprint, input.legacyFingerprint ?? null, Number(!!input.confirmedPersonal), PERSONAL, supervisor?.revision ?? null)
         : undefined
     const id = existing ? String(existing.id) : randomUUID()
     statement(this.db, "UPDATE smart_routing_runs SET item_id=? WHERE id=?").run(id, runId)
@@ -352,7 +353,7 @@ export class WorkItems {
       this.resume(id)
     } else if (target) {
       this.log(id, "system", summary)
-      // Self-handling keeps the intake grant even if the primary and backup traded places.
+      // Self-handling keeps the intake grant when the member changes the primary.
       statement(this.db, `UPDATE sr_coordination SET phase='execute',
         worker_fingerprint=CASE WHEN supervisor_id=? AND supervisor_id=? THEN supervisor_fingerprint ELSE ? END,
         instruction=? WHERE item_id=?`).run(

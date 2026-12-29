@@ -1237,7 +1237,7 @@ it.each(["仅模型", "改目录"])("建会话期间核对执行环境，不覆�
   expect(prompt).toHaveBeenCalledOnce()
 })
 
-it.each(["原样", "无关配置", "调用期间无关变化", "更换主模型", "同槽更换服务", "配置未确认"])("并发时直派先执行，超级助理在出队和续办时检查原授权：%s", async mode => {
+it.each(["原样", "无关配置", "调用期间无关变化", "更换主模型", "同槽更换服务", "配置未确认", "身份变更"])("并发时直派先执行，超级助理在出队和续办时检查原授权：%s", async mode => {
   const dir = mkdtempSync(path.join(tmpdir(), "event-lead-"))
   rmDirs.push(dir)
   seedAssistantModel(dir, OWNER)
@@ -1249,7 +1249,7 @@ it.each(["原样", "无关配置", "调用期间无关变化", "更换主模型"
     memory: "", rooms: [], files: [] }
   spaces.write(OWNER, doc)
   const lead = personalLead(dir, {
-    pluginIdentity: () => ({ owner: doc.owner }), activeCredentialStamp: () => "active",
+    pluginIdentity: () => ({ owner: mode === "身份变更" && config.revision > 1 ? "another" : doc.owner }), activeCredentialStamp: () => "active",
   } as never)
   const infer = vi.fn(async () => {
     if (mode === "调用期间无关变化") {
@@ -1279,7 +1279,7 @@ it.each(["原样", "无关配置", "调用期间无关变化", "更换主模型"
       model: mode === "更换主模型" ? provider.id + "/1" : doc.model })
   }
   const results = await Promise.all(ids.map(id => settle(w.store, id)))
-  const ok = mode !== "同槽更换服务" && mode !== "配置未确认"
+  const ok = mode !== "身份变更" && mode !== "配置未确认"
   expect(w.executor.calls).toHaveLength(2)
   expect(results.map(r => r?.status)).toEqual(["completed", ok ? "completed" : "cancelled", ok ? "completed" : "cancelled", "completed"])
   expect(infer).toHaveBeenCalledTimes(ok ? 2 : 0)
@@ -1377,7 +1377,7 @@ it.each(["恢复", "持续不可用", "撤销通道"])("个人助理续办前配
   } finally { vi.useRealTimers() }
 })
 
-it.each(["原备用升为主模型", "同名未授权服务", "其他模型后恢复", "反复切换"])("主备模型交替时，只在已授权范围内交付原任务：%s", async mode => {
+it.each(["原备用升为主模型", "本人跨服务商重选", "过期设置后恢复", "跨服务商追加同一线程", "主模型未启用", "旧版跨服务商", "调用途中切换"])("主备模型交替时跟随本人最新确认的主模型，复用原任务：%s", async mode => {
   vi.useFakeTimers()
   try {
     const dir = mkdtempSync(path.join(tmpdir(), "event-promote-"))
@@ -1411,20 +1411,35 @@ it.each(["原备用升为主模型", "同名未授权服务", "其他模型后�
     const first = { ...event(), body: "网页端验证通过", thread_id: "launch" }
     w.runtime.ingest(OWNER, first)
     await vi.advanceTimersByTimeAsync(10)
-    const promoted = mode === "原备用升为主模型" || mode === "反复切换"
-    spaces.write(OWNER, { ...doc, revision: 2, fallback: undefined, model: (promoted ? backup : unrelated).id + "/0" })
-    if (mode === "反复切换") {
+    if (mode === "旧版跨服务商") {
+      const old = lead(OWNER)!.legacyFingerprint!
+      w.store.db.prepare("UPDATE sr_items SET fingerprint=?").run(old)
+      w.store.db.prepare("UPDATE sr_coordination SET supervisor_fingerprint=?").run(old)
+    }
+    const changed = mode !== "过期设置后恢复" && mode !== "主模型未启用"
+    const different = mode === "原备用升为主模型" ? backup : unrelated
+    if (mode === "主模型未启用") {
+      different.enabled = false
+      models.write(OWNER, config)
+    }
+    spaces.write(OWNER, { ...doc, revision: 2, modelRevision: mode === "过期设置后恢复" ? 0 : 1,
+      fallback: undefined, model: different.id + "/0" })
+    if (mode === "跨服务商追加同一线程" || mode === "旧版跨服务商") {
       w.runtime.ingest(OWNER, { ...first, event_id: "more" })
       expect(w.store.items.list(OWNER, 1).total).toBe(1)
     }
+    if (mode === "调用途中切换") infer.mockImplementationOnce(async () => {
+      spaces.write(OWNER, { ...doc, revision: 3 })
+      return { text: JSON.stringify({ status: "completed", summary: "过期稿件", evidence: "网页端验证通过" }) }
+    })
     w.runtime.answer(OWNER, w.store.listAttention(OWNER, 1).items[0]!.id, "写一条网页端进度")
     await vi.advanceTimersByTimeAsync(10)
-    expect(infer).toHaveBeenCalledTimes(promoted ? 2 : 1)
-    expect(w.store.db.prepare("SELECT * FROM sr_steps WHERE kind='核对模型'").all()).toHaveLength(promoted ? 1 : 0)
-    if (mode === "其他模型后恢复") spaces.write(OWNER, { ...doc, revision: 3 })
+    expect(infer).toHaveBeenCalledTimes(changed ? 2 : 1)
+    expect(w.store.db.prepare("SELECT * FROM sr_steps WHERE kind='核对模型'").all()).toHaveLength(changed ? 1 : 0)
+    if (mode === "过期设置后恢复") spaces.write(OWNER, { ...doc, revision: 3 })
     await vi.advanceTimersByTimeAsync(180000)
-    const blocked = mode === "同名未授权服务"
-    expect(infer).toHaveBeenCalledTimes(blocked ? 1 : 2)
+    const blocked = mode === "主模型未启用" || mode === "调用途中切换"
+    expect(infer).toHaveBeenCalledTimes(mode === "主模型未启用" ? 1 : 2)
     expect(w.store.notices(OWNER).delivered).toHaveLength(blocked ? 0 : 1)
     expect(w.store.pendingCount(OWNER)).toBe(blocked ? 1 : 0)
     expect(projects.access(OWNER).workspace().projects[0]!.tasks).toHaveLength(1)

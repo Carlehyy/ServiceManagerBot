@@ -31,11 +31,9 @@ function binding(agent: Worker) {
   return "infer" in agent ? agent.binding ?? agent.fingerprint : acpBinding(agent)
 }
 
-// Pin the original provider and, if configured, the specific backup that was
-// allowed to receive this event. A promoted backup must also be the live primary.
 function assignment(agent: Worker) {
-  return "infer" in agent && agent.binding && agent.fallback
-    ? agent.binding + ":" + agent.fallback.id
+  return "infer" in agent && agent.binding?.startsWith("member:")
+    ? agent.binding + ":" + agent.fingerprint
     : binding(agent)
 }
 
@@ -44,12 +42,15 @@ function legacyFingerprint(agent: Worker) {
 }
 
 function matches(agent: Worker, expected: unknown) {
-  // Older items only have the exact runtime fingerprint. Never infer their target.
   if (typeof expected !== "string" || !expected) return false
   if (expected === agent.fingerprint || expected === binding(agent) || expected === legacyFingerprint(agent)) return true
-  if (!("infer" in agent) || !agent.binding || !/^[0-9a-f]{64}:[0-9a-f]{64}$/.test(expected)) return false
-  const [provider, backup] = expected.split(":")
-  return provider === agent.binding || backup === agent.fingerprint
+  if (!("infer" in agent) || !agent.binding?.startsWith("member:")) return false
+  // Old personal assignments stored only the provider or a provider/backup pair.
+  // Owner, rule, supervisor, channel and task authorization are checked separately.
+  // The "model:" prefix on a live call deliberately cannot match these old forms.
+  const prefix = agent.binding + ":model:"
+  return /^[0-9a-f]{64}(:[0-9a-f]{64})?$/.test(expected) ||
+    (expected.startsWith(prefix) && /^[0-9a-f]{64}$/.test(expected.slice(prefix.length)))
 }
 
 type RegistryPort = Pick<AcpRegistry, "catalog" | "open">
@@ -234,9 +235,6 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       const agent = options.personal?.(run.ownerId)
       if (!agent) return { reason: "personal_unavailable" }
       if (run.fingerprint && !matches(agent, run.fingerprint)) return { reason: "personal_changed" }
-      // A promoted backup may not relay the old task to a newly added third service.
-      if (run.fingerprint?.includes(":") && agent.fallback && !run.fingerprint.endsWith(":" + agent.fallback.id))
-        return { agent: { ...agent, fallback: undefined } }
       return { agent }
     }
     const agent = registry.catalog().agents.get(run.agentId)
@@ -596,9 +594,10 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     const agent = usable.agent
     // Pin the live selection for this attempt only, including any fallback or
     // format correction. A later round resolves the persisted binding anew.
-    const promoted = "infer" in agent && !!run.fingerprint?.endsWith(":" + agent.fingerprint)
+    const reselected = "infer" in agent && !!agent.binding?.startsWith("member:") &&
+      !!run.fingerprint && run.fingerprint !== assignment(agent) && run.fingerprint !== agent.legacyFingerprint
     run.fingerprint = "infer" in agent ? agent.fingerprint : acpBinding(agent)
-    if (!store.startRun(run.id, agent.fingerprint, promoted)) return
+    if (!store.startRun(run.id, agent.fingerprint, reselected)) return
     active.add(run.id)
     activeOwners.add(run.ownerId)
     const planTimeout = run.agentId === PERSONAL ? PERSONAL_PLAN_TIMEOUT_MS : INTERACTIVE_TIMEOUT_MS
@@ -738,7 +737,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
         agentName: agent?.name ?? null,
         fingerprint: agent ? binding(agent) : null,
         legacyFingerprint: agent ? legacyFingerprint(agent) : undefined,
-        personalSelection: agent && "infer" in agent ? agent.fingerprint : undefined,
+        confirmedPersonal: !!(agent && "infer" in agent && agent.binding?.startsWith("member:")),
         keyId,
         supervisor,
       })
