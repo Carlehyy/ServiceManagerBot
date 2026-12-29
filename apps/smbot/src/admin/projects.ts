@@ -405,13 +405,13 @@ export function projectService(auth: Pick<AuthService, "listPlatformAccounts">, 
         const { me, members } = account()
         const names = new Map(members.map(m => [m.id, member(m).name]))
         const rows = store().prepare(`SELECT r.item,p.name,p.id project,t.id,t.title,t.due,t.progress,t.assignee,t.blockedAt,t.reason,t.cancelled,
-          EXISTS(SELECT 1 FROM event_results e WHERE e.owner=r.owner AND e.task=t.id) submitted,
+          (SELECT count(*) FROM event_results e WHERE e.owner=r.owner AND e.task=t.id) resultVersion,
           (SELECT detail FROM project_events WHERE task=t.id ORDER BY id DESC LIMIT 1) latest
           FROM routing_tasks r LEFT JOIN tasks t ON t.id=r.task AND t.project IN (SELECT id FROM projects WHERE ${visibleSQL})
           LEFT JOIN projects p ON p.id=t.project WHERE r.owner=? AND r.item IN (SELECT value FROM json_each(?))`)
           .all(me.id, me.id, me.id, JSON.stringify(items))
         return new Map(rows.map(r => [String(r.item), r.id == null ? null : {
-          submitted:!!r.submitted,projectId: String(r.project), project: String(r.name), taskId: String(r.id), title: String(r.title),
+          submitted: Number(r.resultVersion) > 0, resultVersion: Number(r.resultVersion), projectId: String(r.project), project: String(r.name), taskId: String(r.id), title: String(r.title),
           assignee: names.get(Number(r.assignee)) ?? "成员已停用", progress: Number(r.progress), due: String(r.due),
           cancelled: !!r.cancelled, blocked: !!r.blockedAt, reason: String(r.reason), latest: String(r.latest ?? "").slice(0, 500),
         }]))

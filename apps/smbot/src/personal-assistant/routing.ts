@@ -68,6 +68,11 @@ export function personalLead(baseDir: string, auth: AuthService, previewFetch?: 
   }
 }
 
+const roundStatus = new Map([
+  ["queued", "等待办理"], ["running", "正在办理"], ["waiting", "等待复查或恢复"],
+  ["decision", "等待本人决定"], ["blocked", "办理受阻"], ["completed", "本轮已处理"], ["closed", "已关闭"],
+])
+
 // Read a bounded snapshot at execution time, after any queued turn. Never forward webhook bodies.
 export function eventBrief(runtime: SmartRoutingRuntime, projects: Projects, id: number, question: string) {
   const query=eventQuery(question)
@@ -127,10 +132,11 @@ export function eventBrief(runtime: SmartRoutingRuntime, projects: Projects, id:
           标题: row.title,
           来源: row.source,
           事项经办助手: row.agentName,
-          处理状态: row.status,
+          本轮状态: roundStatus.get(String(row.status)) ?? "待核对",
+          最新已交稿: task?.resultVersion ? "V" + task.resultVersion : undefined,
           本人决定: String(answer?.text ?? "").slice(0, 350),
-          处理反馈: String(row.summary ?? "").slice(0, 400),
-          项目任务: task === null ? "不可查看" : task ? { ...task, projectId: undefined, taskId: undefined } : "未关联",
+          本轮反馈: String(row.summary ?? "").slice(0, 400),
+          项目任务: task === null ? "不可查看" : task ? { ...task, projectId: undefined, taskId: undefined, resultVersion: undefined, submitted: undefined } : "未关联",
         }
       }),
     })

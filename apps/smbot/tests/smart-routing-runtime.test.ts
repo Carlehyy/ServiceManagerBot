@@ -986,6 +986,10 @@ it("交付只给本人，修改沿用任务，版本与正文、依据分离，�
   expect(()=>w.store.delivery(OTHER,op,"receive")).toThrow()
   w.store.delivery(OWNER,op,"open")
   w.store.delivery(OWNER,op,"revise","精简为一行")
+  const { eventBrief } = await import("../src/personal-assistant/routing.js")
+  const report = () => JSON.parse(eventBrief(w.runtime, access, OWNER, "事件中枢「待跟进」进度如何")!).事项[0]
+  expect(report()).toMatchObject({ 最新已交稿: "V1", 本轮状态: "等待办理" })
+  expect(report().本人决定).toContain("精简为一行")
   expect(()=>w.store.delivery(OWNER,op,"revise","重复提交")).toThrow()
   const next=w.store.nextAccepted([])!
   w.runtime.ingest(OWNER,{...event("ignored"),source:"empty"})
@@ -994,6 +998,8 @@ it("交付只给本人，修改沿用任务，版本与正文、依据分离，�
   expect(w.executor.calls[1]?.prompt).toContain("精简为一行")
   const v2=access.versions(task,{})
   expect(v2.items.map(v=>v.version)).toEqual([2,1])
+  expect(report()).toMatchObject({ 最新已交稿: "V2", 本轮状态: "本轮已处理" })
+  expect(JSON.stringify(report())).not.toContain(task)
   expect(()=>access.adopt(task,{op,revision:v1.revision})).toThrow()
   expect(w.store.notices(OWNER).delivered).toMatchObject([{op:next.id,task}])
   w.store.delivery(OWNER,next.id,"receive")

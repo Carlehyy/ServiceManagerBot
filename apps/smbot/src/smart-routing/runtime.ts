@@ -100,7 +100,7 @@ export function buildPrompt(event: RoutingEvent, ruleName: string, rule?: Routin
     "标题：" + event.title,
     "外部事件：" + dataLine(event),
     "从以下四种回执中选一种，只输出一个合法 JSON 对象。严格使用对应字段，不增加字段或输出示例占位文字。",
-    "summary 是用户看到的中文结果（最多 4000 字）。若任务是起草，summary 只写草稿正文，不加前言、标题、字数说明或自评，不另设 draft。本人最新决定若规定更短字数，优先遵守该上限，标点计入，不能沿用宽松的默认字数。依据只写业务来源和已确认事实，不猜测总量、日期或签收状态，不引用内部字段或推断投递次数。",
+    "summary 是用户看到的中文结果（最多 4000 字）。若任务是起草，summary 只写草稿正文，不加前言、标题、字数说明或自评，不另设 draft。禁止外发、限制工具等是操作边界，不抄进正文。引用 answer 时只称“本人决定”。本人最新决定若规定更短字数，优先遵守该上限，标点计入，不能沿用宽松的默认字数。依据只写业务来源和已确认事实，不猜测总量、日期或签收状态，不引用内部字段或推断投递次数。",
     "满足本轮完成条件时提供可核对的依据（最多 1000 字）。完成起草不代表对外发送或实际交付。",
     '{"status":"completed","summary":"结论或草稿正文","evidence":"可核对的依据"}',
     '{"status":"needs_attention","summary":"一句话结论","brief":' + DECISION_EXAMPLE + '}',
@@ -277,7 +277,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       .replace(/(\d{1,2})[ \t　]*月[ \t　]*(\d{1,2})[ \t　]*日/gu, "$1月$2日")
       .match(/(?:今|明|昨|后|前)(?:天|日)?(?:凌晨|早上?|上午|中午|下午|傍晚|晚上?|夜)|(?:[01]?\d|2[0-3]):[0-5]\d|\d{1,2}月\d{1,2}日|(?:下下|上上|下|上|本|这)?(?:周|星期)[一二三四五六日天末]|\d+(?:\.\d+)?(?:%|万元|元)/gu) ?? []
     const allowed = new Set(facts(source))
-    const constraint = "\n草稿只用外部原文和本人决定已明确的事实。诉求没有说明原因时写原因待核实，不要自行补上事故类型、故障、服务中断等背景。依据中用“本人决定”，不要写字段名 answer。选项和建议也不得自行提出减免比例、金额、具体日期或承诺。时间只可照录原消息与本人决定。未确认的时间写待确认，不改写相对日期或凭空补充时刻。回执中的 evidence 只写简短来源和事实，控制在 100 字内，不重复草稿或自评。历史安排和助手提议均不能作为事实依据。"
+    const constraint = "\n草稿只用外部原文和本人决定已明确的事实。仅在本人要求说明原因而原文未提及时写原因待核实，不要自行补上事故类型、故障、服务中断等背景。依据中用“本人决定”，不要写字段名 answer。选项和建议也不得自行提出减免比例、金额、具体日期或承诺。时间只可照录原消息与本人决定。未确认的时间写待确认，不改写相对日期或凭空补充时刻。回执中的 evidence 只写简短来源和事实，控制在 100 字内，不重复草稿或自评。历史安排和助手提议均不能作为事实依据。"
     return inferToolFree(agent, prompt + constraint, signal, authorize, {
       id: run.id, phase: run.phase, topic: run.event.title,
       review(text, last) {
