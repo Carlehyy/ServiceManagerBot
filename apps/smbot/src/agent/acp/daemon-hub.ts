@@ -1,15 +1,16 @@
 import { turnState, type TurnCommand, type TurnState } from "./turn-protocol.js"
 /**
- * Daemon 接入层：平台一侧的 WebSocket 监听与帧处理。
+ * Daemon 接入层：平台一侧的 WebSocket 和长轮询会话。
  *
- * - 独立监听与 HTTPS 代理共用接入层，只接受 DAEMON_WS_PATH；鉴权只看升级请求头（配对码或节点令牌），之后不再有任何帧携带凭据。
+ * - 独立监听与 HTTPS 代理共用接入层。握手与每次轮询均从请求头鉴权。
  * - 一个节点同一时刻只保留一条连接：新连接完成握手后旧连接以 REPLACED 关闭，旧连接上的流全部结束。
  * - 每个流对应一个 agent 进程：ACP 帧按行原样交给 AcpTransportSink，这里不解析、不改写。
  * - 入站帧逐字段校验，不信任对端；无法解析的帧直接断开。
  * - 日志只记节点、帧类型与字节数，不记令牌、配对码与帧内容。
  */
 import { randomUUID } from "node:crypto"
-import type { IncomingMessage, Server } from "node:http"
+import { PollSession } from "./daemon-poll.js"
+import type { IncomingMessage, Server, ServerResponse } from "node:http"
 import type { Duplex } from "node:stream"
 import { WebSocket, WebSocketServer, type RawData } from "ws"
 import { log } from "../../logger.js"
@@ -124,10 +125,11 @@ interface UpdateState {
 interface UpgradeRecord extends DaemonUpgradeOutcome { timer: NodeJS.Timeout | null }
 
 interface Session {
-  ws: WebSocket
+  ws: WebSocket | PollSession
   remote: string
   nodeId: string | null
   hello: DaemonHelloFrame | null
+  load?: { running: number; queued: number; at: number }
   modelChanges?: Record<string, number>
   connectedAt: number
   lastSeenAt: number
@@ -173,6 +175,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
   return {
     hello: {
       ...(limit === undefined ? {} : { maxStreams: limit }),
+      ...(frame.turns === true && frame.telemetry === true ? { telemetry: true } : {}),
       ...(frame.modelChanges === true ? { modelChanges: true } : {}),
       ...(frame.taskPriority === true ? { taskPriority: true } : {}),
       ...(frame.turns === true && frame.codexSettings === true && frame.personalSettings === true ? { personalSettings: true } : {}),
@@ -321,6 +324,8 @@ class DaemonStreamTransport implements AcpTransport {
 }
 
 export interface DaemonNodeStatus {
+  load?: { running: number; queued: number }
+  transport?: "websocket" | "http"
   online: boolean
   hello: DaemonHelloFrame | null
   connectedAt: number | null
@@ -333,6 +338,9 @@ export { newerRelease } from "./daemon-protocol.js"
 export class DaemonHub {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: DAEMON_MAX_FRAME_BYTES, perMessageDeflate: false })
   private readonly sessions = new Map<string, Session>()
+  // Replacement can fall between two polls. Remember only the close signal,
+  // briefly and for the original authenticated node, so the old process exits.
+  private readonly replaced = new Map<string, { nodeId: string; until: number }>()
   /** 已接入但还没完成握手的连接（含配对码或令牌已校验、等待 hello 的）。 */
   private readonly pending = new Set<Session>()
   private readonly failures = new DaemonAuthFailures(AUTH_FAILURE_LIMIT, AUTH_FAILURE_WINDOW_MS)
@@ -400,6 +408,9 @@ export class DaemonHub {
     const session = this.sessions.get(nodeId)
     if (!session) return { online: false, hello: null, connectedAt: null, lastSeenAt: null, update: null }
     return {
+      ...(session.load && this.now() - session.load.at <= 60_000
+        ? { load: { running: session.load.running, queued: session.load.queued } } : {}),
+      transport: session.ws instanceof PollSession ? "http" : "websocket",
       online: true, hello: session.hello, connectedAt: session.connectedAt, lastSeenAt: session.lastSeenAt,
       update: session.update === null ? null : {
         state: session.update.state, version: session.update.version,
@@ -729,25 +740,65 @@ export class DaemonHub {
       socket.destroy()
       return
     }
+    this.wss.handleUpgrade(req, socket, head, (ws) => this.accept(ws, req, remote))
+  }
+
+  acceptPoll(req: IncomingMessage, res: ServerResponse, remote: string, body: string) {
+    if (this.closed) return res.writeHead(503).end()
+    if (this.failures.blocked(remote, this.now())) return res.writeHead(429).end()
+    const phase = req.headers["x-smbot-phase"]
+    if (phase === "open") {
+      // Validate before consuming a one-time pairing code or replacing a writer.
+      let hello: unknown
+      try { hello = JSON.parse(body) } catch { return res.writeHead(400).end() }
+      if (req.headers["x-smbot-seq"] !== "0" || !isRecord(hello) || hello.t !== "hello" || !("hello" in parseHello(hello)) ||
+          !isRecord(hello.os) || hello.os.name !== req.headers["x-smbot-os"] || req.headers["x-smbot-session"])
+        return res.writeHead(400).end()
+      const link = new PollSession()
+      this.accept(link, req, remote)
+      link.open(body, res)
+      if (req.headers.authorization?.startsWith("Pair ")) link.close(1000)
+      return
+    }
     const auth = parseAuth(req.headers.authorization)
-    this.wss.handleUpgrade(req, socket, head, (ws) => {
-      const session: Session = {
-        ws, remote, nodeId: null, hello: null, connectedAt: this.now(), lastSeenAt: this.now(),
-        streams: new Map(), rpc: null, abandoned: new Set(), update: null, helloTimer: null, online: false,
-      }
-      this.pending.add(session)
-      ws.on("message", (raw, isBinary) => this.onMessage(session, raw, isBinary))
-      ws.on("pong", () => { session.lastSeenAt = this.now() })
-      ws.on("error", () => this.retire(session))
-      ws.on("close", () => this.onClose(session))
-      if (auth === null) return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
-      if (auth.kind === "pair") {
-        const os = req.headers["x-smbot-os"] ?? "windows"
-        if (os !== "windows" && os !== "macos" && os !== "linux") return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
-        return this.startPairing(session, auth.code, os)
-      }
-      return this.startToken(session, auth.token)
-    })
+    const node = auth?.kind === "token" && this.options.nodes.byToken(auth.token)
+    if (!node || node.revoked) {
+      this.failures.record(remote, this.now())
+      return res.writeHead(403).end()
+    }
+    const sid = req.headers["x-smbot-session"]
+    const old = typeof sid === "string" && this.replaced.get(sid)
+    if (old && old.nodeId === node.nodeId && old.until > this.now())
+      return res.writeHead(410, { "x-smbot-close": String(DAEMON_CLOSE.REPLACED) }).end()
+    const session = this.sessions.get(node.nodeId)
+    if (!session || !(session.ws instanceof PollSession) || session.ws.id !== sid ||
+        session.hello?.os.name !== req.headers["x-smbot-os"]) return res.writeHead(409).end()
+    try {
+      session.ws.exchange(String(phase), req.headers["x-smbot-seq"], body, res)
+    } catch {
+      session.ws.terminate()
+      if (!res.headersSent) res.writeHead(400).end()
+    }
+  }
+
+  private accept(ws: WebSocket | PollSession, req: IncomingMessage, remote: string) {
+    const auth = parseAuth(req.headers.authorization)
+    const session: Session = {
+      ws, remote, nodeId: null, hello: null, connectedAt: this.now(), lastSeenAt: this.now(),
+      streams: new Map(), rpc: null, abandoned: new Set(), update: null, helloTimer: null, online: false,
+    }
+    this.pending.add(session)
+    ws.on("message", (raw: RawData, isBinary: boolean) => this.onMessage(session, raw, isBinary))
+    ws.on("pong", () => { session.lastSeenAt = this.now() })
+    ws.on("error", () => this.retire(session))
+    ws.on("close", () => this.onClose(session))
+    if (auth === null) return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
+    if (auth.kind === "pair") {
+      const os = req.headers["x-smbot-os"] ?? "windows"
+      if (os !== "windows" && os !== "macos" && os !== "linux") return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
+      return this.startPairing(session, auth.code, os)
+    }
+    return this.startToken(session, auth.token)
   }
 
   private refuse(session: Session, code: number): void {
@@ -807,6 +858,7 @@ export class DaemonHub {
       ...(parsed.hello.desktopSettings ? { desktopSettings: true } : {}),
       ...(parsed.hello.codexSettings ? { codexSettings: true } : {}),
       ...(parsed.hello.turns ? { turns: true } : {}),
+      ...(parsed.hello.telemetry ? { telemetry: true } : {}),
       ...(parsed.hello.modelChanges ? { modelChanges: true } : {}),
       t: "welcome", protocol: DAEMON_PROTOCOL_VERSION, nodeId, generation: node.generation, serverTime: this.now(),
       updateKey, release: release === null ? null : { version: release.version, size: release.size, sha256: release.sha256 },
@@ -887,6 +939,10 @@ export class DaemonHub {
   }
 
   private closeSession(session: Session, code: number, reason: string): void {
+    if (code === DAEMON_CLOSE.REPLACED && session.nodeId && session.ws instanceof PollSession) {
+      this.replaced.set(session.ws.id, { nodeId: session.nodeId, until: this.now() + 60_000 })
+      if (this.replaced.size > 512) this.replaced.delete(this.replaced.keys().next().value!)
+    }
     this.retire(session)
     if (session.ws.readyState === WebSocket.OPEN) session.ws.close(code, reason)
     else session.ws.terminate()
@@ -895,6 +951,7 @@ export class DaemonHub {
   private sweep(): void {
     const now = this.now()
     this.failures.sweep(now)
+    for (const [sid, old] of this.replaced) if (old.until <= now) this.replaced.delete(sid)
     for (const session of [...this.sessions.values(), ...this.pending]) {
       if (now - session.lastSeenAt > PING_TIMEOUT_MS) {
         log("daemon", `连接心跳超时: ${session.hello?.computerName ?? session.nodeId ?? session.remote}`)
@@ -910,6 +967,7 @@ export class DaemonHub {
   }
 
   private onMessage(session: Session, raw: RawData, isBinary: boolean): void {
+    if (!this.pending.has(session) && (!session.nodeId || this.sessions.get(session.nodeId) !== session)) return
     session.lastSeenAt = this.now()
     let frame: unknown
     try {
@@ -922,6 +980,12 @@ export class DaemonHub {
     if (session.hello === null) {
       if (frame.t !== "hello") return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "expected hello")
       return this.onHello(session, frame)
+    }
+    if (frame.t === "turn.load") {
+      const { running, queued } = frame
+      const valid = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= DAEMON_MAX_STREAMS
+      if (session.hello.telemetry && valid(running) && valid(queued)) session.load = { running, queued, at: this.now() }
+      return
     }
     if (frame.t === "models.changed") {
       const preset = frame.preset

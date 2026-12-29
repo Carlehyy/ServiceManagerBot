@@ -309,6 +309,8 @@ describe("DaemonClient", () => {
         missing: [{ id: "codeagent", code: "app" }],
       },
     })
+    peer.send({ t: "rpc", id: "r1", method: "inspect", params: {} })
+    expect(await peer.waitFor("rpc.result")).toMatchObject({ id: "r1", ok: false })
     context.client.stop("stopped")
     await running
   })

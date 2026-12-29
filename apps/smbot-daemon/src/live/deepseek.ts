@@ -105,6 +105,7 @@ function attach(ctx: Host) {
     "session/event",
     (session, event) => {
       if (event.type === "model/selection") live.changed(session.id)
+      if (event.type === "turn/start" || event.type === "user/message") live.written(session.id)
     },
     { global: true },
   )

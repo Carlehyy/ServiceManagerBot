@@ -1,6 +1,6 @@
 # 文档索引
 
-> **现行口径**：TypeScript 单进程（`apps/smbot` + `apps/web`）；WeLink 答疑使用 ACP，助手运行在目标机的用户级 Daemon 上；第一版目标机仅 Windows 10 / 11，只保留 ZCode、CodeAgent 3.x、DeepSeek 三种白名单。开发在 macOS 或 Windows 上进行，现网在 Windows 上运行。
+> **现行口径**：TypeScript 单进程（`apps/smbot` + `apps/web`）；WeLink 答疑使用 ACP，助手运行在目标机的用户级 Daemon 上；目标机支持 Windows、macOS 和 Linux，当前连接器覆盖 Codex、ZCode 和 DeepSeek Harness，保留原有兼容预设。开发在 macOS 或 Windows 上进行，现网在 Windows 上运行。
 >
 > **怎么用这份索引**：标「现行」的文档与代码同步维护；标「参考」的文档部分内容仍有效，按备注取用；标「历史」「归档」的文档描述的是已下线的能力或旧架构，只作回滚与设计背景参考。文档与现行代码冲突时，以代码、`architecture/local-acp.md` 和 `guides/runbook.md` 为准。
 
@@ -33,6 +33,7 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
+| [`daemon-connectors.md`](architecture/daemon-connectors.md) | 现行 | Daemon 连接、命令与遥测、桌面写入冲突、断线续传和验证边界 |
 | `local-acp.md` | 现行 | ACP 助手与 Daemon：账号归属、配对与鉴权、证书与公钥指纹、角色绑定、管理后台权限、离线验收与真机验收记录 |
 | `typescript-target.md` | 参考 | 进程形态、端口与开发期安全隔离仍有效；「Agent 后端」「调度器」等小节是 Pi 时代口径，已被 `local-acp.md` 取代 |
 | `config-driven-design.md` | 参考 | 配置分层（L0–L3）与 `eabot_config/` 的设计依据；涉及已下线能力的章节为历史 |

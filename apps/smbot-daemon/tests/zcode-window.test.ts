@@ -65,6 +65,8 @@ it("ZCode desktop observation never opens a menu or partially changes the model"
     expect(open).toBe(false)
     expect(choose).not.toHaveBeenCalled()
     expect(other).not.toHaveBeenCalled()
+    trigger.dataset.modelCurrentValue = "unknown"
+    await expect(zcodeWindow()).rejects.toThrow()
   } finally {
     vi.unstubAllGlobals()
   }

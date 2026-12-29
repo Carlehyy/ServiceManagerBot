@@ -33,7 +33,7 @@ export function staticProxy(url: URL, env: NodeJS.ProcessEnv) {
   return env.HTTPS_PROXY || env.HTTP_PROXY || ""
 }
 
-async function agentFor(url: URL) {
+export async function agentFor(url: URL) {
   let proxy = getProxyForUrl(url.href)
   if (
     !proxy &&

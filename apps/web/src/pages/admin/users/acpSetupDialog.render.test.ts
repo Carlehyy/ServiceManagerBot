@@ -72,6 +72,17 @@ describe('新增助手对话框', () => {
     expect(html).toContain('请先安装 Codex')
   })
 
+  it('已安装但桌面断连时不显示连接正常，重新检测时保持待确认', () => {
+    const entries = [{ id: 'zcode', name: 'ZCode', installed: true, command: 'zcode', installPackages: [], instructions: '',
+      runtime: { source: 'desktop', desktop: 'sync', connected: false } as const }]
+    const renderStatus = (unverified: boolean) => renderToStaticMarkup(createElement(EnvironmentChoices, {
+      entries, selected: 'zcode', onSelect: vi.fn(), unverified,
+    }))
+    expect(renderStatus(false)).toContain('桌面未连接')
+    expect(renderStatus(false)).not.toContain('连接正常')
+    expect(renderStatus(true)).toContain('待确认')
+  })
+
   it('新增模式在电脑选择之后渲染 Agent 选择区，检测完成前不能创建', () => {
     const html = render()
     const computer = html.indexOf('aria-label="选择电脑"')

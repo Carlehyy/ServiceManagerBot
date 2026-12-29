@@ -302,3 +302,23 @@ it("桌面仍在工作时等待，空闲后只交给已验证服务，取消后�
   await expect(withEmployeeWriter(s.threadId,s.controller.signal,s.frame.deadline,run,inspect)).rejects.toThrow()
   expect(inspect).toHaveBeenCalledTimes(2)
 })
+
+it("提交竞态中插入的人工轮次不作为平台上下文确认，也不自动重投", async () => {
+  const s = fixture()
+  s.options.turn = () => [s.turn, fixture().turn]
+  await expect(s.run()).rejects.toMatchObject({ accepted: true })
+  expect(s.call.mock.calls.filter(([m]) => m === "thread/queue/add")).toHaveLength(1)
+})
+
+it("人工在文件扫描期间完成一轮后即使恢复 idle 也不能投递", async () => {
+  const s = fixture()
+  let changed = false
+  const call: DesktopClient["call"] = (method, params) => {
+    if (changed && method === "thread/turns/list") return Promise.resolve({ data: [fixture().turn] })
+    return s.call(method, params)
+  }
+  await expect(desktopTurn(async () => ({ call, close: s.close }), s.threadId, s.frame,
+    s.controller.signal, s.authorize, undefined, async () => { changed = true }))
+    .rejects.toMatchObject({ code: "desktop_history_changed" })
+  expect(s.call.mock.calls.some(([m]) => m === "thread/queue/add")).toBe(false)
+})

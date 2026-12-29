@@ -16,7 +16,7 @@
  */
 import { employeeMode, resolveModelId, safeModelProvider } from "./presets.js"
 import { sensitiveText, stepCollector, type EmployeeStep } from "./employee-steps.js"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { StringDecoder } from "node:string_decoder"
 import { log } from "../../logger.js"
 
@@ -826,6 +826,10 @@ export class AcpConnection {
   private employeePlan = false
   private confirmedMode?: string
   private commandSession?: string
+  private loadingSession?: string
+  private replayUser?: ReturnType<typeof createHash>
+  private replayEnded = false
+  get replayedPromptDigest() { return this.replayUser?.copy().digest("hex") }
   private earlySkills?: { sessionId: string; names: string[]; compact: boolean }
   initialThought?: ReturnType<typeof thoughtOption>
   thought?: ReturnType<typeof thoughtOption>
@@ -1032,6 +1036,9 @@ export class AcpConnection {
     this.compact = false
     this.usage = undefined
     this.commandSession = undefined
+    this.loadingSession = resume
+    this.replayUser = undefined
+    this.replayEnded = false
     this.earlySkills = undefined
     this.reportedSkills = undefined
     const { value } = await this.request(resume ? (this.nativeHarness ? "session/resume" : "session/load") : METHOD_NEW_SESSION, {
@@ -1041,6 +1048,7 @@ export class AcpConnection {
       if (resume && (!isRecord(result) || (result.sessionId !== undefined && result.sessionId !== resume))) return null
       const session = validateSession(resume ? { ...result as object, sessionId: resume } : result, this.guarded, this.nativeHarness, this.preset)
       // 同一个输入块内可能紧跟命令通知，在处理下一帧之前绑定会话。
+      this.loadingSession = undefined
       this.commandSession = session?.sessionId
       this.fullAccessOption = codexFullAccessOption(result) !== undefined
       const mode = employeeMode(this.preset)
@@ -1732,6 +1740,16 @@ export class AcpConnection {
   private onUpdate(params: unknown): void {
     if (!isRecord(params) || !isRecord(params.update)) return
     const { update } = params
+    // ACP load replays history before its response. Keep only a rolling
+    // fingerprint of the last user turn, never the desktop conversation.
+    if (this.loadingSession && params.sessionId === this.loadingSession) {
+      if (update.sessionUpdate === "user_message_chunk") {
+        if (!this.replayUser || this.replayEnded) this.replayUser = createHash("sha256")
+        this.replayEnded = false
+        const content = update.content
+        this.replayUser.update(isRecord(content) && content.type === "text" && typeof content.text === "string" ? content.text : "\0")
+      } else if (update.sessionUpdate === AGENT_MESSAGE_CHUNK || update.sessionUpdate === "tool_call") this.replayEnded = true
+    }
     if (this.commandSession && params.sessionId === this.commandSession) {
       if (update.sessionUpdate === "config_option_update" || update.sessionUpdate === "current_mode_update") {
         const error = this.updateEmployeeSelection(update)

@@ -59,6 +59,8 @@ export type AcpNodeUpgrade = {
 
 /** 一台电脑的运行态；只有 daemon 主机有条目。 */
 export type AcpNodeState = {
+  transport?: 'websocket' | 'http'
+  load?: { running: number; queued: number }
   state: AcpNodeStateValue
   /** 最近一次在线时间（毫秒时间戳）；从未上线为 null。 */
   lastSeenAt: number | null
@@ -244,6 +246,8 @@ export function runtimeDescription(entry: AcpEnvironment) {
   const mode = runtime.desktop === 'off' ? '独立后台 · 桌面联动关闭'
     : runtime.desktop === 'collaborate' ? '允许桌面协同'
     : entry.id === 'zcode' ? '允许读取桌面设置' : '允许同步桌面设置'
+  if (runtime.desktop !== 'off' && typeof runtime.connected === 'boolean')
+    return source + ' · ' + (runtime.connected ? '桌面已连接' : '桌面未连接')
   return source + ' · ' + mode
 }
 

@@ -3,6 +3,7 @@
  * 启动失败（端口被占用、证书生成失败）只让 Daemon 功能不可用，由调用方降级，不影响平台其余部分。
  * 证书到期前用同一把密钥自动续期并热替换，Daemon 固定的公钥指纹不变，续期不需要重新配对。
  */
+import { DAEMON_POLL_PATH } from "./poll-protocol.js"
 import { DAEMON_UPDATE_PATH } from "./daemon-protocol.js"
 import http from "node:http"
 import https from "node:https"
@@ -57,11 +58,12 @@ export async function startDaemonListener(options: DaemonListenerOptions): Promi
     tls = injected ?? await loadOrCreateDaemonTls(options.registry.configDir, certificateNames(listen.publicUrl), tlsOptions)
     if (injected === null) log("Daemon", `接入证书有效期至 ${tls.notAfter}，到期前自动续期`)
   }
-  // 接入监听只额外允许已配对节点的升级请求。
+  // 独立监听与同域代理使用相同的通道和升级处理。
   const server: Server = tls
     ? https.createServer(tlsServerOptions(tls))
     : http.createServer()
   server.on("request", (req, res) => {
+    if (req.url === DAEMON_POLL_PATH && req.method === "POST") return void service.httpPoll(req, res, true)
     if (req.url === DAEMON_UPDATE_PATH && req.method === "POST") return service.httpUpdate(req, res, true)
     res.writeHead(404, { "content-type": "text/plain" })
     res.end("Not Found")

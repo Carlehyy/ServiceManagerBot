@@ -124,7 +124,7 @@ export function parseInspectResult(value: unknown): DaemonInspectResult {
     const { source, desktop } = runtime
     if ((source === "adapter" || source === "desktop" || source === "cli" || source === "mixed" || source === "custom") &&
         (desktop === "off" || desktop === "sync" || (id === "codex" && desktop === "collaborate")))
-      runtimes[id] = { source, desktop }
+      runtimes[id] = { source, desktop, ...(desktop !== "off" && typeof runtime.connected === "boolean" ? { connected: runtime.connected } : {}) }
   }
   return { home, installed, missing, ...(Object.keys(runtimes).length ? { runtimes } : {}) }
 }

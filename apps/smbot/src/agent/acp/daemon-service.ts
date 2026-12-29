@@ -13,7 +13,7 @@ import path from "node:path"
 import { log } from "../../logger.js"
 import type { DaemonListen } from "../../config/daemon.js"
 import {
-  DAEMON_CLOSE, DAEMON_RPC_ERROR, DAEMON_WS_PATH, type OpenBotRequest, type OpenBotResult, DAEMON_LIST_DIRS_PAGE, DAEMON_PAIRING_CODE_RE,
+  DAEMON_MAX_FRAME_BYTES, DAEMON_CLOSE, DAEMON_RPC_ERROR, DAEMON_WS_PATH, type OpenBotRequest, type OpenBotResult, DAEMON_LIST_DIRS_PAGE, DAEMON_PAIRING_CODE_RE,
   type DaemonAgentConfigResult, type DaemonInspectResult, type DaemonInstallResult, type DaemonListDirsResult,
 } from "./daemon-protocol.js"
 import { DaemonHub, DaemonHubError, newerRelease, type DaemonUpgradeOutcome } from "./daemon-hub.js"
@@ -62,6 +62,8 @@ export class AcpDaemonError extends Error {
 }
 
 export interface AcpNodeView {
+  load?: { running: number; queued: number }
+  transport?: "websocket" | "http"
   state: "online" | "offline" | "revoked"
   lastSeenAt: number | null
   latestVersion?: string | null
@@ -237,6 +239,34 @@ export class AcpDaemonService implements AcpDaemonChannel {
   updateHost(id: string) {
     const snapshot = this.options.registry.workspace.read()
     return snapshot.status === "ready" ? snapshot.hosts.find(h => h.id === id) : undefined
+  }
+
+  async httpPoll(req: IncomingMessage, res: ServerResponse, direct = false) {
+    const remote = direct ? req.socket.remoteAddress : daemonProxyClient(this.options.proxy, req)
+    res.setHeader("cache-control", "no-store")
+    const size = Number(req.headers["content-length"])
+    if (!remote || !this.hub || req.method !== "POST" || req.headers.origin !== undefined ||
+        req.headers.cookie !== undefined || req.headers["transfer-encoding"] || req.headers["content-encoding"] ||
+        req.headers["content-type"] !== "application/x-ndjson" || !Number.isSafeInteger(size) || size < 0 ||
+        size > DAEMON_MAX_FRAME_BYTES || (req.headers["x-smbot-phase"] === "open" && size > 8192)) {
+      res.writeHead(403).end()
+      return
+    }
+    const timeout = setTimeout(() => req.destroy(), 15_000).unref()
+    try {
+      const chunks: Buffer[] = []
+      let received = 0
+      for await (const chunk of req) {
+        received += chunk.length
+        if (received > size) throw Error()
+        chunks.push(chunk)
+      }
+      if (received !== size || res.destroyed) throw Error()
+      this.hub.acceptPoll(req, res, remote, new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)))
+    } catch {
+      if (!res.headersSent) res.writeHead(400)
+      res.end()
+    } finally { clearTimeout(timeout) }
   }
 
   httpUpdate(req: IncomingMessage, res: ServerResponse, direct = false) {
@@ -459,6 +489,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
       const latestVersion = releases.get(posix) ?? null
       const fallback = online ? null : this.httpUpdates.view(record)
       views[host.id] = {
+        ...(online ? { transport: status?.transport, load: status?.load } : {}),
         state: online ? "online" : "offline",
         // 在线时是这条连接最近一次有活动的时间（pong 与帧都会刷新）；离线后是登记里记下的最后在线时刻。
         lastSeenAt: online

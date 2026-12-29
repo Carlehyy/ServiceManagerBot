@@ -185,7 +185,7 @@ Windows 安装位置检测分两层：先查 PATH、`CLI_INSTALL_DIR`、`NVM_SYM
 ### 4.2 节点令牌与鉴权
 
 - 配对成功时平台生成 32 字节随机令牌，只在平台送回的第一帧 `paired` 里出现一次；平台只保存它的 SHA-256，之后无法再取回明文。
-- WebSocket 鉴权只看握手请求头：首次配对 `Authorization: Pair <配对码>`，之后每次 `Authorization: Bearer <令牌>`。令牌不出现在任何帧、URL 或日志里。
+- WebSocket 鉴权只看握手请求头：首次配对 `Authorization: Pair <配对码>`，之后每次 `Authorization: Bearer <令牌>`。节点令牌仅在配对成功响应中下发，不进入 URL 或日志。
 - 失败按来源 IP 限速：60 秒内失败达 10 次的来源不再握手，直接断开。配对码只有 12 位，必须挡住穷举。失败记录随心跳巡检清理窗口外的来源，来源表设条数上限（超限淘汰最旧的来源），IPv6 轮换地址也不会让内存无限增长。
 - 目标机把令牌用 DPAPI CurrentUser 保护后写入自己的 `config.json`；同机其它账号无法解出。
 
@@ -202,8 +202,10 @@ Windows 安装位置检测分两层：先查 PATH、`CLI_INSTALL_DIR`、`NVM_SYM
 
 ### 4.5 连接与数据流示意
 
+从 0.33.0 起优先 WebSocket，升级受阻时尝试同源长轮询。两条通道共享节点身份、任务回执和命令白名单。桌面联动要求核验运行中的本地客户端，历史或写入状态冲突时暂停。详见[连接与会话一致性](daemon-connectors.md)。以下为 WebSocket 路径。
+
 ```
-目标机 Daemon                              平台接入监听（独立端口，仅 /api/daemon/ws）
+目标机 Daemon                              平台接入监听（/api/daemon/ws）
   │ WSS 升级：Authorization: Pair <配对码> ─────▶ 校验、占用配对码，提交工作区与节点登记
   │ ◀──────────────────── {t:"paired", nodeId, token, generation}
   │ {t:"hello", protocol, daemonVersion, os, computerName}
@@ -246,7 +248,7 @@ Daemon 0.7.0 起，UI 服务在可信 HTTPS 代理后接收 `/api/daemon/ws` 升
 | `SMBOT_DAEMON_RELEASE_DIR` | `<运行目录>/apps/smbot-daemon/release` | 安装包目录，须含 `smbot-daemon.exe` 与 `release.json`。运行目录取 `SMBOT_BASE_DIR`，未设时为仓库根 |
 | `SMBOT_DAEMON_DOWNLOAD_ORIGIN` | `http://<后台主机>:<后台端口>` | 安装命令里下载安装包的来源，不含路径；后台绑定 `0.0.0.0` 时回落到 Daemon 公开主机名 |
 
-接入监听与后台 / 回调端口完全分离：只接受 WebSocket 握手和已配对节点的 `POST /api/daemon/update`，其他 HTTP 请求返回 404，不暴露页面。
+接入监听与后台 / 回调端口完全分离：只接受 WebSocket 握手、`POST /api/daemon/poll` 和已配对节点的 `POST /api/daemon/update`，其他 HTTP 请求返回 404，不暴露页面。
 
 ### 5.3 启动失败只降级
 

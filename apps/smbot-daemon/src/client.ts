@@ -1,3 +1,4 @@
+import { PollClient } from "./poll-client.js"
 import { HttpUpdate } from "./http-update.js"
 import { managedScript, supervised, replaceWorker } from "./posix-supervisor.js"
 import { observeModelChanges } from "./model-changes.js"
@@ -11,7 +12,7 @@ import { turnCommand } from "../../smbot/src/agent/acp/turn-protocol.js"
  *   UNAUTHORIZED / PROTOCOL_MISMATCH —— 重连也没用，交回给 CLI 打印中文指引后退出；
  *   REPLACED —— 本进程被同节点的新连接替代：是本进程发起的升级就留观新版本的健康窗口，其余情况直接退出；
  *   SERVER_SHUTDOWN / BAD_FRAME / 网络断开 —— 指数退避重连。
- * 断线时先结束所有 ACP 子进程树，再决定重连：否则重连后旧 agent 仍在跑，没人认领。
+ * 断线时回收连接级流。原生任务由 TurnRunner 持有，重连后同步状态。
  */
 import { spawn, type ChildProcess } from "node:child_process"
 import os from "node:os"
@@ -107,7 +108,7 @@ function platformOsName(platform: NodeJS.Platform = process.platform): "windows"
 }
 
 export class DaemonClient {
-  private socket: WebSocket | null = null
+  private socket: WebSocket | PollClient | null = null
   private turns?: TurnRunner
   private generation = 0
   private negotiated = false
@@ -133,12 +134,14 @@ export class DaemonClient {
   private lastActivityAt = 0
   private attempts = 0
   private online = false
+  private telemetry = false
   /** 认证/协议类硬失败的原文，交回给 CLI 打印。 */
   failure: string | null = null
   private get posixUpdate() {
     return !!this.options.turns && supervised() && managedScript(this.options.turns.home)
   }
   private readonly pendingRpc = new Set<string>()
+  private readonly recentRpc = new Set<string>()
 
   // Called only by the head of the native FIFO, before opening a stream or
   // starting the ACP handshake timeout. Recount after every asynchronous check.
@@ -183,6 +186,7 @@ export class DaemonClient {
 
   constructor(private readonly options: DaemonClientOptions) {
     this.rpc = createRpcDispatch({
+      connected: async preset => this.turns?.connected(preset) ?? false,
       desktopSettings: async params => this.desktopEnabled && this.online && this.turns
         ? this.turns.syncDesktop(params) : { state: "unavailable" },
       codexSettings: async params => this.settingsEnabled && this.online && this.turns
@@ -310,7 +314,7 @@ export class DaemonClient {
     }
     if (this.stopped) return this.stopReason ?? "stopped"
 
-    return new Promise<"retry" | StopReason>((resolve) => {
+    const connect = (poll: boolean) => new Promise<"retry" | StopReason | "poll">((resolve) => {
       let settled = false
       const settle = (reason: "retry" | StopReason): void => {
         if (settled) return
@@ -319,12 +323,15 @@ export class DaemonClient {
         resolve(reason)
       }
       this.settle = settle
-      let socket: WebSocket
+      let socket: WebSocket | PollClient
+      let opened = false
+      let fallback = false
       try {
-        socket = openSocket(this.options.endpoint, {
+        const options = {
           headers: { Authorization: this.options.authorization, "X-Smbot-OS": platformOsName(this.options.platform) },
           publicTls, pinnedCertPem,
-        })
+        }
+        socket = poll ? new PollClient(this.options.endpoint, options) : openSocket(this.options.endpoint, options)
       } catch (error) {
         this.options.log.warn("client", `无法建立连接：${error instanceof Error ? error.message : String(error)}`)
         settle("retry")
@@ -332,15 +339,16 @@ export class DaemonClient {
       }
       this.socket = socket
       socket.on("open", () => {
+        opened = true
         this.lastActivityAt = Date.now()
-        this.options.log.info("client", `已连接 ${this.options.endpoint.wsUrl}`)
+        this.options.log.info("client", poll ? "正在通过 HTTP 长轮询接入" : `已连接 ${this.options.endpoint.wsUrl}`)
         const rolledBack = this.update?.pendingRollback() ?? null
         this.send({
           ...(this.turns ? { isolatedZcodeProbe: true } : {}),
           ...(this.turns?.desktopAvailable ? { desktopSettings: true } : {}),
           ...(this.turns && desktopMode("codex") !== "off" ? { codexSettings: true, personalSettings: true } : {}),
           ...(this.posixUpdate ? { posixUpdate: true } : {}),
-          t: "hello", modelChanges: true, ...(this.turns ? { turns: true, ownerTurns: true, employeeTurns: true, employeeChecks: true, sessionGuards: true, sessionControls: true, isolatedSelection: true } : {}),
+          t: "hello", modelChanges: true, ...(this.turns ? { turns: true, telemetry: true, ownerTurns: true, employeeTurns: true, employeeChecks: true, sessionGuards: true, sessionControls: true, isolatedSelection: true } : {}),
           ...(this.options.loadLimit ? { taskPriority: true } : {}),
           ...(this.options.maxStreams ? { maxStreams: this.options.maxStreams } : {}),
           protocol: DAEMON_PROTOCOL_VERSION,
@@ -362,8 +370,13 @@ export class DaemonClient {
       socket.on("ping", () => {
         this.lastActivityAt = Date.now()
       })
-      socket.on("error", (error: Error) => {
-        this.options.log.warn("client", `连接错误：${error.message}`)
+      socket.on("error", (error: NodeJS.ErrnoException) => {
+        // Never switch after a 101 or retry authentication, redirects, protocol
+        // or certificate errors. A failed HTTP channel rejoins via WSS first.
+        fallback = !poll && !opened && (
+          /^(?:Unexpected server response: (?:200|400|404|405|426|50[0-4])|Opening handshake has timed out|socket hang up)$/.test(error.message) ||
+          ["ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND"].includes(error.code ?? ""))
+        this.options.log.warn("client", "连接错误：" + (error.code ?? "handshake"))
       })
       socket.on("close", (code: number, reason: Buffer) => {
         this.online = false
@@ -376,8 +389,13 @@ export class DaemonClient {
           settle(this.stopReason ?? "stopped")
           return
         }
-        const text = reason.toString("utf8").slice(0, 200)
-        this.options.log.info("client", `连接关闭 code=${code}${text === "" ? "" : ` reason=${text}`}`)
+        if (fallback && !opened && code === 1006) {
+          settled = true
+          this.settle = null
+          resolve("poll")
+          return
+        }
+        this.options.log.info("client", `连接关闭 code=${code}`)
         if (code === DAEMON_CLOSE.UNAUTHORIZED || code === DAEMON_CLOSE.PROTOCOL_MISMATCH) {
           this.failure = code === DAEMON_CLOSE.UNAUTHORIZED
             ? "平台拒绝了本机的节点令牌（可能已被移除或重新配对），请重新执行 install"
@@ -407,6 +425,10 @@ export class DaemonClient {
         settle("retry")
       })
     })
+    const result = await connect(false)
+    if (result !== "poll" || this.stopped) return result === "poll" ? "retry" : result
+    const next = await connect(true)
+    return next === "poll" ? "retry" : next
   }
 
   private closeSocket(): void {
@@ -473,6 +495,8 @@ export class DaemonClient {
   }
 
   private dispatch(frame: Record<string, unknown>, type: string): void {
+    if (!this.online && type !== "paired" && type !== "welcome") return this.dropConnection()
+    if (this.online && (type === "welcome" || type === "paired")) return this.dropConnection()
     if (type.startsWith("turn.")) {
       if (this.online && this.negotiated) {
         const parsed = turnCommand.safeParse(frame)
@@ -582,6 +606,8 @@ export class DaemonClient {
     this.clockOffset = Date.now() - serverTime
     this.negotiated = frame.turns === true
     this.online = true
+    this.telemetry = frame.telemetry === true
+    this.reportLoad()
     if (this.negotiated) this.turns?.replay()
     this.attempts = 0
     this.nextHttpCheck = 0
@@ -755,27 +781,42 @@ export class DaemonClient {
       this.options.log.warn("client", "rpc 帧缺少有效 id，已忽略")
       return
     }
-    if (this.pendingRpc.has(id)) {
+    if (this.pendingRpc.has(id) || this.recentRpc.has(id)) {
       this.send({ t: "rpc.result", id, ok: false, error: { code: DAEMON_RPC_ERROR.FAILED, message: "重复的请求 id" } })
       return
+    }
+    if (this.pendingRpc.size) {
+      this.send({ t: "rpc.result", id, ok: false, error: { code: DAEMON_RPC_ERROR.HOST_BUSY, message: "电脑正忙，请稍后重试" } })
+      return
+    }
+    const socket = this.socket
+    const respond = (frame: DaemonFrame) => {
+      if (this.online && socket === this.socket) this.send(frame)
     }
     this.pendingRpc.add(id)
     try {
       const method = frame.method
       if (!this.rpc.has(method)) {
-        this.send({ t: "rpc.result", id, ok: false, error: { code: DAEMON_RPC_ERROR.NOT_SUPPORTED, message: "不支持的方法" } })
+        respond({ t: "rpc.result", id, ok: false, error: { code: DAEMON_RPC_ERROR.NOT_SUPPORTED, message: "不支持的方法" } })
         return
       }
       const result = await this.rpc.run(method, frame.params)
-      this.send({ t: "rpc.result", id, ok: true, result })
+      respond({ t: "rpc.result", id, ok: true, result })
     } catch (error) {
       const code = error instanceof RpcError ? error.code : DAEMON_RPC_ERROR.FAILED
-      const message = error instanceof Error ? error.message : String(error)
-      this.options.log.warn("client", `rpc 失败 id=${id} code=${code}`)
-      this.send({ t: "rpc.result", id, ok: false, error: { code, message } })
+      const message = error instanceof RpcError ? error.message : "目标电脑操作失败"
+      this.options.log.warn("client", `rpc 失败 code=${code}`)
+      respond({ t: "rpc.result", id, ok: false, error: { code, message } })
     } finally {
       this.pendingRpc.delete(id)
+      this.recentRpc.add(id)
+      if (this.recentRpc.size > 512) this.recentRpc.delete(this.recentRpc.values().next().value!)
     }
+  }
+
+  private reportLoad() {
+    if (this.online && this.telemetry && this.turns && this.socket && this.socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES)
+      this.send({ t: "turn.load", running: this.turns.running - this.turns.queued, queued: this.turns.queued })
   }
 
   private startHeartbeat(): void {
@@ -787,6 +828,7 @@ export class DaemonClient {
       if (socket === null || socket.readyState !== WebSocket.OPEN) return
       try {
         socket.ping()
+        this.reportLoad()
         if (this.online && this.checkModels && socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES) {
           for (const preset of this.checkModels()) this.send({ t: "models.changed", preset })
         }

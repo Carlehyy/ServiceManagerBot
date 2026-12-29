@@ -36,15 +36,25 @@ export function connectDesktop(
   ids: () => Iterable<string>,
   dispatch: (q: Query, signal: AbortSignal) => Promise<Snapshot>,
   discover?: (id: string, cwd: string, signal: AbortSignal) => Promise<void>,
+  ready: () => boolean = () => true,
 ) {
   let socket: Socket,
     lifetime: AbortController,
     timer: NodeJS.Timeout,
     closed = false
-  function changed(id: string, removed = false) {
-    if (!closed && socket.readyState === "open" && socket.writableLength < 256 * 1024)
-      socket.write(JSON.stringify({ preset, id, removed }) + "\n")
+  function publish(frame: object) {
+    if (closed || socket.readyState !== "open") return
+    // A missed occupancy event would make the next heartbeat unsafe.
+    if (socket.writableLength >= 256 * 1024) return socket.destroy()
+    socket.write(JSON.stringify({ preset, ...frame }) + "\n")
   }
+  function changed(id: string, removed = false) {
+    publish({ id, removed })
+  }
+  function presence() {
+    publish({ ready: ready() })
+  }
+  const heartbeat = setInterval(presence, 2000).unref()
   function open() {
     const client = (socket = createConnection(path))
     client.unref()
@@ -54,6 +64,7 @@ export function connectDesktop(
       try {
         if (discover) client.write(JSON.stringify({ preset, discovery: true }) + "\n")
         for (const id of ids()) changed(id)
+        presence()
       } catch {
         // An unloading desktop host can revoke services before socket callbacks run.
         client.destroy()
@@ -81,11 +92,12 @@ export function connectDesktop(
   }
   open()
   return {
-    changed,
+    changed, presence, written: (id: string) => publish({ id, written: true }),
     close() {
       closed = true
       lifetime.abort()
       clearTimeout(timer)
+      clearInterval(heartbeat)
       socket.destroy()
     },
   }

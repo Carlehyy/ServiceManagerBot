@@ -54,7 +54,7 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"])
 export function isLoopbackHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "")
   if (LOOPBACK_HOSTS.has(host)) return true
-  return host.startsWith("127.")
+  return isIP(host) === 4 && host.startsWith("127.")
 }
 
 /**
@@ -74,6 +74,7 @@ export function parseServerAddress(value: string): ServerEndpoint {
     throw new TransportError("server_url_invalid", "服务器地址只支持 wss:// 或回环地址的 ws://")
   }
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "")
+  if (url.username || url.password) throw new TransportError("server_url_invalid", "服务器地址不能带凭据")
   if (host === "") throw new TransportError("server_url_invalid", "服务器地址缺少主机名")
   const loopback = isLoopbackHost(host)
   const secure = url.protocol === "wss:"

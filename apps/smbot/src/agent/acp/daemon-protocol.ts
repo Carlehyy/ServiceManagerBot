@@ -4,7 +4,7 @@
  * 平台与 Daemon 都只从这里取常量与类型，各自校验入站帧、不信任对端。
  * 本文件不得引入 Node 模块：Daemon 会把它打进单文件 EXE。
  *
- * 通道：Daemon 主动出站连接一个 WebSocket，一条连接承载三类流量——
+ * 通道：Daemon 主动出站，优先 WebSocket，升级受阻时使用同源 HTTP 长轮询，一条连接承载三类流量——
  *   连接级：hello / welcome、升级协商；
  *   RPC：按方法名分发的请求-应答，一个在途请求；
  *   流：每个 ACP Agent 进程一条双向流，ACP 帧按行原样搬运、不改写。
@@ -13,8 +13,8 @@
  * 新增一个能力 = 在这里登记方法与参数/结果类型 + Daemon 登记处理函数 + 平台加一个固定语义的接口；
  * 通道、超时、配对与并发控制不用再动。不认识的方法 Daemon 回 daemon_not_supported。
  *
- * 鉴权只在升级请求头里：首次配对 `Authorization: Pair <code>`，
- * 之后每次 `Authorization: Bearer <token>`。令牌不出现在任何帧里。
+ * 鉴权只在请求头里：首次配对 `Authorization: Pair <code>`，
+ * 之后每次 `Authorization: Bearer <token>`。仅在 paired 响应中下发节点令牌。
  */
 
 export const DAEMON_PROTOCOL_VERSION = 1
@@ -90,6 +90,7 @@ export interface DaemonRpcError {
 
 /** Daemon 只返回原始事实；文案由平台映射。 */
 export interface AgentRuntime {
+  connected?: boolean
   source: "adapter" | "desktop" | "mixed" | "cli" | "custom"
   desktop: "off" | "sync" | "collaborate"
 }
@@ -313,6 +314,7 @@ export type DaemonStreamErrorCode = (typeof DAEMON_STREAM_ERROR)[keyof typeof DA
 // ---------------------------------------------------------------------------
 
 export interface DaemonHelloFrame {
+  telemetry?: true
   modelChanges?: true
   /** 目标机的本地并发上限，缺省使用协议上限。 */
   maxStreams?: number
@@ -351,6 +353,7 @@ export interface DaemonRpcResultFrame {
 }
 
 export type DaemonFrame =
+  | { t: "turn.load"; running: number; queued: number }
   | { t: "models.changed"; preset: "codex" | "zcode" | "deepseek" }
   | { t: "desktop.changed"; scope: string }
   | { t: "codex.changed"; scope: string }
@@ -387,6 +390,7 @@ export interface DaemonPairedFrame {
 }
 
 export interface DaemonWelcomeFrame {
+  telemetry?: true
   modelChanges?: true
   desktopSettings?: true
   codexSettings?: true

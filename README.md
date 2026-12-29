@@ -72,6 +72,8 @@
 
 ### 数字员工
 
+在「助手管理 → 我的电脑」打开电脑详情可查看连接方式、执行中和排队的任务数。Daemon 0.33.0 优先使用 WebSocket，升级受阻时尝试同源 HTTPS 长轮询。启用 Mac 桌面联动后，环境检测会区分电脑在线和桌面已连接。桌面未连接时请先手动打开相应客户端。遇到会话冲突请先核对本地执行结果，必要时从上一次可信回复创建分支。
+
 按任务选择合适的助手，在同一段对话里持续协作。本人修改 Codex、ZCode 或 DeepSeek Harness 助手的默认模型和思考深度后，只有新建的会话继承这些选择。Mac 版 Daemon 0.32.0 可核实 Codex 原写入端并自动接续本人已绑定的数字员工会话。从 0.32.1 起，在数字员工页面发送新消息时，还能通过支持归档恢复的 Codex ACP 适配器恢复本地已归档的原线程。执行时显示耗时，完成后一次展示最终答复和交付文件。给 Codex、ZCode 或 DeepSeek Harness 的消息以 `/plan` 加空格开头时，本轮只要求制定方案。
 
 [使用数字员工](docs/guides/服务经理智能团队使用指南.md#5-在数字员工里和助手对话)
@@ -188,7 +190,7 @@ flowchart TB
 ```
 
 - [服务端](apps/smbot/src/) · [Web 工作区](apps/web/src/) · [页面归属](apps/web/src/pages/admin/OWNERSHIP.md) · [设计规范](DESIGN.md)
-- [Daemon](apps/smbot-daemon/src/) · [配对与权限](docs/architecture/local-acp.md) · [超级助理扩展](docs/guides/assistant-extensions.md)
+- [Daemon](apps/smbot-daemon/src/) · [连接与会话一致性](docs/architecture/daemon-connectors.md) · [配对与权限](docs/architecture/local-acp.md) · [超级助理扩展](docs/guides/assistant-extensions.md)
 - Windows、macOS 和 Linux 从 Daemon 0.29.0 起优先通过 WebSocket 升级，传输慢时自动切换到 HTTPS。已配对电脑在 WebSocket 持续不可用时也能独立检查和安装更新。详见[运行手册](docs/guides/runbook.md)。
 - 本地检查依次运行 `npm run typecheck`、`npm test`、`npm run build`。参见 [macOS 已知差异](docs/releases/1.0.0-rc.4.md)。Windows 安装包仅在 Windows 上运行 `npm run build:daemon` 构建。
 - 开发使用隔离数据和发件箱，不连接真实网关。配置与凭据由部署环境提供。Python 版仅作回退，保留原目录。详见[工作区约定](AGENTS.md)。

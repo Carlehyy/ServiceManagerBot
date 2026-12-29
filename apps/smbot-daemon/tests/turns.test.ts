@@ -64,6 +64,12 @@ it("resends until acknowledged, never reexecutes, loads the original thread afte
   const wait = async (id: string) =>
     vi.waitFor(() => expect(output.some((s) => s.id === id && s.status === "complete")).toBe(true), { timeout: 5000 })
   try {
+    const cancelled = { ...start, id: randomUUID() }
+    runner.handle({ t: "turn.cancel", id: cancelled.id, scope: cancelled.scope })
+    runner.close()
+    runner = open()
+    runner.handle(cancelled)
+    expect(runner.running).toBe(0)
     runner.handle(start)
     runner.handle(start)
     await vi.waitFor(() => expect(runner.running).toBe(0), { timeout: 5000 })
@@ -376,6 +382,14 @@ it.runIf(process.platform === "darwin").each(["deepseek", "zcode"] as const)(
       expect(output.at(-1)).toMatchObject({ status: "failed", error: "desktop_in_use" })
       runner.handle({ ...command, id: randomUUID(), personal: undefined })
       expect(output.at(-1)).toMatchObject({ status: "failed", error: "desktop_disabled" })
+      if (preset === "deepseek") {
+        peer.written(id)
+        peer.changed(id, true)
+        await vi.waitFor(() => {
+          runner.handle({ ...command, id: randomUUID() })
+          expect(output.at(-1)).toMatchObject({ status: "failed", error: "desktop_history_changed" })
+        })
+      }
       expect(launch).not.toHaveBeenCalled()
     } finally {
       peer.close()
@@ -523,3 +537,29 @@ it.each([
     expect(states.every(s=>!s.ask && !s.steps && (s.status==="complete" || !s.text))).toBe(true)
   } finally { runner.close(); await rm(home,{recursive:true,force:true,maxRetries:5}) }
 }, 20000)
+
+it.runIf(process.platform === "darwin").each(["deepseek", "zcode"] as const)(
+  "已开启 %s 桌面联动但桌面未连接，零启动、零改绑", async preset => {
+    const { nativeTurnScope } = await import("../../smbot/src/agent/acp/turn-protocol.js")
+    const home = mkdtempSync(join(tmpdir(), "absent-"))
+    mkdirSync(join(home, "live"), { mode: 0o700 })
+    const launch = vi.fn(async () => { throw Error("unexpected launch") })
+    const states: TurnState[] = []
+    const runner = new TurnRunner({ home, nodeId: "test", pairingGeneration: () => 1, log: silentLogger,
+      capacity: () => 2, launch, mode: id => id === preset ? "sync" : "off", desktopOnline: () => true,
+      send: state => states.push(state) })
+    try {
+      const conversationId = randomUUID()
+      const scope = nativeTurnScope(conversationId, 1, 1, "agent", "host", 1, preset, home)
+      runner.handle({ t: "turn.start", id: randomUUID(), preset, cwd: home, scope, conversationId,
+        deadline: Date.now() + 15000, text: "ask", required: false, history: "",
+        personal: { ownerId: 1, agentId: "agent", hostId: "host" } })
+      await vi.waitFor(() => expect(runner.running).toBe(0))
+      expect(states.at(-1)).toMatchObject({ status: "failed", error: "desktop_offline" })
+      expect(launch).not.toHaveBeenCalled()
+    } finally {
+      runner.close()
+      await rm(home, { recursive: true, force: true, maxRetries: 3 })
+    }
+  },
+)

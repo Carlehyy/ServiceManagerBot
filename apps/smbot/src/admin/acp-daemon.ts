@@ -4,6 +4,7 @@
  * 电脑只能经配对添加；这里不改助手配置，默认电脑标记由服务层同步提交。
  */
 import type { FastifyInstance, FastifyRequest } from "fastify"
+import { DAEMON_POLL_PATH } from "../agent/acp/poll-protocol.js"
 import { DAEMON_PAIRING_CODE_RE } from "../agent/acp/daemon-protocol.js"
 import { DAEMON_EXE_NAME } from "../agent/acp/daemon-release.js"
 import { AcpDaemonError, DAEMON_DOWNLOAD_UNAVAILABLE, type AcpDaemonService } from "../agent/acp/daemon-service.js"
@@ -143,6 +144,14 @@ export function registerAcpDaemonRoutes(app: FastifyInstance, deps: AdminDeps): 
     audit(access.operator.label, "acp-host-upgrade", true, `电脑 ${target.id}`)
     return { ok: true }
   })
+
+  // Take the raw body before Fastify's JSON parser. Both listeners enforce
+  // the same byte limit, strict UTF-8, origin checks and authentication.
+  app.post(DAEMON_POLL_PATH, { onRequest: async (req, reply) => {
+    if (!service) return reply.code(503).send({})
+    reply.hijack()
+    await service.httpPoll(req.raw, reply.raw)
+  } }, async (_req, reply) => reply.code(403).send({}))
 
   // Only the configured HTTPS proxy and a paired node token may reach this route.
   app.post("/api/daemon/update", async (req, reply) => {

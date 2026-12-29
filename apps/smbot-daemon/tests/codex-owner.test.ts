@@ -40,6 +40,7 @@ if(method==="session/set_title")return result({title:p.title})
 if(method==="session/load"){
  if(exists("archived"))return send({id,error:{code:-32600,message:"unavailable",
   data:{reason:index&&!exists("missing")?"archived":"not_found",sessionId:exists("wrong-id")?"other":p.sessionId}}})
+ if(exists("manual"))send({method:"session/update",params:{sessionId:p.sessionId,update:{sessionUpdate:"user_message_chunk",content:{type:"text",text:"local"}}}})
  if(exists("busy")||exists("once")&&loads++===0)return error()
  return result({configOptions:[mode("agent"),depth]})
 }
@@ -53,7 +54,7 @@ if(method==="session/prompt"){
 }
 })`
 
-function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"], mode: () => "off" | "sync" | "collaborate" = () => desktop ? "collaborate" : "off", free = false) {
+function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"], mode: () => "off" | "sync" | "collaborate" = () => desktop ? "collaborate" : "off", free = false, connected = () => true) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "codex-owner-")))
   const policy = {
     nodeId: "peer",
@@ -68,7 +69,7 @@ function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"],
   writeFileSync(file, JSON.stringify(policy), { mode: 0o600 })
   const out: TurnState[] = []
   const runner = new TurnRunner({
-    desktop, mode,
+    desktop, mode, codexConnected: async () => connected(),
     inspectWriter: async () => free ? "free" : ({ socket: "synthetic" }),
     home,
     nodeId: policy.nodeId,
@@ -201,13 +202,13 @@ it("lets the desktop execute a busy pinned owner's turn once, even during replay
         added.push(p)
         return { queuedSubmission: { ...p, id: randomUUID() } }
       }
-      if (method === "thread/turns/list") return { data: added.length ? [
+      if (method === "thread/turns/list") return { data: [...(added.length ? [
         { id: "other", status: "completed", items: [{ type: "agentMessage", text: "foreign" }] },
         { id: "mine", status: "completed", items: [
           { type: "userMessage", clientId: added[0]!.clientUserMessageId, content: added[0]!.input },
           { type: "agentMessage", phase: "final_answer", text: "matched" },
         ] },
-      ] : [] }
+      ] : []), {id:"prior",status:"completed",items:[{type:"userMessage",content:[{type:"text",text:"hi"}]}]}] }
       throw Error(method)
     },
   }))
@@ -230,8 +231,8 @@ it("lets the desktop execute a busy pinned owner's turn once, even during replay
 }, 12500)
 
 function desktopFixture(getThread: (id: string) => { cwd: string; reasoningEffort: string }, events: string[] = []) {
+  const messages: Record<string, unknown>[] = [{ input: [{type:"text",text:"hi"}] }]
   return vi.fn(async (id: string) => {
-    let message: Record<string, unknown> | undefined
     return {
       close() {},
       async call(method: string, p: Record<string, unknown>) {
@@ -239,15 +240,14 @@ function desktopFixture(getThread: (id: string) => { cwd: string; reasoningEffor
         if (method === "thread/read") return { thread: { status: { type: "idle" }, id, model: "m", ...getThread(id) } }
         if (method === "thread/queue/list") return { data: [], nextCursor: null }
         if (method === "thread/queue/add") {
-          message = p
+          messages.unshift(p)
           return { queuedSubmission: { ...p, id: randomUUID() } }
         }
-        if (method === "thread/turns/list") return { data: !message ? [] : [
-          { id: "result", status: "completed", items: [
+        if (method === "thread/turns/list") return { data: messages.map(message =>
+          ({ id: message.clientUserMessageId ?? "prior", status: "completed", items: [
             { type: "userMessage", clientId: message.clientUserMessageId, content: message.input },
             { type: "agentMessage", phase: "final_answer", text: "desktop" },
-          ] },
-        ] }
+          ] })) }
         throw Error(method)
       },
     }
@@ -501,3 +501,22 @@ it("unarchives only the confirmed owner employee binding, then loads and prompts
     expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(2)
   } finally { await t.done() }
 }, 15000)
+
+it("原桌面离线时不启动，恢复后人工改写历史不会发出第二条提问", async () => {
+  let connected = false
+  const t = setup(undefined, () => "sync", true, () => connected)
+  try {
+    const mine = t.start()
+    expect((await t.run(mine)).error).toBe("desktop_offline")
+    connected = true
+    expect((await t.run(mine)).text).toBe("ok")
+    connected = false
+    const count = t.calls().length
+    expect((await t.run({ ...mine, required: true })).error).toBe("desktop_offline")
+    expect(t.calls()).toHaveLength(count)
+    connected = true
+    writeFileSync(join(t.home,"manual"), "")
+    expect((await t.run({ ...mine, required: true })).error).toBe("desktop_history_changed")
+    expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(1)
+  } finally { await t.done() }
+})

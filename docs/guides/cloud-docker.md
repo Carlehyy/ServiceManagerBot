@@ -34,6 +34,7 @@
 从 Daemon 0.7.0 起，后台可让所有成员通过现有域名下载并接入。云端工作流在 Windows runner 上构建并运行 EXE 校验版本，把 EXE 和发布说明与同一提交生成的 macOS/Linux 包一起放进应用镜像。原有容器节点继续直连 `wss://smbot:4443`，无需公开该端口。
 
 - 代理应将 `/api/daemon/ws` 的 WebSocket 升级转发到与后台相同的 UI 端口，保留 Host、Authorization 和 X-Smbot-OS，设置 X-Forwarded-Proto 为 https，在 X-Forwarded-For 末尾写入实际来源。不要记录握手凭据。网站域名需有受信任的 TLS 证书。
+- 0.33.0 起，同源 `POST /api/daemon/poll` 支持 WebSocket 升级受阻时的配对和双向长轮询。沿用上述来源校验，保留 Content-Length、Content-Type、`X-Smbot-Phase`、`X-Smbot-Seq`、`X-Smbot-Session` 和响应的 `X-Smbot-Close`。允许空请求体及最大 4 MiB 的 NDJSON，代理读取超时应大于 15 秒。禁用缓存、自动重投和跳转，日志排除凭据和连接标识。
 - 同一域名还需转发空请求体的 `POST /api/daemon/update`，沿用上述来源校验和请求头，并保留 `X-Smbot-Phase`、`X-Smbot-Version`、`X-Smbot-Transfer`、`X-Smbot-Received`。该路径只用节点令牌，禁用缓存、重定向和响应改写，原样返回二进制包和 Content-Length。
 - 默认复用上文的 HTTPS 代理 IP 和来源配置。也可成对设置 `SMBOT_DAEMON_HTTPS_PROXY_IP` 与 `SMBOT_DAEMON_HTTPS_PROXY_ORIGIN`。任一专用变量存在就只认专用配置，无效时关闭代理接入。两者均显式留空可单独关闭公网 Daemon。网络重建后核对代理直连地址。
 - 用普通成员生成安装命令，检查 HTTPS 下载和 WSS 地址同域、带 `--public-tls`，在新电脑执行，再验证上线、重连、环境检测和对话。若代理返回 502，检查转发头与 UI 入口。已有配对状态不迁移。回滚到旧镜像会中止公网接入，恢复支持该模式的版本后节点可用原令牌重连。

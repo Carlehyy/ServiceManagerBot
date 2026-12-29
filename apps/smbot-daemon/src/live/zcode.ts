@@ -65,6 +65,7 @@ async function evaluate(session: string) {
   if (result.exceptionDetails || !result.result?.value) throw Error()
   return result.result.value
 }
+let healthyUntil = 0
 const live = connectDesktop(
   SMBOT_LIVE_SOCKET,
   "zcode",
@@ -79,6 +80,8 @@ const live = connectDesktop(
         actual[0]!.thought !== thought || views.get(q.id) !== view) throw Error()
     return { model, thought, revision }
   },
+  undefined,
+  () => performance.now() < healthyUntil,
 )
 
 let scanning = false
@@ -105,6 +108,7 @@ async function scan() {
       const rows: WindowState[] = await evaluate(session)
       for (const row of rows) found.set(row.id, found.has(row.id) ? null : { ...row, session, revision: 0 })
     }
+    if (!ids.size || [...found.values()].includes(null)) throw Error()
     for (const key of attached.keys()) if (!ids.has(key)) attached.delete(key)
     for (const id of views.keys())
       if (!found.get(id)) {
@@ -126,7 +130,15 @@ async function scan() {
       views.set(id, value)
       live.changed(id)
     }
+    const now = performance.now()
+    const recovered = healthyUntil <= now
+    healthyUntil = now + 3000
+    if (recovered) live.presence()
   } catch {
+    if (healthyUntil) {
+      healthyUntil = 0
+      live.presence()
+    }
     for (const id of views.keys()) live.changed(id, true)
     views.clear()
     for (const sessionId of attached.values()) void call("Target.detachFromTarget", { sessionId }).catch(() => {})

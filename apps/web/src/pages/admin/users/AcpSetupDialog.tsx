@@ -117,12 +117,13 @@ export function EnvironmentChoices({ entries, selected, onSelect, disabled, unve
       {entries.map(entry => {
         const optionId = `${id}-${entry.id}`
         const detail = !entry.installed && entry.missing
+        const disconnected = entry.installed && entry.runtime?.connected === false
         return <div key={entry.id} className="flex min-w-0 flex-col gap-1 py-2">
           <FieldLabel htmlFor={optionId} className="w-full min-w-0 items-center gap-2">
             <RadioGroupItem id={optionId} value={entry.id} disabled={!entry.installed} aria-describedby={detail ? `${optionId}-description` : undefined} />
             <span className={cn('min-w-0 flex-1', !entry.installed && 'text-muted-foreground')}>{entry.name}</span>
-            <Badge variant={entry.installed && !unverified ? 'success-light' : 'outline'}>
-              {unverified ? '待确认' : entry.installed ? '连接正常' : '未检测到'}
+            <Badge variant={unverified || !entry.installed ? 'outline' : disconnected ? 'warning-light' : 'success-light'}>
+              {unverified ? '待确认' : disconnected ? '桌面未连接' : entry.installed ? '连接正常' : '未检测到'}
             </Badge>
           </FieldLabel>
           {detail && <p id={`${optionId}-description`} className="break-words text-xs text-muted-foreground">{detail}</p>}

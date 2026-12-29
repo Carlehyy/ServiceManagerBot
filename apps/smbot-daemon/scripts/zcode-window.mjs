@@ -28,5 +28,7 @@ export async function zcodeWindow(change) {
     return { id, model, thought, cwd }
   }
   if (change) throw Error("ZCode 桌面仅供读取")
-  return panes().map(inspect).filter(Boolean)
+  const visible = panes().map(inspect)
+  if (visible.some(row => !row)) throw Error("无法核对可见会话")
+  return visible
 }

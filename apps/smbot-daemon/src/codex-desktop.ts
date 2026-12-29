@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { execFile } from "node:child_process"
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
@@ -26,6 +27,23 @@ export interface DesktopClient {
 function desktopHome(threadId: string) {
   if (process.platform !== "darwin" || !z.uuid().safeParse(threadId).success) throw busy()
   return process.env.CODEX_HOME || join(homedir(), ".codex")
+}
+
+export async function codexDesktopConnected(): Promise<boolean> {
+  if (process.platform !== "darwin") return false
+  try {
+    const home = process.env.CODEX_HOME || join(homedir(), ".codex")
+    const socket = realpathSync(join(home, "app-server-control", "app-server-control.sock"))
+    const stat = statSync(socket)
+    if (!stat.isSocket() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) return false
+    const opts = { timeout: 2000, maxBuffer: 256 * 1024 }
+    const listing = await exec("/usr/sbin/lsof", ["-nP", "-Fp", socket], opts)
+    for (const line of listing.stdout.split("\n").slice(0, 16)) {
+      if (!/^p\d+$/.test(line)) continue
+      if ((await exec("/bin/ps", ["-p", line.slice(1), "-o", "comm="], opts)).stdout.trim() === cli) return true
+    }
+  } catch { /* No verified service. Do not cold-start it. */ }
+  return false
 }
 
 export async function inspectWriter(threadId: string): Promise<"free" | "other" | { socket: string }> {
@@ -134,6 +152,7 @@ export async function desktopTurn(
   open: (thread: string) => Promise<DesktopClient>, threadId: string, frame: TurnStart, signal: AbortSignal, authorize: () => void,
   onSubmitting?: (model: string | null, thought: string | null) => void,
   prepareDelivery?: () => Promise<void>,
+  previous?: { digest?: unknown; client?: unknown },
 ) {
   let client: DesktopClient | undefined
   let submitted = false, queuedId: string | undefined
@@ -173,6 +192,7 @@ export async function desktopTurn(
     const emptyQueue = async () => queue.parse(await client!.call("thread/queue/list", { threadId, limit: 1 }))
     await emptyQueue()
     let baseline: string | undefined
+    let sampled = false
     const recent = async () => {
       let cursor: string | undefined
       // Once submitted, stop at the last pre-existing turn, even if the owner
@@ -181,8 +201,32 @@ export async function desktopTurn(
         const { data, nextCursor } = page.parse(await client!.call("thread/turns/list", {
           threadId, limit: 8, itemsView: "summary", deferImages: true, ...(cursor ? { cursor } : {}),
         }))
-        if (!submitted) baseline = data[0]?.id
+        if (!submitted) {
+          if (sampled && baseline !== data[0]?.id) throw new AcpError("desktop_history_changed")
+          const users = data[0]?.items.filter(item => item.type === "userMessage")
+          if (previous?.client && (users?.length !== 1 || users[0]?.clientId !== previous.client))
+            throw new AcpError("desktop_history_changed")
+          if (previous) {
+            const text = input.safeParse(users?.[0]?.content).data?.[0].text
+            if (!text || users?.length !== 1 || createHash("sha256").update(text).digest("hex") !== previous.digest)
+              throw new AcpError("desktop_history_changed")
+          }
+          baseline = data[0]?.id
+          sampled = true
+        }
         const matches = data.filter(t => t.items.some(item => item.type === "userMessage" && item.clientId === frame.id))
+        if (submitted && matches.length === 1) {
+          // Newer replies are unrelated. The immediate predecessor must still
+          // be the one verified before submission, even at a page boundary.
+          let older = data[data.indexOf(matches[0]!) + 1]
+          if (!older && nextCursor) {
+            const next = page.parse(await client!.call("thread/turns/list", {
+              threadId, limit: 1, itemsView: "summary", deferImages: true, cursor: nextCursor,
+            }))
+            older = next.data[0]
+          }
+          if (older?.id !== baseline) throw uncertain()
+        }
         if (!submitted || matches.length || !nextCursor || data.some(t => t.id === baseline)) return matches
         cursor = nextCursor
       }
@@ -219,6 +263,8 @@ export async function desktopTurn(
       throw new AcpError("codex_desktop_settings")
     await emptyQueue()
     await verifyEmployee(latest)
+    // "idle" can become true again after an entire local turn during the scan.
+    if ((await recent()).length) throw uncertain()
     preflight()
     onSubmitting?.(latest.model, latest.reasoningEffort)
     signal.throwIfAborted()

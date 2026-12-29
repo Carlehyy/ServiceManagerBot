@@ -151,7 +151,9 @@ export function ComputerDetails({ host, node, members, affected, disabled, inspe
               <SheetTitle ref={title} tabIndex={-1} className="wrap-anywhere outline-none">{host.name}</SheetTitle>
               <Badge variant={online ? 'success-light' : status.variant}>{status.label}</Badge>
             </div>
-            <SheetDescription className="wrap-anywhere">{[node?.computerName, node?.os, node?.daemonVersion && 'Daemon ' + node.daemonVersion].filter(Boolean).join(' · ') || '尚未上报设备信息'}</SheetDescription>
+            <SheetDescription className="wrap-anywhere">{[node?.computerName, node?.os, node?.daemonVersion && 'Daemon ' + node.daemonVersion,
+              online && node?.transport && (node.transport === 'http' ? 'HTTP 长轮询' : 'WebSocket'),
+              online && node?.load && `执行中 ${node.load.running}，排队 ${node.load.queued}`].filter(Boolean).join(' · ') || '尚未上报设备信息'}</SheetDescription>
           </div>
         </div>
       </SheetHeader>

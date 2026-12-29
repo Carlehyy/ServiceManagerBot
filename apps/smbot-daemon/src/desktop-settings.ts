@@ -27,11 +27,12 @@ type Options = {
   allowed?: (preset: string, scope: string) => boolean
   desktopOnline?: () => boolean
   desktopChanged?: (scope: string) => void
+  desktopWritten?: (scope: string) => void
   pairingGeneration?: () => number
   serverNow?: () => number
 }
 const same = (a: Selection, b: Selection) => a.model === b.model && a.thought === b.thought
-type Peer = { discovery?: boolean; socket: Socket; sessions: Map<string, string> }
+type Peer = { preset?: string; seen?: number; discovery?: boolean; socket: Socket; sessions: Map<string, string> }
 type Pending = { peer: Peer; id: string; resolve: (value?: Snapshot) => void }
 
 // The local socket accepts only discovery hints and replies to our own queries.
@@ -92,11 +93,32 @@ export class DesktopSettings {
   inUse(scope: string) {
     return this.busy.has(scope) || [...this.peers].some(p => p.sessions.has(scope))
   }
+  // A listening Daemon socket says nothing about the GUI. Hold a reference
+  // to the same observer for the entire turn, including reconnect and ABA races.
+  private readonly observers = new Set<() => void>()
+  private notify() { for (const check of this.observers) check() }
+  private peer(preset: string) {
+    const peers = [...this.peers].filter(p => p.preset === preset && !p.socket.destroyed)
+    const peer = peers[0]
+    if (peers.length === 1 && peer?.seen !== undefined && performance.now() - peer.seen < 6500) return peer
+  }
+  connected(preset: string) { return !!this.peer(preset) }
+  observe(preset: string, scope: string, lost: (busy: boolean) => void) {
+    const initial = this.peer(preset)
+    const check = () => {
+      if (!initial || initial !== this.peer(preset) || this.inUse(scope)) lost(this.inUse(scope))
+    }
+    this.observers.add(check)
+    const timer = setInterval(check, 1000).unref()
+    check()
+    return { check, release: () => { clearInterval(timer); this.observers.delete(check) } }
+  }
   private accept(socket: Socket) {
     const peer: Peer = { socket, sessions: new Map() }
     this.peers.add(peer)
     socket.on("close", () => {
       this.peers.delete(peer)
+      this.notify()
       for (const p of this.pending.values()) if (p.peer === peer) p.resolve()
       for (const scope of peer.sessions.keys()) this.removed(scope)
     })
@@ -104,6 +126,13 @@ export class DesktopSettings {
       if (this.closed) return
       const { id, preset, requestId } = frame
       if (!requestId && preset !== "zcode" && preset !== "deepseek") return
+      if (!requestId && typeof frame.ready === "boolean") {
+        if (peer.preset && peer.preset !== preset) return socket.destroy()
+        peer.preset = preset
+        peer.seen = frame.ready ? performance.now() : undefined
+        this.notify()
+        return
+      }
       if (preset === "deepseek" && frame.discovery === true) {
         peer.discovery = true
         return
@@ -126,11 +155,17 @@ export class DesktopSettings {
             : undefined
       if (typeof row?.scope !== "string" || this.options.allowed?.(preset, row.scope) === false) return
       const scope = row.scope
+      if (frame.written === true) {
+        if (preset === "deepseek" && peer.sessions.get(scope) === preset)
+          this.options.desktopWritten?.(scope)
+        return
+      }
       if (frame.removed) {
         peer.sessions.delete(scope)
         this.removed(scope)
       } else {
         peer.sessions.set(scope, preset)
+        this.notify()
         if (this.options.desktopOnline?.()) this.observed.set(scope, this.now())
         this.hints.set(scope, 0)
       }

@@ -39,6 +39,7 @@ export interface DaemonRpcEntry<M extends DaemonRpcMethod> {
 export type DaemonRpcMethodTable = { readonly [M in DaemonRpcMethod]: DaemonRpcEntry<M> }
 
 export interface RpcDispatchOptions {
+  connected?: (preset: string) => Promise<boolean>
   desktopSettings?: DaemonRpcEntry<"desktopSettings">["handle"]
   codexSettings?: DaemonRpcEntry<"codexSettings">["handle"]
   pairingIdentity?: string
@@ -105,7 +106,14 @@ export function createRpcDispatch(options: RpcDispatchOptions): DaemonRpcDispatc
     inspect: {
       timeoutMs: INSPECT_TIMEOUT_MS + SELF_TIMEOUT_GRACE_MS,
       // 只回报原始事实，解析不出固定 marker 就是检测失败。
-      handle: async () => options.posix ? inspectPosix() : inspectEnvironment(options.runner),
+      handle: async () => {
+        if (!options.posix) return inspectEnvironment(options.runner)
+        const result = inspectPosix()
+        for (const [id, runtime] of Object.entries(result.runtimes)) {
+          if (options.connected && runtime.desktop !== "off") runtime.connected = await options.connected(id)
+        }
+        return result
+      },
     },
     install: {
       timeoutMs: INSTALL_TIMEOUT_MS + SELF_TIMEOUT_GRACE_MS,

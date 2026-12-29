@@ -393,6 +393,12 @@ export class EmployeeTurns {
     switch (code) {
       case "queue_timeout":
         return "等待目标电脑空闲超时，本次提问未发送给助手。"
+      case "desktop_offline":
+        return "电脑已连接，桌面助手未连接。本次未发送，请在目标电脑打开已联动的客户端后重试。"
+      case "desktop_history_changed":
+        return "原会话已有其他消息，本次未发送。请核对桌面记录，或从平台上次回复创建分支继续。"
+      case "desktop_interrupted":
+        return "本轮提交后桌面连接中断或会话被接管。请先核对原会话的执行结果，避免重复提交。"
       case "desktop_disabled":
         return "这条会话使用原客户端的存储，已暂停续聊。历史记录已保留，请新建独立后台会话。"
       case "desktop_in_use":

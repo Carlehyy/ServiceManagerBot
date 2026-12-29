@@ -114,6 +114,7 @@ it("已配对电脑始终收不到 WebSocket 握手时，独立检查、替换�
   })
   const phases: string[] = []
   const server = createServer({ key: h.tls!.key, cert: h.tls!.cert }, (req, res) => {
+    if (req.url === "/api/daemon/poll") return res.writeHead(404).end() // Legacy platform
     phases.push(String(req.headers["x-smbot-phase"]))
     h.service.httpUpdate(req, res, true)
   })
