@@ -173,7 +173,8 @@ const READER_NAME = "预览读者"
 const READER_PASSWORD = "acp-preview-reader"
 
 /** 数字员工预览：成员账号名下的合成主机与两个助手（浏览器验收 /digital-employee）。 */
-const ASSISTANT_MODE = process.argv.includes("--assistant")
+const OPERATIONS_MODE = process.argv.includes("--operations")
+const ASSISTANT_MODE = OPERATIONS_MODE || process.argv.includes("--assistant")
 const DIGITAL_MODE = ASSISTANT_MODE || process.env.ACP_PREVIEW_DIGITAL_EMPLOYEE === "1"
 /** 优雅退出后保留临时目录（默认删除本次预览的合成数据）。 */
 const KEEP_PREVIEW_DATA = process.env.ACP_PREVIEW_KEEP_DATA === "1"
@@ -583,6 +584,8 @@ async function main(): Promise<void> {
 
   // 提前注册收敛逻辑：注入等待期间按 Ctrl+C 也能关掉 Bot 与假 Agent 子进程。
   let fixture:Awaited<ReturnType<typeof import("./plugin-github.js").githubFixture>>|undefined
+  const operationsPreview = OPERATIONS_MODE ? await import("./operations.js") : undefined
+  const analysis = await operationsPreview?.previewAnalysis()
   let serversRef: { close(): Promise<void> } | null = null
   let directoryStub: W3DirectoryStub | undefined
   let stopping = false
@@ -591,6 +594,7 @@ async function main(): Promise<void> {
     stopping = true
     log("预览", "正在退出（仅本预览实例，不影响现网进程）")
     try {
+      analysis?.close()
       fixture?.close()
       if (serversRef) await serversRef.close()
     } finally {
@@ -724,7 +728,7 @@ async function main(): Promise<void> {
       token,
       ports,
       startedAt: new Date(),
-      env: ASSISTANT_MODE && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ACP_PREVIEW_HINDSIGHT_URL ?? "")
+      env: analysis ? analysis.env : ASSISTANT_MODE && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ACP_PREVIEW_HINDSIGHT_URL ?? "")
         ? { SMBOT_HINDSIGHT_URL: process.env.ACP_PREVIEW_HINDSIGHT_URL, SMBOT_HINDSIGHT_MODE: "recall" } : {},
       auth,
       hostDiagnostics: false,
@@ -768,6 +772,7 @@ async function main(): Promise<void> {
     callback: { disabled: true },
   })
   serversRef = servers
+  if (operationsPreview && smartRouting && member) operationsPreview.seedEvent(smartRouting.store.db, member.id)
 
   console.log("============================================================")
   console.log("  ACP-only 候选 · 隔离验收预览（合成数据，绝不触碰 3111/4080/4081/4082）")

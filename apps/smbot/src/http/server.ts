@@ -35,6 +35,12 @@ import { createWeKnoraUpstream } from "../knowledge/upstream.js"
 import { KnowledgeStore } from "../knowledge/store.js"
 import { KnowledgeService } from "../knowledge/service.js"
 import { readKnowledgeUiOrigin, registerKnowledgeRoutes } from "../knowledge/routes.js"
+import { createFeedbackStore } from "../admin/feedback-store.js"
+import { registerOperations } from "../operations/routes.js"
+import { Sources } from "../operations/sources.js"
+import { Ledger } from "../operations/ledger.js"
+import { privateModel } from "../operations/diagnosis.js"
+import { Operations } from "../operations/service.js"
 import { OperationsHistory, hostSamples } from "../operations-history.js"
 import { Channels } from "../channels/runtime.js"
 import { registerWebhook } from "../channels/routes.js"
@@ -220,7 +226,9 @@ export async function startServers(opts: HttpOptions) {
   } catch { log("消息通道", "通道存储不可用，接入已关闭") }
   // 存储建立之后启动中途失败时的统一收拾：先关接入监听（Daemon 收到 SERVER_SHUTDOWN 后知道可以重连），
   // 再关数字员工运行态与数据库句柄——数据库文件不关闭的话，Windows 上它一直被占用，清理目录与重启都会受影响。
+  let operations: Operations | undefined
   const closeStartup = async (): Promise<void> => {
+    operations?.stop()
     channels?.close()
     history?.close()
     await daemonClose?.()
@@ -283,16 +291,44 @@ export async function startServers(opts: HttpOptions) {
       return user?.role === "user" && !user.mustChangePassword ? user.id : undefined
     }, digitalEmployee.store, app === uiApp ? acpDaemon.proxyUpgrade : undefined)
   }
+  const opsMode = admin.dataMode ?? dataMode(admin.env)
+  const opsEnv = admin.env ?? process.env
+  const disabled = (opsEnv.SMBOT_OPERATIONS ?? "1") !== "1"
+  if (disabled) {
+    try { Ledger.disable(runtimeDataPath(admin.baseDir, "operations", opsMode)) }
+    catch { log("平台运行", "停用时间未能记录") }
+  } else {
+    try {
+      const sources = new Sources(auth, digitalEmployee.store.db, smartRouting?.store.db,
+        runtimeDataPath(admin.baseDir, "personalAssistant", opsMode), access, owner => digitalEmployee.visibleAgentIds?.(owner) ?? [])
+      operations = new Operations(new Ledger(runtimeDataPath(admin.baseDir, "operations", opsMode), sources, Date.now()),
+        privateModel(opsEnv), admin.feedback ?? createFeedbackStore(admin.baseDir, opsMode))
+    } catch { log("平台运行", "采集暂不可用，成员服务不受影响") }
+  }
+  const resourceStats = (days: number) => {
+    if (!history) return
+    try {
+      const current = registry.workspace.read()
+      const hosts = acpDaemon && current.status === "ready" ? hostSamples(current.hosts, acpDaemon) : []
+      const start = new Date(Date.now() + 28800000 - (days - 1) * 86400000).toISOString().slice(0, 10)
+      const sum = (rows: ReturnType<OperationsHistory["read"]>["days"], key: string) =>
+        rows.reduce((n, r) => n + (String(r.date) >= start ? Number(r[key]) : 0), 0)
+      const samples = history.read("hosts", hosts).days
+      const receipts = history.read("channels", channels?.observedChannels() ?? []).days
+      return { samples: sum(samples, "samples"), online: sum(samples, "online"), sent: sum(receipts, "sent"), failed: sum(receipts, "failed") }
+    } catch { return }
+  }
   let portrait: ReturnType<typeof registerPortrait> | undefined
   const push = admin.messagePush
   const messagePushMcpEnabled = !!push && ["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())
   await uiApp.register(async (instance) => {
     await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled })
+    await instance.register(child => registerOperations(child, admin.baseDir, operations, disabled, resourceStats))
     portrait = registerPortrait(instance, admin.baseDir, auth, admin.dataMode ?? dataMode(admin.env), digitalEmployee, access, opts.assistantPreviewFetch)
     // A shared pilot has the member's own workspace and projects. Development plugins stay isolated.
     if (access?.mode === "shared") await instance.register(async child => {
       registerAssistant(child, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates,
-        {}, new Hindsight(undefined), smartRouting, access)
+        {}, new Hindsight(undefined), smartRouting, access, operations?.assistant)
     })
     if (admin.dataMode === "isolated") await instance.register(async child => {
       const env = admin.env ?? process.env
@@ -305,7 +341,7 @@ export async function startServers(opts: HttpOptions) {
       registerPlugins(child, auth, admin.baseDir, plugins)
       await child.register(async assistant => {
         registerAssistant(assistant, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates,
-          pluginExtensions(plugins, opts.assistantExtensions), new Hindsight(hindsightConfig(env)), smartRouting)
+          pluginExtensions(plugins, opts.assistantExtensions), new Hindsight(hindsightConfig(env)), smartRouting, access, operations?.assistant)
       })
     })
   })
@@ -322,7 +358,7 @@ export async function startServers(opts: HttpOptions) {
   })
   await uiApp.register(async (instance) => {
     await registerKnowledgeRoutes(instance, {
-      auth, service: knowledge, baseDir: admin.baseDir, dataMode: knowledgeMode, listenHost: ports.host,
+      auth, service: knowledge, observeSearch: operations?.search, baseDir: admin.baseDir, dataMode: knowledgeMode, listenHost: ports.host,
       consoleUrl: knowledgeEnv.SMBOT_WEKNORA_CONSOLE_URL,
       httpsProxyIp: knowledgeEnv.SMBOT_WEKNORA_HTTPS_PROXY_IP?.trim().toLowerCase(),
       httpsProxyOrigin: readKnowledgeUiOrigin(knowledgeEnv.SMBOT_WEKNORA_HTTPS_PROXY_ORIGIN),
@@ -381,6 +417,7 @@ export async function startServers(opts: HttpOptions) {
     }
   }
 
+  operations?.start()
   portrait?.start()
   news?.start()
   channels?.start()
@@ -390,6 +427,7 @@ export async function startServers(opts: HttpOptions) {
   }, () => channels?.observedChannels() ?? [])
   return {
     async close() {
+      operations?.stop()
       portrait?.stop()
       channels?.close()
       // 先关接入监听：Daemon 收到 SERVER_SHUTDOWN 后知道可以重连。

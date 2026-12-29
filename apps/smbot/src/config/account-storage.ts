@@ -24,7 +24,7 @@ function aad(scope: string, accountId: number) {
 }
 
 /** 独立目录、独立主密钥。文档与密钥均不进入通用配置接口。 */
-type StorageScope = "user-portrait" | "hot-topics" | "model-config" | "channels" | "personal-plugins" | "personal-plugin-calls" | "personal-plugin-claims" | "plugin-market"
+type StorageScope = "operations" | "user-portrait" | "hot-topics" | "model-config" | "channels" | "personal-plugins" | "personal-plugin-calls" | "personal-plugin-claims" | "plugin-market"
 
 export class AccountCipher {
   private readonly protector = process.platform === "win32" ? dpapiProtector() : undefined

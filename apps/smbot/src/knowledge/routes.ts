@@ -25,6 +25,7 @@ const NAME_EXT = /\.(pdf|docx|xlsx|pptx|txt|md)$/i
 const LOOPBACKS = new Set(["127.0.0.1", "::1", "[::1]", "::ffff:127.0.0.1", "localhost"])
 
 interface Deps {
+  observeSearch?: (hits: number) => void
   service: KnowledgeService
   auth: AuthService
   baseDir: string
@@ -496,7 +497,9 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
   app.post<{ Params: LibParams }>(`${LIBRARY}/search`, secretRoute, async (req) => {
     const { query } = body(req.body, ["query"])
     if (typeof query !== "string" || !limitedText(query.trim(), 1, 200)) return invalid()
-    return { ok: true, results: await service.search(actor(req), libraryId(req.params.libraryId), query.trim()) }
+    const results = await service.search(actor(req), libraryId(req.params.libraryId), query.trim())
+    deps.observeSearch?.(results.length)
+    return { ok: true, results }
   })
   app.get<{ Params: DocParams }>(`${DOC}/download`, memberRoute, async (req, reply) => {
     const file = await service.download(actor(req), libraryId(req.params.libraryId), documentId(req.params.documentId))

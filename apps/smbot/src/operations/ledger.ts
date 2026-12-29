@@ -1,0 +1,328 @@
+import { randomUUID } from "node:crypto"
+import { existsSync, mkdirSync } from "node:fs"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { z } from "zod"
+import { AccountCipher } from "../config/account-storage.js"
+import { hash, keyOf, mask, type Ref, type Sample, type Source, Sources, sources } from "./sources.js"
+import { rule, type Diagnosis } from "./diagnosis.js"
+
+export const day = 86_400_000
+const capacity = 1000
+export interface Review {
+  id: string
+  revision: number
+  state: "待复核" | "已确认" | "误报" | "待验证" | "已验证" | "疑似复发"
+  change?: { at: number; version: string; description: string; expected: string; passed?: boolean }
+  feedback?: string
+  events: { at: number; action: string; note: string }[]
+}
+export interface Entry {
+  key: string
+  ref: Ref
+  signature: string
+  status: string
+  signal?: string
+  elapsed?: number
+  environment: string
+  unit: string
+  issue?: string
+  positive?: boolean
+  ai?: Diagnosis
+  checked?: number
+  tries: number
+  retry?: number
+  finding?: Diagnosis
+  manual?: boolean
+}
+export interface Snapshot {
+  entries: Map<string, Entry>
+  reviews: Map<string, Review>
+  missing: Set<Source>
+  overflow: boolean
+  persisted: Map<string, string>
+  protected: Set<string>
+}
+const text = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine((s) => mask(s) === s)
+const edit = { id: z.uuid(), revision: z.int().nonnegative() }
+const key = z.hex().length(64)
+export const command = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("设置"),
+    revision: z.int(),
+    paused: z.boolean(),
+    limit: z.int().min(1).max(500),
+  }),
+  z.strictObject({ action: z.literal("分析") }),
+  z.strictObject({ action: z.literal("标记"), key, note: text }),
+  z.strictObject({
+    ...edit,
+    action: z.enum(["确认", "纠正", "误报", "回归通过", "回归失败", "验证通过"]),
+    note: text,
+  }),
+  z.strictObject({
+    ...edit,
+    action: z.literal("登记改动"),
+    note: text,
+    version: text.pipe(z.string().max(80)),
+    expected: text,
+  }),
+  z.strictObject({ ...edit, action: z.literal("关联反馈"), feedback: z.uuid().nullable() }),
+  z.strictObject({ ...edit, action: z.literal("合并"), target: z.uuid(), targetRevision: z.int() }),
+  z.strictObject({ ...edit, action: z.enum(["拆分", "符合预期", "复发"]), key, note: text }),
+])
+export type Command = z.infer<typeof command>
+export class Conflict extends Error {}
+export const distinct = (rows: Entry[]) => new Set(rows.map((r) => r.unit)).size
+export function verification(rows: Entry[], review: Review) {
+  const at = review.change?.at ?? Infinity
+  const before = rows.filter((r) => r.ref.at <= at && !r.positive)
+  const baseline = new Set(before.map((r) => r.unit))
+  const after = rows.filter((r) => r.ref.at > at && !baseline.has(r.unit))
+  const failed = distinct(after.filter((r) => !r.positive))
+  return { before: baseline.size, observed: distinct(after), failed, passed: distinct(after) - failed }
+}
+export function attach(s: Snapshot, r: Entry, now: number, target?: string, positive = false) {
+  let issue = target ? s.reviews.get(target) : undefined
+  if (!issue) {
+    if (target || positive) throw new Conflict()
+    issue = { id: randomUUID(), state: "待复核", revision: 0, events: [] }
+    s.reviews.set(issue.id, issue)
+  }
+  r.issue = issue.id
+  r.positive = positive
+  issue.revision++
+  if (!positive && issue.change && r.ref.at > issue.change.at) {
+    issue.state = "疑似复发"
+    issue.events.push({ at: now, action: "疑似复发", note: "改动后发现同类问题，需复核新案例" })
+  }
+  return issue
+}
+
+export class Ledger {
+  static disable(directory: string) {
+    const path = join(directory, "operations.sqlite")
+    if (!existsSync(path)) return
+    const db = new DatabaseSync(path)
+    try {
+      db.prepare("INSERT INTO gaps VALUES(?,NULL)").run(Date.now())
+    } finally {
+      db.close()
+    }
+  }
+  readonly db: DatabaseSync
+  readonly cipher: AccountCipher
+  readonly since: number
+  constructor(
+    directory: string,
+    readonly sources: Sources,
+    now: number,
+  ) {
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    this.cipher = new AccountCipher(join(directory, "private"), "operations")
+    this.db = new DatabaseSync(join(directory, "operations.sqlite"))
+    try {
+      this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;
+      CREATE TABLE IF NOT EXISTS gaps (start REAL, end REAL);
+      CREATE TABLE IF NOT EXISTS records (k TEXT PRIMARY KEY, at REAL NOT NULL, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS reviews (k TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, since REAL, revision INTEGER, paused INTEGER,quota INTEGER, last REAL);
+      CREATE TABLE IF NOT EXISTS calls (date INTEGER PRIMARY KEY, n INTEGER);
+      CREATE TABLE IF NOT EXISTS searches (date INTEGER PRIMARY KEY,n INTEGER,empty INTEGER);`)
+      this.db.prepare("INSERT OR IGNORE INTO settings VALUES(1,?,0,0,30,0)").run(now)
+      this.db.prepare("UPDATE gaps SET end=? WHERE end IS NULL").run(now)
+      this.since = Number(this.settings().since)
+    } catch (error) {
+      this.db.close()
+      throw error
+    }
+  }
+  settings() {
+    return this.db.prepare("SELECT * FROM settings WHERE id=1").get()!
+  }
+  remember(ref: Ref) {
+    const key = keyOf(ref)
+    const data = this.cipher.seal(1, { key, ref }, true)
+    this.db.prepare("INSERT OR IGNORE INTO records VALUES(?,?,?)").run(key, ref.at, data)
+  }
+  // Membership and source existence are rechecked before every disclosure and after inference.
+  reconcile(now: number): Snapshot {
+    const db = this.db
+    const since = Math.max(now - 28 * day, this.since)
+    const members = this.sources.members()
+    const gaps = db.prepare("SELECT * FROM gaps WHERE end>=?").all(since)
+    const s: Snapshot = {
+      entries: new Map(),
+      reviews: new Map(),
+      missing: new Set(),
+      overflow: false,
+      persisted: new Map(),
+      protected: new Set(),
+    }
+    const refs = new Map<string, Ref>()
+    for (const source of sources.slice(1)) {
+      try {
+        const rows = this.sources.discover(source, since, capacity + 1)
+        if (rows.length > capacity) s.overflow = true
+        for (const row of rows) {
+          const uid = Number(row.uid),
+            at = Number(row.at),
+            user = members.get(uid)
+          if (
+            !user ||
+            !(at >= user.created && at <= now) ||
+            gaps.some((g) => at >= Number(g.start) && at <= Number(g.end))
+          )
+            continue
+          const ref = { source, id: String(row.id), uid, at, owner: hash(user.owner) }
+          refs.set(keyOf(ref), ref)
+        }
+      } catch {
+        s.missing.add(source)
+      }
+    }
+    const saved = new Map<string, Entry>()
+    for (const row of db
+      .prepare("SELECT * FROM records WHERE at>=? ORDER BY at DESC LIMIT ?")
+      .all(since, capacity + 1)) {
+      const entry = this.cipher.open(1, String(row.data)) as Entry
+      if (entry.key !== row.k || entry.key !== keyOf(entry.ref)) throw Error("index")
+      saved.set(entry.key, entry)
+      s.persisted.set(entry.key, hash(entry))
+      if (entry.ref.source === "超级助理" || s.missing.has(entry.ref.source)) refs.set(entry.key, entry.ref)
+    }
+    for (const row of db.prepare("SELECT * FROM reviews").all()) {
+      const v = this.cipher.open(1, String(row.data)) as Review
+      if (v.id !== row.k) throw Error("review")
+      s.reviews.set(v.id, v)
+      s.persisted.set(v.id, hash(v))
+    }
+    const read = this.sources.reader()
+    if (refs.size > capacity) s.overflow = true
+    const unavailable = new Set<string>()
+    for (const [key, ref] of [...refs].sort((a, b) => b[1].at - a[1].at).slice(0, capacity)) {
+      const member = members.get(ref.uid)
+      if (!member || ref.owner !== hash(member.owner)) continue
+      const previous = saved.get(key)
+      let sample: Sample | undefined
+      try {
+        if (s.missing.has(ref.source)) throw Error("offline")
+        sample = read(ref, member.owner)
+      } catch {
+        s.missing.add(ref.source)
+        if (previous) unavailable.add(key)
+        continue
+      }
+      if (!sample) continue
+      if (["处理中", "排队中"].includes(sample.status)) {
+        if (previous) unavailable.add(key)
+        continue
+      }
+      const signature = hash(sample)
+      if (previous?.signature === signature) {
+        s.entries.set(key, previous)
+        continue
+      }
+      const r: Entry = {
+        key,
+        ref,
+        status: sample.status,
+        signal: sample.signal,
+        elapsed: sample.elapsed,
+        environment: sample.version,
+        signature,
+        unit: sample.task ? hash([ref.source, ref.owner, sample.task]) : key,
+        tries: 0,
+        finding: rule(ref.source, sample),
+      }
+      s.entries.set(key, r)
+      if (previous?.issue && previous.positive) {
+        const issue = s.reviews.get(previous.issue)!
+        issue.revision++
+        if (issue.state === "已验证") issue.state = "待验证"
+      }
+      if (previous?.issue && !previous.positive) {
+        r.ref.at = previous.ref.at
+        const issue = s.reviews.get(previous.issue)!
+        r.issue = issue.id
+        issue.revision++
+        if (issue.state === "已验证" || issue.state === "误报") issue.state = "待复核"
+        issue.events.push({ at: now, action: "来源更新", note: "原记录有变化，请重新核对" })
+      } else if (r.finding) attach(s, r, now)
+    }
+    // A review cannot outlive its supporting evidence. Keep unreadable records for retry,
+    // but never return summaries or allow edits of partially unavailable groups.
+    const hidden = new Set([...unavailable].map((k) => saved.get(k)?.issue).filter(Boolean))
+    const alive = new Set<string>()
+    for (const entry of s.entries.values()) if (entry.issue && !entry.positive) alive.add(entry.issue)
+    for (const [k, item] of saved)
+      if (item.issue && !s.entries.has(k) && !unavailable.has(k)) {
+        const v = s.reviews.get(item.issue)
+        if (v) {
+          v.revision++
+          v.events = []
+          delete v.feedback
+          if (v.state === "已验证") v.state = "待验证"
+        }
+      }
+    for (const id of s.reviews.keys()) if (!alive.has(id) && !hidden.has(id)) s.reviews.delete(id)
+    for (const r of s.entries.values())
+      if (r.issue && !s.reviews.has(r.issue)) {
+        delete r.issue
+        delete r.positive
+        delete r.ai
+        delete r.checked
+      }
+    this.save(
+      s,
+      [...unavailable].map((k) => saved.get(k)!),
+    )
+    for (const k of unavailable) s.protected.add(k)
+    for (const id of hidden)
+      if (id) {
+        s.reviews.delete(id)
+        s.protected.add(id)
+      }
+    for (const r of s.entries.values())
+      if (r.issue && hidden.has(r.issue)) {
+        s.entries.delete(r.key)
+        s.protected.add(r.key)
+      }
+    return s
+  }
+
+  save(s: Snapshot, offline: Entry[] = []) {
+    const db = this.db
+    db.exec("BEGIN IMMEDIATE")
+    try {
+      const entries = [...s.entries.values(), ...offline]
+      db.prepare("DELETE FROM records WHERE k NOT IN (SELECT value FROM json_each(?))").run(
+        JSON.stringify([...entries.map((e) => e.key), ...s.protected]),
+      )
+      db.prepare("DELETE FROM reviews WHERE k NOT IN (SELECT value FROM json_each(?))").run(
+        JSON.stringify([...s.reviews.keys(), ...s.protected]),
+      )
+      const upsert = db.prepare("INSERT OR REPLACE INTO records VALUES(?,?,?)")
+      const review = db.prepare("INSERT OR REPLACE INTO reviews VALUES(?,?)")
+      for (const r of entries) {
+        const value = hash(r)
+        if (s.persisted.get(r.key) !== value) upsert.run(r.key, r.ref.at, this.cipher.seal(1, r, true))
+        s.persisted.set(r.key, value)
+      }
+      for (const v of s.reviews.values()) {
+        const value = hash(v)
+        if (s.persisted.get(v.id) !== value) review.run(v.id, this.cipher.seal(1, v, true))
+        s.persisted.set(v.id, value)
+      }
+      db.exec("COMMIT")
+    } catch (error) {
+      db.exec("ROLLBACK")
+      throw error
+    }
+  }
+}

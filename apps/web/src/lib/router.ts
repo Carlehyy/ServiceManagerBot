@@ -37,6 +37,7 @@ export const ADMIN_TABS = [
 export const USER_MANAGEMENT_TABS = [
   ['/admin/users', '用户管理'],
   ['/admin/feedback', '用户反馈'],
+  ['/admin/operations', '平台运行'],
   ['/admin/knowledge', '知识治理'],
   ['/admin/team/login', '登录页面'],
   ['/admin/team/map', '作战地图'],

@@ -130,6 +130,7 @@ export function registerAssistant(
   hindsight = new Hindsight(undefined),
   routing?: SmartRoutingRuntime | null,
   access = assistantAccess("isolated")!,
+  observeTurn?: (id: number, room: string, request: string) => void,
 ) {
   const projects = projectAccess(app, auth, runtimeDataPath(baseDir, "projects", access.mode), "超级助理")
   const briefs = routing && new DailyBriefs(routing.store.db, projects,
@@ -460,6 +461,7 @@ export function registerAssistant(
         const priorMemory = JSON.stringify(items(state))
         let projectChanged = false
         let completedTurn = false
+        let savedTurn: [string, string] | undefined
         const save = () => {
           if (!valid() || read(id)?.revision !== state.revision) throw new TurnError("工作空间已变化，请重新打开。")
           rotate(state, history, targetRoom)
@@ -644,6 +646,7 @@ export function registerAssistant(
             save()
           }
           const finishTurn = () => {
+            if (!cmd.simulateRateLimit && !followUp) savedTurn = [current.id, requestId]
             history.compact(current)
             state.main ??= state.rooms[0]?.id ?? current.id
             state.rooms = [current, ...state.rooms.filter((r) => r.id !== current.id)]
@@ -859,6 +862,7 @@ export function registerAssistant(
               persisted.revision++
               rotate(persisted, history, current.id)
               spaces.write(id, persisted)
+              if (!cmd.simulateRateLimit && !followUp) observeTurn?.(id, failed.id, requestId)
             }
             if (catalog(id).revision !== cmd.modelRevision) return conflict()
             if (stopped) return deny(422, "任务已停止或超时。已转交的操作请先核实结果。")
@@ -869,6 +873,7 @@ export function registerAssistant(
         if (!valid()) return expired()
         if (state.index && priorMemory !== JSON.stringify(items(state))) state.index.generation = randomUUID()
         save()
+        if (savedTurn) observeTurn?.(id, ...savedTurn)
         if (owner) hindsight.sync(state)
         if (completedTurn) activity.record(id)
         if (cmd.action === "forget") {

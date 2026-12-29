@@ -12,10 +12,11 @@ describe('侧栏导航结构', () => {
     ])
   })
 
-  it('管理员工作区只有账号、反馈、知识和团队配置四组入口，不带入平台业务导航', () => {
+  it('管理员工作区包含账号、反馈、运行、知识和团队配置，不带入平台业务导航', () => {
     expect(USER_MANAGEMENT_NAV_GROUPS).toEqual([
       { label: '账号管理', paths: ['/admin/users'] },
       { label: '反馈管理', paths: ['/admin/feedback'] },
+      { label: '运行管理', paths: ['/admin/operations'] },
       { label: '知识管理', paths: ['/admin/knowledge'] },
       { label: '团队配置', paths: ['/admin/team/login', '/admin/team/map', '/admin/team/hot-topics', '/admin/team/practices', '/admin/team/materials', '/admin/team/plugins'] },
     ])
@@ -29,7 +30,7 @@ describe('侧栏导航结构', () => {
   })
 
   it('管理员工作区判断覆盖全部管理页面，平台页面一律不算', () => {
-    expect(ADMIN_WORKSPACE_PATHS).toEqual(['/admin/users', '/admin/feedback', '/admin/knowledge', '/admin/team/login', '/admin/team/map', '/admin/team/hot-topics', '/admin/team/practices', '/admin/team/materials', '/admin/team/plugins'])
+    expect(ADMIN_WORKSPACE_PATHS).toEqual(['/admin/users', '/admin/feedback', '/admin/operations', '/admin/knowledge', '/admin/team/login', '/admin/team/map', '/admin/team/hot-topics', '/admin/team/practices', '/admin/team/materials', '/admin/team/plugins'])
     for (const [path] of USER_MANAGEMENT_TABS) expect(isAdminWorkspaceRoute(path)).toBe(true)
     for (const [path] of ADMIN_TABS) expect(isAdminWorkspaceRoute(path)).toBe(false)
   })

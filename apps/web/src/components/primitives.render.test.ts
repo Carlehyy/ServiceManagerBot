@@ -484,12 +484,12 @@ describe('应用外壳', () => {
     }
   })
 
-  it('管理员工作区只有账号、反馈、知识和团队配置四组入口：不提供平台页面入口；侧栏左下角留给账户入口', () => {
+  it('管理员工作区包含账号、反馈、运行、知识和团队配置：不提供平台页面入口；侧栏左下角留给账户入口', () => {
     const html = sidebar({ route: '/admin/users' })
     expect(html).toContain('aria-label="管理员工作区导航"')
-    for (const group of ['账号管理', '反馈管理', '知识管理', '团队配置']) expect(html).toContain(`aria-label="${group}"`)
-    expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(4)
-    for (const entry of ['用户管理', '用户反馈', '知识治理', '登录页面', '作战地图']) expect(html).toContain(`>${entry}</span>`)
+    for (const group of ['账号管理', '反馈管理', '运行管理', '知识管理', '团队配置']) expect(html).toContain(`aria-label="${group}"`)
+    expect(html.match(/data-slot="sidebar-group"/g)).toHaveLength(5)
+    for (const entry of ['用户管理', '用户反馈', '平台运行', '知识治理', '登录页面', '作战地图']) expect(html).toContain(`>${entry}</span>`)
     expect(html).not.toContain('登录与地图')
     expect(html).not.toContain('返回平台工作区')
     for (const platformEntry of ['运营看板', '数字员工', '日程管理', '开放社区', '事件中枢', '助手管理', '外部集成']) {

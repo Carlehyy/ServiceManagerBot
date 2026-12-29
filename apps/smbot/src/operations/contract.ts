@@ -1,0 +1,104 @@
+export interface Finding {
+  title: string
+  scene: string
+  category: string
+  severity: string
+  verdict: string
+  goal: string
+  result: string
+  refs: ("question" | "answer" | "receipt" | "steps")[]
+  cause: string
+  alternative: string
+  missing: string
+  suggestion: string
+  test: string
+}
+type Stats = { before: number; observed: number; failed: number; passed: number }
+export interface Issue {
+  id: string
+  revision: number
+  title: string
+  severity: string
+  category: string
+  strength: string
+  source: string
+  state: string
+  count: number
+  members: number
+  recent: number
+  stats: Stats
+}
+export interface CaseRef {
+  key: string
+  at: number
+  status: string
+  positive?: boolean
+  checked: boolean
+}
+export interface SampleRow extends CaseRef {
+  source: string
+  issue?: string
+  scene: string
+  signal?: string
+  elapsed?: number
+}
+export interface Overview {
+  since: number
+  days: number
+  issues: Issue[]
+  samples: SampleRow[]
+  analysis: {
+    model?: string
+    busy: boolean
+    paused: boolean
+    error: boolean
+    overflow: boolean
+    used: number
+    limit: number
+    revision: number
+    last: number
+    pending: number
+    failed: number
+    spot: number
+    skipped: number
+  }
+  coverage: {
+    source: string
+    enabled: boolean
+    missing: boolean
+    total: number
+    turns: number
+    members: number
+    repeat: number
+    flags: number
+    checked: number
+    latest?: number
+  }[]
+  search: { total: number; empty: number }
+  resources?: { samples: number; online: number; sent: number; failed: number }
+}
+export interface Detail {
+  id: string
+  revision: number
+  state: string
+  source: string
+  analysis?: Finding
+  ai: boolean
+  primary: string
+  stats: Stats
+  correction?: string
+  rows: CaseRef[]
+  available: CaseRef[]
+  feedback?: string
+  options: { id: string; label: string }[]
+  events: { at: number; action: string; note: string }[]
+  change?: { version: string; at: number; description: string; expected: string; passed?: boolean }
+}
+export interface Original {
+  ai: boolean
+  source: string
+  at: number
+  status: string
+  analysis?: Finding
+  evidence: { question: string; answer: string; receipt: string; steps?: string }
+}

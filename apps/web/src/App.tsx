@@ -60,6 +60,7 @@ const KnowledgePage = lazy(() => import('@/pages/admin/knowledge/KnowledgePage')
 const SharedAppsPage = lazy(() => import('@/pages/admin/shared-apps/SharedAppsPage').then(m => ({ default: m.SharedAppsPage })))
 const PushPage = lazy(() => import('@/pages/admin/push/PushPage').then(m => ({ default: m.PushPage })))
 const PlatformUsersPage = lazy(() => import('@/pages/admin/platform-users/PlatformUsersPage').then(m => ({ default: m.PlatformUsersPage })))
+const OperationsPage = lazy(() => import('@/pages/admin/operations/OperationsPage'))
 const FeedbackAdminPage = lazy(() => import('@/pages/admin/feedback/FeedbackAdminPage').then(m => ({ default: m.FeedbackAdminPage })))
 // 管理员的共享知识库与成员侧的知识库页同在一个目录，但各自独立：这里只装载管理员专用页面。
 const PracticeMaterialsPage = lazy(() => import('@/pages/admin/community/best-practices/MaterialsPage'))
@@ -90,6 +91,7 @@ const ROUTE_PAGES: Record<RoutePath, ElementType> = {
   '/push': PushPage,
   '/admin/users': PlatformUsersPage,
   '/admin/feedback': FeedbackAdminPage,
+  '/admin/operations': OperationsPage,
   '/admin/knowledge': AdminKnowledgePage,
   '/admin/team/login': TeamLoginPage,
   '/admin/team/map': TeamMapPage,

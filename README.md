@@ -151,6 +151,10 @@ npm run preview:assistant
 
 要试用文件计算，请按[预览指南](docs/guides/personal-assistant-preview.md#准备与启动)单独安装 Node.js 24 运行环境与依赖。要单独预览知识治理，构建后运行 `npx tsx apps/smbot/tests/fixtures/knowledge-preview.ts`。
 
+## 平台运行
+
+管理员在「运行管理 → [平台运行](docs/guides/operations.md)」集中复核超级助理、数字员工和事件中枢的案例。接入私有模型后可主动发现问题、比较原因、给出建议，登记改动后跟踪同类案例与复发情况。
+
 ## 文档与开发
 
 [文档索引](docs/README.md) · [成员指南](docs/guides/服务经理智能团队使用指南.md) · [云端 Docker 部署](docs/guides/cloud-docker.md) · [运行与回滚](docs/guides/runbook.md) · [更新记录](CHANGELOG.md)

@@ -103,6 +103,7 @@ export interface Delegate {
 }
 
 export interface DigitalEmployeeRuntime {
+  visibleAgentIds?: (owner: number) => string[]
   portraitMessages?: (owner: number) => ReturnType<DigitalEmployeeStore["portraitMessages"]>
   delegates?: (userId: number, username: string) => Delegate[]
   directory?: EmployeeModelDirectory
@@ -258,8 +259,10 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return true
   }
   const openbot = registerOpenBot(app, deps, store)
-  runtime.portraitMessages = owner => store.portraitMessages(owner,
-    [...openbot.catalog(owner).agents.values()].filter(agent => visibleTo(agent, owner)).map(agent => agent.id))
+  const visibleAgentIds = (owner: number) => [...openbot.catalog(owner).agents.values()]
+    .filter(agent => visibleTo(agent, owner)).map(agent => agent.id)
+  runtime.visibleAgentIds = visibleAgentIds
+  runtime.portraitMessages = owner => store.portraitMessages(owner, visibleAgentIds(owner))
   registerRoster(app, store, operator, (owner,id) => {
     const agent = openbot.find(owner,id)
     return visibleTo(agent,owner) ? agent : undefined

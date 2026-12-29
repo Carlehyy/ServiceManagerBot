@@ -81,6 +81,7 @@ export type DataMode = "isolated" | "shared"
 export const RUNTIME_FILES = {
   profileAvatars: "profile-avatars",
   personalPlugins: "personal-plugins",
+  operations: "operations",
   userPortrait: "user-portrait",
   personalAssistant: "personal-assistant",
   channels: "channels",

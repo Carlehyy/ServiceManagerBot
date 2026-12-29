@@ -1,4 +1,5 @@
 import {
+  Activity,
   BookOpen,
   Flame,
   FolderOpen,
@@ -57,6 +58,7 @@ export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
   '/push': Send,
   '/admin/users': UsersRound,
   '/admin/feedback': MessageSquareText,
+  '/admin/operations': Activity,
   '/admin/knowledge': Library,
   '/admin/team/login': LogIn,
   '/admin/team/map': MapIcon,
@@ -82,6 +84,7 @@ export const NAV_GROUPS: NavGroup[] = [
 export const USER_MANAGEMENT_NAV_GROUPS: NavGroup[] = [
   { label: '账号管理', paths: ['/admin/users'] },
   { label: '反馈管理', paths: ['/admin/feedback'] },
+  { label: '运行管理', paths: ['/admin/operations'] },
   { label: '知识管理', paths: ['/admin/knowledge'] },
   { label: '团队配置', paths: ['/admin/team/login', '/admin/team/map', '/admin/team/hot-topics', '/admin/team/practices', '/admin/team/materials', '/admin/team/plugins'] },
 ]
