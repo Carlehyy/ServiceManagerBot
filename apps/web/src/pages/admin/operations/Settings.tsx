@@ -82,12 +82,12 @@ export function Settings({ data, save, busy, reload }: { data: Overview; save: S
       {(a.catalogError || missing) && (
         <Alert variant="warning">
           <AlertTitle>{missing ? '请重新选择模型' : '暂时无法读取平台模型'}</AlertTitle>
-          <AlertDescription>原配置发生变化或不可用。请检查热点话题中的平台模型设置。</AlertDescription>
+          <AlertDescription>请检查平台生成服务或热点话题的模型配置。</AlertDescription>
         </Alert>
       )}
       <p className="text-sm text-muted-foreground">
         {current?.scope === 'signals'
-          ? '复用热点话题的平台密钥，使用智谱服务。仅发送本地提取的固定分类和状态。原文、备注和身份信息留在本地，具体原因需对照原文核实。'
+          ? '复用平台模型，仅向模型服务商发送本地提取的固定分类和状态。原文、备注和身份信息留在本地，具体原因需对照原文核实。'
           : current?.scope === 'private'
             ? '使用已配置的私有服务，发送经遮盖和限长的对话、执行证据与候选事项。'
             : a.choices.length

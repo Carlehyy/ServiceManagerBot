@@ -1,4 +1,4 @@
-// Private, non-streaming OpenAI adapter for WeKnora background jobs only.
+// Private, non-streaming adapter for WeKnora jobs and constrained platform diagnostics.
 // No document mutation, provider discovery, or user-supplied endpoints.
 import { timingSafeEqual } from "node:crypto"
 import type { RequestListener } from "node:http"
@@ -14,6 +14,7 @@ const routes = [
   { provider: "zhipu", model: "glm-5.4" },
 ] as const
 type Route = typeof routes[number]
+export const generationModels = routes.map(r => r.model)
 type Input = { messages: unknown[]; temperature?: number; response_format?: unknown; max_tokens?: number; max_completion_tokens?: number }
 type Event = { model: string; attempt: number; status: number; result: string; elapsedMs: number; cooldownMs?: number }
 export interface GenerationOptions {
@@ -126,7 +127,7 @@ export class GenerationRouter {
   // execution slots across libraries and bound the number of queued callers.
   private active = 0
   private readonly queue = new Set<() => void>()
-  async generate(input: Input, signal: AbortSignal): Promise<Result> {
+  async generate(input: Input, signal: AbortSignal, selected?: Route["model"]): Promise<Result> {
     signal.throwIfAborted()
     if (this.active >= 2) {
       if (this.queue.size >= 18) return failure(429, 5)
@@ -145,7 +146,7 @@ export class GenerationRouter {
       })
     } else this.active++
     try {
-      return await this.dispatch(input, signal, 0)
+      return await this.dispatch(input, signal, 0, selected)
     } finally {
       const next = this.queue.values().next().value
       if (next) next()
@@ -153,10 +154,13 @@ export class GenerationRouter {
     }
   }
 
-  private async dispatch(input: Input, signal: AbortSignal, used: number): Promise<Result> {
+  private async dispatch(input: Input, signal: AbortSignal, used: number, selected?: Route["model"]): Promise<Result> {
     let attempt = used
     let retried = used > 0
+    // A diagnostic must be attributable to exactly the selected model. Share
+    // the service capacity and cooldowns, but never fail over or replay it.
     for (const route of routes) {
+      if (selected && route.model !== selected) continue
       if (attempt >= 4) break
       signal.throwIfAborted()
       const until = this.until(route)
@@ -184,7 +188,7 @@ export class GenerationRouter {
             return failure(result.status)
           }
           const delay = "retry" in result ? retryDelay(result.retry ?? null, this.now()) : 0
-          if (result.kind === "transient" && !retried && !delay && this.now() - start < 10_000) {
+          if (!selected && result.kind === "transient" && !retried && !delay && this.now() - start < 10_000) {
             retried = true
             this.options.log?.(event)
             const backoff = 400 + Math.floor(Math.random() * 400)
@@ -202,6 +206,7 @@ export class GenerationRouter {
         }
       } finally { if (until) this.probing.delete(route.provider) }
     }
+    if (selected) return failure(this.limited.has(selected) || routes.some(r => r.model === selected && this.limited.has(r.provider)) ? 429 : 503)
     const earliest = Math.min(...routes.map(r => this.until(r)))
     const limited = routes.every(r => [r.provider, r.model].some(k =>
       this.limited.has(k) && (this.cooldown.get(k) ?? 0) > this.now()))

@@ -1,3 +1,4 @@
+import { z } from "zod"
 import type { NewsService } from "../topics/service.js"
 import { hash, type Evidence } from "./sources.js"
 import type { Candidate, Model } from "./diagnosis.js"
@@ -5,7 +6,8 @@ import type { Overview } from "./contract.js"
 
 type Choice = Overview["analysis"]["choices"][number]
 export type Selection = Choice & { revision: number; model: Model }
-export function availableModels(local?: Model, platform?: Pick<NewsService, "analysisModels">) {
+export type PlatformModels = Pick<NewsService, "analysisModels"> & { refresh?: () => Promise<void> }
+export function availableModels(local?: Model, platform?: PlatformModels, cloud?: PlatformModels) {
   const options: Selection[] = []
   if (local && "url" in local)
     options.push({
@@ -16,18 +18,19 @@ export function availableModels(local?: Model, platform?: Pick<NewsService, "ana
       model: local,
     })
   let catalogError = false
-  try {
-    for (const m of platform?.analysisModels() ?? [])
-      options.push({
-        id: m.id,
-        label: m.label,
-        scope: "signals",
-        revision: m.revision,
-        model: { name: m.name, infer: m.infer },
-      })
-  } catch {
-    catalogError = true
-  }
+  for (const directory of [platform, cloud])
+    try {
+      for (const m of directory?.analysisModels() ?? [])
+        options.push({
+          id: m.id,
+          label: m.label,
+          scope: "signals",
+          revision: m.revision,
+          model: { name: m.name, infer: m.infer },
+        })
+    } catch {
+      catalogError = true
+    }
   return { options, catalogError }
 }
 
@@ -135,3 +138,38 @@ export function candidateSignals(candidate: Candidate) {
     expected: tags(candidate.expected, [...intent, ...reply], "需人工核验"),
   }
 }
+
+// Re-check the vocabulary at the generation boundary. No caller-supplied
+// instructions, raw user content or arbitrary provider parameters are allowed.
+function labels(rules: Tag[], fallback: string) {
+  const allowed = new Set([fallback, ...rules.map(([, tag]) => tag)])
+  return z
+    .string()
+    .min(1)
+    .max(320)
+    .refine((s) => s.split("、").every((part) => allowed.has(part)))
+    .optional()
+}
+export const signalRequest = z.strictObject({
+  source: z.enum(["超级助理", "数字员工", "事件中枢"]),
+  material: z
+    .strictObject({
+      question: labels(intent, "其他请求"),
+      answer: labels(reply, "其他答复"),
+      receipt: labels(receipt, "无可用状态"),
+      steps: labels(steps, "其他步骤"),
+    })
+    .refine((v) => Object.values(v).some(Boolean)),
+  candidates: z
+    .array(
+      z.strictObject({
+        index: z.int().min(1).max(8),
+        category: z.enum(categories),
+        scene: labels(intent, "其他场景"),
+        title: labels([...intent, ...reply, ...steps], "其他问题"),
+        change: z.literal("已登记改动").optional(),
+        expected: labels([...intent, ...reply], "需人工核验"),
+      }),
+    )
+    .max(8),
+})

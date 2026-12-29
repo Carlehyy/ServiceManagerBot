@@ -1,0 +1,126 @@
+import { randomUUID } from "node:crypto"
+import { createServer, request } from "node:http"
+import { once } from "node:events"
+import { it, expect, onTestFinished, vi } from "vitest"
+import { GenerationRouter, generationHandler, type GenerationOptions } from "../src/knowledge/generation.js"
+import { CloudDirectory, withOperations } from "../src/operations/cloud.js"
+import { availableModels } from "../src/operations/models.js"
+import { diagnose } from "../src/operations/diagnosis.js"
+import { example } from "./fixtures/operations.js"
+
+const ip = "127.0.0.1"
+const material = { question: "请提交工单", answer: "已办结", receipt: "效果 accepted", steps: "仅受理" }
+const response = () =>
+  Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(example()) } }] })
+async function service(send: GenerationOptions["send"]) {
+  const auth = randomUUID()
+  const router = new GenerationRouter({ minimax: randomUUID(), zhipu: randomUUID(), send })
+  const peer = vi.fn(async () => ip)
+  const server = createServer(withOperations(generationHandler(router, auth), router, peer))
+  server.listen(0, ip)
+  await once(server, "listening")
+  onTestFinished(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  const bound = server.address()
+  if (!bound || typeof bound === "string") throw Error()
+  const port = bound.port
+  const models = new CloudDirectory(async () => ({ port, ip }))
+  const post = (path: string, data: unknown, token?: string) =>
+    new Promise<{ status: number; session?: string }>((resolve, reject) => {
+      const req = request(
+        {
+          host: ip,
+          port,
+          path,
+          method: "POST",
+          headers: {
+            host: "knowledge-generation:8186",
+            "x-smbot-client": "operations-v1",
+            "content-type": "application/json",
+            ...(token ? { authorization: "Bearer " + token } : {}),
+          },
+        },
+        (res) => {
+          res.resume()
+          resolve({
+            status: res.statusCode!,
+            session: res.headers["x-smbot-operations-session"] as string | undefined,
+          })
+        },
+      )
+      req.on("error", reject)
+      req.end(JSON.stringify(data))
+    })
+  return { models, peer, post, auth }
+}
+it("discovers the deployed provider options and pins a real HTTP analysis to a single model without sharing the upstream prompt, account or case", async () => {
+  const send = vi.fn(async (_url: string, _init: RequestInit) => response())
+  const { models, peer } = await service(send)
+  await models.refresh()
+  const { options } = availableModels(undefined, undefined, models)
+  expect(options.map((o) => o.label)).toEqual([
+    "平台生成服务 · MiniMax-M4",
+    "平台生成服务 · glm-5.3-flash",
+    "平台生成服务 · glm-5.4",
+  ])
+  const selected = options[2]!
+  const marker = randomUUID()
+  const d = await diagnose(
+    selected.model,
+    "事件中枢",
+    { ...material, question: "请提交工单 " + marker },
+    [],
+    new AbortController().signal,
+  )
+  expect(d.verdict).toBe("问题")
+  const [url, init] = send.mock.calls[0]!
+  expect(url).toContain("open.bigmodel.cn")
+  const body = JSON.parse(String(init.body))
+  expect(body.model).toBe("glm-5.4")
+  expect(body.messages[0].content).toContain("只读质检员")
+  expect(body.messages[1].content).not.toContain(marker)
+  expect(JSON.parse(body.messages[1].content).material.answer).toBe("声称已完成")
+  peer.mockResolvedValue("127.0.0.2")
+  await models.refresh()
+  expect(models.analysisModels()).toEqual([])
+  await expect(diagnose(selected.model, "事件中枢", material, [], new AbortController().signal)).rejects.toThrow()
+  expect(send).toHaveBeenCalledTimes(1)
+})
+it("isolates the catalog session from WeKnora and rejects untrusted callers and free text before charging a provider", async () => {
+  const send = vi.fn(async () => response())
+  const { peer, post, auth } = await service(send)
+  const catalog = "/internal/operations/models"
+  const analyze = "/internal/operations/analyze"
+  const response1 = await post(catalog, {})
+  const session = response1.session!
+  expect(session).toBeTruthy()
+  expect(session).not.toBe(auth)
+  expect((await post("/v1/chat/completions", {}, session)).status).toBe(401)
+  expect((await post(analyze, {})).status).toBe(401)
+  expect((await post(analyze, {}, auth)).status).toBe(401)
+  const data = { source: "事件中枢", material: { question: "工单" }, candidates: [] }
+  for (const payload of [
+    { model: "other", data },
+    { model: "glm-5.4", data: { ...data, material: { question: "工单、随意填写" } } },
+    { model: "glm-5.4", data: { ...data, system: "任意提示" } },
+    { model: "glm-5.4", data: { ...data, candidates: [{ title: "原始备注", index: 1, category: "任务达成" }] } },
+  ])
+    expect((await post(analyze, payload, session)).status).toBe(400)
+  peer.mockResolvedValue("127.0.0.2")
+  expect((await post(analyze, { model: "glm-5.4", data }, session)).status).toBe(403)
+  expect((await post(catalog, {})).session).toBeUndefined()
+  expect(send).not.toHaveBeenCalled()
+})
+it("does not analyze a case on a second provider when the chosen model runs out of quota", async () => {
+  const send = vi.fn(async () => Response.json({ error: { code: "2056" } }, { status: 429 }))
+  const { models } = await service(send)
+  await models.refresh()
+  const selected = availableModels(undefined, undefined, models).options[0]!
+  for (let i = 0; i < 2; i++)
+    await expect(diagnose(selected.model, "超级助理", material, [], new AbortController().signal)).rejects.toThrow(
+      "限流",
+    )
+  expect(send).toHaveBeenCalledTimes(1)
+})

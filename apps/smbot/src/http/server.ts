@@ -40,6 +40,7 @@ import { registerOperations } from "../operations/routes.js"
 import { Sources } from "../operations/sources.js"
 import { Ledger } from "../operations/ledger.js"
 import { privateModel } from "../operations/diagnosis.js"
+import { cloudDirectory } from "../operations/cloud.js"
 import { Operations } from "../operations/service.js"
 import { OperationsHistory, hostSamples } from "../operations-history.js"
 import { Channels } from "../channels/runtime.js"
@@ -302,7 +303,7 @@ export async function startServers(opts: HttpOptions) {
       const sources = new Sources(auth, digitalEmployee.store.db, smartRouting?.store.db,
         runtimeDataPath(admin.baseDir, "personalAssistant", opsMode), access, owner => digitalEmployee.visibleAgentIds?.(owner) ?? [])
       operations = new Operations(new Ledger(runtimeDataPath(admin.baseDir, "operations", opsMode), sources, Date.now()),
-        privateModel(opsEnv), admin.feedback ?? createFeedbackStore(admin.baseDir, opsMode), Date.now, news)
+        privateModel(opsEnv), admin.feedback ?? createFeedbackStore(admin.baseDir, opsMode), Date.now, news, cloudDirectory())
     } catch { log("平台运行", "采集暂不可用，成员服务不受影响") }
   }
   const resourceStats = (days: number) => {

@@ -105,6 +105,10 @@ goal 任务目标，result 实际可见结果，refs 仅列本次材料中支持
 严格遵循下面的 JSON 字段与类型。除 refs 为非空数组、match 为整数外，所有值均为非空字符串，多项用顿号分隔。即使待核实也必须引用至少一个可见字段。无缺项写“无”。
 {"verdict":"待核实","scene":"场景","title":"具体表现","category":"任务达成","severity":"低","goal":"目标","result":"结果","refs":["question","answer"],"cause":"原因","alternative":"其他解释","missing":"缺失证据","suggestion":"建议","test":"验证步骤和通过条件","match":0}`
 
+export const signalInstruction =
+  instruction +
+  "\n材料和候选只有本地提取的分类和状态。未知的原文内容不允许猜测，分类无冲突、信息不足时选待核实。不能把仅仅有答复判断为问题。状态显示处理中时只分析进度。固定分类可能遗漏细节，不可假定答复没有解释、用户描述不具体或有意违规。只在明确矛盾时判问题。"
+
 async function localRequest(model: Extract<Model, { url: string }>, data: string, signal: AbortSignal) {
   const response = await fetch(model.url, {
     method: "POST",
@@ -156,14 +160,7 @@ export async function diagnose(
       ...(external ? candidateSignals({ id, ...c }) : c),
     })),
   })
-  const text = external
-    ? await model.infer(
-        instruction +
-          "\n材料和候选只有本地提取的分类和状态。未知的原文内容不允许猜测，分类无冲突、信息不足时选待核实。不能把仅仅有答复判断为问题。状态显示处理中时只分析进度。固定分类可能遗漏细节，不可假定答复没有解释、用户描述不具体或有意违规。只在明确矛盾时判问题。",
-        data,
-        signal,
-      )
-    : await localRequest(model, data, signal)
+  const text = external ? await model.infer(signalInstruction, data, signal) : await localRequest(model, data, signal)
   if (typeof text !== "string" || text.length > 65536) throw new AnalysisError("模型未返回完整内容")
   const json = text
     .replace(/^\s*<think>[\s\S]*?<\/think>/i, "")

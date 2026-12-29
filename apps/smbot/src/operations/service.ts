@@ -13,8 +13,7 @@ import {
   type Entry,
   type Snapshot,
 } from "./ledger.js"
-import { availableModels, type Selection } from "./models.js"
-import type { NewsService } from "../topics/service.js"
+import { availableModels, type Selection, type PlatformModels } from "./models.js"
 import { AnalysisError, diagnose, failureMessage, type Candidate, type Model } from "./diagnosis.js"
 import { mainFinding, related, review } from "./review.js"
 import { hash, mask, sources } from "./sources.js"
@@ -64,10 +63,11 @@ export class Operations {
     readonly model?: Model,
     readonly feedback?: FeedbackStore,
     readonly now = Date.now,
-    private readonly platform?: Pick<NewsService, "analysisModels">,
+    private readonly platform?: PlatformModels,
+    private readonly cloud?: PlatformModels,
   ) {}
   private catalog() {
-    const { options, catalogError } = availableModels(this.model, this.platform)
+    const { options, catalogError } = availableModels(this.model, this.platform, this.cloud)
     const saved = this.ledger.selection()
     // Upgrades keep a previously configured private endpoint. Never auto-select a public provider.
     const selection = saved === undefined ? (options.find((m) => m.scope === "private")?.id ?? null) : saved
@@ -120,8 +120,12 @@ export class Operations {
     }
   }
   start() {
-    this.timer = setInterval(() => void this.run(), 60000).unref()
-    void this.run()
+    const tick = () => {
+      if (this.cloud?.refresh) void this.cloud.refresh().then(() => this.run())
+      else void this.run()
+    }
+    this.timer = setInterval(tick, 60000).unref()
+    tick()
   }
   stop() {
     if (this.stopped) return
