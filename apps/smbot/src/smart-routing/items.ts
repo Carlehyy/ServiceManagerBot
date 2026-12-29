@@ -39,6 +39,7 @@ export interface Receipt {
   agentName: string | null
   keyId?: string
   fingerprint?: string | null
+  legacyFingerprint?: string
   reminder?: RoutingRule["attention"]
   supervisor?: Supervisor
 }
@@ -231,8 +232,8 @@ export class WorkItems {
             `SELECT i.id,i.status,i.current_run FROM sr_items i INDEXED BY sr_threads
       LEFT JOIN sr_coordination c ON c.item_id=i.id
       WHERE i.owner_id=? AND i.source=? AND i.thread_id=? AND i.key_id IS ? AND i.rule_id=? AND i.revision=?
-      AND i.fingerprint IS ? AND c.revision IS ? AND i.status!='closed' AND NOT (i.status='completed' AND EXISTS(SELECT 1 FROM sr_inbox WHERE item=i.id AND task IS NOT NULL)) ORDER BY i.updated_at DESC LIMIT 1`,
-          ).get(ownerId, event.source, event.thread_id, keyId, ruleId, revision, fingerprint, supervisor?.revision ?? null)
+      AND (i.fingerprint IS ? OR i.fingerprint=?) AND c.revision IS ? AND i.status!='closed' AND NOT (i.status='completed' AND EXISTS(SELECT 1 FROM sr_inbox WHERE item=i.id AND task IS NOT NULL)) ORDER BY i.updated_at DESC LIMIT 1`,
+          ).get(ownerId, event.source, event.thread_id, keyId, ruleId, revision, fingerprint, input.legacyFingerprint ?? null, supervisor?.revision ?? null)
         : undefined
     const id = existing ? String(existing.id) : randomUUID()
     statement(this.db, "UPDATE smart_routing_runs SET item_id=? WHERE id=?").run(id, runId)

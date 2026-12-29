@@ -58,6 +58,8 @@ const labels: Record<string, string> = {
   agent_unavailable: '助手已不可用',
   agent_disabled: '助手已停用',
   agent_changed: '助手配置已变化',
+  personal_changed: '超级助理的模型服务或授权已变化',
+  personal_unavailable: '超级助理的模型不可用',
   agent_not_logged_in: '助手尚未在目标电脑上登录',
   host_disconnected: '助手所在电脑连接中断',
   host_revoked: '助手所在电脑已撤销配对',

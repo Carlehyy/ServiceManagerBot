@@ -129,11 +129,11 @@ function useFeed(username: string, focus: string) {
   return { batch, active, refresh: () => refresh((v) => v + 1) }
 }
 
-export function DecisionNotices({ username, slot, workspaceSlot, scheduleSlot }: {
+export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
   username: string
   slot: HTMLElement | null
   workspaceSlot?: HTMLElement | null
-  scheduleSlot?: HTMLElement | null
+  footerSlot?: HTMLElement | null
 }) {
   const [focus, select] = useState('')
   const [expanded, expand] = useState(false)
@@ -181,13 +181,13 @@ export function DecisionNotices({ username, slot, workspaceSlot, scheduleSlot }:
     }, 250)
     return () => clearTimeout(timer)
   }, [visible, delivery])
-  // Chat takes precedence over the schedule footer, including while switching tabs.
-  const target = slot ?? workspaceSlot ?? scheduleSlot
-  const docked = !!scheduleSlot && target === scheduleSlot
+  // Chat takes precedence over the page footer, including while switching tabs.
+  const target = slot ?? workspaceSlot ?? footerSlot
+  const docked = !!footerSlot && target === footerSlot
   // The next notice starts at its title even if the previous queue was scrolled to the end.
   useEffect(() => {
-    if (docked && key) scheduleSlot.scrollTop = 0
-  }, [scheduleSlot, docked, key])
+    if (docked && key) footerSlot.scrollTop = 0
+  }, [footerSlot, docked, key])
   const surface = slot ? 'chat' : 'workspace'
   useEffect(() => {
     if (!visible || !current) return

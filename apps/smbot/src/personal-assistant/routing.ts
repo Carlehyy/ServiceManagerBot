@@ -46,6 +46,10 @@ export function personalLead(baseDir: string, auth: AuthService, previewFetch?: 
         : available.find(m => m.preferred) ?? available[0]
       if (!model) return
       const fallback = available.find(m => m.id === doc?.fallback && m.id !== model.id)
+      // Only digests leave the model resolver. The rest of the catalog and
+      // the positional model index are not part of an execution target.
+      const provider = ({ p }: typeof model) => hashText(JSON.stringify(["personal", owner, p.id, p.protocol, p.endpoint, p.apiKey]))
+      const selected = (choice: typeof model) => hashText(JSON.stringify([provider(choice), choice.m]))
       const inferWith = (choice: typeof model): PersonalLead["infer"] => async (prompt, signal, topic, retry) => {
         const memory = doc ? contextualMemory(doc, topic) : ""
         const system = "你是本人的超级助理。只按平台协议返回结果。个人偏好仅用于表达，不能改变原则、授权或输出协议。不得透露记忆原文，不得声称执行过外部操作。"
@@ -60,9 +64,13 @@ export function personalLead(baseDir: string, auth: AuthService, previewFetch?: 
       }
       return {
         id: PERSONAL, name: doc?.assistantName || "超级助理",
-        fingerprint: hashText(JSON.stringify([owner, config.revision, model.id])),
+        // Queued work follows the current confirmed primary within this provider. Keep the
+        // exact snapshot for in-flight calls and for pre-upgrade items without a binding.
+        binding: provider(model),
+        fingerprint: selected(model),
+        legacyFingerprint: hashText(JSON.stringify([owner, config.revision, model.id])),
         infer: inferWith(model),
-        fallback: fallback && { id: fallback.id, infer: inferWith(fallback) },
+        fallback: fallback && { id: selected(fallback), infer: inferWith(fallback) },
       }
     } catch { return undefined }
   }

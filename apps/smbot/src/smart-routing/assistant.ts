@@ -10,6 +10,9 @@ export interface PersonalLead {
   id: typeof PERSONAL
   name: string
   fingerprint: string
+  /** Stable across model changes within the same account and authorized provider. */
+  binding?: string
+  legacyFingerprint?: string
   infer(prompt: string, signal: AbortSignal, topic: string, retry?: "truncated"): Promise<{ text: string }>
   fallback?: { id: string; infer: PersonalLead["infer"] }
 }

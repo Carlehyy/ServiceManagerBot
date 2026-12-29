@@ -779,17 +779,29 @@ try {
     await open('#runs')
     await page.reload()
     await search.fill('分页样本')
-    // The earlier deliveries share this workspace. Postpone the synthetic reminders
-    // with the same controls a member uses before checking the bottom-right pager.
-    const floating = page.locator('aside [aria-label="成果提醒"], aside [aria-label="决策提醒"]')
-    for (let i = 0; i < 12 && await floating.isVisible(); i++) {
-      const title = floating.locator('[data-slot="card-header"]')
-      const subject = await title.innerText()
-      if (await floating.getByRole('button', { name: '稍后提醒', exact: true }).isVisible())
-        await floating.getByRole('button', { name: '稍后提醒', exact: true }).click()
-      else await floating.getByRole('button', { name: '收起这条提醒' }).click()
-      await wait(async () => !(await floating.isVisible()) || (await title.innerText()) !== subject)
+    // The original deliveries must remain actionable while paging, even on a phone.
+    const reminder = page.locator('[aria-label="成果提醒"], [aria-label="决策提醒"]')
+    await reminder.waitFor()
+    const subject = await reminder.locator('[data-slot="card-header"]').innerText()
+    await page.getByRole('button', { name: '下一页', exact: true }).last().waitFor()
+    for (const width of [1512, 390]) {
+      await page.setViewportSize({ width, height: 760 })
+      const next = button('下一页')
+      await next.scrollIntoViewIfNeeded()
+      await next.click({ trial: true, timeout: 3500 })
+      assert(await next.evaluate(el => {
+        const r = el.getBoundingClientRect()
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+      }), 'The next page button must not be covered')
+      assert.equal(await reminder.locator('[data-slot="card-header"]').innerText(), subject)
     }
+    await click('下一页')
+    await wait(async () => await button('下一页').isDisabled())
+    await click('上一页')
+    await wait(async () => !(await button('下一页').isDisabled()))
+    assert.equal(await reminder.locator('[data-slot="card-header"]').innerText(), subject)
+    await page.setViewportSize({ width: 1512, height: 900 })
+    console.log('Pagination without hiding the active notice on desktop and mobile PASS')
     // Interrupt the next list read, then use the page's own retry action.
     await page.route('**/api/admin/smart-routing/events?page=2&**', (route) => route.abort(), { times: 1 })
     await click('下一页')

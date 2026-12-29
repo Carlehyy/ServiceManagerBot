@@ -7,7 +7,16 @@
  * - 不申请任何文件、终端或外发能力，助手请求授权时由连接层一律拒绝。
  */
 import type { AcpRegistry, ManagedAgent } from "../agent/acp/registry.js"
-import { RoutingError } from "./models.js"
+import { hashText, RoutingError } from "./models.js"
+
+// A queue can outlive a registry epoch. Bind the work to the paired execution
+// environment, independently of the model chosen on that computer.
+export function acpBinding(agent: ManagedAgent) {
+  const { host, profile } = agent
+  if (!host || !profile) return agent.fingerprint
+  return hashText(JSON.stringify(["acp", agent.ownerId, agent.id, host.id, host.ownerId, host.kind, host.os,
+    agent.nodeGeneration, profile.hostId, profile.preset, profile.cwd]))
+}
 
 export type RoutingStage = "连接" | "建会话" | "等待正文" | "接收正文" | "等待回执" | "模型回复"
 
@@ -29,7 +38,11 @@ export class AcpRoutingExecutor implements RoutingExecutor {
   constructor(private readonly registry: RegistryPort) {}
 
   async run({ agent, fingerprint, prompt, signal, beforePrompt, mark }: RoutingExecutorInput): Promise<{ text: string }> {
-    const connection = this.registry.open(agent)
+    if (agent.offline || agent.fingerprint !== fingerprint) throw new RoutingError(409, "agent_changed", "助手配置已变化")
+    const binding = acpBinding(agent)
+    // Leave model selection to the local ACP session. Never write the platform's
+    // cached model back to the computer or mutate the shared registry entry.
+    const connection = this.registry.open({ ...agent, profile: { ...agent.profile, model: undefined } })
     if (!connection) throw new RoutingError(503, "agent_unavailable", "助手启动失败")
     try {
       await connection.initialize(signal)
@@ -38,7 +51,7 @@ export class AcpRoutingExecutor implements RoutingExecutor {
       mark?.("建会话")
       // 送 prompt 之前再复核一次：等待期间助手被停用、改配或换电脑，都不再发送。
       const current = this.registry.catalog().agents.get(agent.id)
-      if (!current || current.offline || current.ownerId !== agent.ownerId || current.fingerprint !== fingerprint) throw new RoutingError(409, "agent_changed", "助手配置已变化")
+      if (!current || current.offline || current.ownerId !== agent.ownerId || acpBinding(current) !== binding) throw new RoutingError(409, "agent_changed", "助手配置已变化")
       signal.throwIfAborted()
       beforePrompt?.()
       let started = false

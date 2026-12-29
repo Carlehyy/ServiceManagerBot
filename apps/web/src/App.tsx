@@ -151,7 +151,7 @@ export function App() {
   const [chatUnread, setChatUnread] = useState(0)
   // 平台用户侧栏的事件中枢待办计数：只有需要本人处理的事项才计数，助手顺利完成的不打扰。
   const [workspaceNoticeSlot, setWorkspaceNoticeSlot] = useState<HTMLDivElement | null>(null)
-  const [scheduleNoticeSlot, setScheduleNoticeSlot] = useState<HTMLDivElement | null>(null)
+  const [footerNoticeSlot, setFooterNoticeSlot] = useState<HTMLDivElement | null>(null)
   const [decisionSlot, setDecisionSlot] = useState<HTMLDivElement | null>(null)
   const [pendingRouting, setPendingRouting] = useState(0)
   // 弹窗的触发按钮：关闭后把焦点交还给它。强制改密时没有工作区，保持为 null。
@@ -481,15 +481,15 @@ export function App() {
               </div>
             </div>
             {/* Keep reminders outside the scrollport so grids and the calendar measure the remaining height. */}
-            {route === '/todo' && (
-              <div ref={setScheduleNoticeSlot} role="region" aria-label="日程提醒"
+            {(route === '/todo' || route === '/smart-routing') && (
+              <div ref={setFooterNoticeSlot} role="region" aria-label={route === '/todo' ? '日程提醒' : '事件提醒'}
                 className="@container/schedule-notice no-scrollbar! mx-auto max-h-[27dvh] w-full max-w-[1560px] shrink-0 overflow-y-auto overscroll-contain px-4 pt-1 pb-3 empty:hidden sm:px-6 lg:px-8" />
             )}
             {user.role === 'user' && <MobileNavigation route={route} navigate={navigate} unread={chatUnread} />}
           </SidebarInset>
         </WorkspaceShell>
         {user.role === 'user' && <Suspense fallback={null}><DecisionNotices key={user.username} username={user.username}
-          slot={decisionSlot} workspaceSlot={workspaceNoticeSlot} scheduleSlot={scheduleNoticeSlot} /></Suspense>}
+          slot={decisionSlot} workspaceSlot={workspaceNoticeSlot} footerSlot={footerNoticeSlot} /></Suspense>}
         </DecisionSlot.Provider>
       </CurrentAvatar.Provider>}
       {user && !needLogin && <ChangePasswordDialog

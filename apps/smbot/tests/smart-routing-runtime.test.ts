@@ -3,6 +3,11 @@
  * 覆盖：普通完成不打扰、需要处理/失败才生成待办、silent 规则保留办理入口、执行前复核、暂停与未命中、
  * 重复事件不重复执行、同一账号串行、服务停止时在途运行记为中断。
  */
+import { personalLead } from "../src/personal-assistant/routing.js"
+import { ModelStorage } from "../src/model-config/storage.js"
+import { documentSchema } from "../src/model-config/contract.js"
+import { runtimeDataPath } from "../src/paths.js"
+import { seedAssistantModel } from "./fixtures/assistant-model.js"
 import { projectService } from "../src/admin/projects.js"
 import { randomUUID } from "node:crypto"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -1210,4 +1215,132 @@ it("执行分段计时只记录持续时间，首段输出不触发提前结算�
   expect(marks).toEqual(["连接", "建会话", "等待正文", "接收正文"])
   expect(close).toHaveBeenCalledOnce()
   expect(prompt).toHaveBeenCalledOnce()
+})
+
+it.each(["仅模型", "改目录"])("建会话期间核对执行环境，不覆盖本机的模型选择：%s", async mode => {
+  const agent = makeAgent(OWNER)
+  agent.profile.model = "cached"
+  const prompt = vi.fn(async () => ({ stopReason: "end_turn", text: "本机回执" }))
+  const open = vi.fn((_target: ManagedAgent) => ({ initialize: async () => {}, newSession: async () => "s", prompt, close() {} }) as never)
+  const current = { ...agent, fingerprint: "after", profile: { ...agent.profile, model: "new" } }
+  if (mode === "改目录") current.profile.cwd = "/other"
+  const executor = new AcpRoutingExecutor({ catalog: () => ({ status: "ready", agents: new Map([[agent.id, current]]) }), open })
+  const result = executor.run({ agent, fingerprint: agent.fingerprint, prompt: "消息", signal: new AbortController().signal })
+  if (mode === "改目录") {
+    await expect(result).rejects.toThrow("助手配置已变化")
+    expect(prompt).not.toHaveBeenCalled()
+    return
+  }
+  await result
+  expect(open.mock.calls[0]![0].profile.model).toBeUndefined()
+  expect(agent.profile.model).toBe("cached")
+  expect(prompt).toHaveBeenCalledOnce()
+})
+
+it.each(["原样", "无关配置", "调用期间无关变化", "更换主模型", "同槽更换服务", "配置未确认"])("并发时直派先执行，超级助理在出队和续办时检查原授权：%s", async mode => {
+  const dir = mkdtempSync(path.join(tmpdir(), "event-lead-"))
+  rmDirs.push(dir)
+  seedAssistantModel(dir, OWNER)
+  const spaces = new ModelStorage(runtimeDataPath(dir, "personalAssistant", "isolated"))
+  const models = new ModelStorage(runtimeDataPath(dir, "modelConfig", "isolated"))
+  const config = documentSchema.parse(models.read(OWNER))
+  const provider = config.providers[0]!
+  const doc = { version: 2, revision: 1, modelRevision: 1, owner: "member", model: provider.id + "/0",
+    memory: "", rooms: [], files: [] }
+  spaces.write(OWNER, doc)
+  const lead = personalLead(dir, {
+    pluginIdentity: () => ({ owner: doc.owner }), activeCredentialStamp: () => "active",
+  } as never)
+  const infer = vi.fn(async () => {
+    if (mode === "调用期间无关变化") {
+      config.revision++
+      models.write(OWNER, config)
+      spaces.write(OWNER, { ...doc, revision: config.revision, modelRevision: config.revision })
+    }
+    return { text: JSON.stringify({ action: "ask", reason: "请决定", options: ["核对", "暂缓"] }) }
+  })
+  const projects = tracking()
+  const w = world({ projects, behavior: needsAttention, personal: id => {
+    const agent = lead(id)
+    return agent && { ...agent, infer }
+  } })
+  enable(w, [rule({ keyword: "ARCH" })])
+  w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled: true, agentId: "@personal" })
+  const ids = ["ARCH1", "fee", "scope", "ARCH2"].map(title =>
+    w.runtime.ingest(OWNER, { ...event(title), title, thread_id: title }).id)
+  expect(w.store.getRun(OWNER, ids[0]!)?.status).toBe("running")
+  expect(w.store.getRun(OWNER, ids[1]!)?.status).toBe("accepted")
+  if (mode !== "原样" && mode !== "调用期间无关变化") {
+    config.revision++
+    if (mode === "无关配置") provider.models[1]!.name = "未使用的另一个模型"
+    if (mode === "同槽更换服务") provider.endpoint = "https://other.invalid/v1"
+    models.write(OWNER, config)
+    if (mode !== "配置未确认") spaces.write(OWNER, { ...doc, revision: 2, modelRevision: 2,
+      model: mode === "更换主模型" ? provider.id + "/1" : doc.model })
+  }
+  const results = await Promise.all(ids.map(id => settle(w.store, id)))
+  const ok = mode !== "同槽更换服务" && mode !== "配置未确认"
+  expect(w.executor.calls).toHaveLength(2)
+  expect(results.map(r => r?.status)).toEqual(["completed", ok ? "completed" : "cancelled", ok ? "completed" : "cancelled", "completed"])
+  expect(infer).toHaveBeenCalledTimes(ok ? 2 : 0)
+  expect(projects.access(OWNER).workspace().projects[0]!.tasks).toHaveLength(4)
+})
+
+it.each(["仅模型", "更换电脑", "重新配对", "工作目录", "预设", "停用"])("原任务等待本人期间，下一轮按电脑的有效模型续办：%s", async mode => {
+  const agent = makeAgent(OWNER)
+  Object.assign(agent.profile, { cwd: "/tmp/example", model: "old" })
+  const projects = tracking()
+  const w = world({ agents: [agent], projects, behavior: async input =>
+    input.prompt.includes('"kind":"answer"')
+      ? { text: JSON.stringify({ status: "completed", summary: "核实中。", evidence: "申请已收到，仍需核实" }) }
+      : needsAttention() })
+  enable(w, [rule()])
+  await settle(w.store, w.runtime.ingest(OWNER, event()).id)
+  const card = w.store.listAttention(OWNER, 1).items[0]!
+  agent.fingerprint = "new-runtime"
+  agent.profile.model = "new"
+  if (mode === "更换电脑") agent.host.id = "another"
+  if (mode === "重新配对") agent.nodeGeneration++
+  if (mode === "工作目录") agent.profile.cwd += "-other"
+  if (mode === "预设") agent.profile.preset = "other"
+  if (mode === "停用") agent.offline = true
+  w.runtime.answer(OWNER, card.id, "拟一条进度说明")
+  await vi.waitFor(() => expect(w.store.notices(OWNER).delivered.length + w.store.listAttention(OWNER, 1).total).toBe(1))
+  expect(w.executor.calls).toHaveLength(mode === "仅模型" ? 2 : 1)
+  expect(w.store.notices(OWNER).delivered).toHaveLength(mode === "仅模型" ? 1 : 0)
+  expect(projects.access(OWNER).workspace().projects[0]!.tasks).toHaveLength(1)
+})
+
+it.each(["按原方案", "本人追加评估", "否定表述"])("只将本人决定的下一步写入评审稿：%s", async mode => {
+  const projects = tracking()
+  const end = mode === "否定表述" ? "，不考虑灰度" : "，查清原因后再评估灰度"
+  const approved = "演练有重复，暂缓切换。先做幂等校验并复测"
+  const w = world({ projects, behavior: async input => input.prompt.includes('"kind":"answer"')
+    ? { text: JSON.stringify({ status: "completed", summary: approved + end + "。", evidence: "演练有重复，暂缓切换" }) }
+    : needsAttention() })
+  enable(w, [rule()])
+  await settle(w.store, w.runtime.ingest(OWNER, { ...event(), body: "演练有重复。A 是暂缓切换，先做幂等校验再复测；B 是立即灰度。" }).id)
+  w.runtime.answer(OWNER, w.store.listAttention(OWNER, 1).items[0]!.id,
+    "选 A。给评审纪要写两句话。" + (mode === "本人追加评估" ? "查清原因后再评估灰度。" : ""))
+  await vi.waitFor(() => expect(w.store.notices(OWNER).delivered).toHaveLength(1))
+  const task = projects.access(OWNER).workspace().projects[0]!.tasks[0]!
+  const expected = approved + (mode === "按原方案" ? "" : end) + "。"
+  expect(projects.access(OWNER).versions(task.id, {}).items).toMatchObject([{ body: expected }])
+  expect(w.executor.calls).toHaveLength(2)
+})
+
+it.each(["旧配置一致", "旧身份无法核实"])("升级前仅保留运行指纹的事项不能猜测执行环境：%s", async mode => {
+  const agent = makeAgent(OWNER)
+  const w = world({ agents: [agent], behavior: needsAttention })
+  enable(w, [rule()])
+  const first = { ...event(), thread_id: "prior" }
+  await settle(w.store, w.runtime.ingest(OWNER, first).id)
+  w.store.db.prepare("UPDATE sr_items SET fingerprint=?").run(agent.fingerprint)
+  if (mode === "旧配置一致") {
+    w.runtime.ingest(OWNER, { ...first, event_id: "update" })
+    expect(w.store.items.list(OWNER, 1, "all", "").total).toBe(1)
+  } else agent.fingerprint = "another"
+  w.runtime.answer(OWNER, w.store.listAttention(OWNER, 1).items[0]!.id, "继续核实")
+  await vi.waitFor(() => expect(w.store.listAttention(OWNER, 1).total).toBe(1))
+  expect(w.executor.calls).toHaveLength(mode === "旧配置一致" ? 2 : 1)
 })
