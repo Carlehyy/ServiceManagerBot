@@ -449,3 +449,25 @@ it("仅创建人能处理空父任务，恢复不重新授权旧负责人，取�
   expect((await send(1, "POST", p + "/actions", { revision: done.revision, action: "close" })).statusCode).toBe(200)
   expect((await send(1, "POST", p + "/actions", { revision: done.revision + 1, action: "note", text: "补充" })).statusCode).toBe(409)
 })
+
+it("逐项排期只允许创建人操作，错误日期和错位批次不留下部分子任务", async () => {
+  const { create, send, list } = setup()
+  const p = await create()
+  const id = (await send(1, "POST", p + "/tasks", sample)).json().id
+  const split = (dates: string[], who = 1, revision = 1) => send(who, "POST", "/tasks/" + id + "/actions",
+    { action: "split", titles: ["清单", "复核"], dates, revision })
+  const valid = [sample.due, "2028-03-01"]
+  expect((await split(valid, 2)).statusCode).toBe(404)
+  for (const dates of [[sample.due], ["", sample.due], [sample.due, "2028-02-30"]]) {
+    expect((await split(dates)).statusCode).toBe(400)
+  }
+  expect((await list(1))[0].tasks).toHaveLength(1)
+  expect((await split(valid)).statusCode).toBe(200)
+  expect((await split(valid)).statusCode).toBe(409)
+  const children = (await list(1))[0].tasks.filter((t: { parent: string }) => t.parent === id)
+  expect(children).toHaveLength(2)
+  expect(children).toEqual(expect.arrayContaining([
+    expect.objectContaining({ title: "清单", due: sample.due, mine: false }),
+    expect.objectContaining({ title: "复核", due: "2028-03-01", mine: true }),
+  ]))
+})

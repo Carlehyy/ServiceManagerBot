@@ -1,5 +1,6 @@
 import { AccountAvatar } from '@/components/account-avatar'
 import { scopeFromKey } from './portfolio'
+import { dateWarning } from './coordination'
 import { calendarRows, dueOn, rangeTitle, scheduleHeading } from './agenda'
 import { creationProject } from './taskList'
 import { timelineData } from './timeline'
@@ -7,7 +8,7 @@ import { useProjectColor } from './useProjectColor'
 import { DayItems, monthClasses, MoreLabel, ProjectMonth } from './ProjectMonth'
 import { projectRequest } from './request'
 import { addDays, parseISO } from 'date-fns'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, useEffect, type RefObject } from 'react'
 import { EmptyState } from '@/components/layout'
 import { zhCN } from 'date-fns/locale/zh-CN'
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Columns3, FilterX, FolderPlus, ListChecks, Plus, Users } from 'lucide-react'
@@ -23,7 +24,7 @@ import {
 import { GanttView } from '@/components/reui/gantt/gantt-view'
 import { EventCalendar } from '@/components/reui/event-calendar/event-calendar'
 import { EventCalendarContent } from '@/components/reui/event-calendar/event-calendar-content'
-import type { CalendarEvent } from '@/components/reui/event-calendar/event-calendar-types'
+import type { CalendarEvent, CalendarView } from '@/components/reui/event-calendar/event-calendar-types'
 import {
   EventCalendarNav,
   EventCalendarNavNext,
@@ -81,6 +82,15 @@ const navigation = {
   continues: '跨期',
 }
 const formats = { monthTitle: 'yyyy 年 M 月', dayTitle: 'yyyy 年 M 月 d 日', timeGutter: 'HH:mm', eventTime: 'HH:mm' }
+// Keep numeric day labels legible in the compact month scale. The weekday
+// prefix is part of the abbreviated locale token in the installed Gantt.
+const compactDates: typeof zhCN = {
+  ...zhCN,
+  localize: {
+    ...zhCN.localize,
+    day: (day, options) => options?.width === 'abbreviated' ? '' : zhCN.localize.day(day, options),
+  },
+}
 const ganttText = {
   labels: {
     ...navigation,
@@ -131,7 +141,11 @@ function useScheduleUpdate(refresh: Props['refresh']) {
       revision: input.revision,
     })
       .then(
-        () => toast.success('排期已更新'),
+        () => {
+          const warning = dateWarning(row.project, row, input.due)
+          if (warning) toast.warning('排期已更新，' + warning)
+          else toast.success('排期已更新')
+        },
         (e) => toast.error(e instanceof ApiError ? e.message : '排期更新失败'),
       )
       .finally(async () => {
@@ -157,21 +171,28 @@ export function ProjectTimeline({
   edit,
   refresh,
   personal,
+  visibleIds,
+  assignee = '',
+  setAssignee,
   go,
-}: Props & { personal?: Row[]; go?: (id: string) => void }) {
+}: Props & {
+  personal?: Row[]
+  go?: (id: string) => void
+  visibleIds?: Set<string>
+  assignee?: string
+  setAssignee?: (id: string) => void
+}) {
   const update = useScheduleUpdate(refresh)
   const color = useProjectColor()
   const [hidden, setHidden] = useState(personal ? ['priority', 'assignee'] : ['priority'])
-  const [assignee, setAssignee] = useState('')
   const people = useMemo(() => new Map(taskRows(projects).map((t) => [t.assignee.username, t.assignee])), [projects])
   const person = people.has(assignee) ? assignee : ''
   const avatars = [...people].filter(([id]) => id && (!person || person === id))
   const mobile = useIsMobile()
   const { index, parents, resources, events, rates } = useMemo(() => {
-    const selection = personal ?? (person ? taskRows(projects).filter((t) => t.assignee.username === person) : undefined)
-    const data = timelineData(projects, selection && new Set(selection.map((t) => t.id)))
+    const data = timelineData(projects, personal ? new Set(personal.map(t => t.id)) : visibleIds)
     return { ...data, events: data.scheduled.map((t) => scheduledTask(t, color(t.project))) }
-  }, [projects, person, personal, color])
+  }, [projects, visibleIds, personal, color])
   const today = projectDay()
   const columns: GanttColumn[] = [
     {
@@ -251,18 +272,18 @@ export function ProjectTimeline({
       infiniteScroll={false}
       defaultDate={parseISO(today)}
       getSummaryProgress={({ resource }) => rates.get(resource.id) ?? null}
-      locale={zhCN}
+      locale={mobile ? compactDates : zhCN}
       i18n={ganttText}
       className="min-h-0 flex-1"
       offDays
       barLabel="auto"
       rowCheckboxes={false}
       columns={visibleColumns}
-      metrics={mobile ? { minTimelineWidth: 120, minRowHeight: 3 } : undefined}
-      renderNoResources={() => <EmptyState title="还没有项目" desc="点击新建项目开始排期" />}
+      metrics={mobile ? { minTimelineWidth: 120, minRowHeight: 3, unitWidths: { month: 2.625, week: 3 } } : undefined}
+      renderNoResources={() => <EmptyState title={visibleIds ? '没有匹配的任务' : '还没有项目'} />}
       treePanel={
         mobile
-          ? { width: 172, minWidth: 120, maxWidth: 220, nameColumnWidth: 172 }
+          ? { width: 142, minWidth: 110, maxWidth: 220, nameColumnWidth: 142 }
           : { width: 220 + visibleColumns.reduce((n, c) => n + (c.width ?? 0), 0), nameColumnWidth: 220 }
       }
       interactions={{ drag: true, resize: true, selectSlot: false }}
@@ -289,7 +310,7 @@ export function ProjectTimeline({
                 onClick={() => edit({ type: 'detail', task: row })}
               >
                 {!mobile && <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: color(row.project) }} />}
-                <span className="truncate">{row.title}</span>
+                <span className={mobile && !row.milestone ? 'line-clamp-2 text-start whitespace-normal' : 'truncate'}>{row.title}</span>
               </Button>
               {row.milestone && <Badge variant="info-light">里程碑</Badge>}
             </div>
@@ -369,7 +390,7 @@ export function ProjectTimeline({
         <GanttNavNext />
         <GanttTitle />
         <div className="grow" />
-        {!personal && (
+        {!personal && setAssignee && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button type="button" variant="outline" aria-label="筛选负责人" title={people.get(person)?.name || '筛选负责人'}>
@@ -456,7 +477,18 @@ export function ProjectTimeline({
   )
 }
 
+export type CalendarMemory = {
+  date?: Date
+  view?: CalendarView
+  hidden?: string[]
+  only?: boolean
+  openOnly?: boolean
+  who?: string
+  showUnscheduled?: boolean
+}
+
 export function ProjectCalendar({
+  memory,
   projects,
   edit,
   refresh,
@@ -473,18 +505,24 @@ export function ProjectCalendar({
   day?: string
   focusDue: boolean
   scope?: string
+  memory: RefObject<CalendarMemory>
 }) {
+  // A link from the overview has its own scope. Never narrow it with saved filters.
+  const [initial] = useState<CalendarMemory>(() => day ? {} : memory.current)
   const update = useScheduleUpdate(refresh)
   const color = useProjectColor()
   const mobile = useIsMobile()
-  const [hidden, setHidden] = useState<string[]>([])
+  const [hidden, setHidden] = useState(initial.hidden ?? [])
   const visible = useMemo(() => projects.filter((p) => !hidden.includes(p.id)), [projects, hidden])
   const canCreate = visible.some((p) => p.owned && editable(p))
   const defaultProject = creationProject(visible, '')
-  const [only, setOnly] = useState(false)
-  const [openOnly, setOpenOnly] = useState(false)
-  const [showUnscheduled, setShowUnscheduled] = useState(false)
-  const [who, setWho] = useState('')
+  const [only, setOnly] = useState(initial.only ?? false)
+  const [openOnly, setOpenOnly] = useState(initial.openOnly ?? false)
+  const [showUnscheduled, setShowUnscheduled] = useState(initial.showUnscheduled ?? false)
+  const [who, setWho] = useState(initial.who ?? '')
+  useEffect(() => {
+    if (!day) memory.current = { ...memory.current, hidden, only, openOnly, who, showUnscheduled }
+  }, [day, memory, hidden, only, openOnly, who, showUnscheduled])
   const { rows, people, person } = calendarRows(visible, who)
   const matching = rows.filter(
     (t) => (!only || t.milestone) && (!openOnly || t.progress < 100),
@@ -519,7 +557,7 @@ export function ProjectCalendar({
             <a href={'#calendar/full-' + day}>查看完整日历</a>
           </Button>
           {canCreate && (
-            <Button size="sm" type="button" onClick={() => edit({ type: 'task', project: defaultProject, day })}>
+            <Button size="sm" type="button" onClick={() => edit({ type: 'task', project: defaultProject, day, fromCalendar: true })}>
               <Plus />
               新建任务
             </Button>
@@ -555,7 +593,7 @@ export function ProjectCalendar({
       color: color(p),
     }))
   const create = (date?: Date) => {
-    if (canCreate) edit({ type: 'task', project: defaultProject, day: date && dateKey(date), milestone: only })
+    if (canCreate) edit({ type: 'task', project: defaultProject, day: date && dateKey(date), milestone: only, fromCalendar: true, suggested: people.get(person) })
   }
   const openEvent = (event: CalendarEvent<Row>) => {
     if (event.data) edit({ type: 'detail', task: event.data })
@@ -584,7 +622,15 @@ export function ProjectCalendar({
           return (
             <>
               <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ backgroundColor: event.color }} />
-              <span className="min-w-0 truncate">{row ? row.title : event.title}</span>
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate">{row ? row.title : event.title}</span>
+                {row && (
+                  <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground sm:hidden">
+                    <span className="truncate">{row.project.name}</span>
+                    {!row.group && <span className="max-w-1/2 shrink-0 truncate">· {row.assignee.name}</span>}
+                  </span>
+                )}
+              </span>
               {row?.milestone && <Badge variant="info-light">里程碑</Badge>}
               {row && (row.progress === 100 ? <Badge variant="success-light">已完成</Badge> :
                 row.blockedAt ? <Badge variant="warning-light">受阻</Badge> :
@@ -595,7 +641,7 @@ export function ProjectCalendar({
                     {row.project.name}{!row.group && ' · ' + row.assignee.name}
                   </span>
                   <span className="ms-auto shrink-0 text-xs text-muted-foreground">
-                    {segment.isEnd ? '截止' : row.due.slice(5) + ' 截止'}
+                    {!segment.isEnd && '跨日 · '}{row.due === projectDay() ? '今天截止' : row.due.slice(5) + ' 截止'}
                   </span>
                 </>
               )}
@@ -603,8 +649,10 @@ export function ProjectCalendar({
           )
         }}
         key={String(mobile)}
-        defaultDate={parseISO(day || projectDay())}
-        defaultView={mobile ? 'agenda' : 'month'}
+        defaultDate={initial.date ?? parseISO(day || projectDay())}
+        defaultView={initial.view ?? (mobile ? 'agenda' : 'month')}
+        onDateChange={date => { if (!day) memory.current.date = date }}
+        onViewChange={view => { if (!day) memory.current.view = view }}
         views={['month', 'week', 'day', 'agenda']}
         weekStartsOn={1}
         fixedWeeks={false}

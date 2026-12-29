@@ -715,6 +715,7 @@ export function projectService(auth: Pick<AuthService, "listPlatformAccounts">, 
                 action: z.literal("split"),
                 revision,
                 titles: z.array(taskInput.shape.title).min(1).max(30),
+                dates: z.array(date).min(1).max(30).optional(),
               }),
               z.strictObject({ action: z.literal("note"), revision, text: z.string().trim().min(1).max(2000) }),
               z.strictObject({ action: z.literal("restore"), revision }),
@@ -758,10 +759,14 @@ export function projectService(auth: Pick<AuthService, "listPlatformAccounts">, 
               (!row.isGroup && db.prepare("SELECT 1 FROM project_links WHERE task=?").get(id))
             )
               invalid("仅可拆分未开始且没有资料的一级任务")
+            if (q.dates && q.dates.length !== q.titles.length) invalid("请逐项核对截止日期")
             db.prepare("UPDATE tasks SET isGroup=1,start='',revision=revision+1 WHERE id=?").run(id)
             for (const [index, title] of q.titles.entries()) {
               const child = nextId()
               const inherit = !index && !row.isGroup
+              const start = inherit ? String(row.start) : ""
+              const due = q.dates?.[index] ?? (inherit ? String(row.due) : "")
+              validateSchedule(start, due, false)
               db.prepare(
                 `INSERT INTO tasks(id,project,createdAt,title,description,assignee,start,due,priority,parent)
                 VALUES(?,?,?,?,?,?,?,?,?,?)`,
@@ -772,8 +777,8 @@ export function projectService(auth: Pick<AuthService, "listPlatformAccounts">, 
                 title,
                 inherit ? row.description! : "",
                 inherit ? row.assignee! : me.id,
-                inherit ? row.start! : "",
-                inherit ? row.due! : "",
+                start,
+                due,
                 row.priority!,
                 id,
               )

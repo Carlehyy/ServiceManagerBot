@@ -37,7 +37,7 @@ function Status({ item, risks }: { item: Item } & Pick<Props, 'risks'>) {
       ? stats.overdue + ' 项逾期'
       : stats.blocked
         ? stats.blocked + ' 项受阻'
-        : '超出目标日'
+        : issues.some((i) => i.delay) ? '晚于里程碑' : '超出目标日'
   return (
     <div className="relative inline-flex items-center">
       <Badge variant={overdue ? 'destructive-light' : 'warning-light'}>{label}</Badge>

@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { conflicts } from './coordination'
+import { Skeleton } from '@/components/ui/skeleton'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTable, type ColumnDef } from '@tanstack/react-table'
 import { CornerDownRight, Plus, Search, X } from 'lucide-react'
 import { EmptyState } from '@/components/layout'
@@ -32,7 +34,10 @@ import {
   type Row,
 } from './model'
 
+const Timeline = lazy(() => import('./Schedules').then((m) => ({ default: m.ProjectTimeline })))
+
 type Props = {
+  timeline?: boolean
   username: string
   projects: Project[]
   project?: Project
@@ -98,6 +103,7 @@ export function ProjectTaskTable({
   project,
   views,
   alternative,
+  timeline,
   edit,
   complete,
   refresh,
@@ -108,7 +114,8 @@ export function ProjectTaskTable({
   const [view, setView] = useState(() => readTableView(storageKey, !!project))
   const [query, setQuery] = useState('')
   const single = !!project
-  const list = !alternative
+  const list = !alternative && !timeline
+  const [assignee, setAssignee] = useState('')
   const panel = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState<number>()
   const required = Object.entries(widths).reduce((sum, [key, size]) => sum + (view.hidden.includes(key) ? 0 : size), 0)
@@ -123,9 +130,13 @@ export function ProjectTaskTable({
   const today = projectDay()
   const selected = project ?? projects.find((p) => p.id === view.projectId)
   const scope = useMemo(() => (selected ? [selected] : projects), [projects, selected])
-  const count = Number(view.filter !== '全部') + Number(view.priority !== 'all') + Number(!project && !!selected)
+  const delays = useMemo(() => new Map(scope.flatMap(p => [...conflicts(p)])), [scope])
+  const person = assignee ? scope.flatMap(p => p.tasks).find(t => !t.group && !t.cancelled && t.assignee.username === assignee)?.assignee : undefined
+  const count = Number(!!person) + Number(view.filter !== '全部') + Number(view.priority !== 'all') + Number(!project && !!selected)
   const filtered = count > 0 || !!query.trim()
-  const data = useMemo(() => tableRows(scope, view, query, today), [scope, view, query, today])
+  const data = useMemo(() => tableRows(scope, view, query, today, person?.username), [scope, view, query, today, person])
+  const matches = useMemo(() => data.flatMap(t => t.children?.length ? t.children : [t]), [data])
+  const visibleIds = useMemo(() => filtered ? new Set(matches.map(t => t.id)) : undefined, [filtered, matches])
   const columns = useMemo<ColumnDef<DataGridFeatures, TaskNode>[]>(() => {
     const show = (id: string) => !view.hidden.includes(id)
     const center = { headerClassName: 'text-center', cellClassName: 'text-center' }
@@ -204,6 +215,7 @@ export function ProjectTaskTable({
                   {t.project.phase && !editable(t.project) && <span>{phaseNames[t.project.phase]}</span>}
                 </Button>
               )}
+              {delays.has(t.id) && <Badge variant="warning-light">比里程碑晚 {delays.get(t.id)?.days} 天</Badge>}
               {t.reason && (
                 <span className="max-w-full truncate ps-2.5 text-xs text-muted-foreground" title={t.reason}>
                   {t.reason}
@@ -295,7 +307,7 @@ export function ProjectTaskTable({
       ),
     })
     return result
-  }, [compact, single, view.hidden, go, edit, pending, complete, refresh, today])
+  }, [compact, single, delays, view.hidden, go, edit, pending, complete, refresh, today])
   const table = useTable({
     features: dataGridFeatures,
     columns,
@@ -312,16 +324,17 @@ export function ProjectTaskTable({
   useEffect(() => {
     table.toggleAllRowsExpanded(true)
     panel.current?.scrollTo({ top: 0 })
-  }, [query, view.filter, view.priority, selected?.id])
+  }, [query, view.filter, view.priority, selected?.id, person?.username])
   const canCreate = selected ? selected.owned && editable(selected) : projects.some((p) => p.owned && editable(p))
   const clear = () => {
+    setAssignee('')
     setQuery('')
     setView((v) => ({ ...v, filter: '全部', projectId: '', priority: 'all', completed: true }))
   }
   const toolbar = (
     <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
       {views}
-      {list && (
+      {!alternative && (
         <div className="flex min-w-0 flex-auto items-center justify-end gap-2">
           <InputGroup className="min-w-0 flex-1 sm:max-w-48">
             <InputGroupInput
@@ -344,12 +357,12 @@ export function ProjectTaskTable({
             choose={(id) => setView((v) => ({ ...v, projectId: id }))}
             count={count}
           />
-          {filtered && data.length > 0 && (
+          {filtered && (data.length > 0 || timeline) && (
             <Button type="button" variant="ghost" size="icon" title="清除筛选" aria-label="清除筛选" onClick={clear}>
               <X />
             </Button>
           )}
-          {canCreate && (
+          {canCreate && !timeline && (
             <Button
               type="button"
               onClick={() =>
@@ -372,7 +385,21 @@ export function ProjectTaskTable({
   return (
     <FramePanel className="flex min-w-0 flex-1 flex-col p-0">
       {toolbar}
-      {alternative || (
+      {!alternative && filtered && (
+        <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1 text-xs text-muted-foreground">
+          {!single && selected && <Badge variant="outline">{selected.name}</Badge>}
+          {person && <Badge variant="outline">{person.name}</Badge>}
+          {view.filter !== '全部' && <Badge variant="outline">{view.filter}</Badge>}
+          {view.priority !== 'all' && <Badge variant="outline">{priorities[view.priority as keyof typeof priorities]}优先级</Badge>}
+          <span aria-live="polite">匹配 {matches.length} 项</span>
+        </div>
+      )}
+      {timeline ? (
+        <Suspense fallback={<Skeleton className="flex-1" />}>
+          <Timeline projects={scope} go={single ? undefined : go} refresh={refresh} edit={edit}
+            visibleIds={visibleIds} assignee={person?.username} setAssignee={setAssignee} />
+        </Suspense>
+      ) : alternative || (
         <div ref={panel} className="min-w-0 flex-1 overflow-auto" role="region" aria-label="任务表格">
           {data.length ? (
             <DataGrid

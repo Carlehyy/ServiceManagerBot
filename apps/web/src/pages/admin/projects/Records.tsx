@@ -1,9 +1,11 @@
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { groupEvents, searchFiles } from './coordination'
 import { ActionHint } from './ActionHint'
 import { AccountAvatar } from '@/components/account-avatar'
 import { projectRequest } from './request'
 import { Textarea } from '@/components/ui/textarea'
 import { useId, useEffect, useRef, useState } from 'react'
-import { Download, Ellipsis, Paperclip, Link2 } from 'lucide-react'
+import { ChevronDown, Download, Ellipsis, Paperclip, Link2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import {
@@ -27,18 +29,18 @@ import { editable, root, type Project, type ProjectFile, type ProjectEvent, type
 type Scope = { project: Project; task?: Row; openTask?: (id: string, title: string) => React.ReactNode }
 const when = (at: number) =>
   new Date(at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-export function ProgressNote({ note, setNote, busy, save, parent }: {
-  note: string
-  setNote: (text: string) => void
+export function ProgressNote({ draft, busy, save, parent }: {
+  draft: ReturnType<typeof import('./drafts').useDraft>
   busy: boolean
   save: () => Promise<void>
   parent?: boolean
 }) {
+  const { note, setNote, conflict } = draft
   const id = useId()
   return (
     <form className="flex flex-col gap-2" onSubmit={(e) => {
       e.preventDefault()
-      if (!busy && note.trim()) void save()
+      if (!busy && !conflict && note.trim()) void save()
     }}>
       <Field>
         <FieldLabel htmlFor={id}>记录进展</FieldLabel>
@@ -47,7 +49,14 @@ export function ProgressNote({ note, setNote, busy, save, parent }: {
           onChange={(e) => setNote(e.target.value)}
         />
       </Field>
-      <Button type="submit" className="self-end" size="sm" disabled={busy || !note.trim()}>保存进展</Button>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {note && <>
+          <span className="me-auto text-xs text-muted-foreground">未提交 · 仅本机可见</span>
+          <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={draft.clear}>放弃草稿</Button>
+        </>}
+        {conflict && <Button type="button" size="sm" variant="outline" onClick={draft.acknowledge}>内容已更新，核对后继续</Button>}
+        <Button type="submit" size="sm" disabled={busy || conflict || !note.trim()}>保存进展</Button>
+      </div>
     </form>
   )
 }
@@ -112,7 +121,7 @@ export function History({ project, task, openTask, change = 0 }: Scope & { chang
           </Button>
         </div>
       </div>
-      {items.map((e) => (
+      {groupEvents(items, audit || !!task).map(({ event: e, children }) => (
         <div key={e.id} className="flex flex-col gap-1 text-sm">
           <div className="flex flex-wrap items-center gap-2">
             <AccountAvatar name={e.actor} avatarRef={e.avatarRef} size="sm" />
@@ -124,7 +133,23 @@ export function History({ project, task, openTask, change = 0 }: Scope & { chang
           </div>
           {!task && e.title && (e.task && openTask ? openTask(e.task, e.title) : <span className="wrap-anywhere">{e.title}</span>)}
           {!!e.attachments?.length && <span className="text-xs wrap-anywhere">附件 · {e.attachments.join('、')}</span>}
-          {e.detail && <div className="whitespace-pre-wrap text-muted-foreground wrap-anywhere">{e.detail}</div>}
+          {children.length ? (
+            <Collapsible>
+              <CollapsibleTrigger asChild>
+                <Button type="button" size="xs" variant="ghost" className="group">
+                  {children.length} 项子任务
+                  <ChevronDown className="group-data-[state=open]:rotate-180" />
+                </Button>
+              </CollapsibleTrigger>
+              <CollapsibleContent className="flex min-w-0 flex-col gap-1 border-s ps-2">
+                {children.map((child) => (
+                  <div key={child.id} className="min-w-0">
+                    {child.task && openTask ? openTask(child.task, child.title) : child.title}
+                  </div>
+                ))}
+              </CollapsibleContent>
+            </Collapsible>
+          ) : e.detail && <div className="whitespace-pre-wrap text-muted-foreground wrap-anywhere">{e.detail}</div>}
         </div>
       ))}
       {state === 'loading' ? (
@@ -277,7 +302,8 @@ export function Files({ change, project, task, openTask, changed, event: recent,
     a.click()
     setTimeout(() => URL.revokeObjectURL(href), 60000)
   }
-  const visible = items?.filter((f) => !task || f.task === scope) ?? []
+  const [query, setQuery] = useState('')
+  const visible = task ? items?.filter((f) => f.task === scope) ?? [] : searchFiles(items ?? [], project, query)
   const references =
     items?.filter(
       (f, i, all) =>
@@ -340,6 +366,10 @@ export function Files({ change, project, task, openTask, changed, event: recent,
         )}
       </div>
       {writable && <p className="text-xs text-muted-foreground">项目成员可见 · 可拖入或粘贴，单个文件限 8 MB</p>}
+      {!task && (!!items?.length || query) && (
+        <Input type="search" aria-label="搜索资料" value={query} placeholder="搜索文件名、任务或上传人"
+          onChange={(e) => setQuery(e.target.value)} />
+      )}
       {writable && event && (
         <Button type="button" variant="ghost" size="xs" className="self-start" onClick={() => setDetached(event)}>
           将关联刚提交的进展 · 取消关联
@@ -394,6 +424,14 @@ export function Files({ change, project, task, openTask, changed, event: recent,
         </Button>
       ) : !items ? (
         <Skeleton className="h-8" />
+      ) : !task && !visible.length ? (
+        <div role="status" className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          {query.trim() ? <>
+            没有匹配的资料
+            <Button type="button" size="xs" variant="ghost" onClick={() => setQuery('')}>清除筛选</Button>
+          </> : writable ? '还没有资料，可添加项目附件或在任务中上传文件。'
+            : editable(project) ? '还没有资料。可在你负责的任务中添加附件，项目资料将汇总在这里。' : '本项目暂无资料。'}
+        </div>
       ) : (
         visible.map((f) => {
           const ref = { id: f.id, version: f.version }
@@ -425,7 +463,7 @@ export function Files({ change, project, task, openTask, changed, event: recent,
                 </span>
                 {!task && f.task && openTask?.(f.task, project.tasks.find((t) => t.id === f.task)?.title ?? '原任务')}
               </div>
-              {f.adopted && <Badge variant="success-light">交付物</Badge>}
+              {f.adopted && <Badge variant="success-light">已采纳交付物</Badge>}
               {!f.url && (
                 <ActionHint label="下载附件">
                   <Button

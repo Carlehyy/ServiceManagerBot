@@ -1,3 +1,5 @@
+import { dateWarning } from './coordination'
+import { Badge } from '@/components/reui/badge'
 import { creationProject } from './taskList'
 import { projectRequest } from './request'
 import { useState } from 'react'
@@ -67,6 +69,8 @@ export function ProjectDialog({
   const [criteria, setCriteria] = useState(project?.criteria ?? '')
   const [target, setTarget] = useState(project?.target ?? '')
   const [milestone, setMilestone] = useState(!!task?.milestone || (editor.type === 'task' && !!editor.milestone))
+  const suggested = editor.type === 'task' && !task ? editor.suggested : undefined
+  const warning = task && project && dateWarning(project, task, due, milestone)
   const [confirm, setConfirm] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -84,6 +88,7 @@ export function ProjectDialog({
     setError('')
     try {
       let created: string | undefined
+      let taskId: string | undefined
       if (remove) await projectRequest('DELETE', url, { revision: task?.revision ?? project?.revision })
       else if (projectMode) {
         const result = await projectRequest<{ id?: string }>(project ? 'PUT' : 'POST', url, {
@@ -96,12 +101,13 @@ export function ProjectDialog({
         created = result.id
       } else {
         const input: ProjectTaskInput = { title, description, priority, start, due, assignee: assignee.username }
-        await projectRequest(task ? 'PUT' : 'POST', url, {
+        const result = await projectRequest<{ id: string }>(task ? 'PUT' : 'POST', url, {
           ...input,
           milestone,
           projectRevision: destination?.revision,
           revision: task?.revision,
         })
+        if (!task && editor.type === 'task' && editor.fromCalendar) taskId = result.id
       }
       toast.success(
         remove
@@ -113,6 +119,10 @@ export function ProjectDialog({
             : !task && destination
               ? '任务已添加到「' + destination.name + '」'
               : '任务已保存',
+        taskId ? {
+          description: suggested && suggested.username !== assignee.username ? '负责人不在当前筛选范围内' : undefined,
+          action: { label: '查看刚建任务', onClick: () => { location.hash = 'projects/' + projectId + '/' + taskId } },
+        } : undefined,
       )
       saved(created)
     } catch (e) {
@@ -191,6 +201,12 @@ export function ProjectDialog({
                 <Field>
                   <FieldLabel htmlFor="edit-assignee">负责人</FieldLabel>
                   <MemberPicker id="edit-assignee" value={assignee} me={data.me} change={setAssignee} />
+                  {suggested && suggested.username !== assignee.username && (
+                    <Button type="button" variant="outline" size="sm" className="max-w-full self-start" disabled={pending}
+                      onClick={() => setAssignee(suggested)}>
+                      <span className="truncate">改为当前筛选人 · {suggested.name}</span>
+                    </Button>
+                  )}
                   {assignee.username !== data.me.username && (
                     <FieldDescription>委派后对方可查看整个项目的任务、动态和共享资料。</FieldDescription>
                   )}
@@ -206,6 +222,7 @@ export function ProjectDialog({
                     value={due}
                     onChange={(e) => setDue(e.target.value)}
                   />
+                  {warning && <Badge variant="warning-light" className="max-w-full whitespace-normal wrap-anywhere">{warning}</Badge>}
                   {!milestone && !start && <FieldDescription>留空则暂不排期</FieldDescription>}
                 </Field>
               </>

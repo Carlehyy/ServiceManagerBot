@@ -1,9 +1,10 @@
 import { EventResults } from './EventResults'
+import { conflicts } from './coordination'
 import { TaskEvents } from '../smart-routing/EventsPanel'
 import { Person } from './MemberPicker'
 import { differenceInCalendarDays, parseISO } from 'date-fns'
 import { ProgressEditor, useTaskProgress } from './TaskProgress'
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/reui/badge'
@@ -15,7 +16,7 @@ import { Files, History, ProgressNote } from './Records'
 import {
   editable,
   root,
-  parentTitle,
+  detailTask,
   phaseNames,
   taskDate,
   late,
@@ -28,22 +29,29 @@ import {
 
 export function TaskDetail({
   task,
+  parentScroll,
   edit,
   close,
   refresh,
 }: {
   task: Row
+  parentScroll?: number
   edit: (e: Editor) => void
   close: () => void
   refresh: () => Promise<void>
 }) {
   const { project } = task
-  const [note, setNote] = useState('')
   const [posting, setPosting] = useState(false)
   const shift =
     task.originalDue && task.due ? differenceInCalendarDays(parseISO(task.due), parseISO(task.originalDue)) : 0
   const focus = useReturnFocus()
-  const parent = parentTitle(task)
+  const body = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (task.group && parentScroll && body.current) body.current.scrollTop = parentScroll
+  }, [task.group, parentScroll])
+  const parent = task.parent && detailTask([project], undefined, project.id, task.parent)
+  const delays = conflicts(project)
+  const delay = delays.get(task.id)
   const canEdit = editable(project)
   const children = task.group ? project.tasks.filter((t) => t.parent === task.id && !t.cancelled) : []
   const [submitted, setSubmitted] = useState('')
@@ -57,9 +65,9 @@ export function TaskDetail({
       await projectRequest('POST', root + '/tasks/' + task.id + '/actions', {
         action: 'note',
         revision: task.revision,
-        text: note,
+        text: editor.note,
       })
-      setNote('')
+      editor.draft.clear()
       toast.success('已保存进展')
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : '未能保存，请重试')
@@ -86,7 +94,10 @@ export function TaskDetail({
             <a className="underline underline-offset-4" href={'#projects/' + project.id}>
               {project.name}
             </a>
-            {parent && ' / ' + parent}
+            {parent && <> / <Button type="button" size="xs" variant="link" className="max-w-full" disabled={busy}
+              onClick={() => edit({ type: 'detail', task: parent, parentScroll })}>
+              <span className="truncate">{parent.title}</span>
+            </Button></>}
           </SheetDescription>
           {!task.group && <TaskEvents task={task.id} />}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
@@ -99,7 +110,7 @@ export function TaskDetail({
             {!canEdit && project.phase && <Badge variant="secondary">{phaseNames[project.phase]}</Badge>}
           </div>
         </SheetHeader>
-        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain p-4">
+        <div ref={body} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain p-4">
           <div className="flex flex-wrap items-center gap-2">
             {submitted===task.id && task.mine && project.owned && !task.cancelled && <Badge variant="success-light">助手已交稿</Badge>}
             {!task.blockedAt && (
@@ -109,6 +120,7 @@ export function TaskDetail({
             )}
             {!!task.blockedAt && task.progress > 0 && <span>{task.progress}%</span>}
             {canEdit && (!task.group || task.milestone) && late(task, projectDay()) && <Badge variant="destructive-light">已逾期</Badge>}
+            {delay && <Badge variant="warning-light">比里程碑晚 {delay.days} 天</Badge>}
             {task.milestone && <Badge variant="info-light">里程碑</Badge>}
             {task.priority !== 'normal' && <Badge variant="outline">{priorities[task.priority]}优先级</Badge>}
             {task.start && <span className="text-xs text-muted-foreground">{task.start} 开始</span>}
@@ -154,22 +166,28 @@ export function TaskDetail({
               <h3 className="font-medium">子任务</h3>
               {!children.length && <p className="text-sm text-muted-foreground">暂无有效子任务</p>}
               {children.map((child) => (
-                <Button
-                  key={child.id}
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="justify-between"
-                  onClick={() => edit({ type: 'detail', task: { ...child, project } })}
-                >
-                  <span className="truncate">{child.title}</span>
-                  {child.progress === 100 ? '已完成' : child.progress + '%'}
-                </Button>
+                <div key={child.id} className="flex min-w-0 flex-col gap-1 border-b pb-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-w-0 justify-between"
+                    disabled={busy}
+                    onClick={() => edit({ type: 'detail', task: { ...child, project }, parentScroll: body.current?.scrollTop })}
+                  >
+                    <span className="truncate">{child.title}</span>
+                    {child.progress === 100 ? '已完成' : child.progress + '%'}
+                  </Button>
+                  <div className="flex flex-wrap items-center gap-2 ps-2 text-xs text-muted-foreground">
+                    <span className="truncate">{child.assignee.name} · {taskDate(child)}</span>
+                    {delays.has(child.id) && <Badge variant="warning-light">晚于里程碑 {delays.get(child.id)?.days} 天</Badge>}
+                  </div>
+                </div>
               ))}
             </div>
           )}
           {task.group && project.owned && canEdit && (
-            <ProgressNote parent note={note} setNote={setNote} busy={busy} save={saveNote} />
+            <ProgressNote parent draft={editor.draft} busy={busy} save={saveNote} />
           )}
           <Files
             change={change}

@@ -1,5 +1,5 @@
 import { differenceInCalendarDays, parseISO } from 'date-fns'
-import { lazy, Suspense, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
   Check,
@@ -72,6 +72,7 @@ function Metrics({ view }: { view: Portfolio }) {
               </span>
               <span className="flex items-center justify-between gap-1">
                 <span className="text-2xl font-semibold tracking-tight tabular-nums">{groups[key].length}</span>
+                <span className="me-auto text-xs text-muted-foreground">个项目</span>
                 {active && <Check aria-hidden />}
               </span>
             </Button>
@@ -110,6 +111,11 @@ function FollowUp({ action, go, edit }: { action: Action } & Open) {
       <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
         {overdue && <Badge variant="destructive-light">{task ? '逾期 ' + delay + ' 天' : '已过目标日'}</Badge>}
         {task?.blockedAt && <Badge variant="warning-light">受阻</Badge>}
+        {!!action.delay && (
+          <Badge variant="warning-light" className="max-w-full" title={action.milestone}>
+            <span className="truncate">比「{action.milestone}」</span>晚 {action.delay} 天
+          </Badge>
+        )}
         {beyond && <Badge variant="warning-light">排期超出目标日</Badge>}
         <Person member={task && !task.group ? task.assignee : project.owner} />
         {task?.due && <span>{task.due} 截止</span>}
@@ -150,9 +156,10 @@ function FollowUp({ action, go, edit }: { action: Action } & Open) {
 function ProgressList({
   view,
   mine,
+  children,
   go,
   ...tasks
-}: { view: Portfolio; mine: Row[] } & Pick<Props, 'go' | 'edit' | 'complete' | 'pending'>) {
+}: { view: Portfolio; mine: Row[]; children: ReactNode } & Pick<Props, 'go' | 'edit' | 'complete' | 'pending'>) {
   const { items, groups, filter } = view
   const list = useRef<HTMLDivElement>(null)
   function showPageStart() {
@@ -165,87 +172,99 @@ function ProgressList({
   const follow = items.flatMap((item) => item.actions)
   const current = items.find((item) => item.project.id === panel)
   const actions = current?.issues ?? follow
-  const title = panel === 'mine' ? '我的待办' : current ? current.project.name + ' · 项目风险' : '待我跟进'
+  const today = projectDay()
+  const personal = [
+    { key: 'mine', label: '我的待办', rows: mine },
+    { key: 'today', label: '今天截止', rows: mine.filter(t => t.due === today) },
+    { key: 'late', label: '已逾期', rows: mine.filter(t => t.due && t.due < today) },
+  ]
+  const selected = personal.find(v => v.key === panel)
+  const title = selected?.label ?? (current ? current.project.name + ' · 项目风险' : '待我跟进')
   return (
-    <Frame ref={list} dense spacing="sm" className="min-w-0">
-      <FrameHeader>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <FrameTitle>
-              {filter === 'all' ? '项目进展' : labels[filter]} · {items.length}
-            </FrameTitle>
-            {filter === 'all' && items.length > 1 && <span className="text-xs text-muted-foreground">风险优先</span>}
-            {!!groups.late.length && (filter === 'all' || filter === 'risk') && (
-              <Button type="button" size="xs" variant="outline" onClick={() => select('late')}>
-                有逾期 · {groups.late.length}
-              </Button>
-            )}
-            {!!items.length && filter !== 'all' && (
-              <Button type="button" size="xs" variant="ghost" onClick={() => select('all')}>
-                清除筛选
-              </Button>
-            )}
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        {personal.map(({ key, label, rows }) => (
+          <Button key={key} type="button" size="sm" variant="outline" disabled={!rows.length} onClick={() => setPanel(key)}>
+            {label} · {rows.length} 项
+          </Button>
+        ))}
+        <Button type="button" size="sm" variant="outline" disabled={!follow.length} onClick={() => setPanel('follow')}>
+          待我跟进 · {follow.length} 项
+        </Button>
+        <Button type="button" size="sm" className="ms-auto" onClick={() => tasks.edit({ type: 'project' })}>
+          <Plus />
+          新建项目
+        </Button>
+      </div>
+      {children}
+      <Frame ref={list} dense spacing="sm" className="min-w-0">
+        <FrameHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <FrameTitle>
+                {filter === 'all' ? '项目进展' : labels[filter]} · {items.length}
+              </FrameTitle>
+              {filter === 'all' && items.length > 1 && <span className="text-xs text-muted-foreground">风险优先</span>}
+              {!!groups.late.length && (filter === 'all' || filter === 'risk') && (
+                <Button type="button" size="xs" variant="outline" onClick={() => select('late')}>
+                  有逾期 · {groups.late.length}
+                </Button>
+              )}
+              {!!items.length && filter !== 'all' && (
+                <Button type="button" size="xs" variant="ghost" onClick={() => select('all')}>
+                  清除筛选
+                </Button>
+              )}
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" variant="outline" disabled={!follow.length} onClick={() => setPanel('follow')}>
-              待我跟进 · {follow.length}
-            </Button>
-            <Button type="button" size="sm" variant="outline" disabled={!mine.length} onClick={() => setPanel('mine')}>
-              我的待办 · {mine.length}
-            </Button>
-            <Button type="button" size="sm" onClick={() => tasks.edit({ type: 'project' })}>
-              <Plus />
-              新建项目
-            </Button>
-          </div>
-        </div>
-      </FrameHeader>
-      <FramePanel className="@container/projects min-w-0 p-0">
-        {items.length ? (
-          <ProjectGrid items={items} go={go} edit={tasks.edit} risks={setPanel} onPageChange={showPageStart} />
-        ) : (
-          <EmptyState
-            title="暂无符合筛选条件的项目"
-            action={
-              <Button type="button" variant="outline" onClick={() => select('all')}>
-                清除筛选
-              </Button>
-            }
-          />
-        )}
-      </FramePanel>
-      <Dialog
-        open={panel === 'mine' || panel === 'follow' || !!current}
-        onOpenChange={(open) => {
-          if (!open) setPanel('')
-        }}
-      >
-        <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-lg" aria-describedby={undefined}>
-          <DialogHeader>
-            <DialogTitle className="wrap-anywhere">
-              {title} · {panel === 'mine' ? mine.length : actions.length}
-            </DialogTitle>
-          </DialogHeader>
-          <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
-            {panel === 'mine' ? (
-              mine.length ? (
-                mine.map((row) => <TaskLine key={row.id} row={row} {...tasks} />)
+        </FrameHeader>
+        <FramePanel className="@container/projects min-w-0 p-0">
+          {items.length ? (
+            <ProjectGrid items={items} go={go} edit={tasks.edit} risks={setPanel} onPageChange={showPageStart} />
+          ) : (
+            <EmptyState
+              title="暂无符合筛选条件的项目"
+              action={
+                <Button type="button" variant="outline" onClick={() => select('all')}>
+                  清除筛选
+                </Button>
+              }
+            />
+          )}
+        </FramePanel>
+        <Dialog
+          open={!!selected || panel === 'follow' || !!current}
+          onOpenChange={(open) => {
+            if (!open) setPanel('')
+          }}
+        >
+          <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-lg" aria-describedby={undefined}>
+            <DialogHeader>
+              <DialogTitle className="wrap-anywhere">
+                {title} · {selected?.rows.length ?? actions.length} 项
+              </DialogTitle>
+            </DialogHeader>
+            <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+              {selected ? (
+                selected.rows.length ? (
+                  selected.rows.map((row) => <TaskLine key={row.id} row={row} {...tasks} />)
+                ) : (
+                  <p>暂无个人待办</p>
+                )
+              ) : actions.length ? (
+                actions.map((action) => (
+                  <div className="border-b pb-3 last:border-0" key={action.task?.id ?? action.project.id}>
+                    <FollowUp action={action} go={go} edit={tasks.edit} />
+                  </div>
+                ))
               ) : (
-                <p>暂无个人待办</p>
-              )
-            ) : actions.length ? (
-              actions.map((action) => (
-                <div className="border-b pb-3 last:border-0" key={action.task?.id ?? action.project.id}>
-                  <FollowUp action={action} go={go} edit={tasks.edit} />
-                </div>
-              ))
-            ) : (
-              <p>暂无需要跟进的事项</p>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
-    </Frame>
+                <p>暂无需要跟进的事项</p>
+              )}
+            </div>
+          </DialogContent>
+        </Dialog>
+      </Frame>
+    </>
   )
 }
 
@@ -257,7 +276,7 @@ export function Home({ data, selected, edit, go, complete, pending }: Props) {
   const projects = items.map((x) => x.project)
   const week = agenda(projects, today)
   return (
-    <>
+    <ProgressList key={key} view={view} go={go} edit={edit} mine={week.mine} complete={complete} pending={pending}>
       <div className="@container">
         <div className="grid min-w-0 gap-3 @min-[36rem]:grid-cols-2 @min-[54rem]:grid-cols-[minmax(0,1.2fr)_repeat(2,minmax(0,1fr))]">
           <Metrics view={view} />
@@ -267,7 +286,6 @@ export function Home({ data, selected, edit, go, complete, pending }: Props) {
           <AgendaPanel key={key} selection={key} week={week} edit={edit} complete={complete} pending={pending} />
         </div>
       </div>
-      <ProgressList key={key} view={view} go={go} edit={edit} mine={week.mine} complete={complete} pending={pending} />
-    </>
+    </ProgressList>
   )
 }

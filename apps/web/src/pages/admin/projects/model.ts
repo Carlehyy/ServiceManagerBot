@@ -1,5 +1,5 @@
 import { addDays, format, parseISO } from 'date-fns'
-import { editable, projectDay, rollup, type Project, type ProjectTask } from '../../../../../smbot/src/admin/project-contract'
+import { editable, projectDay, rollup, type Project, type ProjectTask, type ProjectMember } from '../../../../../smbot/src/admin/project-contract'
 
 export type {
   Project,
@@ -15,8 +15,8 @@ export type Tab = (typeof tabs)[number]
 export type Row = ProjectTask & { project: Project }
 export type Editor =
   | { type: 'project'; project?: Project }
-  | { type: 'task'; project?: Project; task?: Row; day?: string; milestone?: boolean }
-  | { type: 'detail'; task: Row }
+  | { type: 'task'; project?: Project; task?: Row; day?: string; milestone?: boolean; suggested?: ProjectMember; fromCalendar?: boolean }
+  | { type: 'detail'; task: Row; parentScroll?: number }
 
 export function taskRows(projects: Project[], mine = false): Row[] {
   return projects.flatMap((project) =>

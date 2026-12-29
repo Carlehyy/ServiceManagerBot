@@ -1,7 +1,9 @@
+import { dateWarning, milestoneDelay } from './coordination'
 import { useState } from 'react'
 import { Ellipsis, Eye, MessageSquareReply, SquarePen } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
+import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Field, FieldLabel, FieldError } from '@/components/ui/field'
@@ -94,13 +96,18 @@ function TaskMenu({ row, edit, refresh, emptyParent }: Props) {
   const [busy, setBusy] = useState(false)
   const [dialog, setDialog] = useState<{ row: Row; action: 'mark' | 'split' }>()
   const [value, setValue] = useState('')
+  const [dates, setDates] = useState<string[]>([])
+  const titles = dialog?.action === 'split' ? value.split('\n').map(s => s.trim()).filter(Boolean) : []
+  const deadlines = titles.map((_, i) => dates[i] ?? (!i && !row.group ? row.due : ''))
+  const invalidDates = !row.group && titles.length > 0 && row.start > deadlines[0]
+  const warning = dialog?.action === 'mark' ? dateWarning(p, row, value, true) : ''
   const [error, setError] = useState('')
 
   async function taskAction(
     snapshot: Row,
     body:
       | { action: 'mark'; marked: boolean; due?: string }
-      | { action: 'split'; titles: string[] }
+      | { action: 'split'; titles: string[]; dates: string[] }
       | { action: 'cancel' | 'restore' },
   ) {
     if (busy) return
@@ -133,6 +140,7 @@ function TaskMenu({ row, edit, refresh, emptyParent }: Props) {
   const split = () => {
     setValue('')
     setError('')
+    setDates([])
     setDialog({ row, action: 'split' })
   }
   return (
@@ -225,7 +233,7 @@ function TaskMenu({ row, edit, refresh, emptyParent }: Props) {
           }}
         >
           {dialog && (
-            <DialogContent>
+            <DialogContent className="max-h-[90dvh] overflow-y-auto">
               <DialogHeader>
                 <DialogTitle>{dialog.action === 'mark' ? '设为里程碑' : '添加子任务'}</DialogTitle>
                 <DialogDescription>
@@ -245,17 +253,40 @@ function TaskMenu({ row, edit, refresh, emptyParent }: Props) {
                 {dialog.action === 'mark' ? (
                   <Input id="change" type="date" value={value} onChange={(e) => setValue(e.target.value)} />
                 ) : (
-                  <Textarea id="change" value={value} onChange={(e) => setValue(e.target.value)} />
+                  <Textarea id="change" value={value} onChange={(e) => {
+                    const next = e.target.value.split('\n').map(s => s.trim()).filter(Boolean)
+                    setDates(next.map((title, i) => titles[i] === title || next.length === titles.length ? deadlines[i] : (!i && !row.group ? row.due : '')))
+                    setValue(e.target.value)
+                  }} />
                 )}
+                {warning && <Badge variant="warning-light">{warning}</Badge>}
+                {titles.length > 30 && <FieldError>一次最多添加 30 项</FieldError>}
+                {invalidDates && <FieldError>第一项的截止日不能早于计划开始日 {row.start}</FieldError>}
                 {error && <FieldError>{error}</FieldError>}
               </Field>
+              {titles.slice(0, 30).map((title, i) => {
+                const inherit = !i && !row.group
+                const delay = row.milestone && milestoneDelay(deadlines[i], row.due)
+                return (
+                  <div key={i} className="flex min-w-0 flex-wrap items-center gap-2">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <span className="truncate text-sm" title={title}>{title}</span>
+                      <span className="truncate text-xs text-muted-foreground">{inherit ? row.assignee.name : '我'} · {deadlines[i] ? '截止日期' : '待排期'}</span>
+                      {!!delay && <Badge variant="warning-light">晚于里程碑 {delay} 天</Badge>}
+                    </div>
+                    <Input type="date" aria-label={title + ' 截止日期'} className="w-40" disabled={busy}
+                      min={(inherit && row.start) || '1900-01-01'} max="9999-12-31" value={deadlines[i]}
+                      onChange={(e) => setDates(deadlines.map((date, index) => index === i ? e.target.value : date))} />
+                  </div>
+                )
+              })}
               <DialogFooter>
                 <Button type="button" variant="ghost" onClick={() => setDialog(undefined)} disabled={busy}>
                   取消
                 </Button>
                 <Button
                   type="button"
-                  disabled={busy || !value.trim()}
+                  disabled={busy || !value.trim() || titles.length > 30 || invalidDates}
                   onClick={() =>
                     taskAction(
                       dialog.row,
@@ -263,10 +294,8 @@ function TaskMenu({ row, edit, refresh, emptyParent }: Props) {
                         ? { action: 'mark', marked: true, due: value }
                         : {
                             action: 'split',
-                            titles: value
-                              .split('\n')
-                              .map((s) => s.trim())
-                              .filter(Boolean),
+                            titles,
+                            dates: deadlines,
                           },
                     )
                   }

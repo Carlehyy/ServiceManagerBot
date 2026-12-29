@@ -55,7 +55,7 @@ function DirectoryList({ projects, mineCount, selected, go }: Omit<Props, 'creat
         {project?.phase && (!editable(project) || project.phase === 'completed') ? (
           <span className="text-xs text-muted-foreground">{phaseNames[project.phase]}</span>
         ) : (
-          count > 0 && <span className="text-xs text-muted-foreground tabular-nums">{count}</span>
+          count > 0 && <span className="text-xs text-muted-foreground tabular-nums" title="待办按未拆分任务和子任务统计">待办 {count}</span>
         )}
       </Button>
     )

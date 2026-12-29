@@ -1,3 +1,4 @@
+import { useDraft } from './drafts'
 import { useId, useState } from 'react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
@@ -10,9 +11,9 @@ import { root, type Row } from './model'
 import type { FileRef } from './Records'
 
 export function useTaskProgress(task: Row, refresh: () => Promise<void>, saved?: () => void) {
-  const [note, setNote] = useState('')
+  const draft = useDraft(task.project.id, task.revision, task.id)
+  const { note, setNote, progress, setProgress, conflict } = draft
   const [showPercent, setShowPercent] = useState(false)
-  const [progress, setProgress] = useState('')
   const [event, setEvent] = useState<number>()
   const [saving, setBusy] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -23,27 +24,25 @@ export function useTaskProgress(task: Row, refresh: () => Promise<void>, saved?:
     setAttachments((old) => (removed ? old.filter((f) => f.id !== file.id || f.version !== file.version) : [...old, file]))
   }
   const [error, setError] = useState('')
-  const [draftRevision, setDraftRevision] = useState(task.revision)
-  const conflict = (note || progress) && task.revision !== draftRevision
   const invalidProgress =
     progress !== '' && (!Number.isInteger(Number(progress)) || Number(progress) < 0 || Number(progress) > 100)
   const completing = !!progress && Number(progress) === 100
   const update = async (action?: string) => {
-    if (busy || conflict) return
+    const reopening = action === 'reopen' || action === 'undo'
+    if (busy || (conflict && !reopening)) return
     setBusy(true)
     setError('')
     try {
       const result = await projectRequest<{ eventId?: number }>('PATCH', root + '/tasks/' + task.id + '/progress', {
         revision: task.revision,
-        note: note.trim(),
-        attachments: composing && attachments.length ? attachments : undefined,
+        note: reopening ? '' : note.trim(),
+        attachments: !reopening && composing && attachments.length ? attachments : undefined,
         action: action === 'complete' ? undefined : action,
-        progress: action === 'complete' ? 100 : progress ? Number(progress) : undefined,
+        progress: reopening ? undefined : action === 'complete' ? 100 : progress ? Number(progress) : undefined,
       })
       setEvent(composing ? result.eventId : undefined)
       setAttachments([])
-      setNote('')
-      setProgress('')
+      if (!reopening) draft.clear()
       setShowPercent(false)
       toast.success(
         action === 'complete' || completing
@@ -67,7 +66,6 @@ export function useTaskProgress(task: Row, refresh: () => Promise<void>, saved?:
   }
   const startDraft = () => {
     if (!note && !progress) {
-      setDraftRevision(task.revision)
       setEvent(undefined)
     }
   }
@@ -91,7 +89,7 @@ export function useTaskProgress(task: Row, refresh: () => Promise<void>, saved?:
     update,
     attachments,
     setAttachments,
-    setDraftRevision,
+    draft,
     error,
   }
 }
@@ -124,7 +122,7 @@ export function ProgressEditor({
     update,
     attachments,
     setAttachments,
-    setDraftRevision,
+    draft,
     error,
   } = editor
   const difficulty = (
@@ -158,7 +156,7 @@ export function ProgressEditor({
             />
           </Field>
           <div className="flex flex-wrap items-end gap-2">
-            {!showPercent ? (
+            {!showPercent && !progress ? (
               <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setShowPercent(true)}>
                 填写百分比
               </Button>
@@ -235,8 +233,18 @@ export function ProgressEditor({
           </Button>
         </div>
       )}
-      {conflict && (
-        <Button type="button" variant="outline" onClick={() => setDraftRevision(task.revision)}>
+      {composing && task.progress < 100 && (
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          未提交 · 仅本机可见
+          <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => {
+            draft.clear()
+            setAttachments([])
+            setShowPercent(false)
+          }}>放弃草稿</Button>
+        </div>
+      )}
+      {conflict && task.progress < 100 && (
+        <Button type="button" variant="outline" onClick={draft.acknowledge}>
           任务已变化，核对后继续
         </Button>
       )}

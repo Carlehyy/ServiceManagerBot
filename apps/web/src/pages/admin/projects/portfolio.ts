@@ -1,8 +1,9 @@
+import { conflicts } from './coordination'
 import { dueOrder, editable, late, projectDay, summarize, scheduleRows, type Project, type Row } from './model'
 
 export const labels = { all: '项目总数', active: '进行中', risk: '风险项目', late: '有逾期', follow: '需我介入' }
 export type Filter = keyof typeof labels
-export type Action = { task?: Row; project: Project; overdue: boolean; beyond: boolean }
+export type Action = { task?: Row; project: Project; overdue: boolean; beyond: boolean; delay?: number; milestone?: string }
 
 export function selection(filter: Filter) {
   return filter === 'all' ? '' : filter
@@ -14,11 +15,14 @@ function snapshot(project: Project, today: string) {
   const pastTarget = !!(current && project.target && project.target < today && !stats.ready)
   const issues: Action[] = []
   if (current) {
+    const delays = conflicts(project)
     for (const task of scheduleRows([project]).sort(dueOrder)) {
       if (task.progress === 100) continue
       const overdue = late(task, today)
       const beyond = !!project.target && task.due > project.target
-      if (overdue || task.blockedAt || beyond) issues.push({ task, project, overdue, beyond })
+      const issue = delays.get(task.id)
+      if (overdue || task.blockedAt || beyond || issue)
+        issues.push({ task, project, overdue, beyond, delay: issue?.days, milestone: issue?.parent.title })
     }
     // A missed project target is still actionable even without dated tasks.
     if (pastTarget && !issues.some((i) => i.overdue || i.beyond)) issues.unshift({ project, overdue: true, beyond: false })

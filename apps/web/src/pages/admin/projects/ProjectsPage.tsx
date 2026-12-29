@@ -1,3 +1,6 @@
+import { DraftProvider } from './drafts'
+import { projectAddress, projectRoute } from './coordination'
+import type { CalendarMemory } from './Schedules'
 import { routeLabel } from '@/lib/router'
 import { isValid, parseISO } from 'date-fns'
 import { projectRequest } from './request'
@@ -41,11 +44,13 @@ function Loading() {
   )
 }
 
-export default function ProjectsPage({ username, unread, onUnread }: {
-  username: string
-  unread: number
-  onUnread: (count: number) => void
-}) {
+type Props = { username: string; unread: number; onUnread: (count: number) => void }
+
+export default function ProjectsPage(props: Props) {
+  return <DraftProvider username={props.username}><ProjectsContent {...props} /></DraftProvider>
+}
+
+function ProjectsContent({ username, unread, onUnread }: Props) {
   const [route, select] = useHashTabs(tabs, 'overview')
   const tab = route === 'mine' ? 'projects' : route
   const chatting = tab === 'members'
@@ -60,7 +65,9 @@ export default function ProjectsPage({ username, unread, onUnread }: {
       }),
     [],
   )
-  const [, selected = '', linkedTask] = address.split('/')
+  const { selected, view, linkedTask } = projectRoute(address)
+  const calendar = useRef<CalendarMemory>({})
+  const lastView = useRef('')
   const [anchor, scope] = selected.split('~')
   const date = anchor.replace(/^full-/, '')
   const calendarDay =
@@ -73,13 +80,19 @@ export default function ProjectsPage({ username, unread, onUnread }: {
     setEditor(next)
     if (next?.type === 'detail') {
       const base = location.hash.split('/')[0] || '#overview'
-      if (!location.hash.split('/')[2]) returnHash.current = location.hash || base
-      history.replaceState(history.state, '', base + '/' + next.task.project.id + '/' + next.task.id)
+      const from = projectRoute(location.hash)
+      if (!from.linkedTask) returnHash.current = location.hash || base
+      const prefix = base === '#projects'
+        ? projectAddress(next.task.project.id, from.view)
+        : base + '/' + next.task.project.id
+      history.replaceState(history.state, '', prefix + '/' + next.task.id)
       // Keep the source view mounted while the address points to the task.
       return
-    } else if (location.hash.split('/')[2]) {
-      const [base, project] = location.hash.split('/')
-      history.replaceState(history.state, '', returnHash.current || base + (base === '#projects' ? '/' + project : ''))
+    } else if (projectRoute(location.hash).linkedTask) {
+      const base = location.hash.split('/')[0]
+      const from = projectRoute(location.hash)
+      const fallback = base === '#projects' ? projectAddress(from.selected, from.view) : base
+      history.replaceState(history.state, '', returnHash.current || fallback)
       returnHash.current = ''
     }
     setAddress(location.hash)
@@ -163,8 +176,16 @@ export default function ProjectsPage({ username, unread, onUnread }: {
     document.getElementById('admin-main')?.scrollTo({ top: 0 })
     window.location.hash = id === 'mine' ? 'mine' : 'projects/' + (id || 'all')
   }, [])
+  useEffect(() => {
+    if (tab === 'projects' && /^#(projects|mine)(\/|$)/.test(address) && !linkedTask) lastView.current = address
+  }, [tab, address, linkedTask])
   const open = (key: Tab) => {
-    if (key === 'projects' && data) return go(lastSelection(data))
+    if (key === 'projects' && data) {
+      if (!lastView.current) return go(lastSelection(data))
+      window.location.hash = lastView.current
+      return
+    }
+    setAddress('#' + key)
     select(key)
     document.getElementById('admin-main')?.scrollTo({ top: 0 })
   }
@@ -244,6 +265,7 @@ export default function ProjectsPage({ username, unread, onUnread }: {
                 <Home selected={selected} data={data} {...props} />
               ) : tab === 'projects' ? (
                 <Projects
+                  view={view}
                   selected={route === 'mine' ? 'mine' : selected || lastSelection(data)}
                   data={data}
                   {...props}
@@ -251,6 +273,7 @@ export default function ProjectsPage({ username, unread, onUnread }: {
               ) : (
                 <ProjectCalendar
                   key={selected}
+                  memory={calendar}
                   day={calendarDay}
                   focusDue={!!calendarDay && !selected.startsWith('full-')}
                   projects={(calendarDay && scope
@@ -266,7 +289,8 @@ export default function ProjectsPage({ username, unread, onUnread }: {
         </TabsContent>
       </WorkspaceTabs>
       {current && (
-        <TaskDetail key={current.id} task={current} edit={edit} close={() => edit(undefined)} refresh={refresh} />
+        <TaskDetail key={current.id} task={current} edit={edit} close={() => edit(undefined)} refresh={refresh}
+          parentScroll={editor?.type === 'detail' ? editor.parentScroll : undefined} />
       )}
       {data && editor && editor.type !== 'detail' && (
         <ProjectDialog

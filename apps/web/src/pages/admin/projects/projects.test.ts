@@ -698,3 +698,129 @@ it('搜索能找回没有有效子任务的父任务，保留其后续操作入�
   expect(tableRows([p], readView(null), '未命中', '2028-03-01')).toEqual([])
   expect(tableRows([p], { ...readView(null), filter: '已完成' }, '待拆分', '2028-03-01')).toEqual([])
 })
+
+it('子任务比里程碑晚时列入项目风险，改期、完成、取消或结项后解除，不把同一项列两次', async () => {
+  const { portfolio } = await import('./portfolio')
+  const parent = { ...task, group: true, milestone: true, progress: 0, completedAt: null }
+  const child = { ...task, id: 'c', parent: 'a', progress: 0, completedAt: null, due: '2028-03-01' }
+  const risks = (p: Project) => portfolio([p], '', '2028-02-27').groups.risk
+  const p = { ...project, tasks: [parent, child] }
+  expect(risks(p)[0]?.actions.map(a => a.task?.id)).toEqual(['c'])
+  expect(risks({ ...p, tasks: [parent, { ...child, blockedAt: 1 }] })[0].issues).toHaveLength(1)
+  for (const change of [{ due: parent.due }, { due: '' }, { cancelled: true }, { progress: 100 }]) {
+    expect(risks({ ...p, tasks: [parent, { ...child, ...change }] })).toEqual([])
+  }
+  expect(risks({ ...p, phase: 'closed' })).toEqual([])
+  expect(risks({ ...p, tasks: [{ ...parent, due: child.due }, child] })).toEqual([])
+})
+
+it('只匹配父里程碑或空父任务时，甘特图仍展示该行且不改变真实进度', async () => {
+  const { timelineData } = await import('./timeline')
+  const parent = { ...task, group: true, milestone: true }
+  const p = { ...project, tasks: [parent, { ...task, parent: 'a', id: 'b', progress: 40 }] }
+  const view = timelineData([p], new Set(['a']))
+  expect(view.resources[0]?.children.map(t => t.id)).toEqual(['a'])
+  expect(view.scheduled.map(t => t.id)).toEqual(['a'])
+  expect(view.rates.get('a')).toBe(40)
+  expect(timelineData([{ ...p, tasks: [parent] }], new Set(['a'])).parents.has('a')).toBe(true)
+})
+
+it('项目视图地址可重入，保留旧任务深链和日历日期范围', async () => {
+  const { projectAddress, projectRoute } = await import('./coordination')
+  for (const view of ['list', 'history', 'files', 'timeline']) {
+    const hash = projectAddress('p', view)
+    expect(projectRoute(hash)).toEqual({ selected: 'p', view, linkedTask: undefined })
+    expect(projectRoute(hash + '/t')).toEqual({ selected: 'p', view, linkedTask: 't' })
+  }
+  expect(projectAddress('p', 'list')).toBe('#projects/p')
+  expect(projectRoute('#calendar/2028-02-29~risk').selected).toBe('2028-02-29~risk')
+  expect(projectRoute('#mine/p/t').linkedTask).toBe('t')
+})
+
+it('进展草稿隔离账号、任务和项目，订阅同步提交与放弃，损坏数据和禁用存储可恢复', async () => {
+  const { draftStore } = await import('./drafts')
+  const data = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => { data.set(key, value) },
+    removeItem: (key: string) => { data.delete(key) },
+  }
+  const drafts = draftStore('a', storage)
+  const sheet = drafts('p', 't')
+  const seen: unknown[] = []
+  const unsubscribe = sheet.subscribe(() => seen.push(sheet.read()))
+  const content = { note: '未提交', progress: '40', revision: 1 }
+  drafts('p', 't').write(content)
+  expect(draftStore('a', storage)('p', 't').read()).toEqual(content)
+  for (const other of [drafts('p'), drafts('q', 't'), drafts('p', 'x'), draftStore('b', storage)('p', 't')])
+    expect(other.read()).toBeUndefined()
+  sheet.write()
+  unsubscribe()
+  expect(seen).toEqual([content, undefined])
+  expect(data.size).toBe(0)
+  for (const broken of ['{', '{"note":9}', null]) {
+    const blocked = draftStore('a', {
+      ...storage, getItem: () => broken, setItem: () => { throw Error('quota') },
+    })('p')
+    expect(blocked.read()).toBeUndefined()
+    blocked.write(content)
+    expect(blocked.read()).toEqual(content)
+  }
+})
+
+it('动态只折叠完整且连续的同次拆分，翻页截断或审计时保留逐条记录', async () => {
+  const { groupEvents } = await import('./coordination')
+  const head = { id: 5, action: '添加子任务', title: '父项', task: 'p', detail: '甲、乙', actor: '成员', source: '网页', at: 1 }
+  const b = { ...head, id: 4, action: '创建子任务', title: '乙', task: 'b', detail: '父项' }
+  const a = { ...b, id: 3, task: 'a', title: '甲' }
+  const items = [head, b, a]
+  expect(groupEvents(items, false)).toEqual([{ event: head, children: [a, b] }])
+  expect(groupEvents(items, true).map(g => g.event)).toEqual(items)
+  expect(groupEvents([head, b], false)).toHaveLength(2)
+  for (const patch of [{ actor: '别人' }, { detail: '别的父项' }, { id: 2 }, { source: '助手' }])
+    expect(groupEvents([head, b, { ...a, ...patch }], false)).toHaveLength(3)
+})
+
+it('资料优先展示交付物，支持按关联任务、作者和文件名查找，不重排原始附件', async () => {
+  const { searchFiles } = await import('./coordination')
+  const file = { task: 'a', id: 'a', version: 1, at: 2, author: '小陈', adopted: false,
+    name: '验收.txt', bytes: 10, event: null, url: '', scope: 'a' }
+  const adopted = { ...file, task: '', id: 'b', at: 1, author: '小吴', adopted: true, name: '交付.PDF' }
+  const items = [file, adopted]
+  expect(searchFiles(items, project, '')).toEqual([adopted, file])
+  expect(items[0]).toBe(file)
+  expect(searchFiles(items, project, '确认')).toEqual([file])
+  expect(searchFiles(items, project, ' .pdf ')).toEqual([adopted])
+  expect(searchFiles(items, project, '陈')).toEqual([file])
+  expect(searchFiles(items, project, '其它')).toEqual([])
+})
+
+it('从项目视图进入有待办的我的任务，保留个人列设置并正确展示任务', async () => {
+  const { Projects } = await import('./Workspace')
+  const p = { ...project, tasks: [{ ...task, title: '今日交付', progress: 0, completedAt: null }] }
+  const html = renderToStaticMarkup(createElement(Projects, {
+    selected: 'mine', view: 'list', data: { projects: [p], me: member },
+    edit: () => {}, refresh: async () => {}, complete: () => {}, go: () => {}, pending: false,
+  }))
+  expect(html).toContain('今日交付')
+  expect(html).toContain('待办 1')
+})
+
+it('清单与甘特图共享负责人和搜索条件，保留父级路径和未筛选的汇总值', async () => {
+  const { tableRows } = await import('./taskWorkspace')
+  const { timelineData } = await import('./timeline')
+  const parent = { ...task, group: true, milestone: true, title: '交付' }
+  const p = { ...project, tasks: [
+    parent,
+    { ...task, parent: 'a', id: 'b', title: '报告' },
+    { ...task, parent: 'a', id: 'c', title: '报告', progress: 0, assignee: { username: 'other', name: '同事' } },
+  ] }
+  const tree = tableRows([p], { ...readView(null), filter: '全部' }, '报告', task.due, 'other')
+  const matches = tree.flatMap(t => t.children ?? [t])
+  expect(matches.map(t => t.id)).toEqual(['c'])
+  expect(tree[0].progress).toBe(50)
+  const chart = timelineData([p], new Set(matches.map(t => t.id)))
+  expect(chart.resources[0].children[0]).toMatchObject({ id: 'a', children: [{ id: 'c' }] })
+  expect(chart.rates.get(p.id)).toBe(50)
+  expect(chart.rates.get('a')).toBe(50)
+})

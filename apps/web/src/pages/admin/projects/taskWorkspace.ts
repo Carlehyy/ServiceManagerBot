@@ -107,10 +107,10 @@ export function taskTree(projects: Project[], visible: Row[], filtered: boolean)
 }
 
 // A parent without children has no execution row to match its title.
-export function tableRows(projects: Project[], view: TaskView, query: string, today: string) {
+export function tableRows(projects: Project[], view: TaskView, query: string, today: string, assignee = '') {
   const searching = !!query.trim()
   const rows = view.filter === '里程碑' ? scheduleRows(projects) : taskRows(projects)
-  const filtered = searching || view.filter !== '全部' || view.priority !== 'all'
+  const filtered = !!assignee || searching || view.filter !== '全部' || view.priority !== 'all'
   if (filtered && (view.filter === '全部' || view.filter === '待办')) {
     const parents = new Set(rows.map((t) => t.parent))
     for (const project of projects) {
@@ -119,7 +119,8 @@ export function tableRows(projects: Project[], view: TaskView, query: string, to
       }
     }
   }
-  const visible = scopeTasks(rows, view, query, '').filter((t) => taskMatches(t, view.filter, today))
+  const visible = scopeTasks(rows, view, query, '').filter((t) =>
+    (!assignee || (!t.group && t.assignee.username === assignee)) && taskMatches(t, view.filter, today))
   if (view.sorting.length) visible.sort((a, b) => taskOrder(a, b, view.sorting))
   const tree = taskTree(projects, visible, filtered)
   // New work first, but keep the entered order within a split task.

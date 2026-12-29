@@ -1,9 +1,10 @@
+import { projectAddress, type ProjectView } from './coordination'
+import { useDraft } from './drafts'
 import { projectRequest } from './request'
-import { lazy, Suspense, useRef, useEffect, useState } from 'react'
+import { useRef, useEffect, useState } from 'react'
 import { ChevronRight, Ellipsis, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
-import { Skeleton } from '@/components/ui/skeleton'
 import { Frame } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -44,8 +45,8 @@ import {
   type ProjectWorkspace,
 } from './model'
 
-const Timeline = lazy(() => import('./Schedules').then((m) => ({ default: m.ProjectTimeline })))
 type Props = {
+  view?: ProjectView
   data: ProjectWorkspace
   edit: (e: Editor) => void
   refresh: () => Promise<void>
@@ -54,7 +55,7 @@ type Props = {
   go: (id: string) => void
 }
 
-export function Projects({ selected, ...props }: Props & { selected: string }) {
+export function Projects({ selected, view, ...props }: Props & { selected: string }) {
   const { data, go, edit } = props
   const { projects, me } = data
   const project = projects.find((p) => p.id === selected)
@@ -74,9 +75,9 @@ export function Projects({ selected, ...props }: Props & { selected: string }) {
       />
       <Frame key={current} spacing="sm" dense stacked={!!project} className="@container min-w-0 flex-1 overflow-hidden">
         {project ? (
-          <Detail p={project} {...props} />
+          <Detail p={project} view={view} {...props} />
         ) : current === 'all' ? (
-          <AllTasks {...props} />
+          <AllTasks view={view} {...props} />
         ) : (
           <TaskGrid {...props} username={me.username} rows={mine} projects={projects} />
         )}
@@ -86,8 +87,9 @@ export function Projects({ selected, ...props }: Props & { selected: string }) {
 }
 
 function AllTasks(props: Props) {
-  const [view, setView] = useState('list')
-  const { data, edit, refresh, go } = props
+  const view = props.view === 'timeline' ? 'timeline' : 'list'
+  const setView = (next: string) => { window.location.hash = projectAddress('all', next) }
+  const { data } = props
   const views = (
     <Tabs value={view} onValueChange={setView}>
       <TabsList aria-label="跨项目视图">
@@ -104,13 +106,7 @@ function AllTasks(props: Props) {
         username={data.me.username}
         projects={data.projects}
         views={views}
-        alternative={
-          view === 'timeline' && (
-            <Suspense fallback={<Skeleton className="flex-1" />}>
-              <Timeline projects={data.projects.filter(editable)} go={go} edit={edit} refresh={refresh} />
-            </Suspense>
-          )
-        }
+        timeline={view === 'timeline'}
       />
     </>
   )
@@ -263,8 +259,9 @@ const labels = { pause: '暂停', resume: '恢复', close: '结项', reopen: '�
 function Detail({ p, ...props }: Props & { p: Project }) {
   const { edit, refresh } = props
   const [quick, setQuick] = useState(false)
-  const [view, setView] = useState('list')
-  const [note, setNote] = useState('')
+  const view = props.view ?? 'list'
+  const setView = (next: string) => { window.location.hash = projectAddress(p.id, next) }
+  const draft = useDraft(p.id, p.revision)
   const [change, setChange] = useState(0)
   const [busy, setBusy] = useState(false)
   const [decision, setDecision] = useState<{ action: 'terminate' | 'close'; snapshot: Project }>()
@@ -298,7 +295,7 @@ function Detail({ p, ...props }: Props & { p: Project }) {
     try {
       await projectRequest('POST', root + path + '/actions', body)
       setConfirm(undefined)
-      if ('action' in body && body.action === 'note') setNote('')
+      if ('action' in body && body.action === 'note') draft.clear()
       setChange((c) => c + 1)
       toast.success('已保存')
     } catch (e) {
@@ -315,7 +312,7 @@ function Detail({ p, ...props }: Props & { p: Project }) {
       revision: decision?.snapshot.revision ?? p.revision,
       activity: decision?.snapshot.activity,
       action,
-      text: action === 'note' ? note : undefined,
+      text: action === 'note' ? draft.note : undefined,
     })
   const views = (
     <Tabs value={view} onValueChange={setView} className="shrink-0">
@@ -373,18 +370,15 @@ function Detail({ p, ...props }: Props & { p: Project }) {
         projects={props.data.projects}
         username={props.data.me.username}
         views={views}
+        timeline={view === 'timeline'}
         alternative={
-          view === 'list' ? null : view === 'timeline' ? (
-            <Suspense fallback={<Skeleton className="flex-1" />}>
-              <Timeline projects={[p]} refresh={refresh} edit={edit} />
-            </Suspense>
-          ) : (
+          view === 'list' || view === 'timeline' ? null : (
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
               {view === 'files' ? (
                 <Files project={p} openTask={openTask} changed={() => setChange((c) => c + 1)} />
               ) : (
                 <>
-                  {manage && <ProgressNote note={note} setNote={setNote} busy={busy} save={() => move('note')} />}
+                  {manage && <ProgressNote draft={draft} busy={busy} save={() => move('note')} />}
                   <History project={p} openTask={openTask} change={change} />
                 </>
               )}

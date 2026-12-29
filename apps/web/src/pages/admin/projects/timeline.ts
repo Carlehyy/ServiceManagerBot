@@ -31,7 +31,7 @@ export function timelineData(projects: Project[], visible?: Set<string>) {
         const leaves = children.get(task.id) ?? []
         rates.set(task.id, leaves.length ? task.progress : null)
         const shown = leaves.filter((t) => index.has(t.id)).map(item)
-        if (!visible || shown.length) {
+        if (!visible || visible.has(task.id) || shown.length) {
           roots.push({ ...item(task), children: shown })
           const parent = { ...task, project: p }
           parents.set(task.id, parent)

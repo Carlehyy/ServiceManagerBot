@@ -227,6 +227,7 @@ export function TaskGrid({ username, rows, projects, ...actions }: Props) {
     })
   }, [mobile, timeline, groups])
   const canCreate = selected ? !!target : projects.some((p) => p.owned && editable(p))
+  const totalDone = rows.filter(t => t.progress === 100).length
   const special = filter !== '待办' && filter !== '已完成'
   const filters = Number(!!selected) + Number(priority !== 'all') + Number(special)
   const restricted = !!query.trim() || !!filters
@@ -245,7 +246,7 @@ export function TaskGrid({ username, rows, projects, ...actions }: Props) {
     })
   return (
     <>
-      <TaskSummary title="我的任务" rows={rows} />
+      <TaskSummary mine title="我的任务" rows={rows} />
       <FramePanel className="@container flex min-w-0 flex-1 flex-col p-0">
         <div className="flex shrink-0 flex-col gap-2 border-b px-3 py-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -300,7 +301,7 @@ export function TaskGrid({ username, rows, projects, ...actions }: Props) {
                 <Badge variant="outline">{priorities[priority as keyof typeof priorities]}优先级</Badge>
               )}
               <span aria-live="polite" className="text-muted-foreground">
-                匹配 {visible.length} 项
+                匹配 {visible.length} 项，共 {special ? rows.length : filter === '已完成' ? totalDone : rows.length - totalDone} 项{special ? '任务' : filter}
               </span>
               <Button type="button" size="xs" variant="ghost" onClick={clear}>
                 <X />
@@ -354,7 +355,7 @@ export function TaskGrid({ username, rows, projects, ...actions }: Props) {
         ) : (
           <div className="min-w-0 flex-1 divide-y overflow-y-auto">
             {listGroups.map((g) => (
-              <TaskGroup key={g.label} {...g} view={view} today={today} {...actions} />
+              <TaskGroup key={g.label} {...actions} {...g} view={view} today={today} />
             ))}
           </div>
         )}
