@@ -84,7 +84,7 @@
  * ACP_PREVIEW_DIRECTORY_READY=1 可在启动时就写好 Cookie（跳过不可用演示）。
  */
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { X509Certificate, randomBytes } from "node:crypto"
+import { X509Certificate, randomBytes, randomUUID } from "node:crypto"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
@@ -711,6 +711,7 @@ async function main(): Promise<void> {
     }
     seedAssistantModel(baseDir, member.id)
     seedAssistantModel(baseDir, member2.id)
+    seedMemberAccount(auth, "h00920102", randomUUID(), "预览成员三")
   }
   const servers = await startServers({
     ...(ASSISTANT_MODE ? {

@@ -293,7 +293,24 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
       }catch{return "无法核实项目进度。"}
     }
   }
-  const step = routing() ?? eventAnswer() ?? replyExample(text) ?? (text === "展示 Markdown 示例" ? [
+  function chatStep() {
+    if (text === "概括新私聊") {
+      const data = messages.find((m: { role: string }) => m.role === "user").content
+      const rows = JSON.parse(data.slice(data.indexOf("\n") + 1)) as string[]
+      return "同事提到" + rows.join("、").slice(0, 100)
+    }
+    const send = text.match(/^(?:告诉|通知|私聊|发给)([^，：]+)[，：]([\s\S]+)$/u)
+    if (send) return result ? "请核对私聊。" : {
+      name: "prepare_team_message", args: { recipients: send[1].split(/[、和]/u), text: send[2] },
+    }
+    const history = text.match(/^查看我和(.+?)的聊天记录(?:，搜索(.+))?$/u)
+    if (history) {
+      if (!result) return { name: "read_team_chat", args: { peer: history[1], keyword: history[2] } }
+      const rows = JSON.parse(last.content).messages as { from: string; text: string }[]
+      return rows.map(m => m.from + " · " + m.text).join("\n") || "没有符合条件的私聊。"
+    }
+  }
+  const step = chatStep() ?? routing() ?? eventAnswer() ?? replyExample(text) ?? (text === "展示 Markdown 示例" ? [
     "## 本周进展", "", "**已完成** 2 个事项。", "",
     "- 复核交付", "- 归档记录", "",
     "| 项目 | 进度 |", "| --- | --- |", "| 验收 | 100% |", "",

@@ -19,7 +19,7 @@ import { Spinner } from '@/components/spinner'
 import { useConversationHistory, type HistorySource, type ConversationRow } from './use-conversation-history'
 import type { AssistantMessage } from './assistant-context'
 
-export type Conversation = { id: string; title: string; pending?: boolean; pages?: number; summary?: string; summarized?: number; messages: AssistantMessage[] }
+export type Conversation = { id: string; title: string; pending?: boolean; chatPreview?: boolean; pages?: number; summary?: string; summarized?: number; messages: AssistantMessage[] }
 
 // 延后加载 Markdown、HTML 清洗及代码高亮。等待时只显示 React 转义的纯文本。
 const AIContent = lazy(() => import('@/components/ai-content/AIContent').then(m => ({ default: m.AIContent })))

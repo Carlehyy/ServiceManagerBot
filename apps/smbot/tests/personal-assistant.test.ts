@@ -1370,6 +1370,45 @@ it("keeps the workspace usable if the optional counter is damaged", async () => 
   expect((await activityOf(other)).counts).toHaveLength(28)
 })
 
+it("私聊需本人确认，支持取消、刷新、多人发送与查历史，自动概括由收件人开启", async () => {
+  const notices = async () => (await app.inject({ url, headers: { cookie: other } })).json().chatNotices
+  const inbox = async () => (await app.inject({ url: "/api/team-chat/inbox", method: "POST", headers: { cookie: other },
+    payload: { viewer: "t00900012", details: true } })).json()
+  const ask = async (text: string) => {
+    const space = (await openSpace()).json()
+    const response = await post({ ...send(space), model: space.model, text })
+    expect(response.statusCode, response.body).toBe(200)
+    return response.json()
+  }
+  const decide = (view: { rooms: { id: string }[]; revision: number }, accept: boolean) =>
+    post({ action: "decision", room: view.rooms[0]!.id, accept, revision: view.revision })
+  const text = "告诉t00900012、t00900013，三点评审"
+  const first = await ask(text)
+  expect(first.rooms[0].chatPreview).toBe(true)
+  expect(first.rooms[0].messages.at(-1).text).toContain("合成账号（t00900012）、合成账号（t00900013）")
+  expect((await decide(first, false)).json().rooms[0].messages.at(-1).text).toContain("未发送")
+  expect((await inbox()).unread).toBe(0)
+  expect(await notices()).toBeUndefined()
+  const config = (await openSpace(other)).json()
+  const toggle = { action: "memory", revision: config.revision, memory: config.memory, chatSummaries: true }
+  expect((await post(toggle, other)).json().chatSummaries).toBe(true)
+  expect((await post(toggle, other)).statusCode).toBe(409)
+  await ask(text)
+  const preview = (await openSpace()).json()
+  expect((await inbox()).unread).toBe(0)
+  const sent = await decide(preview, true)
+  expect(sent.json().rooms[0].messages.at(-1).text).toContain("发送给 2 位同事")
+  expect((await decide(preview, true)).statusCode).toBe(409)
+  expect((await inbox()).unread).toBe(1)
+  await vi.waitFor(async () => expect(await notices()).toMatchObject([{ username: "t00900011", summary: "同事提到三点评审" }]),
+    { timeout: 20000, interval: 250 })
+  expect((await inbox()).unread).toBe(1)
+  const history = await ask("查看我和t00900012的聊天记录，搜索评审")
+  expect(history.rooms[0].messages.at(-1).text).toContain("本人 · 三点评审")
+  expect((await post({ ...toggle, revision: config.revision + 1, chatSummaries: false }, other)).json().chatSummaries).toBe(false)
+  expect(await notices()).toBeUndefined()
+}, 60000)
+
 it("a login reset revokes old sessions but preserves account data, damaged data stays closed", async () => {
   const old = owner
   const reset = auth.resetPlatformPassword(ownerId)

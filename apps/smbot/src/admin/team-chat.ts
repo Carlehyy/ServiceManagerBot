@@ -23,9 +23,10 @@ const history = z.strictObject({ viewer, peer, before: cursor.optional(), after:
   .refine(v => [v.before, v.after, v.around].filter(Boolean).length <= 1)
 const findMessages = z.strictObject({ viewer, peer, q: z.string().trim().max(100), files: z.boolean(), before: cursor.optional() })
   .refine(v => v.files || !!v.q)
+export const chatText = z.string().max(messageLimit).trim().refine(v => !/\p{Cc}/u.test(v.replace(/[\r\n\t]/g, "")))
 const send = z.strictObject({
   viewer, peer, clientId: z.uuid(), task: z.uuid().optional(), reply: cursor.optional(), files: uploads.optional(),
-  text: z.string().max(messageLimit).trim().refine(v => !/\p{Cc}/u.test(v.replace(/[\r\n\t]/g, ""))),
+  text: chatText,
 }).refine(body => !!body.text || !!body.task || !!body.files?.length)
 const read = z.strictObject({ viewer, peer, through: cursor })
 
@@ -43,6 +44,19 @@ function open(file: string) {
         unread INTEGER NOT NULL DEFAULT 1,
         UNIQUE(sender, client_id), CHECK(sender <> recipient)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS chat_digests(
+        recipient INTEGER NOT NULL, sender INTEGER NOT NULL, first INTEGER NOT NULL,
+        last INTEGER NOT NULL, count INTEGER NOT NULL, summary TEXT NOT NULL,
+        PRIMARY KEY(recipient, sender, last)
+      ) STRICT;
+      CREATE TRIGGER IF NOT EXISTS discard_chat_digest AFTER UPDATE OF unread ON messages
+      WHEN new.unread=0 BEGIN
+        DELETE FROM chat_digests WHERE recipient=new.recipient AND sender=new.sender
+          AND new.id BETWEEN first AND last AND NOT EXISTS (
+            SELECT 1 FROM messages WHERE recipient=new.recipient AND sender=new.sender
+              AND unread=1 AND id BETWEEN chat_digests.first AND chat_digests.last
+          );
+      END;
       CREATE TABLE IF NOT EXISTS attachments(
         id TEXT PRIMARY KEY, message INTEGER NOT NULL REFERENCES messages(id),
         position INTEGER NOT NULL, name TEXT NOT NULL, image INTEGER NOT NULL,
@@ -72,12 +86,21 @@ function open(file: string) {
   }
 }
 
-export function registerTeamChatRoutes(app: FastifyInstance, auth: Directory, file: string, now = Date.now, projectFor?: (id: number) => Projects) {
-  const seen = presence.get(auth) ?? new Map<number, number>()
-  presence.set(auth, seen)
+export function chatMembers(auth: Directory, viewer?: number) {
+  return auth.listPlatformAccounts(viewer).filter(a => a.enabled && a.role === "user" && a.username !== DEFAULT_USER)
+}
+
+export function teamChatStore(app: FastifyInstance, file: string) {
   let database: DatabaseSync | undefined
   const store = () => database ??= open(file)
   app.addHook("onClose", async () => database?.close())
+  return store
+}
+
+export function registerTeamChatRoutes(app: FastifyInstance, auth: Directory, file: string, now = Date.now, projectFor?: (id: number) => Projects) {
+  const seen = presence.get(auth) ?? new Map<number, number>()
+  presence.set(auth, seen)
+  const store = teamChatStore(app, file)
 
   interface Context {
     me: number
@@ -100,8 +123,7 @@ export function registerTeamChatRoutes(app: FastifyInstance, auth: Directory, fi
       if (!parsed.success) return reply.code(400).send({ error: "请检查输入内容" })
       const body = parsed.data
       try {
-        const accounts = auth.listPlatformAccounts(user.id)
-          .filter(a => a.enabled && a.role === "user" && a.username !== DEFAULT_USER)
+        const accounts = chatMembers(auth, user.id)
         const members = new Map(accounts.map(a => [a.id, a]))
         const me = members.get(user.id)
         // 另一标签页换号后，旧页面不能以新身份收发消息。
@@ -229,7 +251,7 @@ export function registerTeamChatRoutes(app: FastifyInstance, auth: Directory, fi
     const missing = () => reply.code(404).send({ error: "附件不可用" })
     if (!z.uuid().safeParse(id).success) return missing()
     try {
-      const accounts = auth.listPlatformAccounts().filter(a => a.enabled && a.role === "user" && a.username !== DEFAULT_USER)
+      const accounts = chatMembers(auth)
       if (!accounts.some(a => a.id === user.id && a.username === user.username && !a.mustChangePassword))
         return reply.code(403).send({ error: "账号不可用" })
       const row = store().prepare(`
