@@ -325,6 +325,7 @@ export interface DaemonHelloFrame {
   sessionGuards?: true
   ownerTurns?: true
   employeeTurns?: true
+  employeeChecks?: true
   sessionControls?: true
   desktopSettings?: true
   codexSettings?: true

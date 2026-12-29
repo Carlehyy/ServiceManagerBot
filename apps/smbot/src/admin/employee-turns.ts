@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises"
-import { DAEMON_RPC_ERROR } from "../agent/acp/daemon-protocol.js"
+import { DAEMON_RPC_ERROR, type DaemonHelloFrame } from "../agent/acp/daemon-protocol.js"
 import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
 import { employeeMode, needsSessionGuards } from "../agent/acp/presets.js"
 import { ACP_MODEL_ID, planSession } from "../agent/acp/launch.js"
@@ -11,6 +11,11 @@ import { log } from "../logger.js"
 import type { ActiveRun } from "./digital-employee.js"
 import type { DigitalEmployeeStore, EmployeeConversation, PendingTurn } from "./digital-employee-store.js"
 import type { AdminDeps } from "./routes.js"
+
+const EMPLOYEE_VERSION = "0.31.0"
+function supportsEmployee(hello: DaemonHelloFrame | null | undefined) {
+  return hello?.employeeTurns && hello.employeeChecks
+}
 
 type Answer = Extract<TurnCommand, { t: "turn.answer" }>
 type Ticket = PendingTurn & {
@@ -65,7 +70,7 @@ export class EmployeeTurns {
   requirements(agent: ManagedAgent, own: boolean) {
     const record = this.deps.acpDaemon!.nodes.byHost(agent.host.id)
     const hello = record && this.hub.nodeStatus(record.nodeId).hello
-    if (hello && employeeMode(agent.profile.preset) && !hello.employeeTurns) return { requiredDaemon: "0.30.0" }
+    if (hello && employeeMode(agent.profile.preset) && !supportsEmployee(hello)) return { requiredDaemon: EMPLOYEE_VERSION }
     if (!hello?.turns) return {}
     const guard = needsSessionGuards(agent.profile.preset)
     if (guard && !hello.sessionGuards) return { requiredDaemon: "0.9.0" }
@@ -226,7 +231,7 @@ export class EmployeeTurns {
         }
       }
       if (current && current.c.ownerId === current.agent.ownerId) {
-        if (start.text !== "/compact") start.reportFiles = true
+        if (!start.planOnly && start.text !== "/compact") start.reportFiles = true
         if (this.hub.nodeStatus(row.nodeId).hello?.ownerTurns) {
           start.ownerSession = {
             conversationId: current.c.id, ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id,
@@ -245,8 +250,8 @@ export class EmployeeTurns {
         start.platformControls = true
         start.codexOwner = { conversationId: current.c.id, agentName: current.agent.name }
       }
-      if (start.employee && !this.hub.nodeStatus(row.nodeId).hello?.employeeTurns)
-        this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.30.0 或更高版本，本轮未发送")
+      if (start.employee && !supportsEmployee(this.hub.nodeStatus(row.nodeId).hello))
+        this.cancel(ticket, `请将目标电脑上的 Daemon 升级到 ${EMPLOYEE_VERSION} 或更高版本，本轮未发送`)
       else if ((start.thought || start.text === "/compact") && !this.hub.nodeStatus(row.nodeId).hello?.sessionControls)
         this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.13.0 或更高版本，本轮未发送")
       else if (needsSessionGuards(start.preset) && !this.hub.nodeStatus(row.nodeId).hello?.sessionGuards)
@@ -384,6 +389,10 @@ export class EmployeeTurns {
         return "暂时无法确认 Codex 桌面端的执行结果。请先在原会话查看本轮进度，避免重复提交。"
       case "employee_mode_unavailable":
         return "无法确认助手的自主执行权限，本轮未发送。请检查目标电脑的 Agent 版本和权限设置。"
+      case "employee_plan_unavailable":
+        return "无法确认助手的计划模式与本轮要求一致，本轮未发送。请检查原会话的模式。"
+      case "employee_configuration_changed":
+        return "执行期间助手的模型、思考深度或计划模式发生变化，本轮已停止。请核对已完成的操作后再继续。"
       case "employee_permission_required":
         return "助手的执行权限已变化或操作受限，本轮已停止。请核对已完成的操作和目标电脑的权限设置。"
       case "codex_mode_unavailable":

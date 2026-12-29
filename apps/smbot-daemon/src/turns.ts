@@ -470,7 +470,7 @@ export class TurnRunner {
       if (frame.thought && (frame.preset !== "zcode" || native))
         await connection.applyThought(job.session, frame.thought, signal)
       if (autonomous) {
-        await connection.prepareEmployeeTurn(job.session, signal, nativeMode?.verify)
+        await connection.prepareEmployeeTurn(job.session, signal, nativeMode?.verify, frame.planOnly)
         if (pinned) checkCodexOwner(this.db, this.options, frame)
       }
       if (frame.text === "/compact") {

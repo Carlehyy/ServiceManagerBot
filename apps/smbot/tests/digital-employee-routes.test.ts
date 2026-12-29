@@ -2208,7 +2208,7 @@ it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投
   let online = true
   const hub = {
     onTurn: undefined as ((node: string, state: State) => void) | undefined,
-    nodeStatus: () => ({ online, hello: online ? { turns: true, employeeTurns: true, ownerTurns: true } : null }),
+    nodeStatus: () => ({ online, hello: online ? { turns: true, employeeTurns: true, employeeChecks: true, ownerTurns: true } : null }),
     sendTurn: (node: string, cmd: Command) => {
       if (online) sent.set(node, cmd)
       return online
@@ -2289,7 +2289,7 @@ it("共享者不能通过请求体冒充 Codex 助手所有者，持续占用提
   const sent: Command[] = []
   const hub = {
     onTurn: undefined as ((node: string, state: State) => void) | undefined,
-    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, ownerTurns: true } }),
+    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, employeeChecks: true, ownerTurns: true } }),
     sendTurn: (_: string, cmd: Command) => { sent.push(cmd); return true },
   }
   const daemon = { hub, generation: () => 1, nodes: { byHost: () => ({ nodeId: "mac", generation: 1, ownerId: OWNER.id }) } }
@@ -2394,7 +2394,7 @@ it("原生任务使用会话指定的目录和思考深度，用量只从匹配�
   let controls = false
   const hub = {
     onTurn: undefined as ((node: string, state: State) => void) | undefined,
-    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, ownerTurns: true, sessionControls: controls || undefined } }),
+    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, employeeChecks: true, ownerTurns: true, sessionControls: controls || undefined } }),
     sendTurn: (_node: string, cmd: Command) => { sent.push(cmd); return true },
   }
   const daemon = {
@@ -2513,7 +2513,7 @@ it("synchronizes a bound owner's Codex pair without a turn and ignores late or f
   let local: { at: number; model: string; thought: string } | undefined
   const hub = {
     onCodexChange: undefined as ((node: string, scope: string) => void) | undefined,
-    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, ownerTurns: true, sessionControls: true, codexSettings: true, personalSettings: true } }),
+    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, employeeChecks: true, ownerTurns: true, sessionControls: true, codexSettings: true, personalSettings: true } }),
     rpc: async (_node: string, method: string, p: Params) => {
       if (method !== "codexSettings") throw Error()
       writes.push(p)
@@ -2558,7 +2558,7 @@ it.each(["zcode", "deepseek"])("synchronizes bound %s settings without sending m
   let local: { at: number; model: string; thought: string } | undefined
   const hub = {
     onCodexChange: undefined as ((node: string, scope: string) => void) | undefined,
-    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, ownerTurns: true, sessionControls: true, desktopSettings: true } }),
+    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, employeeChecks: true, ownerTurns: true, sessionControls: true, desktopSettings: true } }),
     rpc: async (_node: string, method: string, p: Params) => {
       if (method !== "desktopSettings") throw Error()
       writes.push(p)
@@ -2682,12 +2682,35 @@ it("桌面回执缓慢时先返回已保存的模型，设置不会自动重试"
   } finally { await f.close() }
 })
 
+it("只根据本轮原始文本启用计划，客户端字段、文件路径和普通任务不切换模式", async () => {
+  const ownerId = OWNER.id, id = "plan-agent", hostId = "plan-host"
+  const agent = makeAgent(ownerId, { id, nodeGeneration: 1,
+    host: { id: hostId, name: hostId, ownerId, kind: "daemon", os: "linux" },
+    profile: { id, name: id, ownerId, hostId, cwd: "/tmp", preset:"codex" } })
+  const sendTurn = vi.fn(() => true)
+  const hub = { nodeStatus: () => ({ online:true, hello:{ turns:true, ownerTurns:true, employeeTurns:true, employeeChecks:true } }), sendTurn }
+  const daemon = { hub, generation: () => 1, nodes: { byHost: () => ({ nodeId: hostId, generation: 1, ownerId }) } }
+  const f = await start({ agent, acpDaemon: daemon as never })
+  try {
+    for (const [text, plan] of [["/plan 整理库存",true],["请只做方案，不改文件",true],["/plan.md 的内容",false],["实施之前的计划",false]] as const) {
+      const cid = await f.createConversation(id)
+      const res = await f.post(CONVERSATIONS + "/" + cid + "/messages", { text, planOnly:!plan, clientMessageId:"plan-" + cid })
+      expect(res.statusCode).toBe(200)
+      const sent = sendTurn.mock.calls.at(-1) as unknown as [string, {planOnly?:true,text:string,reportFiles?:true}]
+      expect(sent[1].planOnly).toBe(plan || undefined)
+      expect(sent[1].reportFiles).toBe(plan ? undefined : true)
+      if (plan) expect(sent[1].text).toMatch(/^本轮仅制定方案/)
+      expect(f.store.messages(cid)[0]!.content).toBe(text)
+    }
+  } finally { await f.close() }
+})
+
 it.each(["codex", "zcode", "deepseek"] as const)("%s 旧节点不能把尚未确认权限的请求当自主任务", async preset => {
   const ownerId = OWNER.id, id = "old-agent", hostId = "old-host"
   const agent = makeAgent(ownerId, { id, nodeGeneration: 1,
     host: { id: hostId, name: hostId, ownerId, kind: "daemon", os: "linux" },
     profile: { id, name: id, ownerId, hostId, cwd: "/tmp", preset } })
-  const hub = { nodeStatus: () => ({ online:true, hello:{ turns:true, ownerTurns:true, sessionGuards:true, isolatedSelection:true } }),
+  const hub = { nodeStatus: () => ({ online:true, hello:{ turns:true, ownerTurns:true, employeeTurns:true, sessionGuards:true, isolatedSelection:true } }),
     sendTurn: vi.fn() }
   const daemon = { hub, generation: () => 1, nodes: { byHost: () => ({ nodeId: hostId, generation: 1, ownerId }) } }
   const f = await start({ agent, acpDaemon: daemon as never })
@@ -2695,7 +2718,7 @@ it.each(["codex", "zcode", "deepseek"] as const)("%s 旧节点不能把尚未确
     const cid = await f.createConversation(id)
     const res = await f.post(CONVERSATIONS + "/" + cid + "/messages", { text:"test", clientMessageId:"no-downgrade" })
     expect(res.statusCode).toBe(409)
-    expect(res.json()).toMatchObject({code:"daemon_upgrade_required", error:expect.stringContaining("0.30.0")})
+    expect(res.json()).toMatchObject({code:"daemon_upgrade_required", error:expect.stringContaining("0.31.0")})
     expect(hub.sendTurn).not.toHaveBeenCalled()
     expect(f.store.messages(cid)).toEqual([])
   } finally { await f.close() }
@@ -2707,7 +2730,7 @@ it.each(["zcode", "deepseek"] as const)("%s 在写入消息前拦截不支持独
     host: { id: hostId, name: hostId, ownerId, kind: "daemon", os: "linux" },
     profile: { id, name: id, ownerId, hostId, cwd: "/tmp", preset, model: "test-model" } })
   const hub = {
-    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, ownerTurns: true, sessionGuards: true, sessionControls: true } }),
+    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, employeeChecks: true, ownerTurns: true, sessionGuards: true, sessionControls: true } }),
     sendTurn: () => { throw Error("unexpected turn") },
   }
   const daemon = { hub, generation: () => 1, nodes: { byHost: () => ({ nodeId: hostId, generation: 1, ownerId }) } }
@@ -2772,7 +2795,7 @@ it.each(["codex","zcode","deepseek","codeagent"] as const)("%s 的终态自动�
   const sent:Command[] = []
   const hub = {
     onTurn: undefined as ((node: string,state: State) => void) | undefined,
-    nodeStatus: () => ({online:true,hello:{turns:true,employeeTurns:true,sessionGuards:true,ownerTurns:true}}),
+    nodeStatus: () => ({online:true,hello:{turns:true,employeeTurns:true,employeeChecks:true,sessionGuards:true,ownerTurns:true}}),
     sendTurn: (_:string,cmd:Command) => {sent.push(cmd);return true},
   }
   const workspace = vi.fn(async () => ({size:3,data:"YWJj"}))

@@ -271,7 +271,21 @@ export interface AcpPromptOptions {
   onPermissionDenied?: (title: string) => void
 }
 
+// A plan review is a request to switch to execution. Decline it and retain
+// only the proposed deliverable, never the tool transcript or raw input.
+function proposedPlan(preset: string | undefined, params: Record<string, unknown>) {
+  const { toolCall, options } = params
+  if (!isRecord(toolCall) || !isRecord(toolCall.rawInput) || !Array.isArray(options) || options.length !== 2) return
+  const codex = preset === "codex" && toolCall.kind === "switch_mode"
+  if (!codex && !(preset === "zcode" && toolCall.name === "ExitPlanMode")) return
+  const { plan } = toolCall.rawInput
+  if (typeof plan !== "string" || !plan.trim() || plan.length > ACP_MAX_REPLY_CHARS) return
+  if (options.some(o => isRecord(o) && o.kind === "allow_once" && o.optionId === (codex ? "implement_plan" : "approve")) &&
+      options.some(o => isRecord(o) && o.kind === "reject_once" && o.optionId === (codex ? "revise_plan" : "reject"))) return plan
+}
+
 interface ActivePrompt {
+  plan?: string
   final?: { messageId?: string; received: number; explicit: boolean }
   autonomous?: boolean
   ownerPermissions?: boolean
@@ -325,6 +339,35 @@ function sessionModeOption(result: unknown) {
   if (modes.length !== 1 || !isRecord(mode) || mode.type !== "select" || mode.category !== "mode" || !Array.isArray(mode.options)) return
   const options: unknown[] = mode.options.flatMap((o: unknown) => isRecord(o) && Array.isArray(o.options) ? o.options : [o])
   return { mode, options }
+}
+
+// OpenMA does not categorize this selector. Codex uses the same id and
+// reports a category. Distinguish an unsupported option from a broken one.
+function collaboration(result: unknown) {
+  if (!isRecord(result) || !Array.isArray(result.configOptions)) return
+  const items = result.configOptions.filter(o => isRecord(o) && o.id === "collaboration_mode")
+  if (!items.length) return
+  const item = items[0]
+  if (items.length !== 1 || !isRecord(item) || item.type !== "select" || !Array.isArray(item.options) ||
+      (item.currentValue !== "default" && item.currentValue !== "plan")) return null
+  const values = item.options.filter(isRecord).map(o => o.value)
+  if (values.filter(v => v === item.currentValue).length !== 1) return null
+  return { current: item.currentValue, values }
+}
+
+function offersMode(result: unknown, value: string, current = true) {
+  const parsed = sessionModeOption(result)
+  return !!parsed && (!current || parsed.mode.currentValue === value) &&
+    parsed.options.filter(o => isRecord(o) && o.value === value).length === 1
+}
+
+// Some bridges send an effort/speed delta without a session catalog.
+// A snapshot containing a model or permission selector is never a delta.
+function preferenceDelta(result: Record<string, unknown>) {
+  return Array.isArray(result.configOptions) && result.configOptions.length > 0 &&
+    result.configOptions.every(o => isRecord(o) &&
+      typeof o.id === "string" && ["effort", "thought", "reasoning_effort", "fast-mode"].includes(o.id) &&
+      (o.category === undefined || o.category === "thought_level" || o.category === "speed"))
 }
 
 function codexFullAccessOption(result: unknown) {
@@ -712,23 +755,30 @@ export class AcpConnection {
         selection?.options.filter(o => isRecord(o) && o.value === value).length === 1
     }
     this.thought = thoughtOption(result, this.nativeHarness)
-    const session = initial ?? validateSession({ ...result as object, sessionId: this.commandSession }, this.guarded, this.nativeHarness, this.preset)
+    const session = initial ?? validateSession({ ...result as object, sessionId: this.commandSession },
+      this.guarded || this.preset === "codex", this.nativeHarness, this.preset)
+    // Model and effort writes can refresh the available collaboration modes.
+    // Keep an advertised selector mandatory even if a later response omits it.
+    if (!this.confirmedMode) {
+      const next = collaboration(result)
+      if (next !== undefined) this.collaborationOption = next
+    }
     // Effort-only updates omit the catalog. An explicit empty list revokes all choices.
     if (session && (initial || session.hasCatalog)) {
       this.availableModels = session.ids
       this.providers = session.providers
       this.ambiguousModels = session.ambiguous
     }
-    if (!this.guarded) return
+    if (!this.guarded && this.preset !== "codex") return
     this.reportedModel = typeof session?.current === "string" && session.ids.includes(session.current) ? session.current : undefined
     if (!session) this.thought = undefined
   }
 
-  checkSelection() {
+  checkSelection(strict = this.guarded) {
     if (this.expectedModel && (this.ambiguousModels.has(this.expectedModel) ||
         (this.preset === "codex" && !this.availableModels.includes(this.expectedModel))))
       throw new AcpError(ACP_ERROR.MODEL_UNAVAILABLE)
-    if (!this.guarded) return
+    if (!strict) return
     if (this.expectedModel && (!this.reportedModel || resolveModelId(this.preset, this.availableModels, this.expectedModel) !== this.reportedModel))
       throw new AcpError(ACP_ERROR.SELECTION_MISMATCH)
     if (this.expectedThought && this.thought?.current !== this.expectedThought)
@@ -750,6 +800,9 @@ export class AcpConnection {
   }
   private fullAccessOption = false
   private employeeOption?: string
+  private canPlan = false
+  private collaborationOption?: ReturnType<typeof collaboration>
+  private employeePlan = false
   private confirmedMode?: string
   private commandSession?: string
   private earlySkills?: { sessionId: string; names: string[]; compact: boolean }
@@ -921,6 +974,8 @@ export class AcpConnection {
     this.expectedThought = undefined
     this.fullAccessOption = false
     this.employeeOption = this.confirmedMode = undefined
+    this.employeePlan = this.canPlan = false
+    this.collaborationOption = undefined
     this.codexWorkspace = false
     this.compact = false
     this.usage = undefined
@@ -937,8 +992,8 @@ export class AcpConnection {
       this.commandSession = session?.sessionId
       this.fullAccessOption = codexFullAccessOption(result) !== undefined
       const mode = employeeMode(this.preset)
-      if (mode && sessionModeOption(result)?.options.filter(o => isRecord(o) && o.value === mode).length === 1)
-        this.employeeOption = mode
+      if (mode && offersMode(result, mode, false)) this.employeeOption = mode
+      this.canPlan = this.preset === "zcode" && offersMode(result, "plan", false)
       this.readSelection(result, session)
       if (this.earlySkills && this.earlySkills.sessionId === session?.sessionId) {
         this.reportedSkills = this.earlySkills.names
@@ -980,34 +1035,60 @@ export class AcpConnection {
       result => isRecord(result) && result.title === title ? true : null)
   }
 
-  /** Apply the preset's advertised mode after model/effort selection, including on session/load. */
-  async prepareEmployeeTurn(sessionId: string, signal: AbortSignal, verifiedHarness?: (id: string) => boolean): Promise<void> {
-    const value = this.employeeOption
+  private checkEmployeeSelection() {
+    if (!this.confirmedMode) throw new AcpError("employee_mode_unavailable")
+    this.checkSelection(true)
+  }
+
+  /** Verify a fresh or resumed session only after all dependent settings have settled. */
+  async prepareEmployeeTurn(sessionId: string, signal: AbortSignal, verifiedHarness?: (id: string) => boolean, planOnly = false): Promise<void> {
     this.confirmedMode = undefined
+    this.employeePlan = planOnly
     signal.throwIfAborted()
     if (this.commandSession !== sessionId) throw new AcpError("employee_mode_unavailable")
+    this.expectedModel ??= this.reportedModel
+    this.expectedThought ??= this.thought?.current
+    const target = planOnly ? "plan" : "default"
+    const value = this.preset === "zcode" && planOnly ? (this.canPlan ? "plan" : undefined) : this.employeeOption
     if (!value) {
-      // The desktop Harness advertises only model and effort. Its local profile
-      // checks both permission knobs on the exact session before ACP returns.
+      // Native Harness exposes model and effort only. Its per-launch receipt
+      // already verifies both permission knobs for this exact session.
       if (!this.nativeHarness || !verifiedHarness?.(sessionId)) throw new AcpError("employee_mode_unavailable")
-      this.checkSelection()
+      this.checkSelection(true)
       this.confirmedMode = employeeMode("deepseek")
       return
     }
+    const plan = this.collaborationOption
+    if (plan === null) throw new AcpError("employee_plan_unavailable")
+    if (plan && plan.current !== target) {
+      if (plan.values.filter(v => v === target).length !== 1) throw new AcpError("employee_plan_unavailable")
+      try {
+        await this.request("session/set_config_option", { sessionId, configId:"collaboration_mode", value:target }, signal,
+          result => collaboration(result)?.current === target && offersMode(result, value, false) ? true : null)
+      } catch {
+        signal.throwIfAborted()
+        throw new AcpError("employee_plan_unavailable")
+      }
+    }
+    let error = "employee_mode_unavailable"
     try {
-      await this.request("session/set_config_option", { sessionId, configId: "mode", value }, signal, result => {
-        const selected = sessionModeOption(result)
-        if (selected?.mode.currentValue !== value ||
-            selected.options.filter(o => isRecord(o) && o.value === value).length !== 1) return null
+      await this.request("session/set_config_option", { sessionId, configId:"mode", value }, signal, result => {
+        if (!offersMode(result, value)) return null
+        const actual = collaboration(result)
+        if ((plan || actual !== undefined) && actual?.current !== target) {
+          error = "employee_plan_unavailable"
+          return null
+        }
+        this.collaborationOption = actual
         this.readSelection(result)
         this.confirmedMode = value
         return true
       })
     } catch {
       signal.throwIfAborted()
-      throw new AcpError("employee_mode_unavailable")
+      throw new AcpError(error)
     }
-    this.checkSelection()
+    this.checkEmployeeSelection()
   }
 
   /** Only the local Daemon may request this, after checking the owner grant for this scope. */
@@ -1047,9 +1128,10 @@ export class AcpConnection {
       || (onPermissionDenied !== undefined && typeof onPermissionDenied !== "function"))) {
       throw new AcpError(ACP_ERROR.INVALID_PROMPT)
     }
-    this.checkSelection()
-    if (options?.autonomous && (this.commandSession !== sessionId || !this.confirmedMode ||
-        this.confirmedMode !== employeeMode(this.preset))) throw new AcpError("employee_mode_unavailable")
+    if (options?.autonomous) {
+      if (this.commandSession !== sessionId) throw new AcpError("employee_mode_unavailable")
+      this.checkEmployeeSelection()
+    } else this.checkSelection()
     this.usage = undefined
     const { value, text: collected } = await this.request(
       METHOD_PROMPT,
@@ -1355,8 +1437,10 @@ export class AcpConnection {
     if (method === METHOD_PERMISSION) {
       // An unexpected permission gate is a failed execution, never a business form or a blanket approval.
       if (this.active?.autonomous && isRecord(params) && params.sessionId === this.active.sessionId) {
+        const plan = this.employeePlan && proposedPlan(this.preset, params)
+        if (plan) this.active.plan = plan
         this.send({ ...reply, result: { outcome: { outcome: "cancelled" } } })
-        this.fail("employee_permission_required")
+        if (!plan) this.fail("employee_permission_required")
         return
       }
       if (this.offerPermission(requestId, params)) return
@@ -1530,7 +1614,7 @@ export class AcpConnection {
       return
     }
     // 先取已收集的文本，再结束在途状态（detach 会清空 active）。
-    const text = entry.method === METHOD_PROMPT ? (this.active?.text ?? "") : ""
+    const text = entry.method === METHOD_PROMPT ? (this.active?.plan ?? this.active?.text ?? "") : ""
     this.detach(entry)
     entry.resolve({ value, text })
   }
@@ -1543,20 +1627,44 @@ export class AcpConnection {
     }
   }
 
+  private updateEmployeeSelection(update: Record<string, unknown>) {
+    const confirmed = this.confirmedMode
+    const invalidate = (code: string) => {
+      this.confirmedMode = undefined
+      return code
+    }
+    if (update.sessionUpdate === "current_mode_update") {
+      if (confirmed && update.currentModeId !== confirmed) return invalidate("employee_permission_required")
+      return
+    }
+    if (confirmed && preferenceDelta(update)) {
+      if (Array.isArray(update.configOptions)) {
+        const levels = update.configOptions.filter(o => o.id !== "fast-mode")
+        if (levels.length > 1) return invalidate("employee_configuration_changed")
+        if (levels.length) this.thought = thoughtOption(update, this.nativeHarness)
+      }
+    } else {
+      this.readSelection(update)
+      if (!confirmed) return
+      const native = this.nativeHarness && !this.employeeOption
+      if ((!native || !Array.isArray(update.configOptions) || update.configOptions.some(o => isRecord(o) && o.id === "mode")) &&
+          !offersMode(update, confirmed)) return invalidate("employee_permission_required")
+      const plan = collaboration(update)
+      if ((this.collaborationOption || plan !== undefined) && plan?.current !== (this.employeePlan ? "plan" : "default"))
+        return invalidate("employee_configuration_changed")
+      this.collaborationOption = plan
+    }
+    try { this.checkSelection(true) } catch { return invalidate("employee_configuration_changed") }
+  }
+
   private onUpdate(params: unknown): void {
     if (!isRecord(params) || !isRecord(params.update)) return
     const { update } = params
     if (this.commandSession && params.sessionId === this.commandSession) {
-      if (this.confirmedMode && (
-        (update.sessionUpdate === "current_mode_update" && update.currentModeId !== this.confirmedMode) ||
-        (update.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions) &&
-          update.configOptions.some(o => isRecord(o) && o.id === "mode") &&
-          sessionModeOption(update)?.mode.currentValue !== this.confirmedMode)
-      )) {
-        this.confirmedMode = undefined
-        if (this.active?.autonomous) return this.fail("employee_permission_required")
+      if (update.sessionUpdate === "config_option_update" || update.sessionUpdate === "current_mode_update") {
+        const error = this.updateEmployeeSelection(update)
+        if (error && this.active?.autonomous) return this.fail(error)
       }
-      if (update.sessionUpdate === "config_option_update") this.readSelection(update)
       if (update.sessionUpdate === "current_mode_update" && update.currentModeId !== "workspace-write" &&
           update.currentModeId !== "agent" && update.currentModeId !== "agent-full-access") this.codexWorkspace = false
       if (update.sessionUpdate === "usage_update") {

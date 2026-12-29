@@ -69,6 +69,17 @@ export const threadInfo = z.object({ thread: z.object({
   id: z.string(), cwd: z.string(), path: z.string().nullish(), model: z.string().nullable(), reasoningEffort: z.string().nullable(),
   status: z.object({ type: z.string() }).optional(),
 }) })
+// thread/read omits live permissions. Only the already verified desktop
+// writer may return these settings. Never supply resume overrides or history.
+const liveSettings = threadInfo.extend({
+  cwd: z.string(), model: z.string(), reasoningEffort: z.string().nullable(),
+  approvalPolicy: z.literal("never"), sandbox: z.object({ type: z.literal("dangerFullAccess") }),
+  collaborationMode: z.object({
+    mode: z.enum(["default", "plan"]),
+    settings: z.object({ model: z.string(), reasoning_effort: z.string().nullable() }),
+  }),
+})
+
 export const models = z.object({ data: z.array(z.object({
   model: z.string(), supportedReasoningEfforts: z.array(z.object({ reasoningEffort: z.string() })),
 })) })
@@ -102,7 +113,24 @@ export async function desktopTurn(
       if (thread.status?.type !== "idle") throw busy()
       return thread
     }
+    async function verifyEmployee(thread: z.infer<typeof threadInfo>["thread"]) {
+      if (!frame.employee) return
+      if (!client?.shared) throw new AcpError("employee_mode_unavailable")
+      const live = liveSettings.safeParse(await client.call("thread/resume", { threadId, excludeTurns:true }))
+      if (!live.success) throw new AcpError("employee_mode_unavailable")
+      const state = live.data
+      if (state.thread.id !== threadId || state.cwd !== frame.cwd || state.thread.cwd !== frame.cwd ||
+          state.thread.status?.type !== "idle" || state.thread.path?.includes("/archived_sessions/")) throw busy()
+      const settings = state.collaborationMode.settings
+      if (settings.model !== thread.model || settings.reasoning_effort !== thread.reasoningEffort ||
+          state.model !== thread.model || state.thread.model !== thread.model ||
+          state.reasoningEffort !== thread.reasoningEffort || state.thread.reasoningEffort !== thread.reasoningEffort)
+        throw new AcpError("codex_desktop_settings")
+      if (state.collaborationMode.mode !== (frame.planOnly ? "plan" : "default"))
+        throw new AcpError("employee_plan_unavailable")
+    }
     const thread = await verify()
+    await verifyEmployee(thread)
     const emptyQueue = async () => queue.parse(await client!.call("thread/queue/list", { threadId, limit: 1 }))
     await emptyQueue()
     const recent = async () => page.parse(await client!.call("thread/turns/list", {
@@ -136,6 +164,7 @@ export async function desktopTurn(
     if (latest.model !== thread.model || latest.reasoningEffort !== (effort || thread.reasoningEffort))
       throw new AcpError("codex_desktop_settings")
     await emptyQueue()
+    await verifyEmployee(latest)
     preflight()
     onSubmitting?.()
     signal.throwIfAborted()

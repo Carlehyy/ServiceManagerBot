@@ -213,6 +213,15 @@ export function continuationPrefix(messages: readonly EmployeeMessage[], budget 
   }
 }
 
+// Decide from this turn only. Never interpret history, file prompts or
+// client-supplied flags as permission to change a session's mode.
+function planningRequest(text: string) {
+  const match = /^\/plan(?:\s+|$)/i.exec(text)
+  if (!match && !/^(?:plan only\b|(?:请(?:你)?\s*)?(?:只|仅)(?:需|要)?(?:做|给出|制定|输出|提供|写|出|生成)?(?:方案|计划|规划)(?=[\s，。！？：、,.:!?]|$))/i.test(text)) return
+  const goal = match ? text.slice(match[0].length).trim() : text
+  return "本轮仅制定方案，不实施、不修改文件。直接回复方案正文。\n" + (goal || "请询问需要规划的目标。")
+}
+
 function withFiles(agent: EmployeeAgent, conversation: EmployeeConversation, text: string, promptText: string) {
   if (
     agent.ownerId === conversation.ownerId &&
@@ -992,6 +1001,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       const history = binding
         ? ""
         : (continuationPrefix(store.recentMessages(conversation.id, turn.userMessage.id, REPLAY_SCAN))?.prompt ?? "")
+      const plan = employeeMode(target.preset) && planningRequest(text)
       done = runtime.turns!.track(
         { ...target, id, conversationId: conversation.id, ownerId: conversation.ownerId, username, deadline },
         active,
@@ -1004,7 +1014,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           model: target.model,
           thought: conversation.ownerId === agent.ownerId ? conversation.thought : undefined,
           preset: target.preset,
-          text: withFiles(agent, conversation, text, text),
+          ...(plan ? { planOnly: true, text: plan } : { text: withFiles(agent, conversation, text, text) }),
           history,
           required: !!binding,
         },

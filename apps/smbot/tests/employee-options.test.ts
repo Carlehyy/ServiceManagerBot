@@ -1,0 +1,149 @@
+import { expect, it } from "vitest"
+import { AcpConnection, type AcpTransportSink } from "../src/agent/acp/stdio.js"
+import { employeeMode } from "../src/agent/acp/presets.js"
+
+const select = (id: string, category: string, currentValue: string, values: string[]) =>
+  ({ id, category, currentValue, type: "select", options: values.map(value => ({ value })) })
+type Option = ReturnType<typeof select>
+type Preset = "codex" | "zcode" | "deepseek"
+const presets: Preset[] = ["codex", "zcode", "deepseek"]
+
+async function session(preset: Preset, plan = false, mutate?: (options: Option[]) => Option[]) {
+  const signal = AbortSignal.timeout(5000)
+  const mode = employeeMode(preset)!
+  const sid = "thread"
+  const writes: string[] = []
+  let prompts = 0, promptId = 0
+  let deliver!: (msg: object) => void
+  const options = [
+    select("model", "model", "a", ["a", "b"]),
+    select(preset === "codex" ? "reasoning_effort" : preset === "zcode" ? "thought" : "effort", "thought_level", "high", ["high", "low"]),
+    select("mode", "mode", preset === "zcode" && plan ? "plan" : "default", ["default", "plan", mode]),
+  ]
+  if (preset !== "zcode") options.push(select("collaboration_mode", preset === "codex" ? "collaboration_mode" : "",
+    plan ? "plan" : "default", ["plan","default"]))
+  const conn = new AcpConnection((sink: AcpTransportSink) => {
+    deliver = msg => sink.data(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n")
+    return { stderrBytes:0, endInput() { sink.exit(0,null) }, terminate() {}, kill() {}, write(data) {
+      const { method, id, params } = JSON.parse(data)
+      if (method === "session/prompt") { prompts++; promptId = id; return true }
+      if (method === "session/set_config_option") {
+        writes.push(params.configId+"="+params.value)
+        const item = options.find(o => o.id === params.configId)!
+        item.currentValue = params.value
+      }
+      const result = method === "initialize" ? {protocolVersion:1,agentCapabilities:{loadSession:true}} :
+        { sessionId:sid, configOptions: params.configId === "mode" && mutate ? mutate(structuredClone(options)) : options }
+      queueMicrotask(() => deliver({id,result}))
+      return true
+    } }
+  }, {preset, model:"a", sessionCwd:"/synthetic"})
+  await conn.initialize(signal)
+  if (plan) await conn.loadSession(sid, signal)
+  else await conn.newSession(signal)
+  await conn.applyThought(sid, "high", signal)
+  return {
+    conn, writes, options, deliver, finish: () => deliver({id:promptId,result:{stopReason:"end_turn"}}), sent: () => prompts,
+    prepare: (planOnly = false) => conn.prepareEmployeeTurn(sid, signal, undefined, planOnly),
+    send: () => conn.prompt(sid,"test",signal,{autonomous:true,finalOnly:true}),
+    update: (configOptions: unknown[], sessionId = sid) => deliver({method:"session/update",
+      params:{sessionId,update:{sessionUpdate:"config_option_update",configOptions}}}),
+  }
+}
+
+it.each(presets)("%s 新建或恢复时核对最终模型、档位和计划状态", async preset => {
+  for (const [index, value, code] of [[0,"b","acp_selection_mismatch"],[1,"low","thought_unavailable"]] as const) {
+    const s = await session(preset, false, opts => { opts[index]!.currentValue = value; return opts })
+    try {
+      await expect(s.prepare()).rejects.toMatchObject({code})
+      expect(s.sent()).toBe(0)
+    } finally { s.conn.close() }
+  }
+})
+
+it.each(presets)("%s 恢复旧计划时正常任务回到执行，明确的计划任务保持计划", async preset => {
+  for (const planOnly of [true,false]) {
+    const s = await session(preset, true)
+    try {
+      await s.prepare(planOnly)
+      const mode = s.options.find(o=>o.id==="mode")!
+      const plan = s.options.find(o=>o.id==="collaboration_mode")
+      expect(mode.currentValue).toBe(preset==="zcode" && planOnly ? "plan" : employeeMode(preset))
+      if (plan) expect(plan.currentValue).toBe(planOnly?"plan":"default")
+    } finally { s.conn.close() }
+  }
+})
+
+it.each(presets)("%s 完整快照丢失权限、撤回选项或重名时不发送", async preset => {
+  for (const change of ["missing","withdrawn","duplicate"]) {
+    const s = await session(preset)
+    try {
+      await s.prepare()
+      const options = structuredClone(s.options)
+      if (change==="missing") options.splice(2,1)
+      if (change==="withdrawn") options[2]!.options.pop()
+      if (change==="duplicate") options.push(options[2]!)
+      s.update(options)
+      await expect(s.send()).rejects.toMatchObject({code:"employee_mode_unavailable"})
+      expect(s.sent()).toBe(0)
+    } finally { s.conn.close() }
+  }
+})
+
+it.each(presets)("%s 局部档位更新与其他会话互不干扰，运行中降权拒绝交付", async preset => {
+  const s = await session(preset)
+  try {
+    await s.prepare()
+    s.update([s.options[1]])
+    s.update([], "unrelated")
+    const result = s.send()
+    expect(s.sent()).toBe(1)
+    s.update(s.options.filter(o => o.id !== "mode"))
+    await expect(result).rejects.toMatchObject({code:"employee_permission_required"})
+  } finally { s.conn.close() }
+})
+
+it.each(["codex","deepseek"] as const)("%s 协作模式丢失或回读不一致不发送", async preset => {
+  for (const drop of [false,true]) {
+    const s = await session(preset, true, opts => {
+      if (drop) opts.pop()
+      else opts.at(-1)!.currentValue = "plan"
+      return opts
+    })
+    try {
+      await expect(s.prepare()).rejects.toMatchObject({code:"employee_plan_unavailable"})
+      expect(s.sent()).toBe(0)
+    } finally { s.conn.close() }
+  }
+})
+
+it.each(["codex","zcode"] as const)("%s 仅交付本轮计划正文，不批准实施，不接受其他操作", async preset => {
+  for (const valid of [true,false]) {
+    const s = await session(preset)
+    try {
+      await s.prepare(true)
+      const answer = s.send()
+      const codex = preset === "codex"
+      s.deliver({method:"session/request_permission",id:47,params:{sessionId:"thread",
+        toolCall: { kind:valid && codex ? "switch_mode" : "other", name:valid && !codex ? "ExitPlanMode" : "tool",
+          rawInput:{plan:"方案正文",other:"internal"} },
+        options:[{kind:"allow_once",optionId:codex?"implement_plan":"approve"},{kind:"reject_once",optionId:codex?"revise_plan":"reject"}]}})
+      s.finish()
+      if (valid) await expect(answer).resolves.toMatchObject({text:"方案正文"})
+      else await expect(answer).rejects.toMatchObject({code:"employee_permission_required"})
+    } finally { s.conn.close() }
+  }
+})
+
+it.each(presets)("%s 发出后模型或思考档位改变时不交付", async preset => {
+  for (const index of [0,1]) {
+    const s = await session(preset)
+    try {
+      await s.prepare()
+      const result = s.send()
+      s.options[index]!.currentValue = index ? "low" : "b"
+      s.update(index ? [s.options[index]] : s.options)
+      await expect(result).rejects.toMatchObject({code:"employee_configuration_changed"})
+    } finally { s.conn.close() }
+  }
+})

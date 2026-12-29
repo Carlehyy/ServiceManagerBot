@@ -53,6 +53,7 @@ export const turnCommand = z.discriminatedUnion("t", [
     deadline: seq,
     cwd: z.string().max(4096),
     preset: z.string().max(64),
+    planOnly: z.literal(true).optional(),
     reportFiles: z.literal(true).optional(),
     reportSteps: z.literal(true).optional(),
     // Preserve platform control across turns even before the owner selects a non-default effort.

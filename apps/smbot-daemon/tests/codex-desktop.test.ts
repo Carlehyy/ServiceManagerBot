@@ -220,3 +220,26 @@ it.each(["active", "unknown"])("never adds a question while the owner thread is 
   await expect(s.run()).rejects.toMatchObject({ code: "codex_session_busy" })
   expect(s.call.mock.calls.map(([method]) => method)).not.toContain("thread/queue/add")
 })
+
+it.each(["ok","mode","approval","plan","model","effort","nested","missing"] as const)(
+  "数字员工桌面代发在入队前核对实时权限、协作模式与选择 %s", async scenario => {
+    const s = fixture()
+    s.frame.employee = {conversationId:randomUUID(),ownerId:1,agentOwnerId:1,hostId:"mac",agentId:"demo"}
+    let reads = 0
+    const call: DesktopClient["call"] = async (method,p) => {
+      if (method !== "thread/resume") return s.call(method,p)
+      expect(p).toEqual({threadId:s.threadId,excludeTurns:true})
+      const change = ++reads < 2 ? "ok" : scenario
+      if (change === "missing") return {}
+      return {thread:s.thread,cwd:s.thread.cwd,model:change==="model"?"other":"m",reasoningEffort:change==="effort"?"low":"max",
+        approvalPolicy:change==="approval"?"on-request":"never",sandbox:{type:change==="mode"?"workspaceWrite":"dangerFullAccess"},
+        collaborationMode:{mode:change==="plan"?"plan":"default",
+          settings:{model:"m",reasoning_effort:change==="nested"?"low":"max"}}}
+    }
+    const result = desktopTurn(async()=>({call,close:s.close,shared:true}),s.threadId,s.frame,s.controller.signal,s.authorize)
+    if (scenario==="ok") await expect(result).resolves.toBe(s.frame.id)
+    else await expect(result).rejects.toMatchObject({code:scenario==="plan"?"employee_plan_unavailable":
+      scenario==="model"||scenario==="effort"||scenario==="nested"?"codex_desktop_settings":"employee_mode_unavailable"})
+    expect(reads).toBe(2)
+    expect(s.call.mock.calls.filter(([m])=>m==="thread/queue/add")).toHaveLength(scenario==="ok"?1:0)
+  })
