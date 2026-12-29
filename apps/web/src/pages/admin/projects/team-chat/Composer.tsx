@@ -107,7 +107,8 @@ export function Composer({ viewer, peer, name, sent, children, drafts, draft, wo
     }
   }
 
-  return <form className="flex min-h-0 flex-1 flex-col" onSubmit={submit}
+  // Bound the draft and attachments by the conversation's actual height, including when a reminder is open.
+  return <form className="no-scrollbar! -m-1 flex min-h-0 flex-1 flex-col overflow-y-auto p-1 [container-type:size]" onSubmit={submit}
     onDragEnter={event => { if (event.dataTransfer.types.includes('Files')) upload.handleDragEnter(event) }}
     onDragOver={upload.handleDragOver} onDragLeave={upload.handleDragLeave}
     onDrop={event => {
@@ -122,42 +123,44 @@ export function Composer({ viewer, peer, name, sent, children, drafts, draft, wo
     }}>
     {children}
     <div className="flex shrink-0 flex-col gap-2 border-t pt-3">
-      {draft?.reply && <div className="flex items-center gap-2 border-s-2 ps-2 text-xs text-muted-foreground">
-        <span className="min-w-0 flex-1 truncate">回复 {draft.reply.mine ? '我' : peer} · {draft.reply.text}</span>
-        <Button type="button" size="icon-xs" variant="ghost" aria-label="取消引用" disabled={pending}
-          onClick={() => patch({ reply: undefined })}><X /></Button>
-      </div>}
-      {draft?.task && <div className="flex items-center gap-2 text-sm">
-        <ClipboardList className="size-4 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{task ? task.project.name + ' · ' + task.title : '关联任务不可用，请移除后重选'}</span>
-        <Button type="button" size="icon-xs" variant="ghost" aria-label="移除关联任务" disabled={pending}
-          onClick={() => patch({ task: undefined })}><X /></Button>
-      </div>}
-      {failed && <ChatError title="消息发送失败" retry={() => void submit()} />}
-      {warning && <p className="text-xs text-destructive" role="alert">{warning}</p>}
       <Input {...upload.getInputProps()} className="hidden" aria-label="选择附件" disabled={pending}
         onChange={event => {
           if (event.target.files) add(event.target.files)
           event.target.value = ''
         }} />
-      {files.length > 0 && <p className="text-xs text-muted-foreground">附件仅暂存在本页，刷新或关闭前请先发送。</p>}
-      {files.length > 0 && <div className="no-scrollbar! flex max-h-32 flex-wrap gap-2 overflow-y-auto p-1" aria-label="待发送附件">
-        {files.map(({ file, id, preview }) => <div className="flex min-w-0 max-w-full items-center gap-2" key={id}>
-          {/^image\/(png|gif|jpeg|webp)$/.test(file.type) ?
-            <span role="img" aria-label={file.name} className="size-10 shrink-0 bg-contain bg-center bg-no-repeat"
-              style={{ backgroundImage: `url(${preview})` }} /> :
-            <FileType aria-hidden="true" type={getFileType(file.name)} size="sm" />}
-          <div className="flex min-w-0 max-w-40 flex-col gap-0.5">
-            <span className="truncate text-xs font-medium" title={file.name}>{file.name}</span>
-            <span className="text-xs text-muted-foreground">{formatBytes(file.size, 1)}</span>
-          </div>
-          <Button type="button" size="icon-xs" variant="ghost" aria-label={'移除 ' + file.name}
-            disabled={pending} onClick={() => upload.removeFile(id)}><X /></Button>
-        </div>)}
-      </div>}
+      <div className="no-scrollbar! flex max-h-[clamp(3rem,25cqh,10rem)] flex-col gap-2 overflow-y-auto overscroll-contain empty:hidden">
+        {draft?.reply && <div className="flex items-center gap-2 border-s-2 ps-2 text-xs text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate">回复 {draft.reply.mine ? '我' : peer} · {draft.reply.text}</span>
+          <Button type="button" size="icon-xs" variant="ghost" aria-label="取消引用" disabled={pending}
+            onClick={() => patch({ reply: undefined })}><X /></Button>
+        </div>}
+        {draft?.task && <div className="flex items-center gap-2 text-sm">
+          <ClipboardList className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{task ? task.project.name + ' · ' + task.title : '关联任务不可用，请移除后重选'}</span>
+          <Button type="button" size="icon-xs" variant="ghost" aria-label="移除关联任务" disabled={pending}
+            onClick={() => patch({ task: undefined })}><X /></Button>
+        </div>}
+        {failed && <ChatError title="消息发送失败" retry={() => void submit()} />}
+        {warning && <p className="text-xs text-destructive" role="alert">{warning}</p>}
+        {files.length > 0 && <p className="text-xs text-muted-foreground">附件仅暂存在本页，刷新或关闭前请先发送。</p>}
+        {files.length > 0 && <div className="flex flex-wrap gap-2 p-1" aria-label="待发送附件">
+          {files.map(({ file, id, preview }) => <div className="flex min-w-0 max-w-full items-center gap-2" key={id}>
+            {/^image\/(png|gif|jpeg|webp)$/.test(file.type) ?
+              <span role="img" aria-label={file.name} className="size-10 shrink-0 bg-contain bg-center bg-no-repeat"
+                style={{ backgroundImage: `url(${preview})` }} /> :
+              <FileType aria-hidden="true" type={getFileType(file.name)} size="sm" />}
+            <div className="flex min-w-0 max-w-40 flex-col gap-0.5">
+              <span className="truncate text-xs font-medium" title={file.name}>{file.name}</span>
+              <span className="text-xs text-muted-foreground">{formatBytes(file.size, 1)}</span>
+            </div>
+            <Button type="button" size="icon-xs" variant="ghost" aria-label={'移除 ' + file.name}
+              disabled={pending} onClick={() => upload.removeFile(id)}><X /></Button>
+          </div>)}
+        </div>}
+      </div>
       <InputGroup className={isDragging ? 'bg-accent' : undefined}>
         <InputGroupTextarea ref={input} value={text} readOnly={pending} maxLength={messageLimit}
-          className="no-scrollbar! max-h-32" aria-label="输入消息" placeholder="输入消息，或粘贴图片"
+          className="no-scrollbar! max-h-[clamp(4rem,25cqh,8rem)]" aria-label="输入消息" placeholder="输入消息，或粘贴图片"
           onChange={e => patch({ text: e.target.value })}
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {

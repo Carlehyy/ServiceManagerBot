@@ -129,10 +129,11 @@ function useFeed(username: string, focus: string) {
   return { batch, active, refresh: () => refresh((v) => v + 1) }
 }
 
-export function DecisionNotices({ username, slot, workspaceSlot }: {
+export function DecisionNotices({ username, slot, workspaceSlot, scheduleSlot }: {
   username: string
   slot: HTMLElement | null
   workspaceSlot?: HTMLElement | null
+  scheduleSlot?: HTMLElement | null
 }) {
   const [focus, select] = useState('')
   const [expanded, expand] = useState(false)
@@ -179,6 +180,13 @@ export function DecisionNotices({ username, slot, workspaceSlot }: {
     }, 250)
     return () => clearTimeout(timer)
   }, [visible, delivery])
+  // Chat takes precedence over the schedule footer, including while switching tabs.
+  const target = slot ?? workspaceSlot ?? scheduleSlot
+  const docked = !!scheduleSlot && target === scheduleSlot
+  // The next notice starts at its title even if the previous queue was scrolled to the end.
+  useEffect(() => {
+    if (docked && key) scheduleSlot.scrollTop = 0
+  }, [scheduleSlot, docked, key])
   const surface = slot ? 'chat' : 'workspace'
   useEffect(() => {
     if (!visible || !current) return
@@ -259,8 +267,11 @@ export function DecisionNotices({ username, slot, workspaceSlot }: {
       refresh()
     }
   }
+  const layout = docked
+    ? 'min-w-0 @min-[44rem]/schedule-notice:grid @min-[44rem]/schedule-notice:grid-cols-[minmax(0,1fr)_auto] @min-[44rem]/schedule-notice:items-center'
+    : 'min-w-0'
   const list = others.length > 0 && (
-    <CardContent className="flex min-w-0 flex-col gap-1" aria-live="polite">
+    <CardContent className="col-span-full flex min-w-0 flex-col gap-1 @min-[44rem]/schedule-notice:grid @min-[44rem]/schedule-notice:grid-cols-2 @min-[60rem]/schedule-notice:grid-cols-3" aria-live="polite">
       {(expanded ? others : others.slice(0, 2)).map((r) => (
         <Button
           key={r.key}
@@ -291,11 +302,11 @@ export function DecisionNotices({ username, slot, workspaceSlot }: {
     </CardContent>
   )
   const card = delivery ? (
-    <Card size="sm" aria-label="成果提醒">
-      <CardHeader className="flex flex-col gap-1">
+    <Card size="sm" aria-label="成果提醒" className={layout}>
+      <CardHeader className="flex min-w-0 flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="success-light">已交稿</Badge>
-          <span className="text-xs text-muted-foreground">
+          <span className="min-w-0 truncate text-xs text-muted-foreground">
             {delivery.agent} · V{delivery.version}
             {delivery.finished ? ' · 草稿任务已完成' : ''}
           </span>
@@ -329,9 +340,18 @@ export function DecisionNotices({ username, slot, workspaceSlot }: {
     <p role="status">正在读取提醒…</p>
   )
   function decisionCard({ item, urgent }: Notice) {
+    const Actions = docked ? CardContent : CardFooter
+    const summary = (
+      <>
+        <p className="line-clamp-2 wrap-anywhere text-sm">{item.summary}</p>
+        {item.brief && (
+          <p className="line-clamp-2 wrap-anywhere text-xs text-muted-foreground">建议 · {item.brief.recommendation}</p>
+        )}
+      </>
+    )
     return (
-      <Card size="sm" className="min-w-0" aria-label="决策提醒">
-        <CardHeader className="flex flex-col gap-1">
+      <Card size="sm" className={layout} aria-label="决策提醒">
+        <CardHeader className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={urgent ? 'destructive-light' : 'warning-light'}>
               {urgent ? '立即处理' : item.brief || item.options.length ? '待决策' : '需要协助'}
@@ -351,14 +371,10 @@ export function DecisionNotices({ username, slot, workspaceSlot }: {
           <CardTitle className="line-clamp-2 wrap-anywhere" role="status">
             {item.brief?.question ?? item.title}
           </CardTitle>
+          {docked && summary}
         </CardHeader>
-        <CardContent className="flex flex-col gap-1">
-          <p className="line-clamp-2 wrap-anywhere text-sm">{item.summary}</p>
-          {item.brief && (
-            <p className="line-clamp-2 wrap-anywhere text-xs text-muted-foreground">建议 · {item.brief.recommendation}</p>
-          )}
-        </CardContent>
-        <CardFooter className="flex flex-wrap gap-2">
+        {!docked && <CardContent className="flex flex-col gap-1">{summary}</CardContent>}
+        <Actions className="flex flex-wrap gap-2">
           <Button type="button" size="sm" ref={button} onClick={() => openCard(false)}>
             {item.brief || item.options.length ? '查看并决定' : '查看待办'}
           </Button>
@@ -386,13 +402,11 @@ export function DecisionNotices({ username, slot, workspaceSlot }: {
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
-        </CardFooter>
+        </Actions>
         {list}
       </Card>
     )
   }
-  // Keep the assistant's own dialog first. An inline workspace card still reports the workspace surface.
-  const target = slot ?? workspaceSlot
   return target ? (
     createPortal(card, target)
   ) : (

@@ -251,7 +251,12 @@ function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Pro
         <TabsContent
           key={tab}
           value={tab}
-          className={chatting ? '@container/chat flex min-h-0 min-w-0 flex-col' : tab === 'projects' ? 'flex min-h-96 min-w-0 flex-col' : 'flex min-w-0 flex-col gap-4'}
+          className={chatting
+            ? '@container/chat flex min-h-[27rem] min-w-0 flex-col'
+            : tab === 'projects'
+              // Leave room for the Gantt rows when the directory and toolbar stack above them.
+              ? 'flex min-h-[36rem] min-w-0 flex-col xl:min-h-[28rem]'
+              : 'flex min-w-0 flex-col gap-4'}
         >
           {chatting ? (
             <Suspense fallback={<Skeleton className="flex-1" />}>

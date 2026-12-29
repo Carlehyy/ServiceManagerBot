@@ -54,7 +54,7 @@ export default function TeamChat(props: Props) {
     if (fromList.current) history.back()
     else location.replace(chatAddress())
   }
-  return <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_auto] gap-x-4 @min-[42rem]/chat:grid-cols-[clamp(18rem,28%,21rem)_minmax(0,1fr)]">
+  return <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_fit-content(25%)] gap-x-4 @min-[42rem]/chat:grid-cols-[clamp(18rem,28%,21rem)_minmax(0,1fr)]">
     <Contacts input={input} viewer={viewer} peer={peer} recent={recent} select={select} failed={failed} refresh={refresh}
       projects={data?.projects ?? []} drafts={all} current={contact} retryProjects={props.failedProjects ? props.refreshProjects : undefined} />
     <Frame spacing="sm" dense role="region" aria-label="私聊"
@@ -79,7 +79,7 @@ export default function TeamChat(props: Props) {
         </FramePanel> :
         <Conversation key={peer} {...props} contact={contact} back={back} chat={chat} refresh={refresh} failed={failed} draft={all.get(peer)} />}
     </Frame>
-    <div ref={props.noticeSlot} className="no-scrollbar! col-start-1 row-start-2 max-h-[27dvh] min-w-0 overflow-y-auto overscroll-contain pt-2 empty:hidden" />
+    <div ref={props.noticeSlot} className="no-scrollbar! col-start-1 row-start-2 min-h-0 min-w-0 overflow-y-auto overscroll-contain pt-2 empty:hidden" />
   </div>
 }
 

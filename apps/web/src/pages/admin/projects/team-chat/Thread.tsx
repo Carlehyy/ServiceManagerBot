@@ -162,6 +162,7 @@ export function Thread({ viewer, peer, chat, refresh, anchor, sent = 0, actions,
   const [failed, setFailed] = useState(false)
   const [pageError, setPageError] = useState(false)
   const [retry, setRetry] = useState(0)
+  const [compactEmpty, setCompactEmpty] = useState(false)
   const [atBottom, setAtBottom] = useState(true)
   const list = useRef<HTMLDivElement>(null)
   const previousHeight = useRef(0)
@@ -178,6 +179,7 @@ export function Thread({ viewer, peer, chat, refresh, anchor, sent = 0, actions,
     const node = list.current
     const observer = new ResizeObserver(() => {
       viewport.current = { width: node.clientWidth, height: node.clientHeight }
+      setCompactEmpty(node.clientHeight < 160)
       follow()
     })
     observer.observe(node)
@@ -264,7 +266,7 @@ export function Thread({ viewer, peer, chat, refresh, anchor, sent = 0, actions,
   }, [messages, target, sent, last])
   useReadReceipts(list, viewer, peer, messages, refresh)
   return <>
-    <div ref={list} role="log" tabIndex={0} aria-label="消息记录" className="no-scrollbar! flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain pb-3 [overflow-anchor:none]"
+    <div ref={list} role="log" tabIndex={0} aria-label="消息记录" className="no-scrollbar! flex min-h-12 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain pb-3 [overflow-anchor:none]"
       onScroll={event => {
         const node = event.currentTarget
         // Resizing may emit a scroll before ResizeObserver restores the last line.
@@ -280,7 +282,9 @@ export function Thread({ viewer, peer, chat, refresh, anchor, sent = 0, actions,
       {!messages && !failed && <div role="status" aria-label="正在加载消息" className="flex flex-col gap-4">
         <Skeleton className="h-10 w-1/3" /><Skeleton className="h-10 w-1/2 self-end" />
       </div>}
-      {messages?.length === 0 && <EmptyState title="还没有消息" desc="发条消息，或关联一项共同任务" />}
+      {messages?.length === 0 && (compactEmpty
+        ? <p className="m-auto text-xs text-muted-foreground">还没有消息</p>
+        : <EmptyState title="还没有消息" desc="发条消息，或关联一项共同任务" />)}
       {messages?.map((message, index) => {
         const next = messages[index + 1]
         return <Fragment key={message.id}>
