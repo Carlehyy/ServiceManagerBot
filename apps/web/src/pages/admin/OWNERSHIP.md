@@ -209,7 +209,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 ### 用户画像
 
-普通成员从「灵动岛屿」下方打开隐藏路由 `/user-portrait`。页面 `portrait/PortraitPage.tsx` 负责发言选择、手动生成和原文核对。只访问 `/api/user-portrait`，不向会话回写结果。侧栏和全局搜索都不列出该页。
+普通成员从「灵动岛屿」下方打开隐藏路由 `/user-portrait`。页面 `portrait/PortraitPage.tsx` 通过 `/api/user-portrait` 管理本人模型选择、自动分析开关、手动分析、原文核对和按版本已读。成员入口由 `lib/portrait-status.ts` 在窗口可见时读取 `/api/user-portrait/status` 提醒新发现，不向会话回写结果。侧栏和全局搜索都不列出该页。
 
 ### 意见反馈
 

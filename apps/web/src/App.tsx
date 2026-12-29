@@ -19,6 +19,7 @@ import { WorkspaceHeader } from '@/components/workspace-header'
 import { CurrentAvatar } from '@/components/account-avatar'
 import { MOBILE_LOGIN, mobileDestination } from '@/lib/mobile-access'
 import { MobileNavigation } from '@/components/mobile-navigation'
+import { usePortraitStatus } from '@/lib/portrait-status'
 import { AccountMenu } from '@/components/account-menu'
 import { ProfileDialog } from '@/components/profile-dialog'
 import { ChangePasswordDialog } from '@/components/ChangePasswordDialog'
@@ -133,6 +134,7 @@ export function App() {
   const [needLogin, setNeedLogin] = useState(false)
   const [authChecking, setAuthChecking] = useState(true)
   const [user, setUser] = useState<AuthUserView | null>(null)
+  const portrait = usePortraitStatus(!island && user?.role === 'user' && !user.mustChangePassword ? user.username : undefined)
   const [workspaceRedirect, setWorkspaceRedirect] = useState<WorkspaceRedirect>()
   const [pwdOpen, setPwdOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
@@ -427,6 +429,7 @@ export function App() {
                 user={user}
                 onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}
                 onPassword={trigger => { setDialogTrigger(trigger); setPwdOpen(true) }}
+                discovery={portrait?.unread}
                 onPortrait={() => navigate('/user-portrait')}
                 onRemote={trigger => { setDialogTrigger(trigger); setRemoteOpen(true) }}
                 onIsland={trigger => { setDialogTrigger(trigger); setIslandOpen(true) }}
@@ -453,7 +456,7 @@ export function App() {
                 <div key={route} className={fillsWorkspace || fitProjectView ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
                   {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
                     : route === '/todo' ? <ProjectsPage key={user.username} username={user.username} unread={chatUnread} onUnread={setChatUnread} />
-                    : route === '/user-portrait' ? <PortraitPage key={user.username} username={user.username} onModels={() => navigate('/models')} />
+                    : route === '/user-portrait' ? <PortraitPage revision={portrait?.revision} key={user.username} username={user.username} onModels={() => navigate('/models')} />
                     : route === '/notes' ? <NotesPage key={user.username} username={user.username} />
                     : route === '/integrations' ? <IntegrationsPage key={user.username} username={user.username} />
                     : isChat ? <DigitalEmployeePage key={user.username} username={user.username} /> : route === '/apps' ? <SharedAppsPage key={user.username} onWebTitle={setWebTitle} /> : <RoutePage />}

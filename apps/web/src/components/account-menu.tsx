@@ -18,12 +18,13 @@ import {
  * 页面左下角的账户入口：头像与显示名单行排列，角色保留在菜单内。
  * 触发器是侧栏菜单按钮，必须渲染在 SidebarProvider 里；桌面向右对齐底边，窄屏在抽屉内向上展开。
  */
-export function AccountMenu({ user, onProfile, onPassword, onFeedback, onIsland, onPortrait, onRemote, onLogout }: {
+export function AccountMenu({ user, discovery, onProfile, onPassword, onFeedback, onIsland, onPortrait, onRemote, onLogout }: {
   user: AuthUserView
   onProfile: (trigger: HTMLButtonElement | null) => void
   onPassword: (trigger: HTMLButtonElement | null) => void
   onIsland: (trigger: HTMLButtonElement | null) => void
   onFeedback: (trigger: HTMLButtonElement | null) => void
+  discovery?: boolean
   onPortrait: () => void
   onRemote: (trigger: HTMLButtonElement | null) => void
   onLogout: () => void
@@ -31,13 +32,15 @@ export function AccountMenu({ user, onProfile, onPassword, onFeedback, onIsland,
   const { isMobile, setOpenMobile } = useSidebar()
   const triggerRef = useRef<HTMLButtonElement>(null)
   const suppressNextMenuFocusRef = useRef(false)
+  const unread = discovery && user.role === 'user'
   const name = user.displayName?.trim() || user.username
 
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <SidebarMenuButton ref={triggerRef} type="button" size="lg" aria-label={`账户菜单，${name}`}>
+      <SidebarMenuButton ref={triggerRef} type="button" size="lg" aria-label={`账户菜单，${name}${unread ? '，用户画像有新发现' : ''}`}>
         <AccountAvatar name={name} value={user.avatar?.value} />
         <span className="min-w-0 flex-1 truncate font-medium group-data-[collapsible=icon]:hidden">{name}</span>
+        {unread && <Badge variant="info-light" radius="full">新发现</Badge>}
         <Ellipsis aria-hidden className="text-muted-foreground group-data-[collapsible=icon]:hidden" />
       </SidebarMenuButton>
     </DropdownMenuTrigger>
@@ -85,7 +88,7 @@ export function AccountMenu({ user, onProfile, onPassword, onFeedback, onIsland,
         {user.role === 'user' && <DropdownMenuItem onSelect={() => {
           if (isMobile) setOpenMobile(false)
           onPortrait()
-        }}><Fingerprint />用户画像</DropdownMenuItem>}
+        }}><Fingerprint />用户画像{unread && <Badge variant="info-light" radius="full">新发现</Badge>}</DropdownMenuItem>}
         {user.role === 'user' && <DropdownMenuItem onSelect={() => {
           suppressNextMenuFocusRef.current = true
           onRemote(triggerRef.current)

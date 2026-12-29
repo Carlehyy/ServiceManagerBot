@@ -6,7 +6,14 @@ export const fingerprint = (value: unknown) => createHash("sha256").update(JSON.
 export const key = z.hex().length(64)
 const statement = z.string().trim().min(2).max(160)
 export const entry = z.strictObject({ category, text: statement, refs: z.array(key).min(1).max(4) })
-export type Sample = { id: string; source: "数字员工" | "超级助理"; room: string; text: string }
+export type Sample = {
+  id: string
+  source: "数字员工" | "超级助理"
+  room: string
+  text: string
+  at?: number
+  request?: string
+}
 
 const sensitive =
   /密码|口令|密钥|秘钥|验证码|令牌|私钥|password|passwd|api[ _-]?key|bearer|secret|token|cookie|sk-[a-z0-9_-]{12,}|[a-z0-9_-]{32,}/i
@@ -65,11 +72,22 @@ function decode(text: string) {
 export async function generate(
   samples: Sample[],
   infer: (system: string, data: string, task: "生成用户画像" | "复核用户画像") => Promise<string>,
+  fresh?: Set<string>,
 ) {
   const rooms = [...new Set(samples.map((s) => s.room))]
-  const messages = samples.map((s, i) => ({ id: i + 1, room: rooms.indexOf(s.room) + 1, text: s.text }))
-  const draft = await infer(
+  const messages = samples.map((s, i) => ({
+    id: i + 1,
+    room: rooms.indexOf(s.room) + 1,
+    text: s.text,
+    fresh: fresh?.has(s.id),
+  }))
+  const instructions =
     policy +
+    (fresh
+      ? "\nfresh=false 只用于对照。每条结论必须有新增原话支持，尤其注意跨场景重复的做法和用户更正。不要从重复两次的任务格式推断永久偏好。"
+      : "")
+  const draft = await infer(
+    instructions +
       '\n用中文写给本人，每条一句话。返回 {"items":[{"category":"focus","text":"...","refs":[1]}]}，refs 为直接支持整句话的发言 id。无证据返回空数组。',
     JSON.stringify({ messages }),
     "生成用户画像",
@@ -79,6 +97,7 @@ export async function generate(
     .flatMap((value) => {
       const item = candidate.safeParse(value).data
       if (!item || sensitive.test(item.text) || item.refs.some((id) => id > messages.length)) return []
+      if (fresh && !item.refs.some((id) => fresh.has(samples[id - 1]!.id))) return []
       item.refs = [...new Set(item.refs)]
       if (item.category === "discovery" && new Set(item.refs.map((id) => messages[id - 1]!.room)).size < 2) return []
       return [item]
@@ -86,7 +105,7 @@ export async function generate(
     .map((item, i) => ({ ...item, id: i + 1 }))
   if (!candidates.length) return []
   const review = await infer(
-    policy +
+    instructions +
       '\n独立逐条反证。核对每个候选的发言编号及所有限定词，查找反例、更正和过期信息。去重后仅按价值降序返回完全成立的候选 id（不是发言编号）：{"keep":[1,2]}。允许空数组。',
     JSON.stringify({ messages, candidates }),
     "复核用户画像",

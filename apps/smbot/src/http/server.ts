@@ -283,11 +283,12 @@ export async function startServers(opts: HttpOptions) {
       return user?.role === "user" && !user.mustChangePassword ? user.id : undefined
     }, digitalEmployee.store, app === uiApp ? acpDaemon.proxyUpgrade : undefined)
   }
+  let portrait: ReturnType<typeof registerPortrait> | undefined
   const push = admin.messagePush
   const messagePushMcpEnabled = !!push && ["127.0.0.1", "::1", "localhost"].includes(ports.host.toLowerCase())
   await uiApp.register(async (instance) => {
     await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled })
-    registerPortrait(instance, admin.baseDir, auth, admin.dataMode ?? dataMode(admin.env), digitalEmployee, access, opts.assistantPreviewFetch)
+    portrait = registerPortrait(instance, admin.baseDir, auth, admin.dataMode ?? dataMode(admin.env), digitalEmployee, access, opts.assistantPreviewFetch)
     // A shared pilot has the member's own workspace and projects. Development plugins stay isolated.
     if (access?.mode === "shared") await instance.register(async child => {
       registerAssistant(child, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates,
@@ -380,6 +381,7 @@ export async function startServers(opts: HttpOptions) {
     }
   }
 
+  portrait?.start()
   news?.start()
   channels?.start()
   history?.start(() => {
@@ -388,6 +390,7 @@ export async function startServers(opts: HttpOptions) {
   }, () => channels?.observedChannels() ?? [])
   return {
     async close() {
+      portrait?.stop()
       channels?.close()
       // 先关接入监听：Daemon 收到 SERVER_SHUTDOWN 后知道可以重连。
       await daemonClose?.()

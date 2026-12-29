@@ -33,9 +33,10 @@ vi.mock('radix-ui', async (importOriginal) => {
 })
 
 describe('账户菜单', () => {
-  const html = (role: 'admin' | 'user' = 'user') => renderToStaticMarkup(createElement(SidebarProvider, null,
+  const html = (role: 'admin' | 'user' = 'user', discovery = false) => renderToStaticMarkup(createElement(SidebarProvider, null,
     createElement(AccountMenu, {
       user: { username: 'wx100001', displayName: '张三', role, mustChangePassword: false },
+      discovery,
       onProfile: () => {},
       onPassword: () => {},
       onFeedback: () => {}, onIsland: () => {}, onPortrait: () => {}, onRemote: () => {},
@@ -46,6 +47,13 @@ describe('账户菜单', () => {
   it('仅普通用户在灵动岛屿下方看到用户画像和远程控制', () => {
     expect(html('user')).toMatch(/灵动岛屿.*用户画像.*远程控制.*退出登录/)
     expect(html('admin')).not.toMatch(/用户画像|远程控制/)
+  })
+
+  it('只有有新发现的普通成员能看到入口和菜单提醒', () => {
+    expect(html('user', true)).toContain('账户菜单，张三，用户画像有新发现')
+    expect(html('user', true)).toMatch(/用户画像<.*新发现.*远程控制/)
+    expect(html()).not.toContain('新发现')
+    expect(html('admin', true)).not.toContain('新发现')
   })
 
   it('菜单头部把角色放在姓名旁，登录账号单独一行', () => {

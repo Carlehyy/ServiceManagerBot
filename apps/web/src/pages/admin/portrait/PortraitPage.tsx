@@ -6,6 +6,9 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
+import { portraitChanged } from '@/lib/portrait-status'
 import { api, ApiError } from '@/lib/api'
 
 const groups = [
@@ -26,6 +29,9 @@ type Portrait = {
   sources: Source[]
   selection: string[]
   hidden: number
+  choices: { id: string; label: string }[]
+  auto: { enabled: boolean; model?: string; id?: string; failed?: boolean; pending: boolean; next: number }
+  unread: boolean
   items: { category: string; text: string; refs: string[] }[]
 }
 const endpoint = '/api/user-portrait'
@@ -64,7 +70,44 @@ function Sections({ data }: { data: Portrait }) {
   </div>
 }
 
-export default function PortraitPage({ username, onModels }: { username: string; onModels: () => void }) {
+function Automatic({ data, pending, change, onModels }: {
+  data: Portrait
+  pending: boolean
+  change: (model: string | null) => void
+  onModels: () => void
+}) {
+  const { auto, choices } = data
+  const [choice, setChoice] = useState('')
+  const selected = choices.some(c => c.id === choice) ? choice : ''
+  const missing = auto.enabled && !auto.model
+  return <Frame>
+    <FramePanel>
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Label htmlFor="portrait-auto">自动分析</Label>
+          <Switch id="portrait-auto" aria-label="自动分析" checked={auto.enabled}
+            disabled={pending || (!auto.enabled && !selected)} onCheckedChange={checked => change(checked ? selected : null)} />
+        </div>
+        {auto.enabled
+          ? missing ? <Alert variant="warning"><AlertDescription>所选模型不可用，自动分析已暂停。关闭开关后可重新选择。</AlertDescription></Alert>
+            : <p className="text-sm wrap-anywhere">{auto.model} · 关闭后可更换模型</p>
+          : choices.length > 0 ? <Select value={selected} onValueChange={setChoice} disabled={pending}>
+              <SelectTrigger aria-label="自动分析模型" size="sm" className="max-w-full">
+                <SelectValue placeholder="先选择自己的对话模型" />
+              </SelectTrigger>
+              <SelectContent>{choices.map(c => <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>)}</SelectContent>
+            </Select> : <div><Button type="button" variant="outline" size="sm" onClick={onModels}>配置对话模型</Button></div>}
+        <p className="text-sm text-muted-foreground">开启后，数字员工和超级助理中的新增发言将分批发送给所选模型，使用你的额度。每 24 小时最多 3 批，每批最多调用 2 次。暂停期间的发言不会补发。</p>
+        {auto.model && <p className="text-sm text-muted-foreground" role="status">
+          {auto.failed ? '上次自动分析未完成，已保留原画像。' : auto.pending ? '新发言正在等待合并分析。' : '有新发现时，账户菜单会提醒你。'}
+          {auto.next > 0 && ' 最早下次分析时间为 ' + new Date(auto.next).toLocaleString('zh-CN')}
+        </p>}
+      </div>
+    </FramePanel>
+  </Frame>
+}
+
+export default function PortraitPage({ username, revision, onModels }: { username: string; revision?: number; onModels: () => void }) {
   const [data, setData] = useState<Portrait>()
   const [selection, setSelection] = useState<string[]>([])
   const [pending, setPending] = useState(false)
@@ -72,6 +115,22 @@ export default function PortraitPage({ username, onModels }: { username: string;
   const [reload, setReload] = useState(0)
   const [page, setPage] = useState(0)
   const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (data && !open && !pending && revision !== undefined && revision > data.revision) setReload(r => r + 1)
+  }, [data, revision, open, pending])
+
+  useEffect(() => {
+    if (!data?.unread) return
+    const acknowledge = () => {
+      if (document.hidden) return
+      api('POST', endpoint, { action: 'seen', username, revision: data.revision })
+        .then(() => window.dispatchEvent(new Event(portraitChanged))).catch(() => {})
+    }
+    acknowledge()
+    document.addEventListener('visibilitychange', acknowledge)
+    return () => document.removeEventListener('visibilitychange', acknowledge)
+  }, [username, data])
+
   useEffect(() => {
     const controller = new AbortController()
     setError('')
@@ -81,24 +140,27 @@ export default function PortraitPage({ username, onModels }: { username: string;
       if (controller.signal.aborted) return
       if (result.username !== username) throw Error()
       setData(result)
-      setSelection(result.sources.filter(s => !result.revision || result.selection.includes(s.id)).map(s => s.id))
+      setSelection(result.sources.filter(s => !result.generatedAt || result.selection.includes(s.id)).map(s => s.id))
     }).catch(() => {
       if (!controller.signal.aborted) setError('无法读取当前账号的画像，请刷新重试。')
     })
     return () => controller.abort()
   }, [username, reload])
 
-  async function generate() {
+  async function update(model?: string | null) {
     if (pending || !data) return
     setPending(true)
     setError('')
     try {
-      const result = await api<Portrait>('POST', endpoint, { username, revision: data.revision, modelKey: data.modelKey, selection })
+      const command = model === undefined ? { selection } : { action: 'auto', model }
+      const result = await api<Portrait>('POST', endpoint, { username, revision: data.revision, modelKey: data.modelKey, ...command })
       if (result.username !== username) throw Error()
       setData(result)
+      setSelection(ids => ids.filter(id => result.sources.some(s => s.id === id)))
+      window.dispatchEvent(new Event(portraitChanged))
       setOpen(false)
     } catch (e) {
-      setError(e instanceof ApiError && e.message.length < 100 ? e.message : '生成未完成，请稍后再试。')
+      setError(e instanceof ApiError && e.message.length < 100 ? e.message : '操作未完成，请稍后再试。')
     } finally {
       setPending(false)
     }
@@ -117,12 +179,13 @@ export default function PortraitPage({ username, onModels }: { username: string;
             {data.generatedAt ? '更新于 ' + new Date(data.generatedAt).toLocaleString('zh-CN') + ' · ' : ''}仅自己可见
           </p>
         </div>
-        {data.model ? <Button type="button" size="sm" onClick={generate} disabled={pending || !selection.length}>
-          <Sparkles />{pending ? '正在提取和复核…' : data.revision ? '重新生成' : '生成画像'}
-        </Button> : <Button type="button" size="sm" onClick={onModels}>配置对话模型</Button>}
       </div>
+      <Automatic data={data} pending={pending} change={update} onModels={onModels} />
       <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
+          {data.model && <Button type="button" size="sm" onClick={() => update()} disabled={pending || !selection.length}>
+            <Sparkles />{pending ? '处理中…' : data.generatedAt ? '手动重新分析' : '手动生成画像'}
+          </Button>}
           <CollapsibleTrigger asChild>
             <Button type="button" size="sm" variant="outline" disabled={!data.sources.length}><ListFilter />选择发言 · {selected.length}/{data.sources.length}</Button>
           </CollapsibleTrigger>
@@ -131,7 +194,7 @@ export default function PortraitPage({ username, onModels }: { username: string;
         <p className="text-sm text-muted-foreground wrap-anywhere">
           {!data.sources.length ? '暂无可分析的发言。和数字员工或超级助理聊聊最近的工作，再回来刷新。'
             : !data.model ? '需要一个已启用的对话模型来生成画像。'
-            : '点击生成后，所选发言将发送至 ' + data.model + ' 提取并复核。结果仅用于此页。'}
+            : '手动分析会将所选发言发送至 ' + data.model + ' 提取并复核。结果仅用于此页。'}
         </p>
         <CollapsibleContent>
           <Frame>

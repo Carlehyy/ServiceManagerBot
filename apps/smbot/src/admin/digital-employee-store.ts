@@ -447,15 +447,21 @@ export class DigitalEmployeeStore {
       .all(conversationId) as Array<Record<string, unknown>>).map(messageRow)
   }
 
+  // Indexed change hint only. Always re-check visibility when reading the actual messages.
+  portraitActivity(owner: number) {
+    return this.db.prepare(`SELECT id, updated_at, status FROM digital_employee_conversations
+      WHERE owner_id=? ORDER BY updated_at DESC LIMIT 1`).get(owner)
+  }
+
   // Only original member turns. Copies in a branch have no client message ID.
   portraitMessages(owner: number, agents: string[]) {
     if (!agents.length) return []
-    const rows = this.db.prepare(`SELECT m.id, m.conversation_id, substr(m.content,1,1501) AS content
+    const rows = this.db.prepare(`SELECT m.id, m.conversation_id, m.created_at, substr(m.content,1,1501) AS content
       FROM digital_employee_conversations c JOIN digital_employee_messages m ON m.conversation_id=c.id
       WHERE c.owner_id=? AND c.agent_id IN (SELECT value FROM json_each(?))
         AND m.role='user' AND m.status='complete' AND m.client_message_id IS NOT NULL
       ORDER BY m.created_at DESC,m.rowid DESC LIMIT 120`).all(owner, JSON.stringify(agents))
-    return rows.map(row => ({ id: String(row.id), room: String(row.conversation_id), text: String(row.content) }))
+    return rows.map(row => ({ id: String(row.id), room: String(row.conversation_id), text: String(row.content), at: Math.round(Number(row.created_at) * 1000) }))
   }
 
   search(owner: number, agents: string[], query: string, conversation: string | undefined, offset: number) {

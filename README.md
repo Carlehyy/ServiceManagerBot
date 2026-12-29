@@ -35,6 +35,8 @@
 
 [了解记忆与技能](docs/guides/personal-assistant-preview.md#主会话记忆和个人技能) · [跨会话跟进](docs/guides/personal-assistant-preview.md#跨对话跟进) · [委派任务](docs/guides/personal-assistant-preview.md#委派与上下文) · [按成员开通试用](docs/guides/configuration.md#超级助理按成员试用)
 
+在账户菜单打开[用户画像](docs/guides/personal-assistant-preview.md#用户画像)，可手动分析近期发言，也可选择自己的模型开启自动分析。数字员工和超级助理的不同会话里出现新的工作习惯时，入口会提醒你查看原文依据。
+
 ## 事件中枢 · 从接收告警到回写结果
 
 **不用守着对话窗口，任务也能持续推进。** 事件中枢通过 Webhook 接收工单、告警和审批请求，按规则关联项目任务，交给数字员工执行或由超级助理判断。

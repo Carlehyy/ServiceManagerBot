@@ -9,6 +9,7 @@ import { DigitalEmployeeStore } from "../src/admin/digital-employee-store.js"
 import { ModelStorage } from "../src/model-config/storage.js"
 import { runtimeDataPath } from "../src/paths.js"
 import { generate, sample, type Sample } from "../src/user-portrait/insights.js"
+import { batch, budget, due, mergeItems } from "../src/user-portrait/automatic.js"
 import { registerPortrait } from "../src/user-portrait/routes.js"
 import { assistantPreviewFetch, seedAssistantModel } from "./fixtures/assistant-model.js"
 
@@ -16,7 +17,8 @@ const url = "/api/user-portrait"
 function fixture() {
   const base = mkdtempSync(join(tmpdir(), "portrait-"))
   const app = Fastify()
-  const store = new DigitalEmployeeStore()
+  let clock = Date.now() - 60000
+  const store = new DigitalEmployeeStore(null, () => (clock += 1000) / 1000)
   const spaces = new ModelStorage(runtimeDataPath(base, "personalAssistant", "isolated"))
   const user: AuthUser = { id: 1, username: "person", role: "user", displayName: "会员", mustChangePassword: false }
   const auth = {
@@ -29,12 +31,12 @@ function fixture() {
   })
   const infer = vi.fn(assistantPreviewFetch)
   const agents = ["visible"]
-  registerPortrait(
+  const worker = registerPortrait(
     app,
     base,
     auth,
     "isolated",
-    { portraitMessages: (id) => store.portraitMessages(id, agents) },
+    { store, portraitMessages: (id) => store.portraitMessages(id, agents) },
     { mode: "isolated", allows: (id) => id === 1 },
     infer,
   )
@@ -66,7 +68,21 @@ function fixture() {
   spaces.write(1, space)
   const read = async () => (await app.inject({ url })).json()
   const send = (payload: object) => app.inject({ url, method: "POST", payload })
-  return { app, user, spaces, space, infer, agents, say, read, send, base }
+  const enable = async (index: number | null = 1) => {
+    const current = await read()
+    const response = await send({
+      action: "auto",
+      username: user.username,
+      revision: current.revision,
+      modelKey: current.modelKey,
+      model: index === null ? null : current.choices[index].id,
+    })
+    expect(response.statusCode, response.body).toBe(200)
+    clock = Date.now()
+    return response.json()
+  }
+  const status = async () => (await app.inject({ url: url + "/status" })).json()
+  return { app, user, spaces, space, infer, agents, say, read, send, base, worker, enable, status }
 }
 
 it("only selects the account's visible original turns, and refuses other identities", async () => {
@@ -154,3 +170,169 @@ it("drops unsupported, duplicate, and rejected insights and respects review orde
     { category: "discovery", text: "跨会话", refs: ["0", "2"] },
   ])
 })
+
+const hour = 3600000
+it("does not backfill, uses the opted-in non-default model, and only acknowledges the viewed version", async () => {
+  const { user, worker, read, send, say, base, spaces, space, enable, status, infer } = fixture()
+  seedAssistantModel(base, 1)
+  const before = randomUUID(),
+    after = randomUUID()
+  const old = {
+    ...space,
+    completed: [before],
+    rooms: space.rooms.map((room) => ({
+      ...room,
+      messages: [room.messages[0], { ...room.messages[1], requestId: before }],
+    })),
+  }
+  spaces.write(1, old)
+  say(1, "visible", "从前的读书会")
+  const now = Date.now() + 5000
+  await worker.sweep(now)
+  expect((await read()).auto.enabled).toBe(false)
+  const first = await enable()
+  expect(first.auto.model).toContain("离线备用")
+  await worker.sweep(now)
+  await worker.sweep(now + 7 * hour)
+  expect(infer).not.toHaveBeenCalled()
+  say(1, "visible", "请整理读书会方案")
+  say(2, "visible", "另一账号读书会")
+  say(1, "hidden", "他人读书会")
+  spaces.write(1, {
+    ...old,
+    completed: [before, after],
+    rooms: [
+      ...old.rooms,
+      {
+        id: randomUUID(),
+        title: "新话题",
+        messages: [
+          { role: "user", text: "读书会的新安排" },
+          { role: "assistant", text: "不能进入上下文", requestId: after },
+        ],
+      },
+    ],
+  })
+  await worker.sweep(now)
+  await worker.sweep(now + 20000)
+  expect(infer).not.toHaveBeenCalled()
+  await Promise.all([worker.sweep(now + 40000), worker.sweep(now + 40000)])
+  expect(infer).toHaveBeenCalledTimes(2)
+  for (const [, init] of infer.mock.calls) {
+    const body = JSON.parse(String(init?.body))
+    expect(body.model).toBe("离线备用")
+    expect(body.max_tokens ?? body.max_completion_tokens).toBeLessThanOrEqual(3072)
+    expect(init?.body).toContain("请整理读书会方案")
+    expect(init?.body).toContain("读书会的新安排")
+    expect(init?.body).not.toMatch(/从前的|本周准备|另一账号|他人读书会|不能进入/)
+  }
+  const saved = await read()
+  expect(saved.items.map((i: { category: string }) => i.category)).toEqual(["focus", "discovery"])
+  expect(await status()).toEqual({ username: user.username, unread: true, revision: saved.revision })
+  const ack = { action: "seen", username: user.username, revision: saved.revision }
+  expect((await send({ ...ack, revision: first.revision })).statusCode).toBe(409)
+  expect((await status()).unread).toBe(true)
+  expect((await send(ack)).statusCode).toBe(200)
+  expect((await status()).unread).toBe(false)
+  user.id = 2
+  expect((await read()).auto.enabled).toBe(false)
+  user.id = 1
+  await worker.sweep(now + 9 * hour)
+  await worker.sweep(now + 16 * hour)
+  expect(infer).toHaveBeenCalledTimes(2)
+  expect((await read()).revision).toBe(saved.revision)
+}, 30000)
+
+it("persists the attempt budget, never silently changes provider, and stops on pause", async () => {
+  const { base, worker, enable, say, read, infer } = fixture()
+  seedAssistantModel(base, 1)
+  await enable()
+  say(1, "visible", "读书会进度")
+  say(1, "visible", "读书会计划")
+  const now = Date.now()
+  await worker.sweep(now)
+  infer.mockRejectedValue(Error("down"))
+  await worker.sweep(now + 31000)
+  expect((await read()).auto.failed).toBe(true)
+  await worker.sweep(now + 2 * hour)
+  expect(infer).toHaveBeenCalledTimes(1)
+  await worker.sweep(now + 5 * hour)
+  await worker.sweep(now + 10 * hour)
+  await worker.sweep(now + 20 * hour)
+  expect(infer).toHaveBeenCalledTimes(3)
+  const disabled = await enable(null)
+  expect(disabled.auto.enabled).toBe(false)
+  await worker.sweep(now + 30 * hour)
+  expect(infer).toHaveBeenCalledTimes(3)
+  const enabled = await enable()
+  expect(enabled.auto.next).toBeGreaterThan(now + 23 * hour)
+  seedAssistantModel(base, 1)
+  expect((await read()).auto.model).toBeUndefined()
+  await worker.sweep(now + 31 * hour)
+  await worker.sweep(now + 41 * hour)
+  expect(infer).toHaveBeenCalledTimes(3)
+}, 30000)
+
+it("cancels the review when the member pauses during extraction", async () => {
+  const { base, worker, enable, say, read, infer } = fixture()
+  seedAssistantModel(base, 1)
+  await enable()
+  say(1, "visible", "本周读书会安排")
+  say(1, "visible", "下周读书会安排")
+  infer.mockImplementationOnce(async (...args) => {
+    await enable(null)
+    return assistantPreviewFetch(...args)
+  })
+  const now = Date.now()
+  await worker.sweep(now)
+  await worker.sweep(now + 60000)
+  expect(infer).toHaveBeenCalledTimes(1)
+  expect((await read()).auto.enabled).toBe(false)
+  expect((await read()).generatedAt).toBe(0)
+}, 30000)
+
+it("bounds new and prior material and waits for quiet accounts without forgetting them", () => {
+  const auto = { model: "choice", since: 1, processed: ["used"], attempts: [], pending: 2 }
+  const rows = Array.from({ length: 60 }, (_, i) => ({
+    room: String(i),
+    source: "数字员工" as const,
+    at: 20,
+    id: String(i),
+    text: "记录".repeat(120),
+  }))
+  const { selected, fresh } = batch([...rows, { ...rows[0]!, id: "used" }], auto)
+  expect(fresh.size).toBe(16)
+  expect(selected.length).toBe(17)
+  expect(due(auto, 1, 50000)).toBe(false)
+  expect(due(auto, 1, 6 * hour + 2)).toBe(true)
+  expect(due(auto, 0, 7 * hour)).toBe(false)
+  expect(budget({ ...auto, attempts: [0, 4 * hour, 8 * hour] }, 12 * hour).next).toBe(24 * hour)
+  expect(budget({ ...auto, attempts: [0, 4 * hour, 8 * hour] }, 25 * hour).attempts).toHaveLength(2)
+  const fact = { category: "fact" as const, text: "事实", refs: ["f"] }
+  const old = { category: "discovery" as const, text: "准备备选", refs: ["a", "b"] }
+  const same = mergeItems([old, fact], [{ ...old, refs: ["b", "a"], text: "准备备用" }], [])
+  expect(same.unread).toEqual([])
+  expect(same.items).toContainEqual(fact)
+  expect(mergeItems(same.items, [{ ...old, refs: ["c", "d"], text: "其他发现" }], []).unread).toHaveLength(1)
+})
+
+it("manual analysis keeps its explicit scope and prevents reprocessing the same messages in the background", async () => {
+  const { base, read, send, say, infer, worker, enable } = fixture()
+  seedAssistantModel(base, 1)
+  await enable()
+  say(1, "visible", "读书会准备提纲")
+  // A manual selection can be larger than a single automatic batch.
+  for (let i = 0; i < 26; i++) say(1, "visible", "读书会准备场地清单" + i)
+  const now = Date.now()
+  await worker.sweep(now)
+  const data = await read()
+  const selection = data.sources.filter((s: Sample) => s.source === "数字员工").map((s: Sample) => s.id)
+  const result = await send({ username: data.username, revision: data.revision, modelKey: data.modelKey, selection })
+  expect(result.statusCode).toBe(200)
+  expect(result.json().auto.enabled).toBe(true)
+  expect(result.json().unread).toBe(false)
+  await worker.sweep(now + 60000)
+  await worker.sweep(now + 8 * hour)
+  expect(infer).toHaveBeenCalledTimes(2)
+  expect(infer.mock.calls[0]?.[1]?.body).not.toContain("本周准备读书会的议程")
+}, 30000)
