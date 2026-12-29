@@ -14,7 +14,7 @@
  */
 import { ensureWorkspace } from "./background.js"
 import { DAEMON_RPC_ERROR } from "../../smbot/src/agent/acp/daemon-protocol.js"
-import { prepareLaunch } from "./session-guards.js"
+import { prepareLaunch, type NativeHarnessMode } from "./session-guards.js"
 import { posixLaunch } from "./posix.js"
 import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs"
@@ -138,7 +138,7 @@ class AcpStream {
   /** 不与调用方竞争：定位与启动都在后台完成，期间的 stdin 先进缓存。 */
   private readonly pendingLaunch = new AbortController()
 
-  start(storage?: string, codexActive?: () => boolean, owner = false): void {
+  start(storage?: string, codexActive?: () => boolean, owner = false, nativeMode?: NativeHarnessMode): void {
     const probe = this.probe
     const personal = owner && !probe
     const { signal } = this.pendingLaunch
@@ -146,7 +146,7 @@ class AcpStream {
       async (launch) => {
         if (this.finished) return
         try {
-          const prepared = await prepareLaunch(this.preset, launch, signal, probe, storage, this.options.daemonHome, personal)
+          const prepared = await prepareLaunch(this.preset, launch, signal, probe, storage, this.options.daemonHome, personal, nativeMode)
           let isolated: Awaited<ReturnType<typeof macBackground>> | undefined
           const release = () => {
             isolated?.release()
@@ -521,7 +521,7 @@ export class StreamManager {
    * 校验并登记流。**不等待进程启动**：平台紧接着就会送 `stream.stdin`，
    * 这里一 await，那些帧就会在进程起来之前被丢掉。
    */
-  open(frame: { streamId: string; preset: string; cwd: string; probe?: boolean }, storage?: string, codexActive?: () => boolean, owner = false): void {
+  open(frame: { streamId: string; preset: string; cwd: string; probe?: boolean }, storage?: string, codexActive?: () => boolean, owner = false, nativeMode?: NativeHarnessMode): void {
     const { streamId, preset, cwd } = frame
     if (typeof streamId !== "string" || streamId.length === 0 || streamId.length > 200) {
       this.options.sink.failed(String(streamId), "invalid_params", "streamId 无效")
@@ -547,7 +547,7 @@ export class StreamManager {
       this.streams.delete(id)
     })
     this.streams.set(streamId, stream)
-    stream.start(storage, codexActive, owner)
+    stream.start(storage, codexActive, owner, nativeMode)
   }
 
   write(streamId: string, data: string): void {

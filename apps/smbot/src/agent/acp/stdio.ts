@@ -981,10 +981,19 @@ export class AcpConnection {
   }
 
   /** Apply the preset's advertised mode after model/effort selection, including on session/load. */
-  async prepareEmployeeTurn(sessionId: string, signal: AbortSignal): Promise<void> {
+  async prepareEmployeeTurn(sessionId: string, signal: AbortSignal, verifiedHarness?: (id: string) => boolean): Promise<void> {
     const value = this.employeeOption
     this.confirmedMode = undefined
-    if (this.commandSession !== sessionId || !value) throw new AcpError("employee_mode_unavailable")
+    signal.throwIfAborted()
+    if (this.commandSession !== sessionId) throw new AcpError("employee_mode_unavailable")
+    if (!value) {
+      // The desktop Harness advertises only model and effort. Its local profile
+      // checks both permission knobs on the exact session before ACP returns.
+      if (!this.nativeHarness || !verifiedHarness?.(sessionId)) throw new AcpError("employee_mode_unavailable")
+      this.checkSelection()
+      this.confirmedMode = employeeMode("deepseek")
+      return
+    }
     try {
       await this.request("session/set_config_option", { sessionId, configId: "mode", value }, signal, result => {
         const selected = sessionModeOption(result)

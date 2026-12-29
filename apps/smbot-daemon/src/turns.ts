@@ -14,7 +14,7 @@ import { desktopTurn, openSharedDesktop, type DesktopClient } from "./codex-desk
 import { DesktopSettings } from "./desktop-settings.js"
 import { CodexSettings } from "./codex-settings.js"
 import { hasCodexGrant, checkCodexOwner, loadCodexSession, personalBinding } from "./codex-session.js"
-import { openZcodeSession } from "./session-guards.js"
+import { openZcodeSession, type NativeHarnessMode } from "./session-guards.js"
 import { StreamManager, type StreamLauncher } from "./streams.js"
 import { ZcodePluginCache } from "./zcode-plugin-cache.js"
 
@@ -327,13 +327,13 @@ export class TurnRunner {
     return true
   }
 
-  private connect(frame: TurnStart, storage: string | undefined, owner: boolean) {
+  private connect(frame: TurnStart, storage: string | undefined, owner: boolean, nativeMode?: NativeHarnessMode) {
     const connection: AcpConnection = new AcpConnection(
       (sink) => {
         const streamId = randomUUID()
         this.sinks.set(streamId, sink)
         const streams = this.streams
-        streams.open({ streamId, preset: frame.preset, cwd: frame.cwd }, storage, () => connection.codexWorkspaceActive, owner)
+        streams.open({ streamId, preset: frame.preset, cwd: frame.cwd }, storage, () => connection.codexWorkspaceActive, owner, nativeMode)
         return {
           write: (data) => {
             streams.write(streamId, data)
@@ -416,7 +416,8 @@ export class TurnRunner {
       }
       if (linked && this.live?.inUse(scope)) throw new AcpError("desktop_in_use")
       const root = guarded && !linked ? sessionRoot(this.options.home, frame.preset, scope) : undefined
-      const connection = job.connection ??= this.connect(frame, linked ? "desktop" : root, owner || autonomous)
+      const nativeMode: NativeHarnessMode | undefined = autonomous && frame.preset === "deepseek" ? {} : undefined
+      const connection = job.connection ??= this.connect(frame, linked ? "desktop" : root, owner || autonomous, nativeMode)
       if (!job.session) {
         restoring = !!native || frame.required
         connection.enableFormElicitation()
@@ -469,7 +470,7 @@ export class TurnRunner {
       if (frame.thought && (frame.preset !== "zcode" || native))
         await connection.applyThought(job.session, frame.thought, signal)
       if (autonomous) {
-        await connection.prepareEmployeeTurn(job.session, signal)
+        await connection.prepareEmployeeTurn(job.session, signal, nativeMode?.verify)
         if (pinned) checkCodexOwner(this.db, this.options, frame)
       }
       if (frame.text === "/compact") {

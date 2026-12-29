@@ -503,7 +503,7 @@ ACP 分帧、超时与取消保留在 `AcpConnection`（`apps/smbot/src/agent/ac
 
 Daemon 0.30.0 在 hello 声明 `turns`、`ownerTurns` 和 `employeeTurns`。数字员工使用 Codex、ZCode、DeepSeek Harness 时，平台发送前复核会话、助手、共享状态、主机和节点归属。仅本人附带 `ownerSession`。Daemon 按本机配对代次、会话、调用者、助手所有者、助手、主机、预设和目录重算 scope。共享对话与本人对话隔离，均使用目标机系统账号与 Agent 登录态，Mac 不附加后台系统沙箱。个人设置、文件交付和桌面联动仍限本人。
 
-每轮新建或恢复 ACP 会话后，先应用模型和思考深度，再通过 `session/set_config_option` 设置并核对适配器声明的模式。Codex 用 `agent-full-access`，ZCode 用 `yolo`，DeepSeek Harness 用 `danger-full-access`。旧节点或模式不可验证时不发送。运行中降权或收到 `session/request_permission` 时终止，保留 `elicitation/create` 业务追问。CodeAgent 3.x 的本人权限选择保持不变。
+每轮新建或恢复 ACP 会话后，先应用模型和思考深度，再通过 `session/set_config_option` 设置并核对适配器声明的模式。Codex 用 `agent-full-access`，ZCode 用 `yolo`，DeepSeek Harness 用 `danger-full-access`。Mac 原生 DeepSeek Harness 仅公开模型和思考深度时，Daemon 0.30.1 通过临时 ACP 配置的原生权限服务核验预设的沙箱和审批策略，设置并回读当前会话。仅接受本次启动目录中与会话 ID 一致的确认记录，不改变个人默认配置。旧节点或模式不可验证时不发送。运行中降权或收到 `session/request_permission` 时终止，保留 `elicitation/create` 业务追问。CodeAgent 3.x 的本人权限选择保持不变。
 
 按终稿阶段、消息 ID、工具调用和业务追问边界收集正文。执行期间只显示思考计时或业务表单。工具信息仅在本机匹配交付文件，聊天历史和导出省略执行步骤。停止或失败不提交执行中的正文。历史已合并为单段的文本不做推测性删改。
 

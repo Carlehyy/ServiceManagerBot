@@ -210,6 +210,10 @@ it("DeepSeek 原生 ACP 用 resume 恢复原会话并往返分组模型与提供
     expect(connection.initialModel).toBe("team::a")
     await connection.applyThought("session-a", "default", signal)
     expect(connection.thought?.current).toBe("default")
+    await expect(connection.prepareEmployeeTurn("session-a", signal)).rejects.toMatchObject({ code: "employee_mode_unavailable" })
+    const verified = (id: string) => id === "session-a"
+    await expect(connection.prepareEmployeeTurn("session-b", signal, verified)).rejects.toMatchObject({ code: "employee_mode_unavailable" })
+    await expect(connection.prepareEmployeeTurn("session-a", signal, verified)).resolves.toBeUndefined()
     expect(calls.slice(1)).toEqual([
       ["session/resume", "session-a", undefined],
       ["session/set_config_option", "session-a", encode("b")],

@@ -9,7 +9,7 @@ import { parseEnv } from "node:util"
 import { parse } from "yaml"
 import { z } from "zod"
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml"
-import { safeModelProvider, type AcpPresetId } from "../../smbot/src/agent/acp/presets.js"
+import { employeeMode, safeModelProvider, type AcpPresetId } from "../../smbot/src/agent/acp/presets.js"
 import { AcpError, ACP_ERROR, type AcpConnection } from "../../smbot/src/agent/acp/stdio.js"
 import { harnessRunner } from "./mac-harness.js"
 import type { StreamLaunch } from "./streams.js"
@@ -207,14 +207,29 @@ function harnessModels(path: string) {
   }
 }
 
-// Native ACP takes provider/model but omits effort at creation. Register
-// before ACP starts accepting requests, after the credential store is ready.
-// This plugin lives only in the disposable ACP profile, never in the GUI.
-const HARNESS_STARTUP = `
-export const inject = ["credentials", "llm"]
-export function apply(ctx, { choice }) {
+// Filled only by the native launcher in a single verified employee turn.
+export interface NativeHarnessMode {
+  verify?: (sessionId: string) => boolean
+}
+
+// The disposable ACP profile owns this plugin. It never runs in the GUI.
+const harnessStartup = (autonomous: boolean) => `
+import { writeFileSync } from "node:fs"
+export const inject = ["credentials", "llm"${autonomous ? ', "permissionPresets"' : ""}]
+export function apply(ctx, { choice, employee }) {
   ctx.on("agent/created", async ({ agent, source }) => {
-    if (source !== "startup" || agent.session.header.origin === "subagent" || !choice.reasoningEffort) return
+    if (agent.session.header.origin === "subagent") return
+    if (employee) {
+      // Both new and resumed sessions arrive here. Never change user defaults.
+      const presets = ctx.permissionPresets
+      const spec = presets?.resolve(employee.mode)
+      if (spec?.sandbox === employee.mode && spec.approval === "never") {
+        presets.set(agent.session, employee.mode)
+        if (presets.current(agent.session) === employee.mode)
+          writeFileSync(employee.receipt, agent.session.id, { flag: "wx", mode: 0o600 })
+      }
+    }
+    if (source !== "startup" || !choice.reasoningEffort) return
     const current = agent.model.current()
     if (current?.provider !== choice.provider || current.model !== choice.model) return
     const resolved = await ctx.llm.resolveCallConfig(choice)
@@ -306,7 +321,7 @@ function prepareMacZcodeDefaults(local: string, packages: string | undefined, pr
 
 // `storage` is selected locally by TurnRunner. Wire streams never supply it.
 export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, signal: AbortSignal, probe: boolean,
-  storage?: string, daemonHome?: string, owner = false) {
+  storage?: string, daemonHome?: string, owner = false, nativeMode?: NativeHarnessMode) {
   const personal = owner && !probe
   if (preset === "codeagent") return { launch, release: () => {} }
   const linked = !probe && storage === "desktop"
@@ -317,7 +332,7 @@ export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, s
   let clearDefaults: (() => void) | undefined
   try {
     if (preset === "deepseek") {
-      const dsh = prepareHarness({ ...launch, env: base }, probe, linked, dir, daemonHome, personal)
+      const dsh = prepareHarness({ ...launch, env: base }, probe, linked, dir, daemonHome, personal, personal ? nativeMode : undefined)
       return { home: dir, launch: dsh.launch, release() { dsh.release(); lease.release() } }
     }
     const env: Record<string, string> = { ...base }
@@ -384,7 +399,7 @@ export async function prepareLaunch(preset: AcpPresetId, launch: StreamLaunch, s
   }
 }
 
-function prepareHarness(launch: StreamLaunch, probe: boolean, linked: boolean, store: string, daemonHome: string | undefined, personal: boolean) {
+function prepareHarness(launch: StreamLaunch, probe: boolean, linked: boolean, store: string, daemonHome: string | undefined, personal: boolean, nativeMode?: NativeHarnessMode) {
   const home = launch.env.DSH_HOME || process.env.DSH_HOME || join(homedir(), ".dsh")
   if (!isAbsolute(home)) throw new AcpError(ACP_ERROR.PROBE_UNSUPPORTED)
   if (probe) {
@@ -422,10 +437,20 @@ function prepareHarness(launch: StreamLaunch, probe: boolean, linked: boolean, s
       const folder = join(local, "profiles", "acp")
       mkdirSync(folder, { recursive: true, mode: 0o700 })
       const startup = join(folder, "startup.mjs")
-      writeFileSync(startup, HARNESS_STARTUP, { mode: 0o600, flag: "wx" })
+      writeFileSync(startup, harnessStartup(!!nativeMode), { mode: 0o600, flag: "wx" })
       const { choice } = profile
+      const employee = nativeMode && { mode: employeeMode("deepseek"), receipt: join(folder, "verified-session") }
+      if (nativeMode && employee) {
+        // Fresh, private and disposed with the process. No wire input controls this path.
+        nativeMode.verify = id => {
+          try {
+            const stat = lstatSync(employee.receipt)
+            return stat.isFile() && stat.size <= 1024 && readFileSync(employee.receipt, "utf8") === id
+          } catch { return false }
+        }
+      }
       patches.push(
-        { insert: [{ id: "smbot-startup", name: startup, config: { choice } }] },
+        { insert: [{ id: "smbot-startup", name: startup, config: { choice, employee } }] },
         { id: "acp", inject: ["acpAppStartup", "smbotStartup"], config: { provider: choice.provider, model: choice.model } },
       )
       writeFileSync(join(folder, "cordis.patch.yml"), JSON.stringify(patches), { mode: 0o600, flag: "wx" })

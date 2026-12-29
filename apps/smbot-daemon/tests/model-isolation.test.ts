@@ -107,6 +107,38 @@ it("DeepSeek 桌面适配器仅导入模型，探测和正式会话都用桌面�
         writeFileSync(join(local, filename), "{}")
       } finally { stream.release() }
     }
+    // The desktop ACP only advertises model and effort. The disposable profile
+    // must report a verified preset for this exact native session before sending.
+    const proof: { verify?: (id: string) => boolean } = {}
+    const task = await prepareLaunch("deepseek", launch, signal, false, undefined, undefined, true, proof)
+    try {
+      expect(proof.verify?.("demo")).toBe(false)
+      const folder = join(task.launch.env.DSH_HOME!, "profiles", "acp")
+      const module = await import(/* @vite-ignore */ (await import("node:url")).pathToFileURL(join(folder, "startup.mjs")).href)
+      expect(module.inject).toContain("permissionPresets")
+      const entries = JSON.parse(readFileSync(join(folder, "cordis.patch.yml"), "utf8"))
+      const config = entries.flatMap((e: { insert?: unknown[] }) => e.insert ?? []).find((e: { id: string }) => e.id === "smbot-startup").config
+      let created!: (event: unknown) => Promise<void>
+      let current = "workspace-write"
+      const presets = {
+        resolve: () => ({ sandbox: "danger-full-access", approval: "never" }),
+        set: (_: unknown, value: string) => { current = value }, current: () => current,
+      }
+      module.apply({ provide() {}, permissionPresets: presets, on(_name: string, fn: typeof created) { created = fn } }, config)
+      const session = { id: "demo", header: {} }
+      const event = { agent: { session }, source: "resume" }
+      await created({ agent: { session: { id: "child", header: { origin: "subagent" } } } })
+      expect(current).toBe("workspace-write")
+      const set = presets.set
+      presets.set = () => {}
+      await created(event)
+      expect(proof.verify?.("demo")).toBe(false)
+      presets.set = set
+      await created(event)
+      expect(current).toBe("danger-full-access")
+      expect(proof.verify?.("other")).toBe(false)
+      expect(proof.verify?.("demo")).toBe(true)
+    } finally { task.release() }
     expect(readFileSync(source, "utf8")).toBe(patch)
     expect(readFileSync(join(home, filename), "utf8")).toBe("{}")
     writeFileSync(source, "- id: llm-pi-ai\n  config: [")
