@@ -41,7 +41,7 @@ export function registerDeliveries(app: FastifyInstance, store: DigitalEmployeeS
   const db = store.db
   const pending = new Map<string,Promise<void>>()
   const hosts = new Map<string,Promise<void>>()
-  const failed = new Set<string>()
+  const failed = store.failedDeliveries
   let reading = 0
   let closed = false
   app.addHook("onClose", async () => { closed = true })

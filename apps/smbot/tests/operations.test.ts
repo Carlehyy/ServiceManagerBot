@@ -528,3 +528,149 @@ it("refreshes an older inconclusive signal assessment once on the same model and
   await ops.run()
   expect(chat).not.toHaveBeenCalled()
 })
+
+it("rechecks just the selected unreviewed cases, preserves the previous verdict and keeps the quota", async () => {
+  const { news, config, chat } = topics()
+  config.write({ ...config.read(), key: randomUUID(), review: "" })
+  const { ops, turn, restart } = fixture(undefined, news)
+  turn("complete", "只回复一行", 1, "结果\n多余说明")
+  turn("complete", "不在本批", 2, "简述")
+  const a = ops.summary(7).analysis
+  const settings = { action: "设置" as const, revision: a.revision, model: a.choices[0]!.id, paused: false, limit: 3 }
+  ops.command(settings)
+  chat.mockResolvedValue({ result: JSON.stringify({ ...example(), verdict: "正常" }), tokens: 1 })
+  await ops.run()
+  const [other, sample] = ops.summary(7).samples
+  const key = sample!.key
+  const cmd = { ...settings, revision: a.revision + 1, semantic: true, recheck: [key] }
+  ops.command(command.parse(cmd))
+  expect(() => ops.command(cmd)).toThrow(Conflict)
+  const next = restart()
+  expect(next.summary(7).analysis).toMatchObject({ pending: 1, semantic: true, used: 2 })
+  chat.mockResolvedValue({
+    result: JSON.stringify({ ...example(), verdict: "疑似问题", title: "额外说明不符合单行要求" }),
+    tokens: 1,
+  })
+  await next.run()
+  const body = JSON.parse(chat.mock.calls[2]![2])
+  expect(body.material.answer).toBe("结果\n多余说明")
+  expect(body.material.receipt).toContain("2 行")
+  expect(next.raw(key)).toMatchObject({
+    previous: { verdict: "正常" },
+    analysis: { verdict: "疑似问题" },
+    mode: "脱敏语义",
+  })
+  expect(next.summary(7).issues).toHaveLength(1)
+  expect(next.summary(7).analysis).toMatchObject({ pending: 0, used: 3 })
+  expect(next.raw(other!.key)?.analysis?.verdict).toBe("正常")
+  expect(() => next.command({ ...cmd, revision: cmd.revision + 1 })).toThrow(Conflict)
+})
+
+it("adds only the preceding turns in the same conversation and keeps internal data out of semantic requests", async () => {
+  const { news, config, chat } = topics()
+  config.write({ ...config.read(), key: randomUUID(), review: "" })
+  const { ops, turn, digital, tick } = fixture(undefined, news)
+  const c = turn("complete", "草拟报告", 1, "草稿第一版")
+  turn("complete", "无关会话", 1, "无关内容")
+  const send = (question: string, answer: string) => {
+    tick()
+    const t = digital.startTurn(c.id, question, randomUUID())
+    if (t.kind !== "started") throw Error("turn")
+    digital.finishRun(c.id, t.replyMessage.id, answer, "complete")
+  }
+  send(
+    "只回复一行，联系 trial1，test@example.invalid，访问 https://sample.invalid/abc",
+    "完成\n[下载文件](/tmp/private-demo.txt)",
+  )
+  const { samples, analysis } = ops.summary(7)
+  send("未来消息", "不可使用的答复")
+  await ops.trial(analysis.choices[0]!.id, samples[0]!.key, analysis.revision, true)
+  const body = chat.mock.calls[0]![2]
+  expect(body).toContain("草稿第一版")
+  expect(body).not.toMatch(/无关|未来|trial1|example\.invalid|sample\.invalid|private-demo/)
+  expect(JSON.parse(body).material.answer).toContain("下载文件")
+  expect(ops.summary(7).analysis.semantic).toBe(false)
+})
+
+it("reconstructs only the named member's deliveries and revisions visible at reply time", async () => {
+  const { news, config, chat } = topics()
+  config.write({ ...config.read(), key: randomUUID(), review: "" })
+  const { ops, spaces, owner, tick, routing, event } = fixture(undefined, news)
+  const db = routing.db
+  const item = event()
+  const other = event(false, 2)
+  db.prepare("UPDATE sr_items SET title='草稿 #852'").run()
+  function deliver(uid: number, item: string, at: number) {
+    const id = randomUUID()
+    db.prepare(
+      "INSERT INTO smart_routing_events(id,owner_id,source,event_id,digest,payload_json,received_at) VALUES(?,?,'example',?,'test','{}',?)",
+    ).run(id, uid, id, at)
+    db.prepare(
+      "INSERT INTO smart_routing_runs(id,owner_id,event_ref,status,received_at,item_id) VALUES(?,?,?,'completed',?,?)",
+    ).run(id, uid, id, at, item)
+    db.prepare(
+      "INSERT INTO sr_deliveries(op,owner,item,task,project,created,due,urgent) VALUES(?,?,?,'demo','demo',?,?,0)",
+    ).run(id, uid, item, at, at)
+  }
+  deliver(1, item, tick())
+  deliver(2, other, tick())
+  db.prepare("INSERT INTO sr_steps(owner,item,kind,at) VALUES(1,?,'本人要求修改',?)").run(item, tick())
+  const id = randomUUID(),
+    room = randomUUID()
+  spaces.write(1, {
+    version: 2,
+    owner: owner(1),
+    revision: 1,
+    model: "",
+    modelRevision: 0,
+    memory: "",
+    rooms: [
+      {
+        id: room,
+        title: "进展",
+        messages: [
+          { role: "user", text: "查 #852 已提交的版次" },
+          { role: "assistant", text: "#852 未交稿", requestId: id },
+        ],
+      },
+    ],
+    files: [],
+  })
+  tick()
+  ops.assistant(1, room, id)
+  deliver(1, item, tick())
+  const { samples, analysis } = ops.summary(7)
+  await ops.trial(analysis.choices[0]!.id, samples.find((s) => s.source === "超级助理")!.key, analysis.revision, true)
+  const data = JSON.parse(chat.mock.calls[0]![2]).material
+  expect(data.receipt).toContain("〔事项1〕 截至回复时已有 1 次交稿记录")
+  expect(data.receipt).toContain("又要求修改")
+  expect(data.question).toContain("〔事项1〕")
+  expect(data.answer).toContain("〔事项1〕")
+  expect(JSON.stringify(data)).not.toContain("852")
+})
+
+it("prioritizes a requested recheck, preserves the verdict on failure and cancels it on opt-out", async () => {
+  const { news, config, chat } = topics()
+  config.write({ ...config.read(), key: randomUUID(), review: "" })
+  const { ops, turn } = fixture(undefined, news)
+  turn("complete", "历史案例")
+  const a = ops.summary(7).analysis
+  const setting = { action: "设置" as const, revision: a.revision, model: a.choices[0]!.id, paused: false, limit: 2 }
+  ops.command(setting)
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 2 })
+  await ops.run()
+  const key = ops.summary(7).samples[0]!.key
+  turn("failed", "新异常")
+  ops.command({ ...setting, revision: 1, semantic: true, recheck: [key] })
+  chat.mockResolvedValue({
+    result: JSON.stringify({ ...example(), verdict: "疑似问题", refs: ["question", "question"] }),
+    tokens: 2,
+  })
+  await ops.run()
+  expect(JSON.parse(chat.mock.calls[1]![2]).material.question).toBe("历史案例")
+  expect(ops.raw(key)?.analysis?.verdict).toBe("正常")
+  expect(ops.summary(7).analysis.failed).toBe(1)
+  ops.command({ ...setting, revision: 2, semantic: false })
+  expect(ops.summary(7).analysis).toMatchObject({ pending: 1, failed: 0, semantic: false })
+  expect(ops.summary(7).samples.find((s) => s.key === key)?.requested).toBe(false)
+})

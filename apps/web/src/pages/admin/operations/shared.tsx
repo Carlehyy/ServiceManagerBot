@@ -24,17 +24,17 @@ export const time = (at?: number) =>
     ? new Date(at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
     : '暂无'
 export type Save = (cmd: Record<string, unknown>) => Promise<void>
+export const verdictLabel = (v?: string) => (v === '待核实' ? '证据不足' : (v ?? '未分析'))
 export function Status({ value }: { value: string }) {
-  const variant =
-    value === '已验证'
-      ? 'success-light'
-      : ['疑似复发', '高'].includes(value)
-        ? 'destructive-light'
-        : ['待复核', '中'].includes(value)
-          ? 'warning-light'
-          : value === '误报' || value === '低'
-            ? 'secondary'
-            : 'info-light'
+  const variant = ['已验证', '正常', '改善'].includes(value)
+    ? 'success-light'
+    : ['疑似复发', '高', '问题'].includes(value)
+      ? 'destructive-light'
+      : ['待复核', '中', '疑似问题', '证据不足'].includes(value)
+        ? 'warning-light'
+        : value === '误报' || value === '低'
+          ? 'secondary'
+          : 'info-light'
   return <Badge variant={variant}>{value}</Badge>
 }
 
@@ -122,7 +122,8 @@ export function Grid<T extends object>({
     autoResetPageIndex: false,
     rowCount: rows.length,
     state: { pagination: { pageSize, pageIndex } },
-    onPaginationChange: (next) => setIndex((typeof next === 'function' ? next({ pageIndex, pageSize }) : next).pageIndex),
+    onPaginationChange: (next) =>
+      setIndex((typeof next === 'function' ? next({ pageIndex, pageSize }) : next).pageIndex),
   })
   if (!rows.length)
     return (

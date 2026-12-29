@@ -50,6 +50,7 @@ export class Sources {
     readonly dir: string,
     readonly access?: AssistantAccess,
     readonly visible?: (uid: number) => string[],
+    readonly failedDeliveries?: ReadonlySet<string>,
   ) {}
   members() {
     return new Map(
@@ -228,9 +229,7 @@ export class Sources {
         .reverse()
       const status = String(row.status)
       const writeback = this.routing
-        .prepare(
-          "SELECT state,outcome,evidence FROM sr_task_ops WHERE item=? AND owner=? ORDER BY rowid DESC LIMIT 1",
-        )
+        .prepare("SELECT state,outcome,evidence FROM sr_task_ops WHERE item=? AND owner=? ORDER BY rowid DESC LIMIT 1")
         .get(id, uid)
       const task = writeback
         ? " · 任务回写 " + writeback.state + " · 结果 " + (writeback.outcome ?? "待定")
@@ -257,9 +256,7 @@ export class Sources {
           String(row.title),
           String(row.summary ?? ""),
           `状态 ${status} · ${row.event_count} 次投递 · ${attempts} 次运行 · 规则版本 ${row.revision}${task}`,
-          trail
-            .map((t) => new Date(Number(t.at)).toISOString() + " " + t.kind + " " + mask(String(t.text)))
-            .join("\n"),
+          trail.map((t) => new Date(Number(t.at)).toISOString() + " " + t.kind + " " + mask(String(t.text))).join("\n"),
         ),
       }
     }

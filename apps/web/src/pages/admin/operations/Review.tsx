@@ -11,6 +11,7 @@ import { Spinner } from '@/components/spinner'
 import { SectionHead } from '@/components/layout'
 import {
   Choice,
+  verdictLabel,
   Status,
   time,
   type CaseRef,
@@ -37,7 +38,10 @@ function Lines({ items }: { items: [string, string][] }) {
 export function Diagnosis({ finding: d, ai }: { finding: Finding; ai: boolean }) {
   return (
     <>
-      <SectionHead title={ai ? 'AI 研判' : '待核实线索'} action={<Badge variant="outline">{d.category}</Badge>} />
+      <SectionHead
+        title={ai ? 'AI 研判 · ' + verdictLabel(d.verdict) : '待核实线索'}
+        action={<Badge variant="outline">{d.category}</Badge>}
+      />
       <Lines
         items={[
           ['任务目标', d.goal],
@@ -82,6 +86,7 @@ export function Evidence({
         <DialogDescription>
           {data.source} · {time(data.at)} · {data.status}
           {data.aiModel && ' · ' + data.aiModel}
+          {data.mode && ' · ' + data.mode}
         </DialogDescription>
       </DialogHeader>
       {back && (
@@ -92,10 +97,20 @@ export function Evidence({
           </Button>
         </div>
       )}
-      <Lines items={Object.entries(refs).map(([k, label]) => [label, data.evidence[k as keyof typeof refs] || '未采集'])} />
+      <Lines
+        items={Object.entries(refs).map(([k, label]) => [label, data.evidence[k as keyof typeof refs] || '未采集'])}
+      />
       {data.analysis && (
         <>
           <Separator />
+          {data.previous && (
+            <Lines
+              items={[
+                ['上次判断', [data.previous.mode, verdictLabel(data.previous.verdict)].filter(Boolean).join(' · ')],
+              ]}
+            />
+          )}
+          {!!data.checks?.length && <Lines items={[['核对记录', data.checks.join('\n')]]} />}
           <Diagnosis finding={data.analysis} ai={data.ai} />
         </>
       )}
@@ -103,7 +118,11 @@ export function Evidence({
         <>
           <Separator />
           <Note label="补充遗漏的问题" note={note} set={set} />
-          <Button type="button" disabled={!note.trim() || busy} onClick={() => save({ action: '标记', key: mark, note })}>
+          <Button
+            type="button"
+            disabled={!note.trim() || busy}
+            onClick={() => save({ action: '标记', key: mark, note })}
+          >
             创建改进事项
           </Button>
         </>
@@ -207,7 +226,13 @@ export function Review({
               [
                 '改动后',
                 stats.observed
-                  ? '同类样本 ' + stats.observed + ' 个，符合预期 ' + stats.passed + ' 个，疑似复发 ' + stats.failed + ' 个'
+                  ? '同类样本 ' +
+                    stats.observed +
+                    ' 个，符合预期 ' +
+                    stats.passed +
+                    ' 个，疑似复发 ' +
+                    stats.failed +
+                    ' 个'
                   : '等待同类线上样本',
               ],
             ]}
@@ -248,7 +273,12 @@ export function Review({
           </Field>
           <Field>
             <FieldLabel htmlFor="ops-expected">预期结果</FieldLabel>
-            <Textarea id="ops-expected" value={expected} maxLength={500} onChange={(e) => setExpected(e.target.value)} />
+            <Textarea
+              id="ops-expected"
+              value={expected}
+              maxLength={500}
+              onChange={(e) => setExpected(e.target.value)}
+            />
           </Field>
         </>
       )}

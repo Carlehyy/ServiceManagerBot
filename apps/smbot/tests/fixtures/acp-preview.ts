@@ -772,7 +772,11 @@ async function main(): Promise<void> {
     callback: { disabled: true },
   })
   serversRef = servers
-  if (operationsPreview && smartRouting && member) operationsPreview.seedEvent(smartRouting.store.db, member.id)
+  if (operationsPreview && smartRouting && member) {
+    operationsPreview.seedEvent(smartRouting.store.db, member.id)
+    const id = operationsPreview.seedEvent(smartRouting.store.db, member.id, true)
+    smartRouting.store.db.prepare("UPDATE sr_items SET title='只查受理进展' WHERE id=?").run(id)
+  }
 
   console.log("============================================================")
   console.log("  ACP-only 候选 · 隔离验收预览（合成数据，绝不触碰 3111/4080/4081/4082）")

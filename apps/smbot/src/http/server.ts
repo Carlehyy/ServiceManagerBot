@@ -301,7 +301,7 @@ export async function startServers(opts: HttpOptions) {
   } else {
     try {
       const sources = new Sources(auth, digitalEmployee.store.db, smartRouting?.store.db,
-        runtimeDataPath(admin.baseDir, "personalAssistant", opsMode), access, owner => digitalEmployee.visibleAgentIds?.(owner) ?? [])
+        runtimeDataPath(admin.baseDir, "personalAssistant", opsMode), access, owner => digitalEmployee.visibleAgentIds?.(owner) ?? [], digitalEmployee.store.failedDeliveries)
       operations = new Operations(new Ledger(runtimeDataPath(admin.baseDir, "operations", opsMode), sources, Date.now()),
         privateModel(opsEnv), admin.feedback ?? createFeedbackStore(admin.baseDir, opsMode), Date.now, news, cloudDirectory())
     } catch { log("平台运行", "采集暂不可用，成员服务不受影响") }

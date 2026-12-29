@@ -15,6 +15,7 @@ import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   Choice,
+  verdictLabel,
   Grid,
   Status,
   root,
@@ -29,6 +30,7 @@ import { Evidence, Review } from './Review'
 import { Settings } from './Settings'
 
 const tabs = ['改进事项', '使用与需求', '运行健康']
+const conclusion = (r: SampleRow) => (r.concealed ? '已遮盖' : r.requested ? '待重评' : verdictLabel(r.verdict))
 const all = '全部来源'
 function issueParam() {
   return new URLSearchParams(window.location.search).get('issue') ?? ''
@@ -38,6 +40,7 @@ export default function OperationsPage() {
     [days, setDays] = useState('7')
   const [source, setSource] = useState(all),
     [status, setStatus] = useState('全部状态'),
+    [verdict, setVerdict] = useState('全部判断'),
     [filter, setFilter] = useState(''),
     [scene, setScene] = useState('全部场景')
   const [data, setData] = useState<Overview>(),
@@ -162,6 +165,11 @@ export default function OperationsPage() {
         (i.title + i.category).includes(filter.trim()),
     ) ?? []
   const sources = [all, ...(data?.coverage.map((c) => c.source) ?? [])]
+  const distribution = [...new Set(samples.map(conclusion))].map((v) => ({
+    value: v,
+    label: v + ' ' + samples.filter((r) => conclusion(r) === v).length,
+  }))
+  const selectedVerdict = distribution.some((x) => x.value === verdict) ? verdict : '全部判断'
   const scenes = ['全部场景', ...new Set(samples.map((r) => r.scene))]
   const selectedScene = scenes.includes(scene) ? scene : '全部场景'
   const pending = data?.issues.filter((i) => ['待复核', '疑似复发'].includes(i.state)).length ?? 0
@@ -171,7 +179,7 @@ export default function OperationsPage() {
   }
   const list = (rows: SampleRow[], health = false) => (
     <Grid
-      key={source + scene + days + tab}
+      key={source + scene + selectedVerdict + days + tab}
       rows={rows}
       title={health ? '异常记录' : '任务案例'}
       empty={health ? '所选范围没有规则异常' : '所选范围暂无案例'}
@@ -193,7 +201,7 @@ export default function OperationsPage() {
         ],
         ['可见结果', 180, (r) => r.status],
         ['耗时', 85, (r) => (r.elapsed === undefined ? '未知' : r.elapsed + ' ms')],
-        ['分析', 95, (r) => (r.concealed ? '已遮盖' : r.checked ? '已分析' : '未分析')],
+        ['分析', 110, (r) => <Status value={conclusion(r)} />],
         [
           '跟进',
           110,
@@ -296,12 +304,21 @@ export default function OperationsPage() {
                 ))}
               </TabsList>
               <div className="flex flex-wrap items-center gap-2" role="status">
-                <Badge variant={!a.model || a.paused || a.failed || a.used >= a.limit ? 'warning-light' : 'success-light'}>
+                <Badge
+                  variant={!a.model || a.paused || a.failed || a.used >= a.limit ? 'warning-light' : 'success-light'}
+                >
                   {mode}
                 </Badge>
                 <span className="text-sm text-muted-foreground">
                   {a.model
-                    ? a.model + ' · 今日 ' + a.used + '/' + a.limit + ' 次 · 队列 ' + a.pending
+                    ? a.model +
+                      (a.semantic ? ' · 脱敏语义' : '') +
+                      ' · 今日 ' +
+                      a.used +
+                      '/' +
+                      a.limit +
+                      ' 次 · 队列 ' +
+                      a.pending
                     : a.unavailable
                       ? '原模型已不可用，请重新选择'
                       : a.choices.length
@@ -329,6 +346,14 @@ export default function OperationsPage() {
                             />
                           </div>
                         )}
+                        {i === 1 && (
+                          <Choice
+                            label="分析判断"
+                            value={selectedVerdict}
+                            options={['全部判断', ...distribution]}
+                            change={setVerdict}
+                          />
+                        )}
                         <Choice label="业务来源" value={source} options={sources} change={changeSource} />
                         {i === 0 && (
                           <Choice
@@ -351,6 +376,9 @@ export default function OperationsPage() {
                         )}
                       </div>
                     </div>
+                    {i !== 2 && samples.length > 0 && (
+                      <FrameDescription>{distribution.map((d) => d.label).join(' · ')}</FrameDescription>
+                    )}
                     {!data.samples.length && (
                       <FrameDescription>
                         从 {time(data.since)} 开始采集 ·{' '}
@@ -384,7 +412,12 @@ export default function OperationsPage() {
                           290,
                           (r) => (
                             <div className="grid min-w-0 justify-items-start gap-1">
-                              <Button type="button" variant="link" className="max-w-full" onClick={() => openIssue(r.id)}>
+                              <Button
+                                type="button"
+                                variant="link"
+                                className="max-w-full"
+                                onClick={() => openIssue(r.id)}
+                              >
                                 <span className="truncate" title={r.title}>
                                   {r.title}
                                 </span>
@@ -453,7 +486,13 @@ export default function OperationsPage() {
                               }
                             />
                           </FramePanel>
-                          {list(samples.filter((r) => selectedScene === '全部场景' || selectedScene === r.scene))}
+                          {list(
+                            samples.filter(
+                              (r) =>
+                                (selectedVerdict === '全部判断' || conclusion(r) === selectedVerdict) &&
+                                (selectedScene === '全部场景' || selectedScene === r.scene),
+                            ),
+                          )}
                         </>
                       ) : (
                         <>

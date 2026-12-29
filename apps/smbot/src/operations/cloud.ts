@@ -6,7 +6,8 @@ import { isIPv4 } from "node:net"
 import { networkInterfaces } from "node:os"
 import { z } from "zod"
 import { generationModels, type GenerationRouter } from "../knowledge/generation.js"
-import { AnalysisError, signalInstruction } from "./diagnosis.js"
+import { semanticRequest } from "./semantic.js"
+import { AnalysisError, semanticInstruction, signalInstruction } from "./diagnosis.js"
 import { signalRequest, type PlatformModels } from "./models.js"
 import { hash } from "./sources.js"
 
@@ -34,7 +35,7 @@ async function bounded(stream: AsyncIterable<Uint8Array>, limit: number) {
   return JSON.parse(Buffer.concat(parts).toString("utf8"))
 }
 
-const input = z.strictObject({ model, data: signalRequest })
+const input = z.strictObject({ model, data: z.union([signalRequest, semanticRequest]) })
 const output = z.object({
   model,
   choices: z.array(z.object({ message: z.object({ content: z.string().max(65536) }) })).length(1),
@@ -81,13 +82,13 @@ export function withOperations(
     res.once("close", () => cancel.abort())
     busy = true
     try {
-      const parsed = input.safeParse(await bounded(req, 16384).catch(() => null))
+      const parsed = input.safeParse(await bounded(req, 65536).catch(() => null))
       if (!parsed.success) return reply(400)
       const { model: chosen, data } = parsed.data
       const result = await router.generate(
         {
           messages: [
-            { role: "system", content: signalInstruction },
+            { role: "system", content: "kind" in data ? semanticInstruction : signalInstruction },
             { role: "user", content: JSON.stringify(data) },
           ],
           max_tokens: 8192,
@@ -134,9 +135,7 @@ function send(to: Connection, signal: AbortSignal, session?: string, body?: stri
       async (res) => {
         if (res.statusCode !== 200) {
           res.destroy()
-          return reject(
-            res.statusCode === 429 ? new AnalysisError("所选模型正在限流或额度不足，请稍后重试") : Error(),
-          )
+          return reject(res.statusCode === 429 ? new AnalysisError("所选模型正在限流或额度不足，请稍后重试") : Error())
         }
         try {
           const raw: unknown = await bounded(res, session ? 131072 : 1024)

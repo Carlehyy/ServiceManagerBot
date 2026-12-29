@@ -29,6 +29,10 @@ export interface Entry {
   issue?: string
   positive?: boolean
   concealed?: boolean
+  recheck?: string
+  mode?: string
+  previous?: { verdict: string; mode?: string }
+  checks?: string[]
   signalVersion?: number
   aiModel?: string
   ai?: Diagnosis
@@ -58,6 +62,8 @@ export const command = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("设置"),
     model: key.nullable().optional(),
+    semantic: z.boolean().optional(),
+    recheck: z.array(key).min(1).max(capacity).optional(),
     revision: z.int(),
     paused: z.boolean(),
     limit: z.int().min(1).max(500),
@@ -153,7 +159,14 @@ export class Ledger {
   selection(): string | null | undefined {
     return this.db.prepare("SELECT model FROM selection WHERE id=1").get()?.model as string | null | undefined
   }
-  configure(revision: number, paused: boolean, quota: number, selected: string | null, changed: boolean) {
+  configure(
+    revision: number,
+    paused: boolean,
+    quota: number,
+    selected: string | null,
+    changed: boolean,
+    updates: Entry[] = [],
+  ) {
     this.db.exec("BEGIN IMMEDIATE")
     try {
       const result = this.db
@@ -163,6 +176,8 @@ export class Ledger {
         .run(Number(paused), quota, Number(changed), revision)
       if (!result.changes) throw new Conflict()
       this.db.prepare("INSERT OR REPLACE INTO selection VALUES (1,?)").run(selected)
+      const update = this.db.prepare("UPDATE records SET data=? WHERE k=?")
+      for (const row of updates) if (!update.run(this.cipher.seal(1, row, true), row.key).changes) throw new Conflict()
       this.db.exec("COMMIT")
     } catch (error) {
       this.db.exec("ROLLBACK")

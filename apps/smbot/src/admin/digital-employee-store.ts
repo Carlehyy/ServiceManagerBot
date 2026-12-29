@@ -174,6 +174,7 @@ FROM digital_employee_conversations c WHERE c.owner_id=? ORDER BY c.updated_at D
 `
 
 export class DigitalEmployeeStore {
+  readonly failedDeliveries = new Set<string>()
   readonly db: DatabaseSync
   private closed = false
   /**

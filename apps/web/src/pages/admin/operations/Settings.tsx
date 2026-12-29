@@ -12,7 +12,17 @@ import { Diagnosis } from './Review'
 import { Choice, root, time, type Finding, type Overview, type Save } from './shared'
 
 type Trial = { model: string; result: Finding; used: number }
-export function Settings({ data, save, busy, reload }: { data: Overview; save: Save; busy: boolean; reload: () => void }) {
+export function Settings({
+  data,
+  save,
+  busy,
+  reload,
+}: {
+  data: Overview
+  save: Save
+  busy: boolean
+  reload: () => void
+}) {
   const a = data.analysis
   const samples = data.samples.filter((r) => !r.concealed)
   const [revision] = useState(a.revision)
@@ -27,6 +37,11 @@ export function Settings({ data, save, busy, reload }: { data: Overview; save: S
   const controller = useRef<AbortController | null>(null)
   useEffect(() => () => controller.current?.abort(), [])
   const current = a.choices.find((m) => m.id === model)
+  const [method, setMethod] = useState(a.semantic ? '脱敏语义' : '分类分析')
+  const [history, setHistory] = useState('new')
+  const semantic = current?.scope === 'signals' && method === '脱敏语义'
+  const eligible = samples.filter((r) => r.eligible).map((r) => r.key)
+  const recheck = semantic && history === 'all' && eligible.length ? eligible : undefined
   const missing = model !== 'none' && !current
   const selected = samples.find((r) => r.key === key)
   function clear() {
@@ -41,7 +56,12 @@ export function Settings({ data, save, busy, reload }: { data: Overview; save: S
     const request = (controller.current = new AbortController())
     setRunning(true)
     try {
-      const answer = await api<Trial>('POST', root + '/trial', { model, key, revision }, { signal: request.signal })
+      const answer = await api<Trial>(
+        'POST',
+        root + '/trial',
+        { model, key, revision, semantic },
+        { signal: request.signal },
+      )
       if (!request.signal.aborted) setTrial(answer)
     } catch (err) {
       if (!request.signal.aborted) setError((err as Error).message)
@@ -78,6 +98,8 @@ export function Settings({ data, save, busy, reload }: { data: Overview; save: S
         change={(v) => {
           clear()
           setModel(v)
+          setMethod(v === a.selection && a.semantic ? '脱敏语义' : '分类分析')
+          setHistory('new')
         }}
       />
       {(a.catalogError || missing) && (
@@ -86,14 +108,43 @@ export function Settings({ data, save, busy, reload }: { data: Overview; save: S
           <AlertDescription>请检查平台生成服务或热点话题的模型配置。</AlertDescription>
         </Alert>
       )}
+      {current?.scope === 'signals' && (
+        <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+          <Choice
+            visible
+            label="分析方式"
+            value={method}
+            options={['分类分析', '脱敏语义']}
+            change={(v) => {
+              clear()
+              setMethod(v)
+              setHistory('new')
+            }}
+          />
+          {semantic && eligible.length > 0 && (
+            <Choice
+              visible
+              label="历史案例"
+              value={history}
+              options={[
+                { value: 'new', label: '不追加重评' },
+                { value: 'all', label: '重评近 ' + data.days + ' 天可用的 ' + eligible.length + ' 条' },
+              ]}
+              change={setHistory}
+            />
+          )}
+        </div>
+      )}
       <p className="text-sm text-muted-foreground">
-        {current?.scope === 'signals'
-          ? '复用平台模型，仅向模型服务商发送本地提取的固定分类和状态。原文、备注和身份信息留在本地，具体原因需对照原文核实。'
-          : current?.scope === 'private'
-            ? '使用已配置的私有服务，发送经遮盖和限长的对话、执行证据与候选事项。'
-            : a.choices.length
-              ? '不调用模型，保留本地规则和人工复核。'
-              : '暂无可选模型。已保存的平台模型会在这里显示。'}
+        {semantic
+          ? '向所选公网模型发送脱敏后的问答、必要前文和执行证据。重评只处理未关联事项且未经人工处理的已分析案例，计入每日额度。'
+          : current?.scope === 'signals'
+            ? '复用平台模型，仅向模型服务商发送本地提取的固定分类和状态。原文、备注和身份信息留在本地，具体原因需对照原文核实。'
+            : current?.scope === 'private'
+              ? '使用已配置的私有服务，发送经遮盖和限长的对话、执行证据与候选事项。'
+              : a.choices.length
+                ? '不调用模型，保留本地规则和人工复核。'
+                : '暂无可选模型。已保存的平台模型会在这里显示。'}
       </p>
       {!a.choices.some((m) => m.scope === 'signals') && (
         <a className="text-sm text-primary hover:underline" href="/admin/team/hot-topics">
@@ -104,7 +155,14 @@ export function Settings({ data, save, busy, reload }: { data: Overview; save: S
         {current && <Choice visible label="定时分析" value={state} options={['自动', '暂停']} change={setState} />}
         <Field>
           <FieldLabel htmlFor="ops-limit">每日调用上限</FieldLabel>
-          <Input id="ops-limit" type="number" min={1} max={500} value={limit} onChange={(e) => setLimit(e.target.value)} />
+          <Input
+            id="ops-limit"
+            type="number"
+            min={1}
+            max={500}
+            value={limit}
+            onChange={(e) => setLimit(e.target.value)}
+          />
         </Field>
       </div>
       <p className="text-sm text-muted-foreground">
@@ -113,10 +171,24 @@ export function Settings({ data, save, busy, reload }: { data: Overview; save: S
       <Button
         type="button"
         disabled={
-          stale || busy || running || missing || !Number.isInteger(Number(limit)) || Number(limit) < 1 || Number(limit) > 500
+          stale ||
+          busy ||
+          running ||
+          missing ||
+          !Number.isInteger(Number(limit)) ||
+          Number(limit) < 1 ||
+          Number(limit) > 500
         }
         onClick={() =>
-          save({ action: '设置', revision, model: current?.id ?? null, limit: Number(limit), paused: state === '暂停' })
+          save({
+            action: '设置',
+            revision,
+            model: current?.id ?? null,
+            semantic,
+            recheck,
+            limit: Number(limit),
+            paused: state === '暂停',
+          })
         }
       >
         {busy && <Spinner data-icon="inline-start" />}保存设置

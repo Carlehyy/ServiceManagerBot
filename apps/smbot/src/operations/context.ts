@@ -1,0 +1,126 @@
+import { day, type Entry, type Snapshot } from "./ledger.js"
+import { hash, type Evidence, type Sources } from "./sources.js"
+import { type Context, redactor } from "./semantic.js"
+
+// Associate explicit references only. The current summary may have changed after
+// this reply, so reconstruct the evidence from timestamped deliveries and actions.
+function progress(sources: Sources, rows: Entry[], r: Entry, question: string) {
+  const db = sources.routing
+  if (!db) return []
+  const refs = new Set([...question.normalize("NFKC").matchAll(/#\s*(\d{1,12})\b/g)].map((m) => m[1]!))
+  const facts: string[] = []
+  for (const n of [...refs].slice(0, 8)) {
+    const items = db
+      .prepare("SELECT id,title FROM sr_active_items WHERE owner_id=? AND title LIKE ? LIMIT 50")
+      .all(r.ref.uid, "%" + n + "%")
+      .filter((i) => new RegExp("#\\s*" + n + "(?!\\d)").test(String(i.title)))
+    const item = items[0]?.id
+    if (items.length !== 1 || !item || !rows.some((e) => e.ref.source === "事件中枢" && e.ref.id === item)) continue
+    const delivered = db
+      .prepare("SELECT count(*) n,max(created) latest FROM sr_deliveries WHERE owner=? AND item=? AND created<=?")
+      .get(r.ref.uid, item, r.ref.at)!
+    if (!delivered.n) continue
+    const revised = db
+      .prepare("SELECT 1 FROM sr_steps WHERE owner=? AND item=? AND kind='本人要求修改' AND at>=? AND at<=?")
+      .get(r.ref.uid, item, delivered.latest!, r.ref.at)
+    facts.push(
+      "#" +
+        n +
+        " 截至回复时已有 " +
+        delivered.n +
+        " 次交稿记录" +
+        (revised ? "，最近交稿后又要求修改，尚无更新交稿记录" : ""),
+    )
+  }
+  return facts
+}
+
+export function contextFor(sources: Sources, s: Snapshot, r: Entry, e: Evidence): Context {
+  const { uid, owner, source, id, at } = r.ref
+  const identities = sources.auth
+    .listUsers()
+    .flatMap((u) => [u.username, u.name, u.displayName, u.email])
+    .filter((v): v is string => !!v)
+  const rows = [...s.entries.values()].filter((x) => x.ref.uid === uid && x.ref.owner === owner && !x.concealed)
+  const checks: string[] = []
+  const previous: NonNullable<Context["previous"]> = []
+  if (sources.routing) {
+    for (const row of sources.routing
+      .prepare("SELECT DISTINCT agent_name FROM sr_active_items WHERE owner_id=? AND agent_name IS NOT NULL")
+      .all(uid))
+      identities.push(String(row.agent_name))
+  }
+  if (source === "超级助理") checks.push(...progress(sources, rows, r, e.question))
+  const redact = redactor(identities)
+  if (source !== "事件中枢") {
+    const member = sources.auth.pluginIdentity(uid)
+    if (!member || hash(member.owner) !== owner) throw Error("owner changed")
+    const read = sources.reader()
+    const conversation =
+      source === "数字员工"
+        ? sources.digital.prepare("SELECT conversation_id FROM digital_employee_messages WHERE id=?")
+        : undefined
+    const cid = conversation?.get(id)?.conversation_id
+    const get = (x: Entry) => {
+      const sample = read(x.ref, member.owner)
+      if (sample && hash(sample) === x.signature) return sample.evidence
+    }
+    const similar = [r.elapsed ?? 0]
+    const template = (t: string) => redact(t).replace(/\d+/g, "N").replace(/\s+/g, " ").trim()
+    const target = template(e.question)
+    let compared = 0
+    for (const x of rows.sort((a, b) => b.ref.at - a.ref.at)) {
+      if (x.key === r.key || x.ref.source !== source || x.ref.at > at) continue
+      const prior =
+        x.ref.at < at &&
+        previous.length < 2 &&
+        (conversation ? cid && conversation.get(x.ref.id)?.conversation_id === cid : x.ref.room === r.ref.room)
+      const compare =
+        source === "数字员工" && r.elapsed && x.elapsed && x.ref.at >= at - day && compared < 50 && target.length >= 8
+      if (!prior && !compare) continue
+      const p = get(x)
+      if (!p) continue
+      if (prior) previous.unshift({ question: p.question, answer: p.answer })
+      if (compare) {
+        compared++
+        if (template(p.question) === target) similar.push(x.elapsed!)
+      }
+    }
+    if (similar.length >= 3) {
+      similar.sort((a, b) => a - b)
+      const n = similar.length
+      const median = (similar[Math.floor((n - 1) / 2)]! + similar[Math.floor(n / 2)]!) / 2
+      checks.push("同一成员近一天同类请求共 " + n + " 次，耗时中位数 " + median + " ms，执行环境可能不同")
+    }
+  }
+  if (source === "数字员工") {
+    if (e.answer && e.answer !== "（敏感内容已隐藏）") {
+      const lines = e.answer.trimEnd().split(/\r\n?|\n/)
+      checks.push(
+        "回复共 " +
+          lines.length +
+          " 行，非空 " +
+          lines.filter((l) => l.trim()).length +
+          " 行，含 " +
+          [...e.answer.matchAll(/\]\([^\n)]*\)/g)].length +
+          " 个 Markdown 链接",
+      )
+    }
+    const files = sources.digital
+      .prepare("SELECT id,content IS NOT NULL saved FROM employee_deliveries WHERE message_id=?")
+      .all(id)
+    if (files.length) {
+      const failed = files.filter((f) => !f.saved && sources.failedDeliveries?.has(String(f.id))).length
+      checks.push(
+        "登记文件 " +
+          files.length +
+          " 个，已归档 " +
+          files.filter((f) => f.saved).length +
+          " 个" +
+          (failed ? "，归档失败 " + failed + " 个" : "") +
+          "，未核实下载",
+      )
+    }
+  }
+  return { identities, previous, checks }
+}

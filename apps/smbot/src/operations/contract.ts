@@ -36,6 +36,10 @@ export interface CaseRef {
   checked: boolean
 }
 export interface SampleRow extends CaseRef {
+  verdict?: string
+  mode?: string
+  requested?: boolean
+  eligible?: boolean
   concealed?: boolean
   source: string
   issue?: string
@@ -49,6 +53,7 @@ export interface Overview {
   issues: Issue[]
   samples: SampleRow[]
   analysis: {
+    semantic: boolean
     model?: string
     choices: { id: string; label: string; scope: "private" | "signals" }[]
     selection: string | null
@@ -102,6 +107,9 @@ export interface Detail {
 }
 export interface Original {
   aiModel?: string
+  mode?: string
+  previous?: { verdict: string; mode?: string }
+  checks?: string[]
   ai: boolean
   source: string
   at: number

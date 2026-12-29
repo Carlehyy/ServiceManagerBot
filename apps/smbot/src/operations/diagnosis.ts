@@ -1,4 +1,5 @@
 import { candidateSignals, categories, signals } from "./models.js"
+import { semanticData, redactor, type Context } from "./semantic.js"
 import { isIPv4 } from "node:net"
 import { z } from "zod"
 import { mask, type Evidence, type Sample, type Source } from "./sources.js"
@@ -10,7 +11,7 @@ const field = z
   .max(500)
   .refine((s) => mask(s) === s)
 export const diagnosis = z.strictObject({
-  verdict: z.enum(["正常", "待核实", "问题", "改善"]),
+  verdict: z.enum(["正常", "待核实", "疑似问题", "问题", "改善"]),
   scene: field.pipe(z.string().max(36)),
   title: field.pipe(z.string().max(80)),
   category: z.enum(categories),
@@ -105,6 +106,14 @@ goal 任务目标，result 实际可见结果，refs 仅列本次材料中支持
 严格遵循下面的 JSON 字段与类型。除 refs 为非空数组、match 为整数外，所有值均为非空字符串，多项用顿号分隔。即使待核实也必须引用至少一个可见字段。无缺项写“无”。
 {"verdict":"待核实","scene":"场景","title":"具体表现","category":"任务达成","severity":"低","goal":"目标","result":"结果","refs":["question","answer"],"cause":"原因","alternative":"其他解释","missing":"缺失证据","suggestion":"建议","test":"验证步骤和通过条件","match":0}`
 
+export const semanticInstruction =
+  instruction.replace("正常、待核实、问题、改善", "正常、待核实、疑似问题、问题、改善") +
+  `
+脱敏语义质检。question 和 answer 是本轮问题和最终回复，receipt 含本地核验的事实，steps 为按时间排列的背景。〔〕内为脱敏占位，不能据此判断两个值是否一致。不要复述正文或猜身份。
+先把要求拆成内容、范围、每个对象的必答字段、禁止项和输出格式，逐项检查。逐项核对当时已有的交付记录、先后顺序和回复的事实；区分已经交稿、请求修改、用户采纳和对外发送。核对要求的版本序号是否明确，描述性标签不等于版次。检查精确行数、额外链接或说明、空行和分隔符。明确违反硬约束、答复遗漏或与记录矛盾即判问题，即使工具执行成功；轻微偏差严重度低。多处问题在 result 分项写明，优先处理影响最大的一项。
+明确矛盾选问题；有具体异常证据但影响尚不能确定选疑似问题，注明如何排除；二者必须引用至少两个不同非空字段。有正常证据且满足所问选正常。仅缺核验依据选待核实，说明缺什么；不要因隐藏、未采集、没有下载凭据或状态词本身报错。任务只要求生成、查询、草拟或链接时不额外要求实际发送、下载或写入证明。不因遵守权限、按要求等待、按要求返工而报错。耗时须有可比基线，优先解释明确要求的等待。
+仅依据本例先独立判断，再考虑归并。疑似问题须 match=0。相同约束且可由同一项修复解决的明确问题应匹配现有候选；不同原因分别记录。只输出指定 JSON。`
+
 export const signalInstruction =
   instruction +
   "\n材料和候选只有本地提取的分类和状态。未知的原文内容不允许猜测，分类无冲突、信息不足时选待核实。不能把仅仅有答复判断为问题。状态显示处理中时只分析进度。固定分类可能遗漏细节，不可假定答复没有解释、用户描述不具体或有意违规。只在明确矛盾时判问题。平台保留原文供管理员核对，你只看到了分类；不要声称原文未采集、答复没有内容，不要建议重新采集原文。只读查询、解释或草拟任务不要求写入或业务回执，已有答复且覆盖所问主题、无矛盾时可判正常。无写入记录不代表写入失败。业务回执未采集属于可见性限制，只有需要交易写入时才讨论回执。步骤中的权限边界、拒绝词、错误词只是提及，不代表实际拒绝或发生故障，须以明确回执为准。建议必须针对当前任务，不得虚构业务办理、状态或审批要求。"
@@ -145,30 +154,51 @@ export async function diagnose(
   evidence: Evidence,
   candidates: Candidate[],
   signal: AbortSignal,
+  context?: Context,
 ) {
   const external = "infer" in model
-  const material = Object.fromEntries(
-    Object.entries(external ? signals(evidence) : evidence)
-      .filter((pair): pair is [string, string] => !!pair[1])
-      .map(([k, s]) => [k, s.length > 4000 ? s.slice(0, 2000) + "…（中间省略）…" + s.slice(-2000) : s]),
+  const semantic = external && context ? semanticData(source, evidence, candidates, context) : undefined
+  const material =
+    semantic?.material ??
+    Object.fromEntries(
+      Object.entries(external ? signals(evidence) : evidence)
+        .filter((pair): pair is [string, string] => !!pair[1])
+        .map(([k, s]) => [k, s.length > 4000 ? s.slice(0, 2000) + "…（中间省略）…" + s.slice(-2000) : s]),
+    )
+  const data = JSON.stringify(
+    semantic ?? {
+      source,
+      material,
+      candidates: candidates.map(({ id, ...c }, i) => ({
+        index: i + 1,
+        ...(external ? candidateSignals({ id, ...c }) : c),
+      })),
+    },
   )
-  const data = JSON.stringify({
-    source,
-    material,
-    candidates: candidates.map(({ id, ...c }, i) => ({
-      index: i + 1,
-      ...(external ? candidateSignals({ id, ...c }) : c),
-    })),
-  })
-  const text = external ? await model.infer(signalInstruction, data, signal) : await localRequest(model, data, signal)
+  const text = external
+    ? await model.infer(semantic ? semanticInstruction : signalInstruction, data, signal)
+    : await localRequest(model, data, signal)
   if (typeof text !== "string" || text.length > 65536) throw new AnalysisError("模型未返回完整内容")
   const json = text
     .replace(/^\s*<think>[\s\S]*?<\/think>/i, "")
     .trim()
     .replace(/^```(?:json)?\s*|\s*```$/gi, "")
-  const d = diagnosis.parse(JSON.parse(json))
+  const raw = diagnosis.parse(JSON.parse(json))
+  const clean = redactor(context?.identities)
+  const d = semantic
+    ? diagnosis.parse(
+        Object.fromEntries(
+          Object.entries(raw).map(([k, v]) => [
+            k,
+            typeof v === "string" && !["category", "verdict", "severity"].includes(k) ? clean(v) : v,
+          ]),
+        ),
+      )
+    : raw
   const match = candidates[d.match - 1]
   if (
+    (d.verdict === "疑似问题" && !semantic) ||
+    (semantic && ["问题", "疑似问题"].includes(d.verdict) && new Set(d.refs).size < 2) ||
     !d.refs.every((k) => material[k] && material[k] !== "（敏感内容已隐藏）") ||
     (d.match && (!match || match.category !== d.category || !["改善", "问题"].includes(d.verdict))) ||
     (d.verdict === "改善" &&

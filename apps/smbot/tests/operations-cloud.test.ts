@@ -124,3 +124,45 @@ it("does not analyze a case on a second provider when the chosen model runs out 
     )
   expect(send).toHaveBeenCalledTimes(1)
 })
+
+it("uses a fixed semantic prompt with redacted input and rejects unsafe documents at the generation boundary", async () => {
+  const send = vi.fn(async (_url: string, _init: RequestInit) => response())
+  const { models, post } = await service(send)
+  await models.refresh()
+  const chosen = availableModels(undefined, undefined, models).options[2]!
+  const marker = randomUUID()
+  await diagnose(
+    chosen.model,
+    "超级助理",
+    { ...material, question: "只查最新交稿版本 #7393 " + marker + " 13812345678 demo@example.com" },
+    [],
+    new AbortController().signal,
+    { identities: [] },
+  )
+  const body = JSON.parse(String(send.mock.calls[0]![1].body))
+  expect(body.messages[0].content).toContain("脱敏语义")
+  expect(body.messages[1].content).toContain("只查最新交稿版本")
+  expect(body.messages[1].content).not.toMatch(/7393|13812345678|demo@example/)
+  expect(body.messages[1].content).not.toContain(marker)
+  const session = (await post("/internal/operations/models", {})).session!
+  const data = JSON.parse(body.messages[1].content)
+  for (const question of [
+    "demo@example.invalid",
+    "访问 https://example.invalid",
+    "/tmp/sensitive.txt",
+    "密码：" + marker,
+    "10.20.30.40",
+    "此处" + marker,
+  ]) {
+    expect(
+      (
+        await post(
+          "/internal/operations/analyze",
+          { model: chosen.model.name, data: { ...data, material: { ...data.material, question } } },
+          session,
+        )
+      ).status,
+    ).toBe(400)
+  }
+  expect(send).toHaveBeenCalledTimes(1)
+})

@@ -34,8 +34,7 @@ export function availableModels(local?: Model, platform?: PlatformModels, cloud?
   return { options, catalogError }
 }
 
-// The existing platform provider is hosted externally. Only vocabulary from
-// these tables crosses that boundary. No excerpts, case identifiers or notes.
+// Classification mode sends only the fixed vocabulary below.
 export const categories = [
   "任务达成",
   "执行过程",

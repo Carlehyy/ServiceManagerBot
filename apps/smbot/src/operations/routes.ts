@@ -61,6 +61,7 @@ export async function registerOperations(
   })
   const trial = z.strictObject({
     model: z.hex().length(64),
+    semantic: z.boolean().optional(),
     key: z.hex().length(64),
     revision: z.int().nonnegative(),
   })
@@ -70,7 +71,7 @@ export async function registerOperations(
     const { model, key, revision } = parsed.data
     let allowed = false
     try {
-      const result = await ops!.trial(model, key, revision)
+      const result = await ops!.trial(model, key, revision, parsed.data.semantic)
       const user = ops!.ledger.sources.auth.userBySession(req.sessionToken)
       if (
         !user ||
@@ -94,7 +95,7 @@ export async function registerOperations(
       })
     }
   })
-  app.post(root, { bodyLimit: 8192 }, async (req, reply) => {
+  app.post(root, { bodyLimit: 70000 }, async (req, reply) => {
     const result = command.safeParse(req.body)
     if (!result.success) return reply.code(400).send({ error: "请核对填写内容，移除敏感信息" })
     const id = ops!.command(result.data)
