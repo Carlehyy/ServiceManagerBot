@@ -16,6 +16,7 @@ import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { EmployeeColumns } from './EmployeeRail'
+import type { NoticeTarget } from '../smart-routing/ChatNoticeSlot'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/reui/badge'
@@ -41,7 +42,7 @@ type DialogTarget = { id: string; title: string } | null
  * 数字员工：左侧助手、中间聊天、右侧会话记录。
  * 列表与选择在 useEmployeeWorkspace，消息流与各项操作在 useEmployeeStream；这里只负责把两边接到界面上。
  */
-export function DigitalEmployeePage({ username }: { username: string }) {
+export function DigitalEmployeePage({ username, noticeSlot }: { username: string; noticeSlot?: NoticeTarget }) {
   const workspace = useEmployeeWorkspace(username)
   const { drafts, draftsRef, updateDraft, updateDrafts } = useEmployeeDrafts(username)
   const stream = useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts })
@@ -318,6 +319,7 @@ export function DigitalEmployeePage({ username }: { username: string }) {
       }>
       <div className={cn(mobileChatOpen ? 'flex' : 'hidden', 'min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background lg:flex')}>
         <ConversationView
+          noticeSlot={noticeSlot}
           jump={jump?.conversationId === selectedConversationId ? jump : undefined}
           onBranch={branch}
           onLocate={id => { if (selectedConversationId) setJump({ id, conversationId: selectedConversationId }) }}

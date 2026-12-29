@@ -3,6 +3,7 @@ import { useContext } from 'react'
 import { isStrategyIntent } from '@/pages/admin/smart-routing/smartRoutingFlow'
 import { StrategyPlan } from '@/pages/admin/smart-routing/StrategyPlan'
 import { DecisionSlot } from '@/pages/admin/smart-routing/decisionSlot'
+import { ChatNoticeSlot, transcriptSpace } from '@/pages/admin/smart-routing/ChatNoticeSlot'
 import { OPEN_ASSISTANT_BRIEFS_EVENT } from '@/pages/admin/smart-routing/smartRoutingApi'
 import { AssistantCat } from '@/components/assistant-cat'
 import { AssistantBriefsDrawer } from '@/components/assistant-briefs-drawer'
@@ -817,7 +818,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
             }}
             select={openConversation} forget={id => void submit('forget', { room: id })} />
         </section>
-        <section aria-label="当前对话" className={layout('对话') + ' mx-auto w-full max-w-3xl'}>
+        <section aria-label="当前对话" className={layout('对话') + ' mx-auto w-full max-w-3xl overflow-y-auto'}>
           {strategy!==undefined && <StrategyPlan initial={strategy} onClose={published=>{setStrategy(undefined);if(published&&strategy&&draft===strategy)setDraft('')}}
             sendChat={strategy?()=>{setStrategy(undefined);send(strategy,true)}:undefined}/>}
           {itemCount !== undefined && <div className="flex flex-wrap items-center gap-2">
@@ -834,7 +835,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
           </div>}
           <MessageScrollerProvider key={JSON.stringify([room, earlier?.index])}
             autoScroll={!earlier && hit === undefined} defaultScrollPosition={earlier || hit !== undefined ? 'start' : 'end'}>
-            <MessageScroller className="flex-1">
+            <MessageScroller className={transcriptSpace}>
               <MessageScrollerViewport role="log" aria-label="助理消息">
                 <MessageScrollerContent className={full ? 'gap-7 py-3' : 'gap-4 py-1'}>
                   {!current && !running && <div className={full ? 'my-auto flex flex-col items-center gap-5 py-6 text-center' : 'flex flex-col gap-5 pt-4'}>
@@ -901,7 +902,8 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
               <MessageScrollerButton aria-label="回到最新消息" title="回到最新消息" />
             </MessageScroller>
           </MessageScrollerProvider>
-          {!minimized && (pane === '对话' || (full && (pane === '文件' || pane === '历史'))) && <div ref={slot} className="max-h-[35dvh] min-w-0 shrink-0 overflow-y-auto empty:hidden" />}
+          {!minimized && (pane === '对话' || (full && (pane === '文件' || pane === '历史'))) &&
+            <ChatNoticeSlot register={slot} />}
           <div className="flex shrink-0 flex-col gap-2">
             {following && !file && !plugin && <div className="flex min-w-0 items-center gap-2">
               <span className="truncate text-xs text-muted-foreground">跟进 · {following.text}</span>
