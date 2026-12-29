@@ -10,6 +10,7 @@ import { saveMessage } from "../src/admin/team-chat-files.js"
 import { Registry } from "../src/personal-assistant/registry.js"
 import { chatReceipt, teamChatProvider } from "../src/personal-assistant/team-chat.js"
 import { replyContext } from "../src/personal-assistant/chat-style.js"
+import { failure } from "../src/personal-assistant/chat-retry.js"
 import { ChatDigests } from "../src/personal-assistant/chat-digests.js"
 import { documentSchema } from "../src/model-config/contract.js"
 import { ModelStorage } from "../src/model-config/storage.js"
@@ -136,10 +137,16 @@ function drafts() {
   const transport = vi.fn(assistantPreviewFetch)
   const doc = { version: 2 as const, owner: "owner1", modelRevision: config.revision,
     model: config.providers[0]!.id + "/0", chatSince: 0, replySince: 0 as number | undefined }
-  const queue = new ChatDigests(store, auth, id => id === 1 ? doc : undefined, () => config, transport)
-  onTestFinished(() => queue.close())
+  let now = 1000
+  const restart = () => {
+    const service = new ChatDigests(store, auth, id => id === 1 ? doc : undefined, () => config, transport, () => now)
+    onTestFinished(() => service.close())
+    return service
+  }
+  const queue = restart()
+  const advance = (ms: number) => { now += ms }
   const notices = () => queue.notices(1, doc.chatSince, doc.replySince)
-  return { ...env, doc, queue, notices, transport }
+  return { ...env, doc, queue, notices, transport, restart, advance, config }
 }
 
 it("拟回复只读与发件人最近的双向文字，已读后仍能编辑并确认一次，自动引用原文", async () => {
@@ -269,7 +276,7 @@ it("按收件人区分语气，不模仿来信、链接和批量通知，发相�
 
 it("长期习惯只传统计，不扩大原文窗口；样本少不把单句当偏好", () => {
   const { store, send } = setup()
-  const profile = () => replyContext(store(), 1, 2, 1000, 1001)
+  const profile = () => replyContext(store(), 1, 2, [1001])
   send(1, 2, "好呀好呀好呀")
   send(1, 2, "哈哈，单次用词")
   expect(profile().style).toBeUndefined()
@@ -296,7 +303,118 @@ it("只把发出的改稿作为新样本，取消、原样发送、改稿重试�
       expect(queue.decide(1, last, "user2", "王明", text + "！")).toBe(false)
     }
   }
-  const { history } = replyContext(store(), 1, 2, 1000, 1001)
+  const { history } = replyContext(store(), 1, 2, [1001])
   expect(history.filter(m => m.from === "我")).toHaveLength(2)
   expect(history.filter(m => m.sample)).toEqual([expect.objectContaining({ text: "好滴，等我一下哈", sample: "本人改稿" })])
 }, 35000)
+
+it("拟稿超时或 JSON 无法解析时允许重试", () => {
+  expect(failure(Error("aborted"), true)).toEqual({ reason: "timeout", retryable: true })
+  expect(failure(new SyntaxError(), false)).toEqual({ reason: "format", retryable: true })
+})
+
+it("拟稿限流后无需新消息或网页，按退避时间自动重试并原地更新；重启不丢失进度", async () => {
+  const { send, transport, queue, advance, restart, notices, store } = drafts()
+  transport.mockResolvedValueOnce(new Response(null, { status: 429 }))
+  send(2, 1, "明天几点？")
+  queue.tick()
+  await vi.waitFor(() => expect(notices()).toHaveLength(1), { timeout: 10000 })
+  expect(notices()[0]?.summary).toContain("将自动重试")
+  queue.close()
+  const next = restart()
+  advance(5999)
+  next.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(transport).toHaveBeenCalledTimes(1)
+  advance(1)
+  next.tick()
+  await vi.waitFor(() => expect(notices()[0]?.draft).toBeTruthy(), { timeout: 10000 })
+  expect(notices()).toMatchObject([{ summary: "同事提到明天几点？", count: 1 }])
+  advance(100000)
+  next.tick()
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect(store().prepare("SELECT sender,unread FROM messages").all()).toEqual([{ sender: 2, unread: 1 }])
+}, 18000)
+
+it("草稿格式错误保留摘要，退避时已读的批次继续拟稿且不重复传入历史", async () => {
+  const { send, transport, queue, advance, notices, store } = drafts()
+  send(2, 1, "拟稿重试演练")
+  send(2, 1, "后续问题")
+  queue.tick()
+  await vi.waitFor(() => expect(notices()[0]?.summary).toMatch(/正在演练私聊拟稿重试.*格式.*自动重试/), { timeout: 10000 })
+  expect(notices()[0]?.draft).toBeUndefined()
+  store().prepare("UPDATE messages SET unread=0").run()
+  expect(notices()).toEqual([])
+  advance(6000)
+  queue.tick()
+  await vi.waitFor(() => expect(notices()[0]).toMatchObject({ count: 0, draft: "收到，我先看一下。" }), { timeout: 10000 })
+  const body = String(transport.mock.calls[1]![1]!.body)
+  expect(body.match(/拟稿重试演练/g)).toHaveLength(1)
+  expect(store().prepare("SELECT * FROM messages WHERE unread=1 OR sender=1").all()).toEqual([])
+}, 25000)
+
+it("连续失败最多尝试三次，第二次退避十八秒，重启也不重复，错误正文不进入状态", async () => {
+  const { send, transport, queue, advance, restart, notices, store } = drafts()
+  transport.mockImplementation(async () => new Response("上游错误详情", { status: 503 }))
+  send(2, 1, "不应进入重试表的原文")
+  const state = () => store().prepare("SELECT * FROM chat_reply_attempts").get()
+  for (const [attempts, delay] of [[1, 0], [2, 6000], [3, 18000]] as const) {
+    if (delay) {
+      advance(delay - 1)
+      queue.tick()
+      await new Promise(resolve => setImmediate(resolve))
+      expect(transport).toHaveBeenCalledTimes(attempts - 1)
+      advance(1)
+    }
+    queue.tick()
+    queue.tick()
+    await vi.waitFor(() => expect(state()?.attempts).toBe(attempts), { timeout: 10000 })
+  }
+  expect(state()?.due).toBeNull()
+  expect(notices()[0]?.summary).toContain("已重试两次")
+  expect(JSON.stringify([state(), notices()])).not.toMatch(/上游错误详情|不应进入重试表的原文/)
+  queue.close()
+  advance(100000)
+  restart().tick()
+  expect(transport).toHaveBeenCalledTimes(3)
+  expect(store().prepare("SELECT * FROM messages WHERE sender=1").all()).toEqual([])
+  store().prepare("UPDATE messages SET unread=0").run()
+  expect(state()).toBeUndefined()
+}, 35000)
+
+it("认证问题提示检查配置，不重复调用", async () => {
+  const { send, transport, queue, advance, notices } = drafts()
+  transport.mockResolvedValueOnce(new Response(null, { status: 401 }))
+  send(2, 1, "请处理")
+  queue.tick()
+  await vi.waitFor(() => expect(notices()[0]?.summary).toContain("模型认证失败"), { timeout: 10000 })
+  advance(100000)
+  queue.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(transport).toHaveBeenCalledTimes(1)
+  expect(notices()[0]?.draft).toBeUndefined()
+}, 15000)
+
+it.each(["自己已答", "新来信", "关闭拟稿", "对方停用", "换模型"])("%s后停止旧批次重试", async action => {
+  const { queue, doc, send, advance, people, transport, store, notices } = drafts()
+  transport.mockRejectedValueOnce(Error("offline"))
+  send(2, 1, "待处理")
+  queue.tick()
+  await vi.waitFor(() => expect(notices()[0]?.summary).toContain("自动重试"), { timeout: 10000 })
+  if (action === "自己已答") send(1, 2, "已答")
+  if (action === "新来信") send(2, 1, "改约明天")
+  if (action === "关闭拟稿") doc.replySince = undefined
+  if (action === "对方停用") people[1]!.enabled = false
+  if (action === "换模型") doc.modelRevision++
+  advance(6000)
+  queue.tick()
+  expect(store().prepare("SELECT * FROM chat_reply_attempts").all()).toEqual([])
+  if (action === "新来信") {
+    await vi.waitFor(() => expect(notices()[0]?.draft).toBeTruthy(), { timeout: 10000 })
+    expect(notices()[0]?.original).toBe("改约明天")
+    expect(transport).toHaveBeenCalledTimes(2)
+  } else {
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(notices().some(n => n.draft)).toBe(false)
+  }
+}, 25000)
