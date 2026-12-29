@@ -52,6 +52,30 @@ const labels: Record<string, string> = {
   service_stopped:'服务停止，已保留进展',service_restarted:'服务重启，已保留进展',invalid_plan:'回复格式异常',
   model_rate:'模型请求受限',model_busy:'模型暂不可用',timeout:'响应超时',model_connection:'连接中断',
   model_reply:'回执异常',model_incomplete:'回执不完整',fallback_rate:'请求受限，已使用备用模型',
+  fallback_busy: '主模型暂不可用，已使用备用模型',
+  agent_host_offline: '助手所在电脑当前未连接',
+  agent_busy: '助手当前正忙',
+  agent_unavailable: '助手已不可用',
+  agent_disabled: '助手已停用',
+  agent_changed: '助手配置已变化',
+  agent_not_logged_in: '助手尚未在目标电脑上登录',
+  host_disconnected: '助手所在电脑连接中断',
+  host_revoked: '助手所在电脑已撤销配对',
+  agent_failed: '助手运行失败',
+  model_unavailable: '助手所选模型不可用',
+  model_auth: '模型认证失败',
+  model_rejected: '模型服务拒绝了请求',
+  model_endpoint: '无法连接模型服务',
+  model_output_limit: '已达到模型输出上限',
+  model_context_limit: '模型上下文不足',
+  empty_result: '助手没有返回结果',
+  queue_expired: '排队超时，未执行',
+  stopped: '本轮已停止',
+  rule_changed: '规则已修改，本轮未执行',
+  key_revoked: '接入密钥已失效',
+  legacy_rule: '旧语义规则已停用',
+  judgment_invalid: '助手未给出有效选择，未派发',
+  event_unreadable: '事件内容无法读取',
   routing_disabled: '自动处理已关闭',
   archived: '按规则归档',
   ignored: '分诊归档',
@@ -70,6 +94,12 @@ const labels: Record<string, string> = {
   task_conflict: '请核对项目和任务归属',
   task_unavailable: '任务不可写',
 }
+// 只有本轮结束的 detail 是状态或原因码。其余步骤可能是本人原话或助手名称。
+export function stepText(kind: string, detail: string) {
+  if (kind !== '本轮结束') return detail
+  return Object.hasOwn(labels, detail) ? labels[detail] : '请查看本轮处理结果'
+}
+
 function state(row: Entry) {
   return row.pending
     ? '待同步'
@@ -195,7 +225,7 @@ function HistoryDialog({ id, close }: { id: string; close: () => void }) {
                   {s.kind === '开始办理' && (s.consumed ? ' · 含本消息' : ' · 其他轮次')}
                 </p>
                 {s.kind==='项目已同步' && data.versions?.filter(v=>v.op===s.run).map(v=><p key={v.op}>助手交稿 V{v.version} · {v.adopted?'已采纳到任务资料':'未采纳'}</p>)}
-                {s.detail && !['创建任务','复用任务'].includes(s.kind) && <p className="whitespace-pre-wrap">{labels[s.detail] ?? s.detail}</p>}
+                {s.detail && !['创建任务','复用任务'].includes(s.kind) && <p className="whitespace-pre-wrap">{stepText(s.kind, s.detail)}</p>}
                 {s.result && <p className="whitespace-pre-wrap">{s.result}</p>}
               </div>
             ))}

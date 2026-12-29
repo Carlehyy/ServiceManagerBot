@@ -192,6 +192,41 @@ describe("智能路由运行时", () => {
     expect(w.executor.calls).toHaveLength(1)
   })
 
+  it.each(["直派", "兜底"])("%s 续办时把读者正文与内部决策依据分开，保留本人原始要求", async route => {
+    const decision = "选 A，给周会写一句 55 字以内的进展。只起草，不外发。"
+    const prompts: string[] = []
+    const execute = async (prompt: string) => {
+      if (!prompt.includes('"kind":"answer"')) return needsAttention()
+      prompts.push(prompt)
+      return done("本期先验证分页加载。")()
+    }
+    const w = world({
+      behavior: ({ prompt }) => execute(prompt),
+      personal: () => ({
+        id: "@personal", name: "助理", fingerprint: "model",
+        async infer(prompt) {
+          if (!prompt.startsWith("智能路由超级助手")) return execute(prompt)
+          return { text: JSON.stringify(prompt.includes('"kind":"answer"')
+            ? { action: "handle", reason: "方向已定", instruction: "起草周会进展" }
+            : { action: "ask", reason: "请选择验证方向", options: ["分页", "缓存"] }) }
+        },
+      }),
+    })
+    enable(w, [rule({ keyword: "分页" })])
+    w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled: true, agentId: "@personal" })
+    await settle(w.store, w.runtime.ingest(OWNER, { ...event(), title: route === "直派" ? "分页" : "提速" }).id)
+    w.runtime.answer(OWNER, w.store.listAttention(OWNER, 1).items[0]!.id, decision)
+    await vi.waitFor(() => expect(prompts).toHaveLength(1))
+    expect(w.executor.calls.length > 0).toBe(route === "直派")
+    const prompt = prompts[0]!
+    const history = JSON.parse(prompt.split("\n").find(line => line.startsWith("事项历史："))!.slice(5))
+    expect(history).toContainEqual(expect.objectContaining({ kind: "answer", text: decision }))
+    expect(prompt).not.toContain("引用 answer 时只称")
+    expect(prompt).toMatch(/summary[^\n]*目标读者[^\n]*不写[^\n]*本人决定/)
+    expect(prompt).toMatch(/业务事实自然写进句子[^\n]*不加[^\n]*“正文：”“依据：”/)
+    expect(prompt).toMatch(/evidence[^\n]*100 字[^\n]*不[^\n]*复述原文/)
+  })
+
   it("命中规则后异步执行：结果只进执行记录，普通完成不生成待办", async () => {
     const w = world()
     enable(w, [rule()])

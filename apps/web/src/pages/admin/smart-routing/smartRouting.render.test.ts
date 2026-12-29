@@ -11,6 +11,7 @@ import { AssistantPanel } from './AssistantPanel'
 import { Workbench } from './Workbench'
 import { RulesPanel } from './RulesPanel'
 import { RunsPanel } from './RunsPanel'
+import { stepText } from './EventsPanel'
 import { RoutingOverview, RoutingSetup } from './RoutingOverview'
 import { SourceChart } from './RoutingActivity'
 import { SmartRoutingPage } from './SmartRoutingPage'
@@ -227,4 +228,14 @@ it('没有直接规则时仍可预览超级助理，旧语义规则仅供人工�
   expect(html).toContain('加入原则')
   expect(html).toContain('尚未授权协作助手')
   expect(html).not.toContain('判断助手')
+})
+
+it('执行详情仅翻译本轮结束原因，保留成员的原话和助手名称', () => {
+  expect(stepText('本轮结束', 'agent_host_offline')).toContain('电脑当前未连接')
+  expect(stepText('本轮结束', 'fallback_busy')).toContain('备用模型')
+  expect(stepText('本轮结束', 'completed')).toBe('本轮已处理')
+  expect(stepText('本人已答复', 'completed')).toBe('completed')
+  expect(stepText('开始办理', 'agent_busy')).toBe('agent_busy')
+  expect(stepText('本轮结束', 'constructor')).toBe('请查看本轮处理结果')
+  expect(stepText('本人已答复', 'constructor')).toBe('constructor')
 })
