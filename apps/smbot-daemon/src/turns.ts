@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { DatabaseSync } from "node:sqlite"
 import { AcpConnection, AcpError, ACP_ERROR, type AcpTransportSink } from "../../smbot/src/agent/acp/stdio.js"
 import { DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS } from "../../smbot/src/agent/acp/daemon-protocol.js"
-import { nativeTurnScope, type TurnCommand, type TurnStart, type TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
+import { nativeTurnScope, turnSelection, type TurnCommand, type TurnStart, type TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import type { Logger } from "./log.js"
 import { employeeMode, isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
 import { desktopMode, recoverAgentInputs, sessionRoot, type DesktopMode } from "./background.js"
@@ -380,7 +380,8 @@ export class TurnRunner {
       authorize()
       state.bound = true
       if (frame.reportFiles) collect = await beginDelivery(frame.cwd)
-      state.text = await desktopTurn(this.options.desktop ?? openSharedDesktop, thread, { ...frame, text: history + frame.text }, signal, authorize, () => {
+      state.text = await desktopTurn(this.options.desktop ?? openSharedDesktop, thread, { ...frame, text: history + frame.text }, signal, authorize, (model, thought) => {
+        if (frame.employee) state.selection = turnSelection.safeParse({ model, thought: thought ?? undefined }).data
         state.desktop = true
         this.save(state)
       })
@@ -446,9 +447,12 @@ export class TurnRunner {
               : await connection.loadSession(thread, signal)
           } catch (err) {
             if (frame.preset !== "codex" || !(err instanceof AcpError) || err.code !== "codex_session_busy") throw err
-            // Only a previously authorized thread may use the existing writer.
-            if (autonomous && !pinned) throw err
-            if (!linked || mode !== "collaborate" || (!pinned && !(frame.syncedSettings && personal()))) throw err
+            // An employee binding is owner-scoped even when it predates the
+            // local grant mechanism or never needed a grant. Never promote it.
+            if (!linked) throw err
+            if (mode === "sync" && autonomous && owner) throw new AcpError("codex_desktop_sync_only")
+            if (mode !== "collaborate") throw err
+            if (!pinned && !(frame.syncedSettings && personal() && (!autonomous || (owner && frame.required)))) throw err
             connection.close()
             await runDesktop(thread, !pinned)
             return
@@ -472,6 +476,7 @@ export class TurnRunner {
       if (autonomous) {
         await connection.prepareEmployeeTurn(job.session, signal, nativeMode?.verify, frame.planOnly)
         if (pinned) checkCodexOwner(this.db, this.options, frame)
+        if (owner) state.selection = turnSelection.safeParse(connection.sessionSelection).data
       }
       if (frame.text === "/compact") {
         if (!native && history) throw new AcpError("compact_unavailable")
@@ -527,7 +532,7 @@ export class TurnRunner {
         ? "queue_timeout"
         : signal.aborted
         ? ACP_ERROR.TIMEOUT
-        : restoring && ![ACP_ERROR.HOST_BUSY, ACP_ERROR.SELECTION_MISMATCH, ACP_ERROR.MODEL_UNAVAILABLE, ACP_ERROR.SESSION_BUSY, "codex_session_busy", "zcode_binding_invalid"].includes(code)
+        : restoring && ![ACP_ERROR.HOST_BUSY, ACP_ERROR.SELECTION_MISMATCH, ACP_ERROR.MODEL_UNAVAILABLE, ACP_ERROR.SESSION_BUSY, "codex_session_busy", "codex_desktop_sync_only", "zcode_binding_invalid"].includes(code)
           ? "session_restore_failed"
           : code
     } finally {

@@ -793,6 +793,10 @@ export class AcpConnection {
   private startupModel?: string
   // Capture before applying a conversation override, including on reused connections.
   get initialModel(): string | undefined { return this.startupModel }
+  get sessionSelection() {
+    if (!this.reportedModel || this.ambiguousModels.has(this.reportedModel)) return
+    return { model: this.reportedModel, thought: this.thought?.current }
+  }
   private availableModels: string[] = []
   private providers?: Readonly<Record<string, string>>
   private ambiguousModels = new Set<string>()

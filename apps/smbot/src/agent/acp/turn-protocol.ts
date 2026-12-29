@@ -2,6 +2,7 @@ import { outputs } from "./deliveries.js"
 import { employeeSteps } from "./employee-steps.js"
 import { createHash } from "node:crypto"
 import { z } from "zod"
+import { ACP_MODEL_ID } from "./launch.js"
 import { ACP_ELICITATION_MAX_FIELDS, ACP_ELICITATION_MAX_OPTIONS, ACP_MAX_REPLY_CHARS } from "./stdio.js"
 
 // Keep the 0.8 binding format, including both owners. A local grant must match this exact scope.
@@ -76,6 +77,12 @@ export const turnCommand = z.discriminatedUnion("t", [
   z.object({ ...key, t: z.literal("turn.cancel") }),
   z.object({ ...key, t: z.literal("turn.answer"), requestId, content: z.record(z.string(), scalar) }),
 ])
+// The execution receipt is taken after session/load, model, effort and mode
+// selection. A catalog probe is never evidence about a resumed session.
+export const turnSelection = z.object({
+  model: z.string().regex(ACP_MODEL_ID),
+  thought: z.string().regex(/^[a-zA-Z0-9_.:-]{1,100}$/).optional(),
+})
 export const turnState = z.object({
   ...key,
   t: z.literal("turn.state"),
@@ -88,6 +95,7 @@ export const turnState = z.object({
   outputs: outputs.optional(),
   usage: z.object({ used: seq, size: z.int().positive() }).optional(),
   bound: z.boolean().optional(),
+  selection: turnSelection.optional(),
   desktop: z.literal(true).optional(),
   denials: seq.optional(),
   ask: z

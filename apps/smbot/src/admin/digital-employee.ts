@@ -731,10 +731,17 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     }
     const host = cwd ? agent.host.id : undefined
     const empty = title === "新会话" && store.findEmpty(who.userId, agentId, cwd, host)
-    // Snapshot an explicit pair once. Reopening a draft must not replace its own selection.
-    const defaults = personal && agent.profile.model && agent.profile.thought
-      ? { model: agent.profile.model, thought: agent.profile.thought } : undefined
-    return { conversation: empty || store.create(who.userId, agentId, title, cwd, host, defaults) }
+    if (empty) return { conversation: empty }
+    // Only a new conversation may inherit the profile. Without a fresh
+    // directory, defer unknown fields to the first verified native turn.
+    let defaults
+    if (personal && hasDirectory(agent)) {
+      const { model, thought } = agent.profile
+      const choice = !thought ? directory.selection(agent, model) : undefined
+      const selected = model ?? choice?.selected
+      if (selected) defaults = { model: selected, thought: thought ?? choice?.thought?.current }
+    }
+    return { conversation: store.create(who.userId, agentId, title, cwd, host, defaults) }
   })
 
   app.patch<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id", async (req, reply) => {
@@ -1227,7 +1234,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         makeLeaseRoom()
         connection = registry.open(conversation.ownerId === agent.ownerId && (conversation.model || conversation.cwd)
           ? { ...agent, profile: { ...agent.profile, cwd: conversation.cwd ?? agent.profile.cwd,
-            model: conversation.model ?? agent.profile.model } } : agent)
+            model: conversation.model ?? (hasDirectory(agent) ? undefined : agent.profile.model) } } : agent)
         if (!connection) throw new Error("ACP 助手启动失败，请检查电脑连接与预设配置")
         active.connection = connection
         connection.enableFormElicitation()

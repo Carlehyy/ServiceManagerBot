@@ -505,6 +505,19 @@ describe('对话区', () => {
     expect(ordinary).toContain('&gt; 普通文本')
   })
 
+  it.each(['codex', 'zcode', 'deepseek'])('%s 历史会话不借用助手或目录的最新档位', description => {
+    const chat = (model?: string, thought?: string) => renderToStaticMarkup(createElement(EmployeeCatalogContext.Provider, {
+      value: { state: { key: 'writer', started: 0, ids: ['fast'], defaultModel: 'fast',
+        choices: [{ id: 'fast', provider: 'alpha', thought: { current: 'low', values: ['low','high'] } }] }, refresh: noop },
+    }, createElement(ConversationView, {
+      ...base, conversation: { ...conversations[0], model, thought }, messages, asks: [], notice: null, askHistory: [], draft: '',
+      agent: { ...agents[0], description, defaultModel: 'fast', defaultThought: 'low' }, onModel: async () => {},
+    })))
+    expect(chat()).toContain('切换模型，当前 会话档位待确认')
+    expect(chat('fast')).not.toContain('fast · 低')
+    expect(chat('fast','high')).toContain('fast · 高')
+  })
+
   it('OpenBot 可直接新建会话，不显示 ACP 模型和工作目录附件控件', () => {
     const renderAgent = (description: string) => renderToStaticMarkup(createElement(ConversationView, {
       ...base, conversation: conversations[0], messages: [], asks: [], notice: null, askHistory: [], draft: '',

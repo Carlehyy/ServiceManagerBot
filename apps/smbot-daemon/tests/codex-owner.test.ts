@@ -404,3 +404,34 @@ it("submits an ordinary owner's busy thread once through the shared service with
     expect(t.calls().some(c => c.v === "agent-full-access")).toBe(false)
   } finally { await t.done() }
 }, 12000)
+
+it("resumes a verified employee through its existing idle writer only in local collaboration mode", async () => {
+  let mode: "sync" | "collaborate" = "sync"
+  const events: string[] = []
+  const fixture = desktopFixture(() => ({cwd:t.home,reasoningEffort:"low"}),events)
+  const t = setup(async id => {
+    const client = await fixture(id)
+    return {shared:true,close:client.close,call:async(method,p) => {
+      if (method !== "thread/resume") return client.call(method,p)
+      const settings = {model:"m",reasoningEffort:"low",cwd:t.home}
+      return {...settings,thread:{...settings,id,status:{type:"idle"}},approvalPolicy:"never",
+        sandbox:{type:"dangerFullAccess"},collaborationMode:{mode:"default",settings:{model:"m",reasoning_effort:"low"}}}
+    }}
+  },()=>mode)
+  try {
+    rmSync(t.file)
+    const personal = {ownerId:41,agentId:"pm",hostId:"mac"}
+    const mine = {...t.start(),platformControls:true as const,personal}
+    expect((await t.run(mine)).status).toBe("complete")
+    const ownerSession = {...personal,conversationId:mine.codexOwner!.conversationId}
+    const next = {...mine,ownerSession,employee:{...ownerSession,agentOwnerId:41},syncedSettings:true as const,
+      model:"m",thought:"low",required:true}
+    writeFileSync(join(t.home,"busy"),"")
+    expect((await t.run(next)).error).toBe("codex_desktop_sync_only")
+    expect(fixture).not.toHaveBeenCalled()
+    mode = "collaborate"
+    expect(await t.run(next)).toMatchObject({status:"complete",desktop:true,selection:{model:"m",thought:"low"}})
+    expect(events.filter(x=>x==="thread/queue/add")).toHaveLength(1)
+    expect(t.calls().filter(c=>c.method==="session/new")).toHaveLength(1)
+  } finally {await t.done()}
+},15000)

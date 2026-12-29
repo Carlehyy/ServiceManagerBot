@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises"
 import { DAEMON_RPC_ERROR, type DaemonHelloFrame } from "../agent/acp/daemon-protocol.js"
 import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
-import { employeeMode, needsSessionGuards } from "../agent/acp/presets.js"
+import { employeeMode, needsSessionGuards, resolveModelId } from "../agent/acp/presets.js"
 import { ACP_MODEL_ID, planSession } from "../agent/acp/launch.js"
 import type { ManagedAgent } from "../agent/acp/registry.js"
 import { DaemonHubError, type DaemonHub } from "../agent/acp/daemon-hub.js"
@@ -90,10 +90,13 @@ export class EmployeeTurns {
   target(c: EmployeeConversation, agent: ManagedAgent) {
     const node = this.deps.acpDaemon!.nodes.byHost(agent.host.id)
     if (!node || !this.hub.nodeStatus(node.nodeId).hello?.turns) return
-    const plan = planSession(
-      c.ownerId === agent.ownerId ? { ...agent.profile, cwd: c.cwd ?? agent.profile.cwd, model: c.model ?? agent.profile.model } : agent.profile,
-      agent.host,
-    )
+    // A missing legacy choice means resume the native session as-is. A
+    // later change to the profile must never become a session/load override.
+    const own = c.ownerId === agent.ownerId
+    const useDefault = !employeeMode(agent.profile.preset) || (!own && !this.store.binding(c.id))
+    const model = (own ? c.model : undefined) ?? (useDefault ? agent.profile.model : undefined)
+    const cwd = own ? c.cwd ?? agent.profile.cwd : agent.profile.cwd
+    const plan = planSession({ ...agent.profile, cwd, model }, agent.host)
     if (!plan) return
     return {
       nodeId: node.nodeId,
@@ -323,8 +326,19 @@ export class EmployeeTurns {
     if (seq <= ticket.seq) return
     if (state.bound && !this.store.binding(conversationId)) this.store.bind(conversationId, scope)
     if (status !== "running") {
-      if (status === "complete") this.store.usage(conversationId,state.usage)
       const complete = status === "complete" && !!text.trim()
+      const { c, agent } = current
+      const pair = state.selection
+      // Backfill once from this owner's bound writer only. Never overwrite
+      // explicit settings or pair an effort with a different model.
+      if (complete && pair && state.bound && agent.ownerId === c.ownerId && employeeMode(agent.profile.preset) &&
+          this.store.binding(c.id) === scope && (!c.model || (!c.thought && pair.thought)) &&
+          (!c.model || resolveModelId(agent.profile.preset, [pair.model], c.model)) &&
+          (!c.thought || c.thought === pair.thought)) {
+        this.store.modelPreference(c.id, c.ownerId, c.model ?? pair.model, pair.thought ?? "",
+          Math.max(Date.now(), (c.settingsAt ?? 0) + 1))
+      }
+      if (status === "complete") this.store.usage(conversationId,state.usage)
       const files = complete && current.agent.ownerId === current.c.ownerId
         ? [...(state.outputs ?? []), ...deliveryRefs(text, current.c.cwd ?? current.agent.profile.cwd, true).map(path => ({path}))]
         : undefined
@@ -381,6 +395,8 @@ export class EmployeeTurns {
         return "桌面端正在使用这条会话，本次提问未发送。请稍后再试。"
       case "codex_session_busy":
         return "Codex 的这条会话正在使用中或无法确认空闲，本次提问未发送。请稍后重试。"
+      case "codex_desktop_sync_only":
+        return "原会话正由其他进程持有，这台电脑仅开启了 Codex 设置同步。请在原客户端释放会话后重试，本次提问未发送。"
       case "codex_desktop_unavailable":
         return "未能接入 Mac 上的 Codex 桌面端。请检查桌面端登录状态和原会话，确认后重试。本次提问尚未发送。"
       case "codex_desktop_settings":

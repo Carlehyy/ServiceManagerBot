@@ -619,6 +619,7 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
     })
   }
   const canPick = agent && !agent.shared && agent.description !== 'OpenBot' && onModel
+  const session = !!conversation && ['codex', 'zcode', 'deepseek'].includes(agent?.description ?? '')
   const modelDisabled = composerLocked || sending || active || creating || !!conversation?.archived
   const createDisabled = !agent || agentBlock !== null || creating || uploading
   const actions = conversation && (onCopyConversation || onSearch || onBranches || onRename || onDelete)
@@ -725,7 +726,7 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
         </DropdownMenu>}
         {!island && <>
           {canPick && <div className="min-w-0 overflow-hidden">
-            <ModelPicker key={conversation?.id ?? agent.id} thought={conversation ? conversation.thought : agent.defaultThought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
+            <ModelPicker session={session} key={conversation?.id ?? agent.id} thought={conversation ? conversation.thought : agent.defaultThought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
           </div>}
           {onCreate && <Button type="button" variant="secondary" size="sm" aria-label="新建会话" title="新建会话" disabled={createDisabled} onClick={onCreate}>
             {creating ? <Spinner data-icon="inline-start" /> : <Plus data-icon="inline-start" aria-hidden />}
@@ -891,7 +892,7 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
             <FolderOpen /><span className="truncate">{directory?.split(/[\\/]/).filter(Boolean).at(-1) || directory || '工作目录'}</span>
           </Button>}
           {island && canPick && <div className="min-w-0">
-            <ModelPicker key={conversation?.id ?? agent.id} thought={conversation ? conversation.thought : agent.defaultThought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
+            <ModelPicker session={session} key={conversation?.id ?? agent.id} thought={conversation ? conversation.thought : agent.defaultThought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
           </div>}
           <span className="flex-1" />
           {active && hasInput && <>

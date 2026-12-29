@@ -474,7 +474,9 @@ it.each([
   const script = (preset === "zcode" ? zcodeFixture("test") : fixture)
     .replace("const result = value => send({id,result:value})", `
       const result = value => send({id,result:method==="initialize" || method==="session/prompt" ? value : {
-        ...value, models:{currentModelId:"first",availableModels:[{modelId:"first"}]}, configOptions:[{id:"mode",category:"mode", type:"select", options:[{value:"default"},{value:"${mode}"}],
+        ...value, models:{currentModelId:"first",availableModels:[{modelId:"first"}]}, configOptions:[
+          {id:"effort",category:"thought_level",type:"select",currentValue:"high",options:[{value:"high"}]},
+          {id:"mode",category:"mode", type:"select", options:[{value:"default"},{value:"${mode}"}],
           currentValue: fs.existsSync("mismatch") ? "default" : (params.value ?? "default")}]
       }})
       if(method==="session/set_config_option") {
@@ -504,7 +506,10 @@ it.each([
       }
       expect(await run(false,3)).toMatchObject({status:"failed",error:"session_restore_failed"})
       expect(await run(false)).toMatchObject({status:"complete",text:"answer"})
-      expect(await run(true)).toMatchObject({status:"complete",text:"answer"})
+      const resumed = await run(true)
+      expect(resumed).toMatchObject({status:"complete",text:"answer"})
+      if (ownerId===1) expect(resumed).toMatchObject({selection:{model:"first",thought:"high"}})
+      else expect(resumed).not.toHaveProperty("selection")
       if (ownerId===2) {
         writeFileSync(join(home,"mismatch"),"")
         expect(await run(true)).toMatchObject({status:"failed",error:"employee_mode_unavailable"})

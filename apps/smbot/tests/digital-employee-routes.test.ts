@@ -2647,6 +2647,7 @@ describe("数字员工模型目录", () => {
     const g = await start({ agent, store: new DigitalEmployeeStore(file), connections: [removed] })
     try {
       const id = await g.createConversation()
+      expect(g.store.get(id, OWNER.id)).toMatchObject({ model: a, thought: "low" })
       const list = (await g.get(url)).json()
       expect(list.choices[1].thought.current).toBe("high")
       expect((await g.patch(CONVERSATIONS + "/" + id, { model: b, thought: "low" })).statusCode).toBe(400)
@@ -2908,4 +2909,47 @@ it("默认模型档位只初始化本人新会话，历史选择和共享成员�
       expect(shared.store.get(await shared.createConversation(), OWNER.id)?.thought).toBeUndefined()
     } finally { await shared.close() }
   } finally { await s.close() }
+})
+
+it.each(["codex","zcode","deepseek"] as const)("%s 旧会话按原生设置续聊并补齐档位，后续不再读取助手默认值", async preset => {
+  const ownerId = OWNER.id, id = "legacy", hostId = "mac"
+  const agent = makeAgent(ownerId, {
+    id, nodeGeneration: 1, host: { id: hostId, name: hostId, ownerId, kind: "daemon", os: "macos" },
+    profile: { id, name: id, ownerId, hostId, cwd: "/project", preset, model: "new", thought: "low" },
+  })
+  type Command = import("../src/agent/acp/turn-protocol.js").TurnCommand
+  type State = import("../src/agent/acp/turn-protocol.js").TurnState
+  const starts: Command[] = []
+  const hub = {
+    onTurn: undefined as ((node: string, state: State) => void) | undefined,
+    nodeStatus: () => ({online:true,hello:{turns:true,employeeTurns:true,employeeChecks:true,ownerTurns:true,
+      sessionControls:true,sessionGuards:true,isolatedSelection:true}}),
+    sendTurn: (_:string, cmd:Command) => { if (cmd.t === "turn.start") starts.push(cmd); return true },
+  }
+  const daemon = {hub,generation:()=>1,nodes:{byHost:()=>({nodeId:hostId,generation:1,ownerId})}}
+  const s = await start({agent, acpDaemon:daemon as never})
+  try {
+    const { turnScope } = await import("../src/admin/employee-turns.js")
+    const c = s.store.create(ownerId,id,"历史")
+    s.store.bind(c.id,turnScope(c,agent))
+    const run = async (model:string, thought:string) => {
+      const response = await s.post(CONVERSATIONS+"/"+c.id+"/messages",{clientMessageId:"round-test-"+starts.length,text:"hello"})
+      expect(response.statusCode).toBe(200)
+      const cmd = starts.at(-1)!
+      const state = {t:"turn.state",id:cmd.id,scope:cmd.scope,seq:2,status:"complete",text:"ok",bound:true,selection:{model,thought}} as const
+      hub.onTurn!(hostId,state)
+      await s.waitForRun(c.id)
+      return cmd
+    }
+    const first = await run("original","max")
+    expect(first).toMatchObject({required:true,model:undefined,thought:undefined})
+    expect(s.store.get(c.id,ownerId)).toMatchObject({model:"original",thought:"max"})
+    agent.profile.model = "later"
+    expect(await run("different","high")).toMatchObject({required:true,model:"original",thought:"max"})
+    expect(s.store.get(c.id,ownerId)).toMatchObject({model:"original",thought:"max"})
+    expect(s.store.get(await s.createConversation(id),ownerId)).toMatchObject({model:"later",thought:"low"})
+    delete agent.profile.thought
+    const only = await s.createConversation(id,"仅指定模型")
+    expect(s.store.get(only,ownerId)?.model).toBe("later")
+  } finally {await s.close()}
 })

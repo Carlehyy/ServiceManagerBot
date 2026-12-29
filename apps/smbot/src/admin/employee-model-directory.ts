@@ -132,7 +132,7 @@ export class EmployeeModelDirectory {
     const choice = data.choices.find(c => c.id === (resolved || model || data.defaultModel))
     if (choice && (!choice.verifiedAt || choice.verifiedAt + INTERVAL <= Date.now())) return
     if (model && resolved && resolved !== model) ids[ids.indexOf(resolved)] = model
-    return { ids, thought: choice?.thought }
+    return { ids, selected: choice?.id, thought: choice?.thought }
   }
 
   async confirm(agent: ManagedAgent, model?: string) {

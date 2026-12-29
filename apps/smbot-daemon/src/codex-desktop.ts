@@ -96,14 +96,15 @@ const page = z.object({ data: z.array(z.object({
 const input = z.tuple([z.object({ type: z.literal("text"), text: z.string() })])
 
 export async function desktopTurn(
-  open: (thread: string) => Promise<DesktopClient>, threadId: string, frame: TurnStart, signal: AbortSignal, authorize: () => void, onSubmitting?: () => void,
+  open: (thread: string) => Promise<DesktopClient>, threadId: string, frame: TurnStart, signal: AbortSignal, authorize: () => void,
+  onSubmitting?: (model: string | null, thought: string | null) => void,
 ) {
   let client: DesktopClient | undefined
   let submitted = false, queuedId: string | undefined
   try {
     signal.throwIfAborted()
     client = await open(threadId)
-    const config = JSON.parse(process.env.CODEX_CONFIG || "{}")
+    const config = frame.employee ? {} : JSON.parse(process.env.CODEX_CONFIG || "{}")
     const model = frame.model || config.model
     const effort = frame.thought || config.model_reasoning_effort
     const verify = async () => {
@@ -166,7 +167,7 @@ export async function desktopTurn(
     await emptyQueue()
     await verifyEmployee(latest)
     preflight()
-    onSubmitting?.()
+    onSubmitting?.(latest.model, latest.reasoningEffort)
     signal.throwIfAborted()
     submitted = true
     const { queuedSubmission } = added.parse(await client.call("thread/queue/add", {

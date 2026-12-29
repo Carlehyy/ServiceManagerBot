@@ -17,6 +17,7 @@ type ModelProps = {
   model?: string
   thought?: string
   forDefaults?: boolean
+  session?: boolean
   disabled: boolean
   onChange: (model: string, thought: string) => Promise<void>
 }
@@ -26,7 +27,7 @@ const depthLabels: Record<string, string> = {
   persistent: '持续推理',
 }
 
-function ModelDepth({ agent, model, candidate, current, thought, forDefaults, disabled, onChange, back }: ModelProps & {
+function ModelDepth({ agent, model, candidate, current, thought, forDefaults, session, disabled, onChange, back }: ModelProps & {
   candidate: string; current: boolean; back: () => void
 }) {
   const backButton = useRef<HTMLDivElement>(null)
@@ -38,7 +39,7 @@ function ModelDepth({ agent, model, candidate, current, thought, forDefaults, di
   const catalog = known ? active : preview
   const state = catalog?.state
   const levels = choice?.verifiedAt ? choice.thought : state?.thought
-  const selected = current ? thought ?? (forDefaults ? undefined : levels?.current) : undefined
+  const selected = current ? thought ?? (forDefaults || session ? undefined : levels?.current) : undefined
   const unavailable = state?.ids && !state.ids.includes(candidate)
   const save = (value: string) => {
     const explicit = forDefaults || ((agent.description === 'zcode' || agent.description === 'deepseek') && (!model || !thought))
@@ -78,11 +79,11 @@ function ModelDepth({ agent, model, candidate, current, thought, forDefaults, di
   </>
 }
 
-export function ModelItems({ agent, model, disabled, onChange, thought, forDefaults }: ModelProps) {
+export function ModelItems({ agent, model, disabled, onChange, thought, forDefaults, session }: ModelProps) {
   const catalog = useContext(EmployeeCatalogContext)
   const { ids, error, started, waiting, refreshing } = catalog?.state ?? {}
   const defaultModel = agent.defaultModel || catalog?.state?.defaultModel
-  const selectedModel = model || (forDefaults ? undefined : defaultModel)
+  const selectedModel = model || (forDefaults || session ? undefined : defaultModel)
   const refresh = catalog?.refresh
   const [elapsed, setElapsed] = useState(0)
   const choices = catalog?.state?.choices
@@ -110,7 +111,7 @@ export function ModelItems({ agent, model, disabled, onChange, thought, forDefau
   if (candidate && ids?.includes(candidate)) return <DropdownMenuGroup onKeyDown={event => {
     if (event.key === 'ArrowLeft') { event.preventDefault(); back() }
   }}>
-    <ModelDepth forDefaults={forDefaults} agent={agent} model={model} candidate={candidate} current={candidate === selectedModel} thought={thought}
+    <ModelDepth session={session} forDefaults={forDefaults} agent={agent} model={model} candidate={candidate} current={candidate === selectedModel} thought={thought}
       disabled={disabled} back={back} onChange={(id, value) => onChange(!forDefaults && id === defaultModel && agent.description === 'codeagent' ? '' : id, value)} />
   </DropdownMenuGroup>
   if (error) return <DropdownMenuItem onSelect={event => { event.preventDefault(); refresh?.() }}>{error} · 重试</DropdownMenuItem>
@@ -161,16 +162,16 @@ export function ModelItems({ agent, model, disabled, onChange, thought, forDefau
   </DropdownMenuGroup>
 }
 
-export function ModelPicker({ agent, model, disabled, onChange, thought, forDefaults }: ModelProps) {
+export function ModelPicker({ agent, model, disabled, onChange, thought, forDefaults, session }: ModelProps) {
   const [saving, setSaving] = useState(false)
   const catalog = useContext(EmployeeCatalogContext)?.state
-  const selected = model || (forDefaults ? undefined : agent.defaultModel || catalog?.defaultModel)
+  const selected = model || (forDefaults || session ? undefined : agent.defaultModel || catalog?.defaultModel)
   const choice = catalog?.choices?.find(c => c.id === selected)
-  const depth = thought || (forDefaults ? undefined : choice?.thought?.current)
+  const depth = thought || (forDefaults || session ? undefined : choice?.thought?.current)
   const placeholder = catalog && !catalog.ids && !catalog.error ? '读取模型中…' : '选择模型'
   const current = selected
     ? choiceLabel(selected, choice?.provider) + (depth ? ' · ' + (depthLabels[depth] ?? depth) : '')
-    : forDefaults ? '助手默认' : placeholder
+    : forDefaults ? '助手默认' : session ? '会话档位待确认' : placeholder
   const save = async (id: string, value: string) => {
     setSaving(true)
     try { await onChange(id, value) } finally { setSaving(false) }
@@ -189,7 +190,7 @@ export function ModelPicker({ agent, model, disabled, onChange, thought, forDefa
         <DropdownMenuItem onSelect={() => void save('', '')}>恢复助手默认</DropdownMenuItem>
         <DropdownMenuSeparator />
       </>}
-      <ModelItems forDefaults={forDefaults} key={agent.id} agent={agent} model={model} thought={thought} disabled={disabled || saving} onChange={save} />
+      <ModelItems session={session} forDefaults={forDefaults} key={agent.id} agent={agent} model={model} thought={thought} disabled={disabled || saving} onChange={save} />
     </DropdownMenuContent>
   </DropdownMenu>
 }
