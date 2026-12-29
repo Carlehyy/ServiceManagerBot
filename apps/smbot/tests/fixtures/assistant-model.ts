@@ -197,6 +197,7 @@ function followProject(receipts: { content: string }[]) {
 }
 
 // Exercise Pi's actual OpenAI adapter, tool call loop and sandbox without a network.
+let failedDrafts = 0
 export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
   const { model, messages, tools } = JSON.parse(String(init?.body))
   const last = messages.at(-1)
@@ -316,6 +317,9 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
     if (text === "概括并拟回复") {
       const data = messages.find((m: { role: string }) => m.role === "user").content
       const { incoming, history, style } = JSON.parse(data.slice(data.indexOf("\n") + 1))
+      if (incoming[0] === "手动拟回复演练" && failedDrafts++ < 3) {
+        return JSON.stringify({ summary: "同事请你检查新安排" })
+      }
       if (incoming[0] === "拟稿重试演练" && !JSON.stringify(messages).includes("请紧凑回答")) {
         return JSON.stringify({ summary: "正在演练私聊拟稿重试" })
       }

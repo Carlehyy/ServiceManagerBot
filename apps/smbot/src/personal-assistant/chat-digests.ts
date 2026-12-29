@@ -60,26 +60,30 @@ export class ChatDigests {
       ), notices AS (
         SELECT sender,last FROM chat_digests WHERE recipient=? AND first>?
         UNION SELECT sender,last FROM drafts
+        UNION SELECT sender,last FROM chat_reply_attempts WHERE recipient=? AND last>? AND (due IS NULL OR generation>0)
       )
-      SELECT n.sender, n.last, d.summary, coalesce(d.count,0) AS count, r.draft, m.text, a.attempts, a.reason, a.due
+      SELECT n.sender, n.last, d.summary, coalesce(d.count,0) AS count, r.draft, m.text, a.attempts, a.reason, a.due, a.generation, a.http_status
       FROM notices n LEFT JOIN drafts r USING(sender,last)
       LEFT JOIN messages m ON m.id=r.last
       LEFT JOIN chat_digests d ON d.recipient=? AND d.sender=n.sender AND d.last=n.last
       LEFT JOIN chat_reply_attempts a ON a.recipient=? AND a.sender=n.sender AND a.last=n.last
       ORDER BY n.last DESC LIMIT 30
-    `).all(id, replySince ?? Number.MAX_SAFE_INTEGER, id, since, id, id)
+    `).all(id, replySince ?? Number.MAX_SAFE_INTEGER, id, since, id, replySince ?? Number.MAX_SAFE_INTEGER, id, id)
     return rows.flatMap(row => {
       const sender = members.get(Number(row.sender))
       if (!sender || sender.id === id) return []
+      const generation = Number(row.generation)
       const status = row.reason && replySince !== undefined && Number(row.last) > replySince
-        ? retryStatus(String(row.reason), row.due !== null, Number(row.attempts)) : ""
+        ? retryStatus(String(row.reason), row.due !== null, Number(row.attempts), generation, Number(row.http_status)) : ""
       return [{ username: sender.username, name: sender.name || sender.username, count: Number(row.count),
-        last: Number(row.last), summary: [row.summary, status].filter(Boolean).join(" "),
+        last: Number(row.last), summary: [row.summary, row.due !== null && status].filter(Boolean).join(" "),
+        ...(status && row.due === null && { retryGeneration: generation, replyError: status }),
+        ...(status && generation > 0 && row.due !== null && { redrafting: true }),
         ...(!!row.draft && { draft: String(row.draft), original: String(row.text) }) }]
     })
   }
 
-  decide(id: number, last: number, username: string, name: string, text?: string) {
+  private target(id: number, last: number, username: string, name: string) {
     const doc = this.member(id)
     if (doc?.replySince === undefined || last <= doc.replySince) return false
     const db = this.store()
@@ -87,6 +91,26 @@ export class ChatDigests {
     const accounts = chatMembers(this.auth)
     const peer = accounts.find(a => a.id === source?.sender && a.username === username)
     if (!peer || (peer.name || peer.username) !== name || !accounts.some(a => a.id === id && !a.mustChangePassword)) return false
+    return { doc, db, peer }
+  }
+
+  // Compare the displayed failure generation atomically, including across tabs and delayed requests.
+  retry(id: number, last: number, username: string, name: string, generation: number, dismiss = false) {
+    const target = this.target(id, last, username, name)
+    if (!target) return false
+    const { db, doc, peer } = target
+    const where = `WHERE recipient=? AND sender=? AND last=? AND generation=? AND due IS NULL
+      AND EXISTS (SELECT 1 FROM recent WHERE viewer=? AND peer=? AND latest=?)`
+    const args = [id, peer.id, last, generation, id, peer.id, last]
+    if (dismiss) return !!db.prepare("DELETE FROM chat_reply_attempts " + where).run(...args).changes
+    return !!db.prepare(`UPDATE chat_reply_attempts SET due=?, generation=generation+1, model=?, revision=? ${where}`)
+      .run(this.now(), doc.model, doc.modelRevision, ...args).changes
+  }
+
+  decide(id: number, last: number, username: string, name: string, text?: string) {
+    const target = this.target(id, last, username, name)
+    if (!target) return false
+    const { db, peer } = target
     if (text === undefined) return !!db.prepare("DELETE FROM chat_replies WHERE recipient=? AND sender=? AND last=?")
       .run(id, peer.id, last).changes
     try {
@@ -188,7 +212,8 @@ export class ChatDigests {
         fresh.modelRevision === doc.modelRevision && (!propose || fresh.replySince === doc.replySince) &&
         chatMembers(this.auth).some(a => a.id === sender)
     }
-    const attempt = retry ? Number(retry.attempts) + 1 : 1
+    const generation = Number(retry?.generation ?? 0)
+    const attempt = retry && !generation ? Number(retry.attempts) + 1 : 1
     let summary = ""
     let draft = ""
     let problem: Failure | undefined
@@ -219,7 +244,9 @@ export class ChatDigests {
         if (propose) {
           const parsed = suggestion.parse(JSON.parse(result.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")))
           summary = parsed.summary
-          draft = privateMessage.parse(parsed.draft)
+          const body = privateMessage.safeParse(parsed.draft)
+          if (body.success) draft = body.data
+          else problem = { reason: parsed.draft == null || (typeof parsed.draft === "string" && !parsed.draft.trim()) ? "missing" : "invalid", retryable: true }
         } else summary = result.trim().slice(0, 300)
       } catch (error) {
         if (revoked) return true
@@ -251,7 +278,7 @@ export class ChatDigests {
       if (propose && current()) {
         if (draft) db.prepare("INSERT OR IGNORE INTO chat_replies(recipient,sender,last,draft) VALUES(?,?,?,?)")
           .run(recipient, sender, last, draft)
-        recordAttempt(db, pair, batch, doc.model, doc.modelRevision, attempt, this.now(), problem)
+        recordAttempt(db, pair, batch, doc.model, doc.modelRevision, attempt, this.now(), generation, problem)
       }
       db.exec("COMMIT")
       return more

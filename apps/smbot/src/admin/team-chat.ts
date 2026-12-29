@@ -64,10 +64,7 @@ function open(file: string) {
         DELETE FROM chat_reply_attempts WHERE (recipient=new.recipient AND sender=new.sender)
           OR (recipient=new.sender AND sender=new.recipient);
       END;
-      CREATE TRIGGER IF NOT EXISTS clear_chat_failure AFTER DELETE ON chat_digests BEGIN
-        DELETE FROM chat_reply_attempts WHERE recipient=old.recipient AND sender=old.sender
-          AND last=old.last AND due IS NULL;
-      END;
+      DROP TRIGGER IF EXISTS clear_chat_failure;
       CREATE TRIGGER IF NOT EXISTS expire_chat_reply AFTER INSERT ON messages BEGIN
         DELETE FROM chat_replies WHERE (recipient=new.recipient AND sender=new.sender)
           OR (recipient=new.sender AND sender=new.recipient);
@@ -102,6 +99,10 @@ function open(file: string) {
         ON CONFLICT(viewer,peer) DO UPDATE SET latest=excluded.latest;
       END;
     `)
+    // Old attempts are generation zero. Opening a conversation clears only the unread digest.
+    const columns = db.prepare("PRAGMA table_info(chat_reply_attempts)").all().map(row => row.name)
+    if (!columns.includes("generation")) db.exec("ALTER TABLE chat_reply_attempts ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
+    if (!columns.includes("http_status")) db.exec("ALTER TABLE chat_reply_attempts ADD COLUMN http_status INTEGER")
     return db
   } catch (error) {
     db.close()

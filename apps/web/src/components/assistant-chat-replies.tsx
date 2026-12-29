@@ -6,6 +6,7 @@ import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } fr
 import { DialogContent } from '@/components/dialog-content'
 import { Button } from '@/components/ui/button'
 import { Field, FieldLabel } from '@/components/ui/field'
+import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { Alert, AlertDescription } from '@/components/reui/alert'
 
@@ -17,6 +18,9 @@ export type ChatNotice = {
   summary: string
   draft?: string
   original?: string
+  retryGeneration?: number
+  redrafting?: boolean
+  replyError?: string
 }
 
 export function ChatNotices({ notices, username, revision, busy, readOnly, enabled, refresh, close }: {
@@ -32,10 +36,27 @@ export function ChatNotices({ notices, username, revision, busy, readOnly, enabl
   const [selected, setSelected] = useState<ChatNotice>()
   const [text, setText] = useState('')
   const [error, setError] = useState('')
+  const [pending, setPending] = useState<number>()
   const [saving, setSaving] = useState(false)
   const stale = !enabled || !selected || !notices?.some(n => n.last === selected?.last && n.draft === selected.draft &&
     n.username === selected.username && n.name === selected.name)
   const locked = saving || busy || readOnly || stale
+
+  async function retry(n: ChatNotice, dismiss = false) {
+    if (pending !== undefined || busy || readOnly || !enabled || n.retryGeneration === undefined) return
+    setPending(n.last)
+    try {
+      await api('POST', '/api/personal-assistant', {
+        action: 'retry-chat-reply', username, revision, last: n.last, peer: n.username,
+        name: n.name, generation: n.retryGeneration, dismiss,
+      }, { signal: AbortSignal.timeout(15000) })
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : '未能核实拟稿状态，请稍后重试。')
+    } finally {
+      refresh()
+      setPending(undefined)
+    }
+  }
 
   async function decide(send: boolean) {
     if (!selected || locked) return
@@ -62,12 +83,29 @@ export function ChatNotices({ notices, username, revision, busy, readOnly, enabl
       {notices.map(n => <div key={n.last} className="flex min-w-0 flex-wrap items-start gap-2">
         <div className="min-w-0 flex-1 basis-40 text-sm wrap-anywhere">
           <p className="font-medium">{n.name} · {n.count ? n.count + ' 条新私聊' : '待回复'}</p>
-          <p className={n.count ? undefined : 'line-clamp-3'}>{n.summary || n.original || '暂时无法概括，请查看原消息。'}</p>
+          {n.redrafting ? <div className="flex items-center gap-1" role="status">
+            <Spinner aria-hidden />正在重新拟回复
+          </div> : <>
+            {(n.summary || !n.replyError) && <p className={n.count ? undefined : 'line-clamp-3'}>
+              {n.summary || n.original || '暂时无法概括，请查看原消息。'}
+            </p>}
+            {n.replyError && <Alert variant="destructive" role="alert">
+              <AlertDescription>{n.replyError}</AlertDescription>
+            </Alert>}
+          </>}
         </div>
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" size="sm" asChild>
             <a href={'/todo' + chatAddress(n.username)} onClick={close}>查看原文</a>
           </Button>
+          {enabled && n.retryGeneration !== undefined && <>
+            <Button type="button" variant="outline" size="sm" disabled={pending !== undefined || busy || readOnly}
+              onClick={() => void retry(n)}>
+              {pending === n.last && <Spinner data-icon="inline-start" />}重新拟回复
+            </Button>
+            <Button type="button" variant="ghost" size="sm" disabled={pending !== undefined || busy || readOnly}
+              onClick={() => void retry(n, true)}>忽略</Button>
+          </>}
           {enabled && n.draft && <Button type="button" size="sm" onClick={() => {
             setSelected(n)
             setText(n.draft ?? '')
