@@ -8,7 +8,7 @@ import { ChatNoticeSlot, transcriptSpace, type NoticeTarget } from '../smart-rou
 import { type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation, formats } from './employeeExport'
 import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type RefObject } from 'react'
-import { Quote, GitBranch, Search, ArrowUp, FolderOpen, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, Square, Trash2 } from 'lucide-react'
+import { Quote, GitBranch, Search, ArrowUp, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { daemonProgressText } from '../daemonProgress'
@@ -454,7 +454,6 @@ interface ConversationViewProps {
   onHistory?: () => void
   collapsed?: boolean
   onAttach?: (path: string) => void
-  onDirectory?: () => void
   onModel?: (model: string, thought: string) => Promise<void>
   onRestore?: () => void
   onBack?: () => void
@@ -481,7 +480,7 @@ interface ConversationViewProps {
   continuations?: Record<string, string>
 }
 
-export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onDirectory, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
+export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -885,10 +884,6 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
         <InputGroupAddon align="block-end">
           {agent && !agent.shared && agent.description !== 'OpenBot' && onAttach && <AttachFiles receive={receive} conversation={conversation?.id} onCompact={onCompact}
             compactDisabled={compactDisabled} agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />}
-          {!island && onDirectory && <Button variant="outline" type="button" size="icon-sm"
-            title="选择新会话的工作目录" aria-label="选择新会话的工作目录" disabled={createDisabled || sending} onClick={onDirectory}>
-            <FolderOpen aria-hidden />
-          </Button>}
           {island && canPick && <div className="min-w-0">
             <ModelPicker session={session} key={conversation?.id ?? agent.id} thought={conversation ? conversation.thought : agent.defaultThought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
           </div>}

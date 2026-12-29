@@ -367,7 +367,6 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
               return { ...current, [key]: withAttachments(draft.text, [...draft.paths, path]) }
             })
           }}
-          onDirectory={workspaceAgent ? () => chooseDirectory(selectedConversation?.cwd ?? workspaceAgent.cwd ?? '') : undefined}
           onModel={async (model, thought) => {
             const id = selectedConversationId ?? (await stream.createConversation())?.id
             if (id) await preference(id, { model, thought })
