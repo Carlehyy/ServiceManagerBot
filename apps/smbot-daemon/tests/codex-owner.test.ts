@@ -11,7 +11,7 @@ import type { TurnState, TurnStart } from "../../smbot/src/agent/acp/turn-protoc
 
 const child = `
 const fs=require('fs'),exists=fs.existsSync
-let loads=0
+let loads=0,index=false
 require('readline').createInterface({input:process.stdin}).on('line',line=>{
 const {method,params:p,id}=JSON.parse(line)
 if(!method)return
@@ -21,17 +21,31 @@ const error=()=>send({id,error:{code:-32600,message:"busy",data:{reason:"thread_
 const mode=value=>({id:"mode",category:"mode",type:"select",currentValue:value,options:[{group:"sandbox",options:[{value:"agent-full-access"}]}]})
 const effort="max"
 const depth={id:"effort",category:"thought_level",type:"select",currentValue:effort,options:["max","high","low"].map(value=>({value}))}
-if(method==="initialize")return result({protocolVersion:1,agentCapabilities:{loadSession:true}})
-fs.appendFileSync("calls",JSON.stringify({method,s:p.sessionId,v:p.value,option:p.configId})+"\\n")
+if(method==="initialize"){
+ index=p.clientCapabilities?._meta?.jetbrains?.air?.capabilities?.includes("sessionIndex")&&!exists("legacy")
+ return result({protocolVersion:1,agentCapabilities:{loadSession:true},...(index?{
+  _meta:{jetbrains:{air:{version:1,capabilities:["sessionIndex","sessionBatchGet","sessionArchive"]}}}
+ }:{})})
+}
+fs.appendFileSync("calls",JSON.stringify({method,s:p.sessionId??p.sessionIds?.[0],v:p.value,option:p.configId})+"\\n")
+if(method==="_session/batch_get")return result({sessions:[{sessionId:p.sessionIds[0],cwd:exists("wrong-cwd")?"/other":process.cwd(),
+ _meta:{jetbrains:{air:{version:1,archived:exists("archived")}}}}]})
+if(method==="_session/unarchive"){
+ if(!exists("stuck"))fs.unlinkSync("archived")
+ if(exists("lost-ack"))return process.exit(0)
+ return result({})
+}
 if(method==="session/new")return result({sessionId:require("crypto").randomUUID(),configOptions:[mode("agent"),depth]})
 if(method==="session/set_title")return result({title:p.title})
 if(method==="session/load"){
+ if(exists("archived"))return send({id,error:{code:-32600,message:"unavailable",
+  data:{reason:index&&!exists("missing")?"archived":"not_found",sessionId:exists("wrong-id")?"other":p.sessionId}}})
  if(exists("busy")||exists("once")&&loads++===0)return error()
  return result({configOptions:[mode("agent"),depth]})
 }
 if(method==="session/set_config_option"&&p.configId==="effort")
  return result({configOptions:[{...depth,currentValue:exists("wrong-depth")?"max":p.value}]})
-if(method==="session/set_config_option")return result({configOptions:[mode(exists("wrong")?"agent":p.value)]})
+if(method==="session/set_config_option")return result({configOptions:[mode(exists("wrong")?"agent":p.value),depth]})
 if(method==="session/prompt"){
  if(exists("rejectPrompt"))return error()
  send({method:"session/update",params:{sessionId:p.sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"ok"}}}})
@@ -39,7 +53,7 @@ if(method==="session/prompt"){
 }
 })`
 
-function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"], mode: () => "off" | "sync" | "collaborate" = () => desktop ? "collaborate" : "off") {
+function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"], mode: () => "off" | "sync" | "collaborate" = () => desktop ? "collaborate" : "off", free = false) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "codex-owner-")))
   const policy = {
     nodeId: "peer",
@@ -55,7 +69,7 @@ function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"],
   const out: TurnState[] = []
   const runner = new TurnRunner({
     desktop, mode,
-    inspectWriter: async () => ({ socket: "synthetic" }),
+    inspectWriter: async () => free ? "free" : ({ socket: "synthetic" }),
     home,
     nodeId: policy.nodeId,
     pairingGeneration: () => policy.generation,
@@ -442,3 +456,48 @@ it("resumes only a bound owner employee through its original writer without enab
     expect(t.calls().filter(c=>c.method==="session/new")).toHaveLength(1)
   } finally {await t.done()}
 },15000)
+
+it("unarchives only the confirmed owner employee binding, then loads and prompts once on that same ID", async () => {
+  const t = setup(undefined, () => "sync", true)
+  try {
+    rmSync(t.file)
+    const personal = { ownerId: 41, agentId: "pm", hostId: "mac" }
+    const mine = { ...t.start(), platformControls: true as const, personal }
+    expect((await t.run(mine)).status).toBe("complete")
+    const ownerSession = { ...personal, conversationId: mine.codexOwner!.conversationId }
+    const next = { ...mine, ownerSession, employee: { ...ownerSession, agentOwnerId: 41 }, required: true }
+    const session = t.calls().find(c => c.method === "session/prompt").s
+    const mark = (name: string) => writeFileSync(join(t.home, name), "")
+    mark("archived")
+    expect((await t.run({ ...mine, required: true })).status).toBe("failed")
+    for (const bad of ["legacy", "missing", "wrong-id", "wrong-cwd"]) {
+      mark(bad)
+      expect((await t.run(next)).status, bad).toBe("failed")
+      rmSync(join(t.home, bad))
+    }
+    expect(t.calls().some(c => c.method === "_session/unarchive")).toBe(false)
+    mark("stuck")
+    expect((await t.run(next)).status).toBe("failed")
+    expect(t.calls().filter(c => c.method === "_session/unarchive")).toHaveLength(1)
+    expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(1)
+    rmSync(join(t.home, "stuck"))
+    mark("lost-ack")
+    expect((await t.run(next)).status).toBe("failed")
+    expect(t.calls().filter(c => c.method === "_session/unarchive")).toHaveLength(2)
+    expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(1)
+    rmSync(join(t.home, "lost-ack"))
+    mark("archived")
+    const start = t.calls().length
+    const outcome = await t.run(next)
+    expect(outcome, outcome.error).toMatchObject({ status: "complete", text: "ok", bound: true })
+    t.runner.handle({ ...next, id: outcome.id })
+    const calls = t.calls().slice(start)
+    expect(calls.every(c => c.s === session)).toBe(true)
+    expect(calls.filter(c => c.method !== "session/set_config_option").map(c => c.method)).toEqual([
+      "session/load", "_session/batch_get", "_session/unarchive", "_session/batch_get", "session/load", "session/prompt",
+    ])
+    expect(calls.some(c => c.v === "agent-full-access")).toBe(true)
+    expect(t.calls().filter(c => c.method === "session/new")).toHaveLength(1)
+    expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(2)
+  } finally { await t.done() }
+}, 15000)
