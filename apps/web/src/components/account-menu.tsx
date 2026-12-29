@@ -66,7 +66,6 @@ export function AccountMenu({ user, discovery, onProfile, onPassword, onFeedback
             <span className="truncate font-normal" title={user.username}>登录账号 {user.username}</span>
           </div>
         </div>
-        {user.role === 'user' && <p className="max-w-60 text-xs font-normal text-muted-foreground">启用平台运行后，管理员可查看 AI 对话和执行记录，用于分析与改进服务。</p>}
       </DropdownMenuLabel>
       <DropdownMenuSeparator />
       <DropdownMenuGroup>

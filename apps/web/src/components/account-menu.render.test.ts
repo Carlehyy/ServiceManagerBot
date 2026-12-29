@@ -60,6 +60,7 @@ describe('账户菜单', () => {
     const profile = html().split('data-slot="dropdown-menu-label"')[1].split('data-slot="dropdown-menu-separator"')[0]
     expect(profile).toContain('data-slot="avatar"')
     expect(profile).toMatch(/张三<.*data-slot="badge".*>平台用户<.*登录账号 wx100001/)
+    expect(profile).not.toContain('平台运行')
   })
 
   it('意见反馈排在修改密码之后、退出登录之前，管理员与普通用户都看得到', () => {
