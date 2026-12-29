@@ -144,6 +144,20 @@
 .employee-tools [aria-current="true"] { background:var(--accent); }
 .employee-history ul { scrollbar-width: none; }
 .employee-history ul::-webkit-scrollbar { display: none; }
+.employee-history li > [data-highlighted="true"] { box-shadow: none; }
+.employee-history li > [data-highlighted="true"]::after,
+.employee-history li > :has(> [aria-current="true"])::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--ring);
+  border-radius: inherit;
+  pointer-events: none;
+  mask: linear-gradient(white 0 0) top left, linear-gradient(white 0 0) top right,
+    linear-gradient(white 0 0) bottom left, linear-gradient(white 0 0) bottom right;
+  mask-size: var(--radius-md) var(--radius-md);
+  mask-repeat: no-repeat;
+}
 .employee-files { scrollbar-width: thin; }
 .service-shell .employee-desk header { border-bottom-color:transparent; }
 .service-shell .employee-desk form[aria-label="发送消息"] [data-slot="input-group"]:not(:focus-within) {
