@@ -25,6 +25,7 @@ export const space = z.strictObject({
   model: z.string().max(80),
   fallback: z.string().min(1).max(80).optional(),
   modelRevision: revision,
+  chatSince: revision.optional(),
   assistantName: assistantName.optional(),
   skill: skill.optional(),
   main: z.uuid().optional(),
@@ -78,7 +79,10 @@ export function recover(doc: Workspace, history: History, receipt: (plan: Plan) 
       const answer = r.messages.at(-1)!
       const done = r.applied ?? 0
       let status: Receipt = "uncertain"
-      if (r.plan?.provider === "projects") {
+      if (r.plan?.provider === "team_chat") {
+        status = receipt(r.plan) ? "applied" : "rejected"
+        answer.text = status === "applied" ? "已在「团队沟通」发送私聊。" : "私聊未发送。"
+      } else if (r.plan?.provider === "projects") {
         status = receipt(r.plan) ? "applied" : "rejected"
         answer.text = status === "applied" ? "已提交 " + r.plan.steps.length + " 项变更。" : "项目变更未提交。"
       } else if (r.plan?.provider === "memory") {

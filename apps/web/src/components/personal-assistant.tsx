@@ -1,3 +1,4 @@
+import { chatAddress } from '@/pages/admin/projects/team-chat/conversation'
 import { EventLinks } from "@/pages/admin/smart-routing/EventLinks"
 import { useContext } from 'react'
 import { isStrategyIntent } from '@/pages/admin/smart-routing/smartRoutingFlow'
@@ -52,8 +53,10 @@ import { PluginCall, Receipt, type Call } from './plugin-call'
 const AssistantItems = lazy(() => import('./assistant-items').then(m => ({ default: m.AssistantItems })))
 const url = '/api/personal-assistant'
 type Run = { id: string; state: 'queued' | 'running'; text?: string; room?: string }
-type Status = { routingCount?: number; pluginCalls?:Call[]; activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor']; fallbackLabel?: string }
+type ChatNotice = { username: string; name: string; last: number; count: number; summary: string }
+type Status = { chatNotices?: ChatNotice[]; routingCount?: number; pluginCalls?:Call[]; activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor']; fallbackLabel?: string }
 type Space = PersonalLearning & {
+  chatSummaries: boolean
   plugins?:{id:string;name:string}[]
   pluginCalls?:Call[]
   assistantName: string
@@ -146,6 +149,24 @@ export function usePersonalAssistant(member?: Member) {
     setMode(null)
   }, [])
   const opened = mode !== null
+  const notified = useRef(0)
+  const latest = status?.username === username ? status?.chatNotices?.[0] : undefined
+  useEffect(() => {
+    if (!latest || latest.last <= notified.current || !username) return
+    notified.current = latest.last
+    if (mode && mode !== 'minimized') return
+    toast(assistantName || DEFAULT_ASSISTANT_NAME, {
+      id: 'team-chat-digest', description: latest.name + ' · ' + (latest.summary || '私聊暂时无法概括，请查看原消息。'),
+      action: { label: '查看摘要', onClick: () => setMode('floating') },
+    })
+  }, [latest, mode, username, assistantName])
+  useEffect(() => {
+    notified.current = 0
+    return () => { toast.dismiss('team-chat-digest') }
+  }, [username])
+  useEffect(() => {
+    if (!latest || (mode && mode !== 'minimized')) toast.dismiss('team-chat-digest')
+  }, [latest, mode])
   useEffect(() => {
     if (!username) return
     let timer: ReturnType<typeof setTimeout>
@@ -167,6 +188,7 @@ export function usePersonalAssistant(member?: Member) {
         }
         setAssistantName(result.assistantName ?? '')
         setStatus({ ...result, observedFor: tracking })
+        if (result.chatNotices) delay = 5000
         if (tracking || result.run) delay = 1200
       } catch (e) {
         if (signal.aborted) return
@@ -190,7 +212,7 @@ export function usePersonalAssistant(member?: Member) {
     }
   }, [username, tracking, opened, close, assistantName, retry])
 
-  if (!member || status === undefined) return null
+  if (!member || status === undefined || (status && status.username !== member.username)) return null
   function toggle() {
     if (!mode || mode === 'minimized') {
       const cat = trigger.current?.closest('.assistant-launcher')?.querySelector('.assistant-cat')
@@ -205,7 +227,7 @@ export function usePersonalAssistant(member?: Member) {
     dialog: <>
       <AssistantDialog linkedRoom={linkedRoom} briefRequest={briefRequest} clearBriefRequest={clearBriefRequest}
         {...member} mode={mode} setMode={setMode} trigger={trigger} origin={origin}
-        assistantName={assistantName} setAssistantName={setAssistantName} status={status} track={setTracking} close={close} />
+        assistantName={assistantName} setAssistantName={setAssistantName} refreshStatus={() => setRetry(n => n + 1)} status={status} track={setTracking} close={close} />
       {briefTrigger && <AssistantBriefsDrawer username={member.username} trigger={briefTrigger} close={() => setBriefTrigger(null)} ask={question => {
         setLinkedRoom(undefined)
         setBriefRequest(question)
@@ -222,6 +244,7 @@ type WorkspaceProps = Member & {
   origin: LaunchOrigin
   assistantName: string; setAssistantName: (value: string) => void
   mode: WindowMode; setMode: (mode: WindowMode) => void; close: () => void
+  refreshStatus: () => void
   status: Observation | null; track: (id?: string) => void
 }
 
@@ -257,7 +280,7 @@ function Processing({ status }: { status: Observation | null }) {
   </div>
 }
 
-function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, displayName, assistantName, setAssistantName, mode, setMode, title, close, status, track, layoutControls, origin }: WorkspaceProps & {
+function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, displayName, assistantName, setAssistantName, mode, setMode, title, close, status, track, layoutControls, origin, refreshStatus }: WorkspaceProps & {
   title: React.RefObject<HTMLHeadingElement | null>; layoutControls: ReturnType<typeof useAssistantWindow>
 }) {
   const full = mode === 'full'
@@ -270,7 +293,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
   const [phrase, setPhrase] = useState('')
   const [space, setSpace] = useState<Space>()
   const [room, setRoom] = useState<string>()
-  const [settings, setSettings] = useState<Pick<Space, 'assistantName' | 'model' | 'fallback' | 'memories' | 'skill' | 'indexing'> & { readOnly: boolean } | null>(null)
+  const [settings, setSettings] = useState<Pick<Space, 'assistantName' | 'model' | 'fallback' | 'memories' | 'skill' | 'indexing' | 'chatSummaries'> & { readOnly: boolean } | null>(null)
   const [follow, setFollow] = useState<string>()
   const following = space?.tasks.find(t => t.id === follow && !t.done)
   const [file, setFile] = useState('')
@@ -485,6 +508,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
       if (action === 'choose' || action === 'memory') {
         if (settings) setReadOnly(settings.readOnly)
         setAssistantName(next.assistantName)
+        if (next.chatSummaries !== space?.chatSummaries) refreshStatus()
         setSettings(null)
       }
       if (action === 'send') setRoom(next.rooms[0]?.id)
@@ -617,7 +641,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
       </div>}
       <WindowAction label="超级助理设置" icon={Settings} disabled={busy} onClick={() => {
         setError('')
-        setSettings({ readOnly, indexing: space.indexing, assistantName: space.assistantName, model: space.model, fallback: space.fallback, memories: space.memories, skill: space.skill })
+        setSettings({ readOnly, chatSummaries: space.chatSummaries, indexing: space.indexing, assistantName: space.assistantName, model: space.model, fallback: space.fallback, memories: space.memories, skill: space.skill })
       }} />
       <Separator orientation="vertical" className="my-1" />
     </>}
@@ -659,7 +683,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
     if (settings) setSettings({ ...settings, memories: rows.map((row, i) => i === index ? { ...row, ...update } : row) })
   }
   const profileChanged = settings && (name !== space.assistantName || settings.model !== space.model || settings.fallback !== space.fallback ||
-    memoryChanged || settings.indexing !== space.indexing || settings.skill !== space.skill)
+    memoryChanged || settings.chatSummaries !== space.chatSummaries || settings.indexing !== space.indexing || settings.skill !== space.skill)
   const changed = settings && (profileChanged || settings.readOnly !== readOnly)
   function saveSettings() {
     if (!settings || !space || busy || !changed) return
@@ -668,15 +692,16 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
       dismissSettings()
       return
     }
+    const chatSummaries = settings.chatSummaries === space.chatSummaries ? undefined : settings.chatSummaries
     const indexing = settings.indexing === space.indexing ? undefined : settings.indexing
     if (settings.model !== space.model || settings.fallback !== space.fallback) {
       void submit('choose', {
-        fallback: settings.fallback, indexing,
+        fallback: settings.fallback, indexing, chatSummaries,
         assistantName: name, model: settings.model, skill: settings.skill, modelRevision: space.modelRevision,
         ...memoryEdit,
       })
     } else {
-      void submit('memory', { indexing, assistantName: name, ...(memoryChanged ? memoryEdit : { memory: space.memory }), skill: settings.skill })
+      void submit('memory', { indexing, chatSummaries, assistantName: name, ...(memoryChanged ? memoryEdit : { memory: space.memory }), skill: settings.skill })
     }
   }
   function dismissSettings() {
@@ -731,6 +756,15 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
                 onCheckedChange={value => setSettings({ ...settings, readOnly: value })} />
             </div>
             <FieldDescription>开启后只允许查询，停用写入、委派和脚本工具。关闭助理窗口后重置。</FieldDescription>
+          </Field>
+          <Field>
+            <div className="flex items-center justify-between gap-2">
+              <FieldLabel htmlFor="chat-summaries">自动概括新私聊</FieldLabel>
+              <Switch id="chat-summaries" checked={settings.chatSummaries}
+                disabled={busy || (!settings.model && !settings.chatSummaries)}
+                onCheckedChange={chatSummaries => setSettings({ ...settings, chatSummaries })} />
+            </div>
+            <FieldDescription>开启后，即使关闭网页，助理也会用你的主模型概括「团队沟通」新收到的未读正文。不会标为已读或自动回复。</FieldDescription>
           </Field>
           <section aria-labelledby="memory-heading" className="flex min-w-0 flex-col gap-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -871,7 +905,9 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
                           {m.executor.shared && <Badge variant="outline">共享</Badge>}
                         </div>}
                         {m.requestId&&space.pluginCalls?.filter(c=>c.room===current?.id&&c.requestId===m.requestId).map(c=><PluginCall key={c.id} row={c} detail/>)}
-                        <AssistantMessageBody message={m} />
+                        {!earlier && current?.chatPreview && i === current.messages.length - 1
+                          ? <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{m.text}</BubbleContent>
+                          : <AssistantMessageBody message={m} />}
                         {m.outcome && current && <Outcome message={m} room={current.id} busy={busy}
                           submit={submit} archived={!!earlier} />}
                         {!earlier&&m.role==='assistant'&&current&&i===current.messages.length-1&&current.messages[i-1]?.role==='user'&&<EventLinks key={current.id+i} question={current.messages[i-1]!.text} navigate={close}/>}
@@ -888,9 +924,9 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
                       </Bubble>
                     </Message>
                   </MessageScrollerItem>)}
-                  {!earlier && current?.pending && <div role="group" aria-label="核对变更" className="flex flex-wrap gap-2">
-                    {invalidPlan?<span>确认已失效，请重新发起。</span>:<Button size="sm" type="button" disabled={busy} onClick={() => void submit('decision', { room: current.id, accept: true })}>确认执行</Button>}
-                    <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void submit('decision', { room: current.id, accept: false })}>取消变更</Button>
+                  {!earlier && current?.pending && <div role="group" aria-label={current.chatPreview ? '核对私聊' : '核对变更'} className="flex flex-wrap gap-2">
+                    {invalidPlan?<span>确认已失效，请重新发起。</span>:<Button size="sm" type="button" disabled={busy} onClick={() => void submit('decision', { room: current.id, accept: true })}>{current.chatPreview ? '确认发送' : '确认执行'}</Button>}
+                    <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => void submit('decision', { room: current.id, accept: false })}>{current.chatPreview ? '取消发送' : '取消变更'}</Button>
                   </div>}
                   {running && (space.run?.text || draft) ? <Message align="end">
                     <Bubble variant="default" align="end"><BubbleContent className="whitespace-pre-wrap wrap-anywhere">{space.run?.text ?? draft}</BubbleContent></Bubble>
@@ -904,6 +940,18 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
           </MessageScrollerProvider>
           {!minimized && (pane === '对话' || (full && (pane === '文件' || pane === '历史'))) &&
             <ChatNoticeSlot register={slot} />}
+          {space.chatSummaries && !minimized && !!status?.chatNotices?.length &&
+            <section aria-label="新私聊摘要" aria-live="polite" className="flex min-h-14 max-h-fit min-w-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain">
+              {status.chatNotices.map(n => <div key={n.last} className="flex min-w-0 items-start gap-2">
+                <div className="min-w-0 flex-1 text-sm wrap-anywhere">
+                  <p className="font-medium">{n.name} · {n.count} 条新私聊</p>
+                  <p>{n.summary || '暂时无法概括，请查看原消息。'}</p>
+                </div>
+                <Button type="button" variant="outline" size="sm" asChild>
+                  <a href={'/todo' + chatAddress(n.username)} onClick={close}>查看原文</a>
+                </Button>
+              </div>)}
+            </section>}
           <div className="flex shrink-0 flex-col gap-2">
             {following && !file && !plugin && <div className="flex min-w-0 items-center gap-2">
               <span className="truncate text-xs text-muted-foreground">跟进 · {following.text}</span>

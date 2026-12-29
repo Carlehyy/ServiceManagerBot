@@ -481,7 +481,7 @@ export async function respond(turn: Turn) {
       calls,
       usage,
     }
-  const text = plan ? "请核对以下 " + plan.steps.length + " 项变更，确认前不会写入。\n" + preview(plan) : response.text
+  const text = plan?.provider === "team_chat" ? plan.steps[0]!.preview : plan ? "请核对以下 " + plan.steps.length + " 项变更，确认前不会写入。\n" + preview(plan) : response.text
   return {
     text,
     primaryLabel: turn.model.label,
@@ -495,7 +495,8 @@ export async function respond(turn: Turn) {
 }
 
 // Independent tool-free job. It gets no ambient chat, credentials or plugins.
-export async function extractMethod(model: Choice, system: string, data: string, signal: AbortSignal, previewFetch?: typeof fetch, task: "提炼已采用的个人技能"|"反思表达偏好"|"处理事件中枢事项"|"生成用户画像"|"复核用户画像"="提炼已采用的个人技能") {
+export async function extractMethod(model: Choice, system: string, data: string, signal: AbortSignal, previewFetch?: typeof fetch, task: "提炼已采用的个人技能"|"反思表达偏好"|"处理事件中枢事项"|"生成用户画像"|"复核用户画像"|"概括新私聊"="提炼已采用的个人技能",
+  beforeRequest?: () => void) {
   const spec = modelSpec(model)
   let requested = false
   const reply = await runWorker({ ...spec, system, data, tools: [], text: task }, signal, async event => {
@@ -510,6 +511,7 @@ export async function extractMethod(model: Choice, system: string, data: string,
     if (portrait && spec.zai && /^glm-5\.(?:3(?:-flash)?|4)$/i.test(model.m.name))
       body.response_format = { type: "json_object" }
     try {
+      beforeRequest?.()
       const response = previewFetch
         ? await previewFetch("https://model.invalid", { method: "POST", body: JSON.stringify(body), signal })
         : await requestModelStream({ ...model.p, model: model.m.name, apiMode: model.m.apiMode }, body, signal)
