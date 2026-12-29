@@ -28,6 +28,8 @@ export interface Entry {
   unit: string
   issue?: string
   positive?: boolean
+  concealed?: boolean
+  signalVersion?: number
   aiModel?: string
   ai?: Diagnosis
   checked?: number
@@ -246,7 +248,19 @@ export class Ledger {
         continue
       }
       const signature = hash(sample)
+      const concealed =
+        sample.evidence.question === "（敏感内容已隐藏）" && sample.evidence.answer === "（敏感内容已隐藏）"
       if (previous?.signature === signature) {
+        if (concealed) {
+          previous.concealed = true
+          if (!previous.issue && !previous.manual) {
+            delete previous.checked
+            delete previous.aiModel
+            delete previous.ai
+            previous.tries = 0
+            delete previous.retry
+          }
+        }
         s.entries.set(key, previous)
         continue
       }
@@ -254,6 +268,7 @@ export class Ledger {
         key,
         ref,
         status: sample.status,
+        concealed: concealed || undefined,
         signal: sample.signal,
         elapsed: sample.elapsed,
         environment: sample.version,

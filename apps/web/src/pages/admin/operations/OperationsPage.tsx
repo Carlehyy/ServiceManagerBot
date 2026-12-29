@@ -193,7 +193,7 @@ export default function OperationsPage() {
         ],
         ['可见结果', 180, (r) => r.status],
         ['耗时', 85, (r) => (r.elapsed === undefined ? '未知' : r.elapsed + ' ms')],
-        ['分析', 95, (r) => (r.checked ? '已分析' : '未分析')],
+        ['分析', 95, (r) => (r.concealed ? '已遮盖' : r.checked ? '已分析' : '未分析')],
         [
           '跟进',
           110,

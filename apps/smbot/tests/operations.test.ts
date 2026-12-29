@@ -10,6 +10,7 @@ import { SmartRoutingStore } from "../src/smart-routing/store.js"
 import { ModelStorage } from "../src/model-config/storage.js"
 import { Sources } from "../src/operations/sources.js"
 import { Ledger, Conflict, command, day } from "../src/operations/ledger.js"
+import { signals, signalRequest } from "../src/operations/models.js"
 import { Operations } from "../src/operations/service.js"
 import { registerOperations } from "../src/operations/routes.js"
 import { NewsService } from "../src/topics/service.js"
@@ -58,12 +59,12 @@ function fixture(model?: ReturnType<typeof privateModel>, platform?: NewsService
     vi.unstubAllGlobals()
   })
   const event = (ok = false, uid = 1) => seedEvent(routing.db, uid, ok, tick())
-  const turn = (status: "complete" | "failed" = "complete", question = "提交工单", uid = 1) => {
+  const turn = (status: "complete" | "failed" = "complete", question = "提交工单", uid = 1, answer = "已完成") => {
     tick()
     const c = digital.create(uid, "agent")
     const t = digital.startTurn(c.id, question, randomUUID())
     if (t.kind !== "started") throw Error("turn")
-    digital.finishRun(c.id, t.replyMessage.id, "已完成", status)
+    digital.finishRun(c.id, t.replyMessage.id, answer, status)
     return c
   }
   const edit = (id: string, action: string, extra = {}) => {
@@ -458,4 +459,72 @@ it("only transfers fixed labels, never user-controlled notes or metadata, and re
       expected: "需人工核验",
     },
   ])
+})
+
+it("separates read-only evidence, permissions and reported outcomes from failed writes", () => {
+  const material = signals({
+    question: "只读查询最新周报版本，不要提交",
+    answer: "最新版本已列出",
+    receipt: "目标 answered · 效果 none · 证据 reply",
+    steps: "仅负责人能选，其他角色无权替代",
+  })
+  expect(material.question).toContain("只读查询")
+  expect(material.question).not.toContain("操作")
+  expect(material.answer).toContain("提及版本")
+  expect(material.receipt).toContain("已有答复")
+  expect(material.receipt).not.toContain("缺少业务回执")
+  expect(material.steps).toContain("权限边界")
+  expect(material.steps).not.toContain("存在拒绝")
+  expect(signalRequest.safeParse({ material, source: "超级助理", candidates: [] }).success).toBe(true)
+  const denied = signals({ question: "提交工单", answer: "写入失败", receipt: "效果 rejected", steps: "拒绝写入" })
+  expect(denied.receipt).toContain("拒绝写入")
+})
+it("never spends quota on a fully redacted exchange, even on manual trial", async () => {
+  const { news, config, chat } = topics()
+  config.write({ ...config.read(), key: randomUUID() })
+  const { ops, turn } = fixture(undefined, news)
+  turn("complete", "密码：合成值", 1, "口令：合成值")
+  const { analysis, samples } = ops.summary(7)
+  const model = analysis.choices[0]!.id
+  ops.command({ action: "设置", model, revision: analysis.revision, paused: false, limit: 10 })
+  await ops.run(true)
+  await expect(ops.trial(model, samples[0]!.key, analysis.revision + 1)).rejects.toThrow("遮盖")
+  expect(chat).not.toHaveBeenCalled()
+  expect(ops.summary(7)).toMatchObject({
+    analysis: { pending: 0, used: 0 },
+    samples: [{ concealed: true, checked: false }],
+  })
+})
+it("refreshes an older inconclusive signal assessment once on the same model and protects reviewed cases", async () => {
+  const { news, config, chat } = topics()
+  config.write({ ...config.read(), key: randomUUID() })
+  const { ops, event } = fixture(undefined, news)
+  event()
+  const { analysis } = ops.summary(7)
+  ops.command({
+    action: "设置",
+    model: analysis.choices[0]!.id,
+    revision: analysis.revision,
+    paused: false,
+    limit: 10,
+  })
+  chat.mockResolvedValue({ result: JSON.stringify({ ...example(), verdict: "待核实" }), tokens: 5 })
+  await ops.run()
+  const s = ops.ledger.reconcile(ops.now())
+  const row = [...s.entries.values()][0]!
+  delete row.signalVersion
+  ops.ledger.save(s)
+  await ops.run()
+  await ops.run()
+  expect(chat).toHaveBeenCalledTimes(2)
+  ops.command({ action: "标记", key: row.key, note: "人工复核" })
+  // An explicit flag requests a fresh assessment. A format change must not request another.
+  await ops.run()
+  expect(chat).toHaveBeenCalledTimes(3)
+  chat.mockClear()
+  const next = ops.ledger.reconcile(ops.now())
+  delete next.entries.get(row.key)!.signalVersion
+  ops.ledger.save(next)
+  await ops.run()
+  expect(chat).not.toHaveBeenCalled()
 })

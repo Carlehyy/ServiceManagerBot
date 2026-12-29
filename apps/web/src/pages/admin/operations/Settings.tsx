@@ -14,12 +14,13 @@ import { Choice, root, time, type Finding, type Overview, type Save } from './sh
 type Trial = { model: string; result: Finding; used: number }
 export function Settings({ data, save, busy, reload }: { data: Overview; save: Save; busy: boolean; reload: () => void }) {
   const a = data.analysis
+  const samples = data.samples.filter((r) => !r.concealed)
   const [revision] = useState(a.revision)
   const stale = revision !== a.revision
   const [limit, setLimit] = useState(String(a.limit))
   const [state, setState] = useState(a.paused ? '暂停' : '自动')
   const [model, setModel] = useState(a.selection ?? 'none')
-  const [key, setKey] = useState(data.samples[0]?.key ?? '')
+  const [key, setKey] = useState(samples[0]?.key ?? '')
   const [trial, setTrial] = useState<Trial>()
   const [error, setError] = useState('')
   const [running, setRunning] = useState(false)
@@ -27,7 +28,7 @@ export function Settings({ data, save, busy, reload }: { data: Overview; save: S
   useEffect(() => () => controller.current?.abort(), [])
   const current = a.choices.find((m) => m.id === model)
   const missing = model !== 'none' && !current
-  const selected = data.samples.find((r) => r.key === key)
+  const selected = samples.find((r) => r.key === key)
   function clear() {
     controller.current?.abort()
     setRunning(false)
@@ -126,18 +127,20 @@ export function Settings({ data, save, busy, reload }: { data: Overview; save: S
           <SectionHead
             title="案例试分析"
             desc={
-              data.samples.length
+              samples.length
                 ? '用所选模型试跑一次，计入今日额度，不保存判断或修改事项。'
-                : '所选时间内暂无案例。采集到新任务后可在这里试分析。'
+                : data.samples.length
+                  ? '问答均已遮盖，无法试分析。'
+                  : '所选时间内暂无案例。采集到新任务后可在这里试分析。'
             }
           />
-          {data.samples.length > 0 && (
+          {samples.length > 0 && (
             <>
               <Choice
                 visible
                 label="试分析案例"
                 value={key}
-                options={data.samples.map((r, i) => ({
+                options={samples.map((r, i) => ({
                   value: r.key,
                   label: i + 1 + ' · ' + r.source + ' · ' + time(r.at) + ' · ' + r.status,
                 }))}

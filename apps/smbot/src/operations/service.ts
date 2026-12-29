@@ -52,6 +52,20 @@ function candidates(s: Snapshot, r: Entry) {
   }
   return result
 }
+const signalVersion = 2
+function needsAnalysis(r: Entry, active?: Selection) {
+  if (r.concealed) return false
+  if (!r.checked) return true
+  // Only retry inconclusive, unreviewed assessments on their original provider.
+  return (
+    active?.scope === "signals" &&
+    r.aiModel === active.label &&
+    (r.signalVersion ?? 1) < signalVersion &&
+    !r.issue &&
+    !r.manual &&
+    r.ai?.verdict === "待核实"
+  )
+}
 export class Operations {
   private timer?: NodeJS.Timeout
   private active?: AbortController
@@ -94,6 +108,7 @@ export class Operations {
     if (this.used() >= Number(settings.quota)) throw new AnalysisError("已达到今日分析上限")
     const s = this.ledger.reconcile(this.now())
     const entry = s.entries.get(key)
+    if (entry?.concealed) throw new AnalysisError("问答均已遮盖，已跳过模型分析")
     const evidence = entry && this.evidence(entry)
     if (!entry || !evidence) throw new AnalysisError("案例已失效，请重新选择")
     const controller = (this.active = new AbortController())
@@ -177,9 +192,9 @@ export class Operations {
         ai: !!r.ai,
       }
   }
-  private queue(s: Snapshot, index: number, manual: boolean) {
+  private queue(s: Snapshot, index: number, manual: boolean, active: Selection) {
     const pending = [...s.entries.values()].filter(
-      (r) => !r.checked && (manual || (r.tries < 3 && (r.retry ?? 0) <= this.now())),
+      (r) => needsAnalysis(r, active) && (manual || (r.tries < 3 && (r.retry ?? 0) <= this.now())),
     )
     const priority = pending.filter((e) => e.issue || e.signal)
     const normal = pending.filter((e) => !e.issue && !e.signal && !["已取消", "已替代"].includes(e.status))
@@ -206,7 +221,7 @@ export class Operations {
         const settings = this.ledger.settings(),
           used = this.used()
         if (settings.paused || used >= Number(settings.quota)) break
-        const entry = this.queue(s, used, manual)
+        const entry = this.queue(s, used, manual, active)
         if (!entry) break
         const evidence = this.evidence(entry)
         if (!evidence) break
@@ -244,6 +259,7 @@ export class Operations {
         const target = d.match ? list[d.match - 1]?.id : undefined
         if (target && s.reviews.get(target)?.revision !== revisions[d.match - 1]) continue
         this.failure = undefined
+        r.signalVersion = active.scope === "signals" ? signalVersion : undefined
         r.aiModel = active.label
         r.ai = d
         r.checked = this.now()
@@ -365,7 +381,8 @@ export class Operations {
         status: r.status,
         issue: r.issue,
         positive: r.positive,
-        scene: r.ai?.scene ?? "场景待分析",
+        concealed: r.concealed,
+        scene: r.concealed ? "问答内容已遮盖" : (r.ai?.scene ?? "场景待分析"),
         signal: r.signal,
         elapsed: r.elapsed,
         checked: !!r.checked,
@@ -412,7 +429,7 @@ export class Operations {
         busy: !!this.active,
         error: this.error,
         overflow: s.overflow,
-        pending: entries.filter((r) => !r.checked && r.tries < 3).length,
+        pending: entries.filter((r) => needsAnalysis(r, active) && r.tries < 3).length,
         failed: entries.filter((r) => r.tries > 0).length,
         skipped: entries.filter((r) => r.tries >= 3).length,
         spot: rows.filter((r) => !r.signal && r.checked).length,

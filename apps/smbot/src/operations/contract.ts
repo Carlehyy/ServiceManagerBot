@@ -36,6 +36,7 @@ export interface CaseRef {
   checked: boolean
 }
 export interface SampleRow extends CaseRef {
+  concealed?: boolean
   source: string
   issue?: string
   scene: string
