@@ -1008,7 +1008,7 @@ export class SmartRoutingStore {
     }
   }
 
-  startRun(id: string, fingerprint: string): boolean {
+  startRun(id: string, fingerprint: string, promoted = false): boolean {
     return this.transaction(() => {
       const changed = statement(
         this.db,
@@ -1016,18 +1016,23 @@ export class SmartRoutingStore {
       ).run(fingerprint, this.now(), id)
       if (!changed.changes) return false
       statement(this.db, "UPDATE sr_items SET status='running', updated_at=? WHERE current_run=?").run(this.now(), id)
+      if (promoted) this.db.prepare(`INSERT INTO sr_steps(owner,item,run,kind,at,detail)
+        SELECT owner_id,item_id,id,'核对模型',?,'原已授权的备用模型现为主模型，沿用原任务' FROM smart_routing_runs WHERE id=?`)
+        .run(this.now(), id)
       return true
     })
   }
 
   // resume() retains the original phase, task and approval. Do not retry ACP.
-  private deferPersonal(id: string, reason: string) {
+  private deferPersonal(id: string, reason: string, phase: "running" | "queued" = "running") {
     const row = this.db.prepare(`SELECT i.id,i.owner_id,c.recoveries
       FROM sr_items i JOIN sr_coordination c ON c.item_id=i.id
       JOIN smart_routing_runs r ON r.id=i.current_run
-      WHERE r.id=? AND i.status='running' AND NOT i.dirty AND r.started_at IS NOT NULL
+      WHERE r.id=? AND i.status=? AND NOT i.dirty
+        AND ((i.status='running' AND r.started_at IS NOT NULL)
+          OR (i.status='queued' AND r.started_at IS NULL AND r.status='cancelled'))
         AND r.agent_id=? AND c.recoveries<2 AND c.supervisor_id=?
-        AND NOT EXISTS(SELECT 1 FROM sr_task_ops WHERE run=r.id AND state='synced')`).get(id, PERSONAL, PERSONAL)
+        AND NOT EXISTS(SELECT 1 FROM sr_task_ops WHERE run=r.id AND state='synced')`).get(id, phase, PERSONAL, PERSONAL)
     if (!row) return false
     const seconds = row.recoveries === 0 ? 30 : 120
     const detail = reason + "。已保留进展，" + (seconds === 30 ? "30 秒" : "2 分钟") + "后自动重试"
@@ -1043,6 +1048,10 @@ export class SmartRoutingStore {
   }
 
   private block(id: string, reason: string | null) {
+    // A selection can be temporarily unavailable between two settings writes.
+    // Recheck the original assignment on wake. Never retry another worker's action.
+    if ((reason === "personal_changed" || reason === "personal_unavailable")
+      && this.deferPersonal(id, "正在重新核对超级助理的模型设置", "queued")) return
     if (reason && ["service_stopped","service_restarted","model_rate","model_busy","model_connection",
       "model_reply","model_incomplete","timeout","invalid_plan"].includes(reason)
       && this.deferPersonal(id, reasonText(reason)?.split(/[，。]/)[0] || "暂时无法处理")) return

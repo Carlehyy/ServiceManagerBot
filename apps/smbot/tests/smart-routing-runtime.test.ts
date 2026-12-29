@@ -1344,3 +1344,89 @@ it.each(["旧配置一致", "旧身份无法核实"])("升级前仅保留运行�
   await vi.waitFor(() => expect(w.store.listAttention(OWNER, 1).total).toBe(1))
   expect(w.executor.calls).toHaveLength(mode === "旧配置一致" ? 2 : 1)
 })
+
+it.each(["恢复", "持续不可用", "撤销通道"])("个人助理续办前配置暂时不可用，限次自动复核：%s", async mode => {
+  vi.useFakeTimers()
+  try {
+    const projects = tracking()
+    let ready = true
+    const infer = vi.fn(async (prompt: string) => ({ text: JSON.stringify(prompt.includes('"kind":"answer"')
+      ? { status: "completed", summary: "申请待审批。", evidence: "财务尚未审批" }
+      : { action: "ask", reason: "如何处理申请？", options: ["核对", "暂缓"] }) }))
+    const w = world({ projects, personal: () => ready ? { id: "@personal", name: "助理", fingerprint: "selected", infer } : undefined })
+    enable(w, [])
+    w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled: true, agentId: "@personal" })
+    const { key } = w.store.createKey(OWNER, "临时比对", 1)
+    w.runtime.ingest(OWNER, { ...event(), body: "财务尚未审批" }, key.id)
+    await vi.advanceTimersByTimeAsync(10)
+    const card = w.store.listAttention(OWNER, 1).items[0]!
+    ready = false
+    w.runtime.answer(OWNER, card.id, "写一句申请进度。")
+    await vi.advanceTimersByTimeAsync(29000)
+    expect(w.store.items.list(OWNER, 1).items[0]?.status).toBe("waiting")
+    expect(infer).toHaveBeenCalledOnce()
+    if (mode === "撤销通道") w.store.deleteKey(OWNER, key.id)
+    ready = mode !== "持续不可用"
+    await vi.advanceTimersByTimeAsync(180000)
+    expect(infer).toHaveBeenCalledTimes(mode === "恢复" ? 2 : 1)
+    expect(w.store.db.prepare("SELECT * FROM sr_steps WHERE kind='自动恢复'").all()).toHaveLength(mode === "持续不可用" ? 2 : 1)
+    expect(w.store.notices(OWNER).delivered).toHaveLength(mode === "恢复" ? 1 : 0)
+    expect(w.store.pendingCount(OWNER)).toBe(mode === "恢复" ? 0 : 1)
+    expect(projects.access(OWNER).workspace().projects[0]!.tasks).toHaveLength(1)
+    expect(w.executor.calls).toHaveLength(0)
+  } finally { vi.useRealTimers() }
+})
+
+it.each(["原备用升为主模型", "同名未授权服务", "其他模型后恢复", "反复切换"])("主备模型交替时，只在已授权范围内交付原任务：%s", async mode => {
+  vi.useFakeTimers()
+  try {
+    const dir = mkdtempSync(path.join(tmpdir(), "event-promote-"))
+    rmDirs.push(dir)
+    seedAssistantModel(dir, OWNER)
+    const spaces = new ModelStorage(runtimeDataPath(dir, "personalAssistant", "isolated"))
+    const models = new ModelStorage(runtimeDataPath(dir, "modelConfig", "isolated"))
+    const config = documentSchema.parse(models.read(OWNER))
+    const primary = config.providers[0]!
+    const backup = { ...primary, id: randomUUID(), endpoint: "https://backup.invalid/v1",
+      models: primary.models.map(m => ({ ...m, preferred: false })) }
+    const unrelated = { ...backup, id: randomUUID(), endpoint: "https://other.invalid/v1" }
+    config.providers.push(backup, unrelated)
+    models.write(OWNER, documentSchema.parse(config))
+    const doc = { version: 2, revision: 1, modelRevision: 1, owner: "member", model: primary.id + "/0",
+      fallback: backup.id + "/0", memory: "", rooms: [], files: [] }
+    spaces.write(OWNER, doc)
+    const lead = personalLead(dir, {
+      pluginIdentity: () => ({ owner: doc.owner }), activeCredentialStamp: () => "active",
+    } as never)
+    const projects = tracking()
+    const infer = vi.fn(async (prompt: string) => ({ text: JSON.stringify(prompt.includes('"kind":"answer"')
+      ? { status: "completed", summary: "网页端已验证。", evidence: "网页端验证通过" }
+      : { action: "ask", reason: "说明哪个端？", options: ["网页端", "移动端"] }) }))
+    const w = world({ projects, personal: id => {
+      const agent = lead(id)
+      return agent && { ...agent, infer }
+    } })
+    enable(w, [])
+    w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled: true, agentId: "@personal" })
+    const first = { ...event(), body: "网页端验证通过", thread_id: "launch" }
+    w.runtime.ingest(OWNER, first)
+    await vi.advanceTimersByTimeAsync(10)
+    const promoted = mode === "原备用升为主模型" || mode === "反复切换"
+    spaces.write(OWNER, { ...doc, revision: 2, fallback: undefined, model: (promoted ? backup : unrelated).id + "/0" })
+    if (mode === "反复切换") {
+      w.runtime.ingest(OWNER, { ...first, event_id: "more" })
+      expect(w.store.items.list(OWNER, 1).total).toBe(1)
+    }
+    w.runtime.answer(OWNER, w.store.listAttention(OWNER, 1).items[0]!.id, "写一条网页端进度")
+    await vi.advanceTimersByTimeAsync(10)
+    expect(infer).toHaveBeenCalledTimes(promoted ? 2 : 1)
+    expect(w.store.db.prepare("SELECT * FROM sr_steps WHERE kind='核对模型'").all()).toHaveLength(promoted ? 1 : 0)
+    if (mode === "其他模型后恢复") spaces.write(OWNER, { ...doc, revision: 3 })
+    await vi.advanceTimersByTimeAsync(180000)
+    const blocked = mode === "同名未授权服务"
+    expect(infer).toHaveBeenCalledTimes(blocked ? 1 : 2)
+    expect(w.store.notices(OWNER).delivered).toHaveLength(blocked ? 0 : 1)
+    expect(w.store.pendingCount(OWNER)).toBe(blocked ? 1 : 0)
+    expect(projects.access(OWNER).workspace().projects[0]!.tasks).toHaveLength(1)
+  } finally { vi.useRealTimers() }
+})

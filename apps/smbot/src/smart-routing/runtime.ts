@@ -31,13 +31,25 @@ function binding(agent: Worker) {
   return "infer" in agent ? agent.binding ?? agent.fingerprint : acpBinding(agent)
 }
 
+// Pin the original provider and, if configured, the specific backup that was
+// allowed to receive this event. A promoted backup must also be the live primary.
+function assignment(agent: Worker) {
+  return "infer" in agent && agent.binding && agent.fallback
+    ? agent.binding + ":" + agent.fallback.id
+    : binding(agent)
+}
+
 function legacyFingerprint(agent: Worker) {
   return "infer" in agent ? agent.legacyFingerprint : agent.fingerprint
 }
 
 function matches(agent: Worker, expected: unknown) {
   // Older items only have the exact runtime fingerprint. Never infer their target.
-  return typeof expected === "string" && (expected === agent.fingerprint || expected === binding(agent) || expected === legacyFingerprint(agent))
+  if (typeof expected !== "string" || !expected) return false
+  if (expected === agent.fingerprint || expected === binding(agent) || expected === legacyFingerprint(agent)) return true
+  if (!("infer" in agent) || !agent.binding || !/^[0-9a-f]{64}:[0-9a-f]{64}$/.test(expected)) return false
+  const [provider, backup] = expected.split(":")
+  return provider === agent.binding || backup === agent.fingerprint
 }
 
 type RegistryPort = Pick<AcpRegistry, "catalog" | "open">
@@ -222,6 +234,9 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       const agent = options.personal?.(run.ownerId)
       if (!agent) return { reason: "personal_unavailable" }
       if (run.fingerprint && !matches(agent, run.fingerprint)) return { reason: "personal_changed" }
+      // A promoted backup may not relay the old task to a newly added third service.
+      if (run.fingerprint?.includes(":") && agent.fallback && !run.fingerprint.endsWith(":" + agent.fallback.id))
+        return { agent: { ...agent, fallback: undefined } }
       return { agent }
     }
     const agent = registry.catalog().agents.get(run.agentId)
@@ -477,7 +492,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     const agentId = plan.action === "handle" ? agent.id : plan.agentId
     const summary = plan.action === "handle" ? "超级助理自行处理" : "超级助理委派给「" + target.name + "」"
     store.planResult(run, summary + "：" + plan.reason, {
-      agentId, name: target.name, fingerprint: plan.action === "handle" ? binding(agent) : target.fingerprint, instruction: plan.instruction,
+      agentId, name: target.name, fingerprint: plan.action === "handle" ? assignment(agent) : target.fingerprint, instruction: plan.instruction,
     })
   }
 
@@ -581,8 +596,9 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     const agent = usable.agent
     // Pin the live selection for this attempt only, including any fallback or
     // format correction. A later round resolves the persisted binding anew.
+    const promoted = "infer" in agent && !!run.fingerprint?.endsWith(":" + agent.fingerprint)
     run.fingerprint = "infer" in agent ? agent.fingerprint : acpBinding(agent)
-    if (!store.startRun(run.id, agent.fingerprint)) return
+    if (!store.startRun(run.id, agent.fingerprint, promoted)) return
     active.add(run.id)
     activeOwners.add(run.ownerId)
     const planTimeout = run.agentId === PERSONAL ? PERSONAL_PLAN_TIMEOUT_MS : INTERACTIVE_TIMEOUT_MS
@@ -706,7 +722,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
             revision: profile.revision,
             agentId: profile.agentId,
             name: lead?.name ?? "超级助理",
-            fingerprint: lead ? binding(lead) : null,
+            fingerprint: lead ? assignment(lead) : null,
           }
         : undefined
       const agent = rule?.agentId ? own(rule.agentId) : lead
@@ -722,6 +738,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
         agentName: agent?.name ?? null,
         fingerprint: agent ? binding(agent) : null,
         legacyFingerprint: agent ? legacyFingerprint(agent) : undefined,
+        personalSelection: agent && "infer" in agent ? agent.fingerprint : undefined,
         keyId,
         supervisor,
       })
