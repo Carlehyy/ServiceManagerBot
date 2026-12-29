@@ -4,6 +4,8 @@ import { candidateSignals, categories } from "./models.js"
 import type { Candidate } from "./diagnosis.js"
 
 export type Context = {
+  // Local-only references, never copied into semanticData.
+  slowerPeers?: string[]
   draft?: { body: string; evidence: string }
   indicators?: string[]
   constraints?: string[]

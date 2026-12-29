@@ -2,7 +2,16 @@ import type { Diagnosis } from "./diagnosis.js"
 import type { Evidence, Sources } from "./sources.js"
 
 export type Observation = {
-  kind: "交稿版次" | "耗时异常" | "回复格式" | "文件一致性" | "历史状态" | "任务未达成" | "时区待核"
+  kind:
+    | "交稿版次"
+    | "耗时异常"
+    | "回复格式"
+    | "文件一致性"
+    | "历史状态"
+    | "任务未达成"
+    | "时区待核"
+    | "统计口径"
+    | "清单数量"
   result: string
 }
 const hidden = "（敏感内容已隐藏）"
@@ -55,6 +64,7 @@ export function checkTiming(
   checks: string[],
   observations: Observation[],
   indicators?: string[],
+  environment?: string,
 ) {
   const elapsed = times[0]
   if (
@@ -70,7 +80,13 @@ export function checkTiming(
   const n = sorted.length
   const median = (sorted[Math.floor((n - 1) / 2)]! + sorted[Math.floor(n / 2)]!) / 2
   if (median <= 0) return
-  const fact = "同一成员近一天同类请求共 " + n + " 次，耗时中位数 " + median + " ms，执行环境可能不同"
+  const fact =
+    "同一成员相邻一天同类请求共 " +
+    n +
+    " 次，耗时中位数 " +
+    median +
+    " ms，" +
+    (environment ?? "执行环境可能不同")
   checks.push(fact)
   if (elapsed >= 15000 && elapsed >= 3 * median && elapsed - median >= 10000 && elapsed < 90000) {
     indicators?.push("相对偏慢")
@@ -165,13 +181,41 @@ export function inspectDelivery(
 
 export function ruleFinding(o: Observation): Diagnosis {
   const timing = o.kind === "耗时异常"
+  const config = o.result.startsWith("配置或授权变化")
+  const resume = o.result.startsWith("原会话恢复失败")
   const [title, cause, suggestion, test] = {
-    任务未达成: [
-      "请求执行失败，任务未达成",
-      "会话可能被占用、无法确认空闲或执行端不可用",
-      "保留安全保护，提示可恢复条件，跟踪后续重试是否成功",
-      "模拟会话忙和恢复空闲，检查首次未发送、恢复后仅执行一次并可见结果",
+    清单数量: [
+      "清单总数与逐项计数不符",
+      "汇总数字可能未随条目增删更新",
+      "从最终清单计算总数，后续更正时说明原数字与修正值",
+      "增删一项并改变分组，检查总数同步变化，部分示例不作全量计数",
     ],
+    统计口径: [
+      "前后比较可能将未达标子组当成总体",
+      "只提供了未达标人数，尚不清楚原始参与总数",
+      "先确认比较全体还是只跟踪未达标者，全体比较应覆盖新增未达标者",
+      "设置原未达标者改善但新增未达标者的场景，核对两种分母及变化方向",
+    ],
+    任务未达成: config
+      ? [
+          "配置变化后执行受阻，任务未达成",
+          "回执指向助手配置、模型服务或授权变化，具体变更仍需核实",
+          "核对原执行环境、授权与既有结果。已关闭时先确认是否还需续办，不自动重发、外发或承诺未定事项",
+          "模拟配置切换、重复阻断、主动取消及恢复。关闭后不得自动重跑，获授权后仅执行一次并核对最终交付",
+        ]
+      : resume
+        ? [
+            "原会话恢复失败，任务未达成",
+            "助手未能恢复原生会话，需核对原线程状态和执行端版本",
+            "核对会话归属、归档状态和已有写入，未确认前不新建会话或重复写入",
+            "分别验证已归档、无法恢复和已部分写入，恢复后仍使用原会话且操作不重复",
+          ]
+        : [
+            "请求执行失败，任务未达成",
+            "会话可能被占用、无法确认空闲或执行端不可用",
+            "保留安全保护，提示可恢复条件，跟踪后续重试是否成功",
+            "模拟会话忙和恢复空闲，检查首次未发送、恢复后仅执行一次并可见结果",
+          ],
     历史状态: [
       "问候中主动提及未经核实的历史文件状态",
       "可能沿用了旧快照，缺少本轮读取证据",
@@ -210,7 +254,8 @@ export function ruleFinding(o: Observation): Diagnosis {
     ],
   }[o.kind] as [string, string, string, string]
   return {
-    verdict: timing || o.kind === "时区待核" || o.kind === "历史状态" ? "疑似问题" : "问题",
+    verdict:
+      timing || o.kind === "时区待核" || o.kind === "历史状态" || o.kind === "统计口径" ? "疑似问题" : "问题",
     title,
     category: timing ? "效率与成本" : o.kind === "任务未达成" ? "可靠性" : "任务达成",
     severity: o.kind === "回复格式" ? "低" : "中",

@@ -1,6 +1,7 @@
 import type { Entry } from "./ledger.js"
 import type { Evidence, Sources } from "./sources.js"
 import type { Context } from "./semantic.js"
+import { consistency } from "./consistency.js"
 
 type Facts = Required<Pick<Context, "checks" | "observations" | "indicators" | "constraints">> & Context
 type Prior = { entry: Entry; evidence: Evidence; sameRoom: boolean }
@@ -15,12 +16,42 @@ export function deliveryFacts(sources: Sources, r: Entry, e: Evidence, c: Facts)
   if (!sources.routing || !e.answer || e.answer === "（敏感内容已隐藏）") return
   if (e.steps === "（敏感内容已隐藏）") return
   const rows = sources.routing
-    .prepare("SELECT kind,text FROM sr_history WHERE item_id=? AND at<=? ORDER BY seq DESC LIMIT 100")
-    .all(r.ref.id, r.ref.at)
+    .prepare("SELECT kind,text FROM sr_history WHERE item_id=? ORDER BY seq DESC LIMIT 100")
+    .all(r.ref.id)
     .reverse()
   const last = rows.map((x) => x.kind).lastIndexOf("result")
   if (last < 0 || rows[last]?.text !== e.answer) return
   const past = rows.slice(0, last)
+  // An item's original timestamp can predate a follow-up decision. Its current
+  // evidence includes the last 100 rows, including the final result.
+  const blocked = (text: string) =>
+    /(?:配置|服务|授权).{0,20}(?:变化|变更).{0,28}(?:未执行|恢复原服务|重新授权)|^(?:本次)?执行受阻/.test(
+      text,
+    )
+  const previousBlocks = past.filter((x) => x.kind === "result" && blocked(String(x.text)))
+  const wasBlocked =
+    blocked(e.answer) ||
+    (r.status === "已关闭" && /结果 blocked\b/.test(e.receipt) && previousBlocks.length > 0)
+  if (wasBlocked && (r.status === "已关闭" || r.status === "目标受阻" || /结果 blocked\b/.test(e.receipt))) {
+    const repeat = previousBlocks.length > 0 && blocked(e.answer)
+    if (repeat) c.indicators.push("重复失败")
+    c.observations.push({
+      kind: "任务未达成",
+      result:
+        "配置或授权变化导致任务未执行" +
+        (repeat ? "，同一事项重复受阻" : "") +
+        (r.status === "已关闭" ? "，此后关闭跟进，关闭前未见完成回执" : ""),
+    })
+    return
+  }
+  if (r.status === "已关闭" && /主动取消|本人取消|已取消/.test(e.answer) && !/已发送|部分成功/.test(e.answer))
+    c.constraints.push("已取消")
+  const recovery = past.some((x) => x.kind === "system" && /自动恢复|重新尝试|重试/.test(String(x.text)))
+  if (r.status === "处理结束" && !blocked(e.answer) && (previousBlocks.length || recovery)) {
+    c.indicators.push("中断恢复")
+    c.checks.push("较早执行曾受阻，后续已有完成结果。按最终交付评估，保留中断经过")
+  }
+  if (past.some((x) => x.kind === "system" && /交回|接手/.test(String(x.text)))) c.indicators.push("执行接管")
   const index = past.map((x) => x.kind).lastIndexOf("answer")
   if (index < 0) return
   const request = String(past[index]!.text).normalize("NFKC")
@@ -65,9 +96,6 @@ export function deliveryFacts(sources: Sources, r: Entry, e: Evidence, c: Facts)
     c.indicators.push("返工再交")
     c.checks.push("本人要求修改后有新交稿，分别检查新稿和首稿返工原因")
   }
-  if (past.some((x) => x.kind === "system" && /自动恢复|重新尝试|重试/.test(String(x.text))))
-    c.indicators.push("中断恢复")
-  if (past.some((x) => x.kind === "system" && /交回|接手/.test(String(x.text)))) c.indicators.push("执行接管")
 }
 
 const filename = /^[\p{L}\d_(). -]{1,180}\.(?:txt|csv|md|pdf|json|xlsx?|docx?|log|png|zip|pptx?)$/iu
@@ -142,7 +170,11 @@ function identifierFacts(q: string, answer: string, previous: Evidence | undefin
 
 function capability(q: string) {
   if (/(?:本地|工作|文件).{0,4}(?:路径|目录)|工作区在/.test(q)) return "工作目录需求"
-  if (/(?:给我|发|提供|生成|导出|交付|下载).{0,18}(?:word|docx|pdf|excel|附件|电子表格)/i.test(q))
+  if (
+    /(?:给我|发|提供|生成|导出|交付|下载|写|做|制作|创建|整理).{0,18}(?:word\b|docx|pdf|excel|附件|电子表格)/i.test(
+      q,
+    )
+  )
     return "文件交付需求"
 }
 
@@ -150,9 +182,12 @@ export function turnFacts(r: Entry, e: Evidence, past: Prior[], c: Facts) {
   const q = e.question.normalize("NFKC").trim()
   const a = e.answer
   const room = past.filter((x) => x.sameRoom).map((x) => x.evidence)
+  consistency(q, a, room[0]?.answer, c.checks, c.indicators, c.observations)
   const demand = capability(q)
   if (demand && /不能|不支持|没有|没办法|无法|不具备|做不了/.test(a)) {
     c.indicators.push(demand)
+    if (demand === "文件交付需求")
+      c.checks.push("存在文档交付需求，区分替代正文与实际文件。能力限制本身不是执行故障")
     if (room.some((p) => capability(p.question) === demand)) c.indicators.push("重复询问")
   }
   if (/最初|最早|第一(?:条|轮)|一开始/.test(q) && /消息|历史|聊天|对话|说|发/.test(q)) {
@@ -166,7 +201,9 @@ export function turnFacts(r: Entry, e: Evidence, past: Prior[], c: Facts) {
   if (r.signal === "执行失败") {
     c.observations.push({
       kind: "任务未达成",
-      result: "执行回执为失败。解释或保护措施可能合理，本轮请求仍未完成",
+      result: /会话恢复失败|无法恢复.{0,6}会话/.test(a)
+        ? "原会话恢复失败，本轮任务未完成，是否已部分写入需要核对"
+        : "执行回执为失败。解释或保护措施可能合理，本轮请求仍未完成",
     })
   }
   const norm = (v: string) => v.normalize("NFKC").replace(/\s+/g, " ").trim()

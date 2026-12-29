@@ -1,6 +1,6 @@
 import { alarming, facts, indicators, verdict, labelRevision, quality, snapshot } from "./quality.js"
 import { ruleFinding } from "./checks.js"
-import { assess, eligible, recordChecks } from "./assessment.js"
+import { assess, automatic, eligible, recordChecks } from "./assessment.js"
 import type { Attempt, Detail, Original, Overview } from "./contract.js"
 import { randomInt } from "node:crypto"
 import { setImmediate as yieldTurn } from "node:timers/promises"
@@ -24,18 +24,12 @@ import { redactor } from "./semantic.js"
 import { hash, mask, sources } from "./sources.js"
 
 const today = (now: number) => Math.floor((now + 8 * 3600000) / day)
-const rubric = "语义核验 3.1"
+const rubric = "语义核验 4"
 function canRun(r: Entry, s: Snapshot) {
   return r.benchmark ? !!r.label && !!r.ai && !r.concealed && !r.parent : eligible(r, s)
 }
 function viewState(v: import("./ledger.js").Review, rows: Entry[]): keyof typeof states {
-  return v.state === "待复核" &&
-    !v.events.length &&
-    !v.change &&
-    rows.length &&
-    rows.every((r) => r.superseded)
-    ? "重评未复现"
-    : v.state
+  return automatic(v) && rows.length && rows.every((r) => r.superseded) ? "重评未复现" : v.state
 }
 const states = { 重评未复现: -1, 疑似复发: 5, 待复核: 4, 已确认: 3, 待验证: 2, 已验证: 1, 误报: 0 }
 function candidates(s: Snapshot, r: Entry, semantic: boolean) {
@@ -255,6 +249,40 @@ export class Operations {
         ai: !!r.ai && !r.decision,
       }
   }
+  // A later comparison can make a previously ordinary turn stand out.
+  // Reconcile only clean, untouched peers. No extra model calls or replays.
+  private backfill(s: Snapshot, keys: string[]) {
+    for (const key of keys) {
+      const r = s.entries.get(key)
+      if (
+        !r ||
+        r.recheck ||
+        r.mode !== "脱敏语义" ||
+        r.issue ||
+        r.manual ||
+        r.positive ||
+        !r.checked ||
+        !r.ai ||
+        verdict(r) !== "正常" ||
+        r.observations?.length ||
+        r.extras?.length
+      )
+        continue
+      const e = this.evidence(r)
+      if (!e) continue
+      const ctx = contextFor(this.ledger.sources, s, r, e)
+      const slow = ctx.observations?.find((o) => o.kind === "耗时异常")
+      if (!slow) continue
+      r.previous = snapshot(r)
+      r.decision = r.finding = ruleFinding(slow)
+      r.analysisVersion = rubric
+      r.checks = [...(r.checks ?? []).filter((x) => !x.includes("耗时中位数")), redactor()(slow.result)]
+      r.labelVersion = (r.labelVersion ?? 0) + 1
+      delete r.audit
+      attach(s, r, this.now())
+      recordChecks(s, r, [slow], this.now())
+    }
+  }
   private queue(
     s: Snapshot,
     index: number,
@@ -388,8 +416,10 @@ export class Operations {
         attempt.status = "成功"
         const protect = !!r.benchmark && !eligible(r, s)
         const preserve = !!(r.recheck && r.issue)
+        const replaying = !!r.recheck
         this.failure = undefined
         if (r.recheck && r.ai) r.previous = snapshot(r)
+        delete r.audit
         delete r.recheck
         delete r.benchmark
         r.indicators = context?.indicators
@@ -418,7 +448,18 @@ export class Operations {
         const keepSignal =
           !!r.signal &&
           ["执行失败", "执行中断", "操作结果不确定", "仅有受理回执", "成员纠正"].includes(r.signal)
-        if (preserve && current) {
+        if (
+          current &&
+          automatic(current) &&
+          !r.manual &&
+          d.verdict === "正常" &&
+          context?.indicators?.includes("中断恢复") &&
+          current.events.length
+        ) {
+          r.superseded = true
+          r.finding = d
+          current.revision++
+        } else if (preserve && current) {
           // An explicit recheck must never delete, move or merge the original review.
           r.superseded = !alarming(d.verdict) && !keepSignal
           if (alarming(d.verdict)) r.finding = d
@@ -444,8 +485,9 @@ export class Operations {
           if (["问题", "疑似问题", "待核实"].includes(d.verdict)) r.finding = d
           current.revision++
         }
-        if (context && !r.manual && (!current || (!current.events.length && current.state === "待复核")))
+        if (context && !r.manual && (!current || automatic(current)))
           recordChecks(s, r, observations, this.now())
+        if (context && !replaying) this.backfill(s, context.slowerPeers ?? [])
         this.ledger.save(s)
         db.prepare("UPDATE settings SET last=? WHERE id=1").run(this.now())
         await yieldTurn()
@@ -475,6 +517,13 @@ export class Operations {
           throw new Conflict()
         used.add(item.key)
         r.labelVersion = (r.labelVersion ?? 0) + 1
+        if (!item.expected) delete r.audit
+        if (item.audit) {
+          if (!item.expected) throw new Conflict()
+          r.audit = Object.values(item.audit).every((v) => v === "未评") ? undefined : item.audit
+          // Reviewing this diagnosis alone must not relabel independent evidence.
+          if (r.label?.expected === item.expected && r.label.signals.join() === item.signals.join()) continue
+        }
         r.label = item.expected
           ? {
               expected: item.expected,

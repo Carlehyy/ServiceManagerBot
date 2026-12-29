@@ -91,15 +91,21 @@ export function contextFor(sources: Sources, s: Snapshot, r: Entry, e: Evidence)
       const sample = read(x.ref, member.owner)
       if (sample && hash(sample) === x.signature) return sample.evidence
     }
-    const similar = [r.elapsed ?? 0]
-    const template = (t: string) => redact(t).replace(/\s+/g, " ").trim()
+    const similar: Entry[] = [r]
+    const template = (t: string) =>
+      redact(t)
+        .replace(/〔文件名\d+〕/g, "〔文件名〕")
+        .replace(/\s+/g, " ")
+        .trim()
     const target = template(e.question)
     let compared = 0
     for (const x of rows.sort((a, b) => b.ref.at - a.ref.at)) {
       if (x.key === r.key || x.ref.source !== source) continue
       // Digital timestamps are start times. Concurrent runs may start later and finish earlier.
       const finished = x.ref.at + (x.elapsed ?? 0)
-      if (finished > at + (r.elapsed ?? 0)) continue
+      // Later turns contribute only durations. Never use their answers as
+      // earlier history or expose their text to the model.
+      if (x.ref.at > at + day) continue
       if (x.ref.at < at - day && previous.length >= 2 && past.length >= 40) break
       const sameRoom = !!(conversation
         ? cid && conversation.get(x.ref.id)?.conversation_id === cid
@@ -125,11 +131,26 @@ export function contextFor(sources: Sources, s: Snapshot, r: Entry, e: Evidence)
         previous.unshift({ question: p.question, answer: p.answer })
       if (compare) {
         compared++
-        if (template(p.question) === target) similar.push(x.elapsed!)
+        if (template(p.question) === target) similar.push(x)
       }
     }
     turnFacts(r, e, past, facts)
-    checkTiming(similar, e.question, checks, observations, facts.indicators)
+    const local = similar.filter((x) => x.environment === r.environment)
+    const peers = local.length >= 3 ? local : similar
+    const same = peers.every((x) => x.environment === r.environment)
+    const later = peers.some((x) => x.ref.at + (x.elapsed ?? 0) > at + (r.elapsed ?? 0))
+    checkTiming(
+      peers.map((x) => x.elapsed ?? 0),
+      e.question,
+      checks,
+      observations,
+      facts.indicators,
+      (same ? "同一助手" : "不同助手，仅作对照，需同环境复测") + (later ? "，含事后补齐的耗时" : ""),
+    )
+    if (similar.length >= 3)
+      facts.slowerPeers = similar
+        .filter((x) => x !== r && (x.elapsed ?? 0) >= 90000 && x.ref.at < at)
+        .map((x) => x.key)
   }
   if (source === "数字员工") inspectDelivery(sources, id, e, checks, observations)
   checks.push(...observations.map((o) => o.kind + "核验：" + o.result))

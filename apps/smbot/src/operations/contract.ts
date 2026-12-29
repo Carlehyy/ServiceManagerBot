@@ -35,7 +35,14 @@ export interface CaseRef {
   positive?: boolean
   checked: boolean
 }
+export type Audit = {
+  cause: "未评" | "有依据" | "需改进"
+  advice: "未评" | "可行" | "需改进"
+  test: "未评" | "可验证" | "需改进"
+}
 export interface Quality {
+  audit?: Audit
+  previousAudit?: Audit
   expected: "应告警" | "不告警" | "需核实"
   signals: string[]
   origin: "独立复核" | "管理员"
@@ -132,6 +139,7 @@ export interface Original {
   aiModel?: string
   mode?: string
   previous?: {
+    audit?: Audit
     verdict: string
     mode?: string
     modelVerdict?: string

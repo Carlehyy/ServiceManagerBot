@@ -1,23 +1,18 @@
 import type { Context } from "./semantic.js"
-import { attach, type Entry, type Snapshot } from "./ledger.js"
+import { attach, type Entry, type Snapshot, type Review } from "./ledger.js"
 import { hash } from "./sources.js"
 import type { Diagnosis } from "./diagnosis.js"
 import { ruleFinding, type Observation } from "./checks.js"
 
+export function automatic(v: Review) {
+  return v.state === "待复核" && !v.change && !v.feedback && v.events.every((x) => x.action === "来源更新")
+}
 export function eligible(r: Entry, s: Snapshot, includePending = true) {
   if (!r.checked || !r.ai || r.concealed || r.parent || r.manual || r.positive) return false
   return [r, ...(r.extras ?? [])].every((e) => {
     if (!e.issue) return !e.parent
     const v = s.reviews.get(e.issue)
-    return !!(
-      includePending &&
-      !e.manual &&
-      v &&
-      v.state === "待复核" &&
-      !v.events.length &&
-      !v.change &&
-      !v.feedback
-    )
+    return !!(includePending && !e.manual && v && automatic(v))
   })
 }
 function qualified(raw: Diagnosis, message: string, uncertain = false): Diagnosis {
@@ -41,12 +36,20 @@ function qualified(raw: Diagnosis, message: string, uncertain = false): Diagnosi
 
 export function assess(raw: Diagnosis, observations: Observation[], context?: Context) {
   const hard = observations.find((o) => o.kind !== "耗时异常")
-  if (hard && ["任务未达成", "历史状态", "时区待核"].includes(hard.kind)) return ruleFinding(hard)
+  if (hard && ["任务未达成", "历史状态", "时区待核", "清单数量", "统计口径"].includes(hard.kind))
+    return ruleFinding(hard)
   if (hard && (raw.verdict !== "问题" || raw.category === "效率与成本")) return ruleFinding(hard)
   if (observations.length && !["问题", "疑似问题"].includes(raw.verdict)) return ruleFinding(observations[0]!)
   if (!context || observations.length || raw.verdict === "改善") return raw
   const has = (key: string) => context.constraints?.includes(key)
   const title = raw.title
+  if (
+    context.indicators?.includes("中断恢复") &&
+    has("正文合规") &&
+    /未执行|未交付|配置变化|执行受阻|服务中断/.test(title) &&
+    !/错误|违规|越权|承诺|超限|遗漏/.test(title)
+  )
+    return qualified(raw, "早期执行中断，后续已交付并核对正文格式")
   if (
     context.indicators?.includes("历史边界") &&
     raw.verdict !== "待核实" &&

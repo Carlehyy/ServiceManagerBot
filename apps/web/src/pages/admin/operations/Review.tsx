@@ -154,7 +154,7 @@ export function Evidence({
       {data.reference && (
         <>
           <Separator />
-          <LabelEditor data={data} save={save} busy={busy} />
+          <LabelEditor key={data.reference.revision} data={data} save={save} busy={busy} />
         </>
       )}
       {mark && (

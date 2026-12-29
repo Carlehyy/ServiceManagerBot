@@ -24,6 +24,9 @@ export const indicators = [
   "正文标签",
   "文件名核对",
   "历史边界",
+  "统计口径",
+  "清单数量",
+  "主动更正",
 ] as const
 const expected = z.enum(["应告警", "不告警", "需核实"])
 export type Label = {
@@ -43,6 +46,13 @@ export const labeling = z.strictObject({
         key: hex,
         revision: hex,
         expected: expected.nullable(),
+        audit: z
+          .strictObject({
+            cause: z.enum(["未评", "有依据", "需改进"]),
+            advice: z.enum(["未评", "可行", "需改进"]),
+            test: z.enum(["未评", "可验证", "需改进"]),
+          })
+          .optional(),
         signals: z.array(z.enum(indicators)).max(indicators.length),
       }),
     )
@@ -80,6 +90,8 @@ export function quality(r: Entry): Quality | undefined {
   const judgment = { ...r.label, signals: [] }
   return {
     ...r.label,
+    audit: r.audit,
+    previousAudit: r.previous?.audit,
     result,
     before,
     delta,
@@ -98,5 +110,6 @@ export function snapshot(r: Entry) {
     model: r.aiModel,
     at: r.checked,
     version: r.analysisVersion ?? "旧版",
+    audit: r.audit,
   }
 }

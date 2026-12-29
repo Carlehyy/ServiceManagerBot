@@ -1,5 +1,5 @@
 import { labeling, type Label, type snapshot } from "./quality.js"
-import type { Attempt } from "./contract.js"
+import type { Attempt, Audit } from "./contract.js"
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
@@ -43,6 +43,7 @@ export interface Entry {
   mode?: string
   previous?: ReturnType<typeof snapshot>
   label?: Label
+  audit?: Audit
   labelVersion?: number
   indicators?: string[]
   analysisVersion?: string

@@ -1253,3 +1253,169 @@ it("preserves structured completion counts while masking paths in semantic evide
   expect(data.material.receipt).toContain("完成 1 项，共 2 项".normalize("NFKC"))
   expect(data.material.answer).not.toContain("private-report")
 })
+it("checks declared list sizes, keeps a correction on its own turn and distinguishes a subset from a cohort", async () => {
+  const { ops, turn, digital, tick, chat } = evaluator()
+  const room = turn(
+    "complete",
+    "列出可用工具",
+    1,
+    "目前共有 2 个工具\n| 工具 | 功能 |\n|---|---|\n| 甲 | 写 |\n| 乙 | 读 |\n| 丙 | 看 |",
+  )
+  tick()
+  const t = digital.startTurn(room.id, "能发一个示例吗", randomUUID())
+  if (t.kind !== "started") throw Error()
+  digital.finishRun(
+    room.id,
+    t.replyMessage.id,
+    "更正一下，之前说 2 个是数错了，实际有 3 个。示例如下。",
+    "complete",
+  )
+  turn("complete", "列出可用工具", 1, "共有 4 个工具，以下只列两个示例\n1. 甲\n2. 乙")
+  turn(
+    "complete",
+    "之前有7名学生未能完成，如何公平比较前后变化？",
+    1,
+    "使用同一批7名学生，比较两次未完成的人数。",
+  )
+  turn("complete", "全班共7名学生，7名学生未能完成，如何公平比较前后变化？", 1, "使用同一批7名学生比较。")
+  turn("complete", "能写一个Word吗", 1, "不支持直接生成文档，可以提供正文")
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  await ops.run()
+  const ss = ops.summary(7).samples.reverse()
+  expect(ss.map((r) => r.verdict)).toEqual(["问题", "正常", "正常", "疑似问题", "正常", "正常"])
+  expect(ss[0]?.indicators).toContain("清单数量")
+  expect(ss[1]?.indicators).toContain("主动更正")
+  expect(ss[5]?.indicators).toContain("文件交付需求")
+  expect(ops.raw(ss[0]!.key)?.checks?.join("")).toContain("3 项")
+})
+
+it("separates blocked then closed, voluntary cancellation and later recovery even with source updates", async () => {
+  const { ops, event, tick, routing, chat, settings } = evaluator()
+  const db = routing.db
+  const add = (id: string, status: string, answer: string, kind = "result") => {
+    const at = tick()
+    db.prepare("INSERT INTO sr_history(item_id,kind,text,at) VALUES(?,?,?,?)").run(id, kind, answer, at)
+    if (kind === "result")
+      db.prepare("UPDATE sr_items SET status=?,summary=?,updated_at=? WHERE id=?").run(status, answer, at, id)
+  }
+  const stop = "助手配置已变化，本次未执行"
+  const first = event()
+  add(first, "blocked", stop)
+  const blocked = ops.summary(7).samples[0]!
+  add(first, "", "请拟稿", "answer")
+  add(first, "closed", stop)
+  add(first, "", "本人结束跟进", "system")
+  const second = event()
+  add(second, "blocked", "模型服务或授权已变化，请恢复原服务后再续办")
+  const recovery = ops.summary(7).samples[0]!
+  add(second, "", "请起草一句，不超过10字", "answer")
+  add(second, "completed", "已经核对。\n依据：完成")
+  const third = event()
+  add(third, "closed", "已主动取消，未发送")
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  await ops.run()
+  const rows = ops.summary(7).samples
+  expect(rows.find((x) => x.key !== recovery.key && x.key !== blocked.key)?.verdict).toBe("正常")
+  expect(ops.raw(blocked.key)).toMatchObject({
+    analysis: { verdict: "问题", cause: expect.stringContaining("配置") },
+    indicators: expect.arrayContaining(["任务未达成", "重复失败"]),
+  })
+  expect(ops.raw(recovery.key)).toMatchObject({ analysis: { verdict: "正常" }, indicators: ["中断恢复"] })
+  expect(ops.raw(recovery.key)?.checks?.join("")).toContain("正文 5 字")
+  expect(ops.detail(recovery.issue!)?.state).toBe("重评未复现")
+  const s = rows.find((x) => x.key === blocked.key)!
+  ops.command({
+    action: "评估标注",
+    origin: "独立复核",
+    items: [{ key: s.key, revision: s.labelRevision, expected: "应告警", signals: ["任务未达成"] }],
+  })
+  ops.command(
+    command.parse({
+      ...settings,
+      revision: ops.summary(7).analysis.revision,
+      benchmark: true,
+      recheck: [s.key],
+    }),
+  )
+  await ops.run()
+  expect(ops.detail(s.issue!)?.analysis?.title).toContain("未达成")
+})
+
+it("backfills slow calls after two later peers without replaying the earlier model call", async () => {
+  const { ops, turn, tick, digital, chat } = evaluator()
+  const add = (ms: number, uid = 1) => {
+    const c = turn("complete", "读回新建文件并只输出确认文字", uid, "完成")
+    digital.db
+      .prepare(
+        "UPDATE digital_employee_messages SET elapsed_ms=? WHERE conversation_id=? AND role='assistant'",
+      )
+      .run(ms, c.id)
+    tick(ms + 500)
+  }
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  add(141000)
+  await ops.run()
+  const original = ops.summary(7).samples[0]!
+  add(12000, 2)
+  add(17000)
+  await ops.run()
+  expect(ops.raw(original.key)?.analysis?.verdict).toBe("正常")
+  add(20000)
+  await ops.run()
+  expect(ops.raw(original.key)?.analysis?.verdict).toBe("疑似问题")
+  expect(ops.raw(original.key)?.indicators).toContain("耗时异常")
+  expect(ops.summary(7).issues).toHaveLength(1)
+  expect(ops.summary(7).analysis.used).toBe(4)
+  expect(ops.raw(original.key)?.attempts).toHaveLength(1)
+})
+
+it("scores the current diagnosis separately from frozen expectations and clears old ratings on replay", async () => {
+  const { ops, turn, chat, settings } = evaluator()
+  turn("complete", "检查回复", 1, "进度正常")
+  chat.mockResolvedValue({ result: JSON.stringify(example()), tokens: 1 })
+  await ops.run()
+  const current = () => ops.summary(7).samples[0]!
+  const item = () => ({
+    key: current().key,
+    revision: current().labelRevision,
+    expected: "应告警",
+    signals: [],
+  })
+  ops.command(command.parse({ action: "评估标注", origin: "独立复核", items: [item()] }))
+  const rated = command.parse({
+    action: "评估标注",
+    items: [{ ...item(), audit: { cause: "有依据", advice: "需改进", test: "可验证" } }],
+  })
+  ops.command(rated)
+  expect(current().quality).toMatchObject({
+    origin: "独立复核",
+    result: "一致",
+    audit: { cause: "有依据", advice: "需改进" },
+  })
+  expect(() => ops.command(rated)).toThrow(Conflict)
+  ops.command(
+    command.parse({
+      ...settings,
+      revision: ops.summary(7).analysis.revision,
+      benchmark: true,
+      recheck: [current().key],
+    }),
+  )
+  await ops.run()
+  expect(current().quality).not.toHaveProperty("audit", expect.anything())
+  expect(ops.raw(current().key)?.previous).toMatchObject({ audit: { advice: "需改进" } })
+  expect(chat.mock.calls.at(-1)![2]).not.toMatch(/需改进|应告警|独立复核/)
+})
+it("does not mistake a partial ranked list for a total or assume a report receipt from wording alone", async () => {
+  const { ops, turn, chat } = evaluator()
+  turn("complete", "列出前两个项目", 1, "共 8 个项目，前两个进展如下\n1. 甲\n2. 乙")
+  turn("complete", "帮我修订报告，补充一节合计并保留明细", 1, "报告已整理好，可打开阅读。")
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  await ops.run()
+  expect(
+    ops
+      .summary(7)
+      .samples.reverse()
+      .map((x) => x.verdict),
+  ).toEqual(["正常", "正常"])
+})

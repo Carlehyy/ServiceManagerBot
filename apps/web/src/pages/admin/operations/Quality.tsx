@@ -5,6 +5,13 @@ import { FramePanel } from '@/components/reui/frame'
 import { SectionHead } from '@/components/layout'
 import { Choice, type Original, type SampleRow, type Save } from './shared'
 
+const axes = [
+  ['cause', '原因依据', '有依据'],
+  ['advice', '建议可行性', '可行'],
+  ['test', '验证方法', '可验证'],
+] as const
+const unscored = { cause: '未评', advice: '未评', test: '未评' } as const
+
 export function matchesQuality(r: SampleRow, value: string) {
   const q = r.quality
   if (value === '全部案例') return true
@@ -12,6 +19,8 @@ export function matchesQuality(r: SampleRow, value: string) {
   if (value === '新出现的偏差') return q?.delta === '新增偏差'
   if (value === '已修正') return q?.delta === '修正'
   if (value === '未标注') return !q
+  if (value === '诊断需改进') return axes.some(([key]) => q?.audit?.[key] === '需改进')
+  if (value === '缺少必查线索') return !!q?.missing.length
   return q?.result === value || !!r.indicators?.includes(value)
 }
 const ratio = (n: number, total: number) =>
@@ -31,6 +40,8 @@ export function QualityPanel({
   const paired = scored.filter((q) => q.delta)
   const signals = [...new Set(rows.flatMap((r) => r.indicators ?? []))]
   const count = (key: string) => rows.filter((r) => matchesQuality(r, key)).length
+  const required = scored.filter((q) => q.signals.length)
+  const evaluated = scored.filter((q) => q.audit)
   const metrics = [
     ['判断与线索一致', ratio(count('一致'), scored.length)],
     ['误报 / 不应告警', ratio(count('误报'), scored.filter((q) => q.expected === '不告警').length)],
@@ -42,6 +53,8 @@ export function QualityPanel({
     '未标注',
     '已修正',
     '新出现的偏差',
+    '缺少必查线索',
+    '诊断需改进',
     ...new Set(labelled.map((q) => q.result)),
     ...signals,
   ]
@@ -74,6 +87,26 @@ export function QualityPanel({
               只比较判断时，模型一致 {scored.filter((q) => q.modelResult === '一致').length}{' '}
               条，平台核验后一致 {scored.filter((q) => q.judgment === '一致').length}{' '}
               条。问题与疑似问题均计为告警。
+            </p>
+            <div className="grid gap-2 text-sm tabular-nums sm:grid-cols-2">
+              <span>
+                必查线索齐全 {ratio(required.filter((q) => !q.missing.length).length, required.length)}
+              </span>
+              {axes.map(([key, title, pass]) => {
+                const rated = evaluated.filter((q) => q.audit?.[key] !== '未评')
+                return (
+                  <span key={key}>
+                    {title}
+                    {rated.length ? '通过 ' : ' · '}
+                    {rated.length
+                      ? ratio(rated.filter((q) => q.audit?.[key] === pass).length, rated.length)
+                      : '未评'}
+                  </span>
+                )
+              })}
+            </div>
+            <p className="text-sm text-muted-foreground">
+              后三项按本轮已评分案例统计，未评项不计入通过率。可在原始案例中评分。
             </p>
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <span>前后可比 {paired.length} 条</span>
@@ -122,9 +155,13 @@ export function LabelEditor({ data, save, busy }: { data: Original; save: Save; 
   const q = data.quality
   const [expected, setExpected] = useState<string>(q?.expected ?? '未标注')
   const [signals, setSignals] = useState<string[]>(q?.signals ?? [])
+  const [audit, setAudit] = useState<Record<keyof typeof unscored, string>>(q?.audit ?? unscored)
   const ref = data.reference
   if (!ref) return null
-  const changed = expected !== (q?.expected ?? '未标注') || signals.join() !== (q?.signals ?? []).join()
+  const changed =
+    expected !== (q?.expected ?? '未标注') ||
+    signals.join() !== (q?.signals ?? []).join() ||
+    (expected !== '未标注' && axes.some(([key]) => audit[key] !== (q?.audit ?? unscored)[key]))
   return (
     <div className="grid gap-3">
       <SectionHead
@@ -160,6 +197,27 @@ export function LabelEditor({ data, save, busy }: { data: Original; save: Save; 
             }}
           />
         )}
+      </div>
+      {expected !== '未标注' && (
+        <div className="grid gap-3 sm:grid-cols-3">
+          {axes.map(([key, label, pass]) => (
+            <Choice
+              key={key}
+              visible
+              label={label}
+              value={audit[key]}
+              options={['未评', pass, '需改进']}
+              change={(v) => setAudit((last) => ({ ...last, [key]: v }))}
+            />
+          ))}
+        </div>
+      )}
+      {q?.previousAudit && (
+        <p className="text-sm text-muted-foreground">
+          上轮评分 · {axes.map(([key, label]) => label + ' ' + q.previousAudit?.[key]).join(' · ')}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
         <Button
           disabled={busy || !changed}
           type="button"
@@ -173,6 +231,7 @@ export function LabelEditor({ data, save, busy }: { data: Original; save: Save; 
                   revision: ref.revision,
                   expected: expected === '未标注' ? null : expected,
                   signals: expected === '未标注' ? [] : signals,
+                  audit: expected === '未标注' ? undefined : audit,
                 },
               ],
             })
