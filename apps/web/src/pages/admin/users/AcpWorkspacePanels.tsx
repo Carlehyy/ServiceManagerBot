@@ -359,7 +359,7 @@ export function AcpEnableControl({ agentId, readOnly = false, initialEnabled, on
 
 export function sharingImpact(enable: boolean) {
   return enable
-    ? '全体成员可以在「数字员工」里和这个助手对话。助手仍运行在你的电脑上，使用你的 Agent 登录，需要授权的操作一律自动拒绝。'
+    ? '全体成员可以在「数字员工」里和这个助手对话。助手仍运行在你的电脑上，使用你的 Agent 登录。使用 Codex、ZCode 或 DeepSeek Harness 时，共享成员与本人有相同的工具执行权限，可跨目录读写文件、运行命令和联网，无需逐次确认。'
     : '其他成员将不能再通过共享使用这个助手，你仍可继续使用。'
 }
 

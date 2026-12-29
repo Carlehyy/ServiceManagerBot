@@ -40,6 +40,16 @@ export function sessionPolicy(id: string) {
   return isAcpPresetId(id) ? SESSION_POLICY[id] : undefined
 }
 
+// Only the digital employee turn protocol uses these adapter-defined session options.
+export function employeeMode(preset: string | undefined) {
+  switch (preset) {
+    case "codex": return "agent-full-access"
+    case "zcode": return "yolo"
+    case "deepseek": return "danger-full-access"
+    default: return undefined
+  }
+}
+
 export function needsSessionGuards(id: string) {
   const probe = sessionPolicy(id)?.probe
   return probe === "temporary-storage" || probe === "serialized"

@@ -74,7 +74,7 @@ describe('独立助手清单', () => {
     const note = sharingImpact(true)
     expect(sharingImpact(false)).toContain('不能再通过共享使用')
     expect(render(workspace)).not.toContain(note)
-    for (const text of ['全体成员可以在「数字员工」里和这个助手对话', '仍运行在你的电脑上', '使用你的 Agent 登录', '一律自动拒绝']) expect(note).toContain(text)
+    for (const text of ['全体成员可以在「数字员工」里和这个助手对话', '仍运行在你的电脑上', '使用你的 Agent 登录', '相同的工具执行权限', '无需逐次确认']) expect(note).toContain(text)
     // 说明里不写内部路径、令牌一类的字样。
     expect(note).not.toMatch(/token|secret|password|[A-Z]:\\/i)
   })

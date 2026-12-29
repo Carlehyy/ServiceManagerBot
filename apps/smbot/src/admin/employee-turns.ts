@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises"
 import { DAEMON_RPC_ERROR } from "../agent/acp/daemon-protocol.js"
 import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
-import { needsSessionGuards } from "../agent/acp/presets.js"
+import { employeeMode, needsSessionGuards } from "../agent/acp/presets.js"
 import { ACP_MODEL_ID, planSession } from "../agent/acp/launch.js"
 import type { ManagedAgent } from "../agent/acp/registry.js"
 import { DaemonHubError, type DaemonHub } from "../agent/acp/daemon-hub.js"
@@ -65,6 +65,7 @@ export class EmployeeTurns {
   requirements(agent: ManagedAgent, own: boolean) {
     const record = this.deps.acpDaemon!.nodes.byHost(agent.host.id)
     const hello = record && this.hub.nodeStatus(record.nodeId).hello
+    if (hello && employeeMode(agent.profile.preset) && !hello.employeeTurns) return { requiredDaemon: "0.30.0" }
     if (!hello?.turns) return {}
     const guard = needsSessionGuards(agent.profile.preset)
     if (guard && !hello.sessionGuards) return { requiredDaemon: "0.9.0" }
@@ -218,8 +219,13 @@ export class EmployeeTurns {
       }
     if (start) {
       const current = this.current(ticket)
+      if (current && employeeMode(start.preset)) {
+        start.employee = {
+          conversationId: current.c.id, ownerId: current.c.ownerId, agentOwnerId: current.agent.ownerId,
+          agentId: current.agent.id, hostId: current.agent.host.id,
+        }
+      }
       if (current && current.c.ownerId === current.agent.ownerId) {
-        start.reportSteps = true
         if (start.text !== "/compact") start.reportFiles = true
         if (this.hub.nodeStatus(row.nodeId).hello?.ownerTurns) {
           start.ownerSession = {
@@ -239,7 +245,9 @@ export class EmployeeTurns {
         start.platformControls = true
         start.codexOwner = { conversationId: current.c.id, agentName: current.agent.name }
       }
-      if ((start.thought || start.text === "/compact") && !this.hub.nodeStatus(row.nodeId).hello?.sessionControls)
+      if (start.employee && !this.hub.nodeStatus(row.nodeId).hello?.employeeTurns)
+        this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.30.0 或更高版本，本轮未发送")
+      else if ((start.thought || start.text === "/compact") && !this.hub.nodeStatus(row.nodeId).hello?.sessionControls)
         this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.13.0 或更高版本，本轮未发送")
       else if (needsSessionGuards(start.preset) && !this.hub.nodeStatus(row.nodeId).hello?.sessionGuards)
         this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.9.0 或更高版本，本轮未发送")
@@ -308,13 +316,10 @@ export class EmployeeTurns {
       }
     }
     if (seq <= ticket.seq) return
-    if (state.steps?.length && current.agent.ownerId === current.c.ownerId)
-      this.store.appendSteps(conversationId, id, state.steps)
     if (state.bound && !this.store.binding(conversationId)) this.store.bind(conversationId, scope)
     if (status !== "running") {
       if (status === "complete") this.store.usage(conversationId,state.usage)
       const complete = status === "complete" && !!text.trim()
-      if (status === "interrupted" && text) this.store.appendPartial(conversationId, id, text)
       const files = complete && current.agent.ownerId === current.c.ownerId
         ? [...(state.outputs ?? []), ...deliveryRefs(text, current.c.cwd ?? current.agent.profile.cwd, true).map(path => ({path}))]
         : undefined
@@ -332,7 +337,6 @@ export class EmployeeTurns {
       if (complete && state.outputs?.length && current.agent.ownerId === current.c.ownerId) this.syncFiles?.(current.c,id)
       return
     }
-    if (text) this.store.appendPartial(conversationId, id, text)
     if (ask && ![...active.asks.values()].some((a) => a.requestId === ask.id)) {
       const record = this.store.recordAsk(conversationId, id, ask.id, { message: ask.message, fields: ask.fields })
       active.asks.set(record.id, { requestId: ask.id, sessionId: "" })
@@ -378,6 +382,10 @@ export class EmployeeTurns {
         return "无法确认 Codex 桌面端的模型和思考深度与本次选择一致，提问尚未发送。请核对设置后重试。"
       case "codex_desktop_pending":
         return "暂时无法确认 Codex 桌面端的执行结果。请先在原会话查看本轮进度，避免重复提交。"
+      case "employee_mode_unavailable":
+        return "无法确认助手的自主执行权限，本轮未发送。请检查目标电脑的 Agent 版本和权限设置。"
+      case "employee_permission_required":
+        return "助手的执行权限已变化或操作受限，本轮已停止。请核对已完成的操作和目标电脑的权限设置。"
       case "codex_mode_unavailable":
         return "无法确认此会话的 Codex 权限，请检查目标电脑上的授权和适配器版本。本次提问尚未发送。"
       case "zcode_binding_invalid":
@@ -385,7 +393,7 @@ export class EmployeeTurns {
       case "session_restore_failed":
         return "原生会话恢复失败，请检查目标电脑上的会话和助手版本。未新建会话"
       case "process_lost":
-        return "电脑上的执行进程已停止，已保留收到的内容"
+        return "电脑上的执行进程已停止，未收到完整回复"
       case "quota":
         return "当前模型额度已用完，请稍后重试或切换模型"
       case "zcode":

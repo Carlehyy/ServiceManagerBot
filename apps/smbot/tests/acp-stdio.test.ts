@@ -249,7 +249,7 @@ describe("ACP stdio：elicitation 表单往返", () => {
    * 只走内存的假 agent：夹具表单是固定的，负数边界这类报文只能在内存里构造。
    * initialize / session/new 自动应答；prompt 与 elicitation 的应答由用例决定。
    */
-  function memoryAgent(preset?: string): { conn: AcpConnection; written: Entry[]; deliver: (message: Entry) => void } {
+  function memoryAgent(preset?: string, configOptions?: unknown[]): { conn: AcpConnection; written: Entry[]; deliver: (message: Entry) => void } {
     const written: Entry[] = []
     let sendFrame: (message: Entry) => void = () => {}
     const conn = new AcpConnection((sink: AcpTransportSink) => {
@@ -264,7 +264,7 @@ describe("ACP stdio：elicitation 表单往返", () => {
               queueMicrotask(() => sendFrame({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1 } }))
             }
             if (message.method === "session/new") {
-              queueMicrotask(() => sendFrame({ jsonrpc: "2.0", id: message.id, result: { sessionId: "s-mem" } }))
+              queueMicrotask(() => sendFrame({ jsonrpc: "2.0", id: message.id, result: { sessionId: "s-mem", configOptions } }))
             }
           }
           return true
@@ -278,6 +278,70 @@ describe("ACP stdio：elicitation 表单往返", () => {
     opened.push(conn)
     return { conn, written, deliver: (message) => sendFrame(message) }
   }
+
+  it("自主执行保留业务追问，丢弃追问前的说明，明确的终稿优先于迟到的事件", async () => {
+    const value = "agent-full-access"
+    const mode = { id:"mode", category:"mode", type:"select", options:[{ value }] }
+    const { conn, written, deliver } = memoryAgent("codex", [mode])
+    conn.enableFormElicitation()
+    await conn.initialize(NEVER)
+    const sessionId = await conn.newSession(NEVER)
+    const ready = conn.prepareEmployeeTurn(sessionId, NEVER)
+    deliver({jsonrpc:"2.0",id:written.at(-1)?.id,result:{configOptions:[{ ...mode, currentValue:value }]}})
+    await ready
+    const asks: AcpElicitationRequest[] = []
+    const turn = conn.prompt(sessionId,"report",NEVER,{ autonomous:true, finalOnly:true, onElicitation:r=>asks.push(r) })
+    const update = (update: Entry) => deliver({jsonrpc:"2.0",method:"session/update",params:{sessionId,update}})
+    const chunk = (text:string,messageId:string,phase?:string) =>
+      update({sessionUpdate:"agent_message_chunk",content:{type:"text",text},messageId,phase})
+    chunk("请补充","before")
+    deliver({jsonrpc:"2.0",id:88,method:"elicitation/create",params:{sessionId,mode:"form",message:"收件人",
+      requestedSchema:{type:"object",properties:{name:{type:"string",title:"姓名"}}}}})
+    expect(asks[0]?.message).toBe("收件人")
+    expect(conn.answerElicitation(88,{action:"accept",content:{name:"示例"}})).toBe("ok")
+    update({sessionUpdate:"config_option_update",configOptions:[{id:"effort"}]})
+    chunk("写好了","answer","final_answer")
+    update({sessionUpdate:"tool_call",toolCallId:"late"})
+    chunk("。","answer")
+    chunk("附加过程","late")
+    deliver({jsonrpc:"2.0",id:written.find(r=>r.method==="session/prompt")?.id,result:{stopReason:"end_turn"}})
+    expect((await turn).text).toBe("写好了。")
+  })
+
+  it("数字员工按消息和工具边界提取整段终稿，过滤旁白，忽略迟到的工具更新", async () => {
+    const { conn, written, deliver } = memoryAgent("codex")
+    await conn.initialize(NEVER)
+    await conn.newSession(NEVER)
+    const turn = conn.prompt("s-mem","report",NEVER,{ finalOnly:true })
+    const update = (update: Entry) => deliver({jsonrpc:"2.0",method:"session/update",params:{sessionId:"s-mem",update}})
+    const chunk = (text:string, messageId?:string, phase?:string) => update({
+      sessionUpdate:"agent_message_chunk",content:{type:"text",text},messageId, _meta:{jetbrains:{air:{phase}}},
+    })
+    chunk("我先检查")
+    update({sessionUpdate:"tool_call",toolCallId:"t1",kind:"execute"})
+    chunk("我来汇总", "progress")
+    chunk("第一段", "answer")
+    update({sessionUpdate:"tool_call_update",toolCallId:"t1",status:"completed"})
+    chunk("\n第二段", "answer")
+    chunk("", "end")
+    chunk("附加过程", "other", "commentary")
+    deliver({jsonrpc:"2.0",id:written.find(r=>r.method==="session/prompt")?.id,result:{stopReason:"end_turn"}})
+    expect((await turn).text).toBe("第一段\n第二段")
+  })
+
+  it("无消息编号也不把工具前的说明当最终回复", async () => {
+    const { conn, written, deliver } = memoryAgent()
+    await conn.initialize(NEVER)
+    await conn.newSession(NEVER)
+    const turn = conn.prompt("s-mem","report",NEVER,{ finalOnly:true })
+    for (const update of [
+      {sessionUpdate:"agent_message_chunk",content:{type:"text",text:"即将查找"}},
+      {sessionUpdate:"tool_call",toolCallId:"t1",kind:"search"},
+      {sessionUpdate:"agent_thought_chunk",content:{type:"text",text:"思考"}},
+    ]) deliver({jsonrpc:"2.0",method:"session/update",params:{sessionId:"s-mem",update}})
+    deliver({jsonrpc:"2.0",id:written.find(r=>r.method==="session/prompt")?.id,result:{stopReason:"end_turn"}})
+    expect((await turn).text).toBe("")
+  })
 
   it("Codex 工作区终端仅在当前轮次和有效的工作区模式下可用，降权立即失效", async () => {
     const { conn, deliver, written } = memoryAgent("codex")

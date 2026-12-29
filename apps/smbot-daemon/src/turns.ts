@@ -8,7 +8,7 @@ import { AcpConnection, AcpError, ACP_ERROR, type AcpTransportSink } from "../..
 import { DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { nativeTurnScope, type TurnCommand, type TurnStart, type TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import type { Logger } from "./log.js"
-import { isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
+import { employeeMode, isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
 import { desktopMode, recoverAgentInputs, sessionRoot, type DesktopMode } from "./background.js"
 import { desktopTurn, openSharedDesktop, type DesktopClient } from "./codex-desktop.js"
 import { DesktopSettings } from "./desktop-settings.js"
@@ -295,7 +295,7 @@ export class TurnRunner {
     this.db.prepare("INSERT INTO tasks VALUES(?,?,?,?,0)").run(id, scope, Date.now() + RETENTION, JSON.stringify(initial))
     const lease = this.idle.get(scope)
     this.idle.delete(scope)
-    const warm = lease?.connection.alive && lease.owner === this.isOwner(frame) && lease.model === frame.model && !frame.required
+    const warm = !frame.employee && lease?.connection.alive && lease.owner === this.isOwner(frame) && lease.model === frame.model && !frame.required
     if (!warm) lease?.connection.close()
     const connection = warm ? lease.connection : undefined
     const task: Job = { state: initial, controller: new AbortController(), connection, session: warm ? lease.session : undefined }
@@ -311,6 +311,20 @@ export class TurnRunner {
     if (!identity || !generation) return false
     const { conversationId, ownerId, agentId, hostId } = identity
     return frame.scope === nativeTurnScope(conversationId,ownerId,ownerId,agentId,hostId,generation,frame.preset,frame.cwd)
+  }
+
+  // The caller and the computer owner are distinct for a shared assistant.
+  // Only a matching native scope may use the employee adapter mode. Desktop,
+  // file delivery and settings remain exclusive to the verified owner.
+  private employeeTurn(frame: TurnStart, owner: boolean) {
+    const id = frame.employee
+    if (!id) return false
+    const generation = this.options.pairingGeneration?.()
+    if (!generation || !employeeMode(frame.preset) || owner !== (id.ownerId === id.agentOwnerId) ||
+        (!owner && (frame.codexOwner || frame.personal || frame.reportFiles || frame.syncedSettings)) ||
+        frame.scope !== nativeTurnScope(id.conversationId, id.ownerId, id.agentOwnerId, id.agentId, id.hostId,
+          generation, frame.preset, frame.cwd)) throw new AcpError("session_restore_failed")
+    return true
   }
 
   private connect(frame: TurnStart, storage: string | undefined, owner: boolean) {
@@ -340,6 +354,7 @@ export class TurnRunner {
     const { state, controller } = job
     const { scope, id } = frame
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(remaining)])
+    let deliverySteps: TurnState["steps"]
     let collect: Awaited<ReturnType<typeof beginDelivery>> | undefined
     let history = ""
     let restoring = false
@@ -380,6 +395,7 @@ export class TurnRunner {
       }
       const owner = this.isOwner(frame)
       if (frame.ownerSession && !owner) throw new AcpError("session_restore_failed")
+      const autonomous = this.employeeTurn(frame, owner)
       const mode = this.mode(frame.preset)
       const native = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
       const pinned = frame.preset === "codex" && native &&
@@ -400,7 +416,7 @@ export class TurnRunner {
       }
       if (linked && this.live?.inUse(scope)) throw new AcpError("desktop_in_use")
       const root = guarded && !linked ? sessionRoot(this.options.home, frame.preset, scope) : undefined
-      const connection = job.connection ??= this.connect(frame, linked ? "desktop" : root, owner)
+      const connection = job.connection ??= this.connect(frame, linked ? "desktop" : root, owner || autonomous)
       if (!job.session) {
         restoring = !!native || frame.required
         connection.enableFormElicitation()
@@ -430,6 +446,7 @@ export class TurnRunner {
           } catch (err) {
             if (frame.preset !== "codex" || !(err instanceof AcpError) || err.code !== "codex_session_busy") throw err
             // Only a previously authorized thread may use the existing writer.
+            if (autonomous && !pinned) throw err
             if (!linked || mode !== "collaborate" || (!pinned && !(frame.syncedSettings && personal()))) throw err
             connection.close()
             await runDesktop(thread, !pinned)
@@ -444,13 +461,17 @@ export class TurnRunner {
       }
       signal.throwIfAborted()
       if (linked && frame.preset === "codex" && personal()) this.settings.remember(scope)
-      if (frame.preset === "codex" && checkCodexOwner(this.db, this.options, frame)) {
+      if (!autonomous && frame.preset === "codex" && checkCodexOwner(this.db, this.options, frame)) {
         await connection.setCodexFullAccess(job.session, signal)
         signal.throwIfAborted()
         checkCodexOwner(this.db, this.options, frame)
       }
       if (frame.thought && (frame.preset !== "zcode" || native))
         await connection.applyThought(job.session, frame.thought, signal)
+      if (autonomous) {
+        await connection.prepareEmployeeTurn(job.session, signal)
+        if (pinned) checkCodexOwner(this.db, this.options, frame)
+      }
       if (frame.text === "/compact") {
         if (!native && history) throw new AcpError("compact_unavailable")
         await connection.requireCompact()
@@ -460,12 +481,13 @@ export class TurnRunner {
       this.save(state)
       if (frame.reportFiles) collect = await beginDelivery(frame.cwd)
       const result = await connection.prompt(job.session, history + frame.text, signal, {
-        ownerPermissions: owner,
-        onSteps: frame.reportSteps ? steps => {
+        autonomous, finalOnly: autonomous,
+        ownerPermissions: owner && !autonomous,
+        onSteps: autonomous ? (collect ? steps => { deliverySteps = steps } : undefined) : frame.reportSteps ? steps => {
           state.steps = steps
           progress()
         } : undefined,
-        onText: (text) => {
+        onText: autonomous ? undefined : (text) => {
           if (frame.preset === "zcode" && /\[(?:Turn failed:|回合失败：)/.test(text)) return
           state.text = text
           progress()
@@ -495,7 +517,7 @@ export class TurnRunner {
       state.status = "complete"
       if (state.bound && !native && frame.preset === "deepseek" && linked && personal() && this.live)
         connection.onClose(() => { if (!this.closed && personal()) this.live?.announce(scope, frame.cwd) })
-      if (!state.bound && connection.alive && this.idle.size < 8 && this.size < this.options.capacity() - 1)
+      if (!autonomous && !state.bound && connection.alive && this.idle.size < 8 && this.size < this.options.capacity() - 1)
         this.idle.set(scope, { owner, connection, session: job.session, model: frame.model, expires: Date.now() + 30 * 60_000 })
     } catch (error) {
       const code = error instanceof AcpError ? error.code : "failed"
@@ -511,7 +533,7 @@ export class TurnRunner {
       delete state.queued
       clearTimeout(job.timer)
       if (collect) {
-        const files = await collect(state.status === "complete" ? state.text : undefined, state.steps)
+        const files = await collect(state.status === "complete" ? state.text : undefined, deliverySteps ?? state.steps)
         if (files.length) state.outputs = files
       }
       this.jobs.delete(id)

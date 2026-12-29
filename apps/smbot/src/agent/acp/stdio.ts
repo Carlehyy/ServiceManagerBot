@@ -14,7 +14,7 @@
  *
  * 同一连接同一时刻只允许一个在途操作；调用方负责超时（经 AbortSignal 传入）。
  */
-import { resolveModelId, safeModelProvider } from "./presets.js"
+import { employeeMode, resolveModelId, safeModelProvider } from "./presets.js"
 import { sensitiveText, stepCollector, type EmployeeStep } from "./employee-steps.js"
 import { randomUUID } from "node:crypto"
 import { StringDecoder } from "node:string_decoder"
@@ -256,6 +256,9 @@ export type AcpElicitationReply = "ok" | "unknown" | "invalid"
 
 /** prompt 的可选交互回调：只投递 ASK，不等待；调用方稍后用 answerElicitation(id, answer) 发回。 */
 export interface AcpPromptOptions {
+  /** Collect the final assistant message only. Tool calls and business questions delimit earlier progress. */
+  finalOnly?: boolean
+  autonomous?: boolean
   ownerPermissions?: boolean
   onSteps?: (steps: EmployeeStep[]) => void
   onElicitation?: (request: AcpElicitationRequest) => void
@@ -269,6 +272,8 @@ export interface AcpPromptOptions {
 }
 
 interface ActivePrompt {
+  final?: { messageId?: string; received: number; explicit: boolean }
+  autonomous?: boolean
   ownerPermissions?: boolean
   onTool?: (update: Record<string, unknown>) => void
   sessionId: string
@@ -313,7 +318,7 @@ function validateInitialize(result: unknown): true | null {
   return version === undefined || version === ACP_PROTOCOL_VERSION ? true : null
 }
 
-function codexModeOption(result: unknown) {
+function sessionModeOption(result: unknown) {
   if (!isRecord(result) || !Array.isArray(result.configOptions)) return
   const modes = result.configOptions.filter(o => isRecord(o) && o.id === "mode")
   const mode: unknown = modes[0]
@@ -323,7 +328,7 @@ function codexModeOption(result: unknown) {
 }
 
 function codexFullAccessOption(result: unknown) {
-  const parsed = codexModeOption(result)
+  const parsed = sessionModeOption(result)
   return parsed?.options.some(o => isRecord(o) && o.value === "agent-full-access") ? parsed.mode : undefined
 }
 
@@ -701,7 +706,7 @@ export class AcpConnection {
 
   private readSelection(result: unknown, initial?: ReturnType<typeof validateSession>) {
     if (this.preset === "codex") {
-      const selection = codexModeOption(result)
+      const selection = sessionModeOption(result)
       const value = selection?.mode.currentValue
       this.codexWorkspace = (value === "workspace-write" || value === "agent" || value === "agent-full-access") &&
         selection?.options.filter(o => isRecord(o) && o.value === value).length === 1
@@ -744,6 +749,8 @@ export class AcpConnection {
     return Object.fromEntries(this.availableModels.map(id => [id, provider]))
   }
   private fullAccessOption = false
+  private employeeOption?: string
+  private confirmedMode?: string
   private commandSession?: string
   private earlySkills?: { sessionId: string; names: string[]; compact: boolean }
   initialThought?: ReturnType<typeof thoughtOption>
@@ -913,6 +920,7 @@ export class AcpConnection {
     this.expectedModel = undefined
     this.expectedThought = undefined
     this.fullAccessOption = false
+    this.employeeOption = this.confirmedMode = undefined
     this.codexWorkspace = false
     this.compact = false
     this.usage = undefined
@@ -928,6 +936,9 @@ export class AcpConnection {
       // 同一个输入块内可能紧跟命令通知，在处理下一帧之前绑定会话。
       this.commandSession = session?.sessionId
       this.fullAccessOption = codexFullAccessOption(result) !== undefined
+      const mode = employeeMode(this.preset)
+      if (mode && sessionModeOption(result)?.options.filter(o => isRecord(o) && o.value === mode).length === 1)
+        this.employeeOption = mode
       this.readSelection(result, session)
       if (this.earlySkills && this.earlySkills.sessionId === session?.sessionId) {
         this.reportedSkills = this.earlySkills.names
@@ -969,6 +980,27 @@ export class AcpConnection {
       result => isRecord(result) && result.title === title ? true : null)
   }
 
+  /** Apply the preset's advertised mode after model/effort selection, including on session/load. */
+  async prepareEmployeeTurn(sessionId: string, signal: AbortSignal): Promise<void> {
+    const value = this.employeeOption
+    this.confirmedMode = undefined
+    if (this.commandSession !== sessionId || !value) throw new AcpError("employee_mode_unavailable")
+    try {
+      await this.request("session/set_config_option", { sessionId, configId: "mode", value }, signal, result => {
+        const selected = sessionModeOption(result)
+        if (selected?.mode.currentValue !== value ||
+            selected.options.filter(o => isRecord(o) && o.value === value).length !== 1) return null
+        this.readSelection(result)
+        this.confirmedMode = value
+        return true
+      })
+    } catch {
+      signal.throwIfAborted()
+      throw new AcpError("employee_mode_unavailable")
+    }
+    this.checkSelection()
+  }
+
   /** Only the local Daemon may request this, after checking the owner grant for this scope. */
   async setCodexFullAccess(sessionId: string, signal: AbortSignal): Promise<void> {
     if (!this.fullAccessOption || this.commandSession !== sessionId) throw new AcpError("codex_mode_unavailable")
@@ -1007,13 +1039,19 @@ export class AcpConnection {
       throw new AcpError(ACP_ERROR.INVALID_PROMPT)
     }
     this.checkSelection()
+    if (options?.autonomous && (this.commandSession !== sessionId || !this.confirmedMode ||
+        this.confirmedMode !== employeeMode(this.preset))) throw new AcpError("employee_mode_unavailable")
     this.usage = undefined
     const { value, text: collected } = await this.request(
       METHOD_PROMPT,
       { sessionId, prompt: [{ type: "text", text }] },
       signal,
       validateStopReason,
-      { sessionId, ownerPermissions: options?.ownerPermissions === true, onElicitation, onText, onPermissionDenied, onTool: onSteps && stepCollector(this.sessionCwd, onSteps) },
+      {
+        sessionId, ownerPermissions: options?.ownerPermissions === true, autonomous: options?.autonomous === true,
+        final: options?.finalOnly ? { received: 0, explicit: false } : undefined,
+        onElicitation, onText, onPermissionDenied, onTool: onSteps && stepCollector(this.sessionCwd, onSteps),
+      },
     )
     return { text: collected, stopReason: value }
   }
@@ -1306,6 +1344,12 @@ export class AcpConnection {
     const requestId = typeof id === "string" || typeof id === "number" ? id : null
     const reply = { jsonrpc: "2.0", id: requestId }
     if (method === METHOD_PERMISSION) {
+      // An unexpected permission gate is a failed execution, never a business form or a blanket approval.
+      if (this.active?.autonomous && isRecord(params) && params.sessionId === this.active.sessionId) {
+        this.send({ ...reply, result: { outcome: { outcome: "cancelled" } } })
+        this.fail("employee_permission_required")
+        return
+      }
       if (this.offerPermission(requestId, params)) return
       this.send({ ...reply, result: { outcome: { outcome: "cancelled" } } })
       // 记一条日志并通知调用方：用户看到的不能只有“正在思考”，要知道助手卡在授权上。
@@ -1395,6 +1439,7 @@ export class AcpConnection {
     if (!fields) return reject()
     const request: AcpElicitationRequest = { id: requestId, sessionId: active.sessionId, message, fields }
     if (toolCallId !== undefined) request.toolCallId = toolCallId
+    if (active.final) this.resetAnswer(active)
     this.publishAsk(request, active.onElicitation)
   }
 
@@ -1481,11 +1526,27 @@ export class AcpConnection {
     entry.resolve({ value, text })
   }
 
-  /** 命令目录独立于 prompt，只有在途 prompt 的文本块参与回复。 */
+  private resetAnswer(active: ActivePrompt) {
+    active.text = ""
+    if (active.final) {
+      active.final.messageId = undefined
+      active.final.explicit = false
+    }
+  }
+
   private onUpdate(params: unknown): void {
     if (!isRecord(params) || !isRecord(params.update)) return
     const { update } = params
     if (this.commandSession && params.sessionId === this.commandSession) {
+      if (this.confirmedMode && (
+        (update.sessionUpdate === "current_mode_update" && update.currentModeId !== this.confirmedMode) ||
+        (update.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions) &&
+          update.configOptions.some(o => isRecord(o) && o.id === "mode") &&
+          sessionModeOption(update)?.mode.currentValue !== this.confirmedMode)
+      )) {
+        this.confirmedMode = undefined
+        if (this.active?.autonomous) return this.fail("employee_permission_required")
+      }
       if (update.sessionUpdate === "config_option_update") this.readSelection(update)
       if (update.sessionUpdate === "current_mode_update" && update.currentModeId !== "workspace-write" &&
           update.currentModeId !== "agent" && update.currentModeId !== "agent-full-access") this.codexWorkspace = false
@@ -1520,16 +1581,36 @@ export class AcpConnection {
     const active = this.active
     if (!active || params.sessionId !== active.sessionId) return
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+      if (active.final && !active.final.explicit && update.sessionUpdate === "tool_call") this.resetAnswer(active)
       try { active.onTool?.(update) } catch { /* Optional progress cannot interrupt the prompt. */ }
       return
     }
     if (update.sessionUpdate !== AGENT_MESSAGE_CHUNK) return
     const content = update.content
     if (!isRecord(content) || content.type !== "text" || typeof content.text !== "string") return
-    if (active.text.length + content.text.length > ACP_MAX_REPLY_CHARS) {
+    const final = active.final
+    if ((final?.received ?? active.text.length) + content.text.length > ACP_MAX_REPLY_CHARS) {
       this.active = null
       this.fail(ACP_ERROR.REPLY_TOO_LARGE)
       return
+    }
+    if (final) {
+      // Enforce the aggregate limit even when a tool or message boundary discards earlier text.
+      final.received += content.text.length
+      if (!content.text) return
+      const meta = isRecord(update._meta) ? update._meta : undefined
+      const jetbrains = isRecord(meta?.jetbrains) ? meta.jetbrains : undefined
+      const phase = isRecord(jetbrains?.air) ? jetbrains.air.phase : meta?.phase ?? update.phase
+      if (phase === "commentary") return
+      const id = typeof update.messageId === "string" && update.messageId ? update.messageId : undefined
+      if (phase === "final_answer" && !final.explicit) {
+        this.resetAnswer(active)
+      } else if (id && final.messageId && id !== final.messageId) {
+        if (final.explicit && phase !== "final_answer") return
+        this.resetAnswer(active)
+      }
+      if (phase === "final_answer") final.explicit = true
+      if (id) final.messageId = id
     }
     active.text += content.text
     // 展示回调不能影响协议处理：调用方抛错时忽略这一段通知。

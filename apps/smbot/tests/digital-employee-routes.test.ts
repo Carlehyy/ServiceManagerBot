@@ -468,7 +468,7 @@ describe("数字员工路由：会话列表的最近文本与已结束回复", (
 })
 
 describe("数字员工路由：发送与事件", () => {
-  it("分段正文在生成中可见，完成后只回放一次完整回复", async () => {
+  it("分段正文在生成中不可见，完成后只回放一次完整回复", async () => {
     const connection = new FakeConnection()
     connection.script = async ({ emitText }) => {
       emitText("第一段")
@@ -481,12 +481,10 @@ describe("数字员工路由：发送与事件", () => {
     try {
       const conversationId = await f.createConversation()
       await f.post(`${CONVERSATIONS}/${conversationId}/messages`, { clientMessageId: "cmid-partial-001", text: "写一段" })
-      await vi.waitFor(async () => {
-        const result = (await f.get(`${CONVERSATIONS}/${conversationId}/events`)).json()
-        expect(result.events).toContainEqual(expect.objectContaining({
-          type: "message", message: expect.objectContaining({ text: "第一段", status: "running" }),
-        }))
-      }, { timeout: 700 })
+      await new Promise(resolve => setTimeout(resolve, 400))
+      const result = (await f.get(`${CONVERSATIONS}/${conversationId}/events`)).json()
+      expect(JSON.stringify(result.events)).not.toContain("第一段")
+      expect(f.store.messages(conversationId)[1]?.content).toBe("")
       await f.waitForRun(conversationId)
       const contents = f.store.events(conversationId, 0)
         .filter(event => event.type === "message")
@@ -498,7 +496,7 @@ describe("数字员工路由：发送与事件", () => {
     } finally { await f.close() }
   })
 
-  it("回复生成过程中被停止：保留已显示的正文，原因记在提示事件里", async () => {
+  it("停止时不把过程文字保留为回复", async () => {
     const connection = new FakeConnection()
     connection.script = async ({ emitText, signal }) => {
       emitText("已经写好的内容")
@@ -513,7 +511,7 @@ describe("数字员工路由：发送与事件", () => {
       await new Promise(resolve => setTimeout(resolve, 900))
       expect((await f.post(`${CONVERSATIONS}/${conversationId}/cancel`, {})).statusCode).toBe(200)
       await f.waitForRun(conversationId)
-      expect(f.store.messages(conversationId)[1]).toMatchObject({ content: "已经写好的内容", status: "interrupted" })
+      expect(f.store.messages(conversationId)[1]).toMatchObject({ content: "本轮已停止", status: "interrupted" })
       expect(f.store.get(conversationId, OWNER.id)?.status).toBe("interrupted")
       expect(f.store.events(conversationId, 0).some(event => event.type === "error" && (event.payload as { error?: string }).error === "本轮已停止")).toBe(true)
     } finally { await f.close() }
@@ -2210,7 +2208,7 @@ it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投
   let online = true
   const hub = {
     onTurn: undefined as ((node: string, state: State) => void) | undefined,
-    nodeStatus: () => ({ online, hello: online ? { turns: true } : null }),
+    nodeStatus: () => ({ online, hello: online ? { turns: true, employeeTurns: true, ownerTurns: true } : null }),
     sendTurn: (node: string, cmd: Command) => {
       if (online) sent.set(node, cmd)
       return online
@@ -2249,6 +2247,7 @@ it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投
     await server.close()
     server = await boot()
     expect(server.runtime.runs.size).toBe(100)
+    expect(server.store.messages(ids[1]!)[1]?.content).toBe("")
     expect(server.store.get(ids[1]!, OWNER.id)?.status).toBe("waiting_input")
     const ask = server.store.pendingAsks(ids[1]!)[0]!
     push(2, { status: "running", desktop: true, seq: 2, text: "" })
@@ -2290,7 +2289,7 @@ it("共享者不能通过请求体冒充 Codex 助手所有者，持续占用提
   const sent: Command[] = []
   const hub = {
     onTurn: undefined as ((node: string, state: State) => void) | undefined,
-    nodeStatus: () => ({ online: true, hello: { turns: true, ownerTurns: true } }),
+    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, ownerTurns: true } }),
     sendTurn: (_: string, cmd: Command) => { sent.push(cmd); return true },
   }
   const daemon = { hub, generation: () => 1, nodes: { byHost: () => ({ nodeId: "mac", generation: 1, ownerId: OWNER.id }) } }
@@ -2306,6 +2305,7 @@ it("共享者不能通过请求体冒充 Codex 助手所有者，持续占用提
     }
     const turn = sent[0]!
     expect(turn.t).toBe("turn.start")
+    expect(turn).toMatchObject({employee:{conversationId:id,ownerId:OTHER.id,agentOwnerId:OWNER.id,agentId:agent.id,hostId:host.id}})
     expect(turn).not.toHaveProperty("codexOwner")
     expect(turn).not.toHaveProperty("platformControls")
     expect(turn).not.toHaveProperty("ownerSession")
@@ -2394,7 +2394,7 @@ it("原生任务使用会话指定的目录和思考深度，用量只从匹配�
   let controls = false
   const hub = {
     onTurn: undefined as ((node: string, state: State) => void) | undefined,
-    nodeStatus: () => ({ online: true, hello: { turns: true, sessionControls: controls || undefined } }),
+    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, ownerTurns: true, sessionControls: controls || undefined } }),
     sendTurn: (_node: string, cmd: Command) => { sent.push(cmd); return true },
   }
   const daemon = {
@@ -2454,7 +2454,8 @@ it("历史检索涵盖归档、过滤其他成员与已取消共享，定位早�
     expect((await search()).json().hits).toMatchObject([{ title: "整理 A_b% 报告", archived: true, id: first.userMessage.id }])
     expect((await search({ query: "" })).statusCode).toBe(400)
     const page = (await f.get(url + "/messages?around=" + messageId)).json()
-    expect(page.messages[1].steps[0].files).toEqual(["note.md"])
+    expect(page.messages[1]).not.toHaveProperty("steps")
+    expect((await f.get(url + "/export")).body).not.toContain("note.md")
     expect(page.hasNewer).toBe(true)
     const branch = (await f.post(url + "/branch", { messageId })).json().conversation
     const copy = f.store.messages(branch.id)
@@ -2512,7 +2513,7 @@ it("synchronizes a bound owner's Codex pair without a turn and ignores late or f
   let local: { at: number; model: string; thought: string } | undefined
   const hub = {
     onCodexChange: undefined as ((node: string, scope: string) => void) | undefined,
-    nodeStatus: () => ({ online: true, hello: { turns: true, sessionControls: true, codexSettings: true, personalSettings: true } }),
+    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, ownerTurns: true, sessionControls: true, codexSettings: true, personalSettings: true } }),
     rpc: async (_node: string, method: string, p: Params) => {
       if (method !== "codexSettings") throw Error()
       writes.push(p)
@@ -2557,7 +2558,7 @@ it.each(["zcode", "deepseek"])("synchronizes bound %s settings without sending m
   let local: { at: number; model: string; thought: string } | undefined
   const hub = {
     onCodexChange: undefined as ((node: string, scope: string) => void) | undefined,
-    nodeStatus: () => ({ online: true, hello: { turns: true, sessionControls: true, desktopSettings: true } }),
+    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, ownerTurns: true, sessionControls: true, desktopSettings: true } }),
     rpc: async (_node: string, method: string, p: Params) => {
       if (method !== "desktopSettings") throw Error()
       writes.push(p)
@@ -2681,13 +2682,32 @@ it("桌面回执缓慢时先返回已保存的模型，设置不会自动重试"
   } finally { await f.close() }
 })
 
+it.each(["codex", "zcode", "deepseek"] as const)("%s 旧节点不能把尚未确认权限的请求当自主任务", async preset => {
+  const ownerId = OWNER.id, id = "old-agent", hostId = "old-host"
+  const agent = makeAgent(ownerId, { id, nodeGeneration: 1,
+    host: { id: hostId, name: hostId, ownerId, kind: "daemon", os: "linux" },
+    profile: { id, name: id, ownerId, hostId, cwd: "/tmp", preset } })
+  const hub = { nodeStatus: () => ({ online:true, hello:{ turns:true, ownerTurns:true, sessionGuards:true, isolatedSelection:true } }),
+    sendTurn: vi.fn() }
+  const daemon = { hub, generation: () => 1, nodes: { byHost: () => ({ nodeId: hostId, generation: 1, ownerId }) } }
+  const f = await start({ agent, acpDaemon: daemon as never })
+  try {
+    const cid = await f.createConversation(id)
+    const res = await f.post(CONVERSATIONS + "/" + cid + "/messages", { text:"test", clientMessageId:"no-downgrade" })
+    expect(res.statusCode).toBe(409)
+    expect(res.json()).toMatchObject({code:"daemon_upgrade_required", error:expect.stringContaining("0.30.0")})
+    expect(hub.sendTurn).not.toHaveBeenCalled()
+    expect(f.store.messages(cid)).toEqual([])
+  } finally { await f.close() }
+})
+
 it.each(["zcode", "deepseek"] as const)("%s 在写入消息前拦截不支持独立模型选择的旧电脑", async preset => {
   const ownerId = OWNER.id, id = "agent-guard", hostId = "host-guard"
   const agent = makeAgent(ownerId, { id, nodeGeneration: 1,
     host: { id: hostId, name: hostId, ownerId, kind: "daemon", os: "linux" },
     profile: { id, name: id, ownerId, hostId, cwd: "/tmp", preset, model: "test-model" } })
   const hub = {
-    nodeStatus: () => ({ online: true, hello: { turns: true, sessionGuards: true, sessionControls: true } }),
+    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, ownerTurns: true, sessionGuards: true, sessionControls: true } }),
     sendTurn: () => { throw Error("unexpected turn") },
   }
   const daemon = { hub, generation: () => 1, nodes: { byHost: () => ({ nodeId: hostId, generation: 1, ownerId }) } }
@@ -2752,7 +2772,7 @@ it.each(["codex","zcode","deepseek","codeagent"] as const)("%s 的终态自动�
   const sent:Command[] = []
   const hub = {
     onTurn: undefined as ((node: string,state: State) => void) | undefined,
-    nodeStatus: () => ({online:true,hello:{turns:true,sessionGuards:true,ownerTurns:true}}),
+    nodeStatus: () => ({online:true,hello:{turns:true,employeeTurns:true,sessionGuards:true,ownerTurns:true}}),
     sendTurn: (_:string,cmd:Command) => {sent.push(cmd);return true},
   }
   const workspace = vi.fn(async () => ({size:3,data:"YWJj"}))

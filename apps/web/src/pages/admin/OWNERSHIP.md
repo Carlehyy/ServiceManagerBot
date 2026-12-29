@@ -56,7 +56,6 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | `EmployeeAvatar.tsx`、`EmployeeMenu.tsx` | 动态头像与上传、助手增改、个人偏好、移动到分组和行菜单 |
 | `EmployeeSearch.tsx`、`useMessageWindow.ts` | 全局和会话内搜索、结果翻页、历史窗口定位与高亮 |
 | `EmployeeBranches.tsx` | 构建当前会话的分支树，切换分支或跳回分叉点 |
-| `EmployeeSteps.tsx` | 展开 ACP 上报的执行步骤、文件名、状态与行差异 |
 | `employeeExport.ts`、`employeePdfBlocks.ts`、`employeePdf.ts` | 获取会话快照，生成 Markdown、PDF 或 JSON 下载 |
 | `EmployeeMarkdown.tsx`、`employee-markdown.css`、`MessageFile.tsx` | 消息排版、代码复制、会话附件预览和下载 |
 | `../daemonProgress.ts` | 数字员工会话和「我的电脑」共用的 Daemon 升级阶段与传输百分比。预览遇到升级切换时由 `workspaceRead.ts` 等待并重试只读请求。 |
@@ -65,7 +64,6 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | `EmployeeSettings.tsx`、`useEmployeeSettings.ts` | 本人助手的配置侧栏与抽屉，复用管理页字段，处理配置草稿、放弃确认、带版本的工作区或身份提交与头像更新 |
 | `EmployeeConfig.tsx` | 只读展示目标电脑上的 Skills 和 MCP 服务，按预设能力显示，合并 DeepSeek 运行时技能 |
 | `useEmployeeWorkspace.ts` | 名册、会话列表、当前选中、已读位置、首次加载与低频刷新；地址栏 `?c=<会话 id>` 同步（挂载时读一次，首次加载完成前不改地址栏），再次点侧栏入口回到名册首页 |
-| `useReplyText.ts` | 新回复按帧显示，按积压量调速，切到后台或减少动态效果时直接显示已收正文 |
 | `useReplyScroll.ts` | 正文增长时跟随底部、用户上翻时暂停、实时窗口裁剪时保持位置 |
 | `useMessageWindow.ts` | 聊天区双向分页、可见消息定位、窗口裁剪与返回实时页 |
 | `useEmployeeStream.ts` | 消息快照、增量事件轮询（只在 `running` / `waiting_input` 时）、发送、排队发送、ASK 回答、停止、重命名与删除、复制整段对话；切换会话丢弃过期请求；其它活动会话存在时前台每 5 秒刷新列表并产出跨会话提醒。只依赖 `useEmployeeWorkspace`，不反向依赖 |
@@ -248,7 +246,7 @@ WeLink 入站权限保留在服务端。后台账号绑定（`adminBindings`）�
 
 OpenBot 由「我的电脑」的「环境检测」弹窗接入。目标机 Daemon 访问本机服务，连接后同步账号可见的 Bot，首次同步默认停用。「我的助手」或「我的电脑」打开期间每分钟尝试同步在线电脑，也可手动同步。Bot 在「我的助手」参与搜索和筛选，可测试、启停、隐藏和恢复。已启用的 Bot 仅供本人在数字员工里使用，支持多会话，不提供 ACP 工作空间、附件上传、模型切换、角色绑定或共享。
 
-助手共享开关由 `PUT /api/admin/acp/assistants/:id/share` 单独提交（带 `revision` 乐观锁，单独审计 `acp-assistant-share`）；`GET /api/admin/acp/workspace` 为每个可见助手返回 `canShare`，只有助手所有者本人的登录账号（普通成员）为真，管理员一律为 false。纯 Bearer、管理员（包括其名下的助手）与非所有者都返回 404；`shared` 是工作区 v3 的既有字段，`canShare` 不落盘，整份保存忽略 `shared` 并保留原值。开启后的共享意味着其他成员会在「数字员工」里向这个助手提问，对话在所有者电脑上、用所有者的 Agent 登录态执行；授权请求仍一律自动拒绝但不是系统级沙箱，非所有者每一轮写审计 `digital-employee-shared-run`。`/assistants#computers` 与 `/assistants#new` 由 `assistantDeepLink.ts` 解析为打开「我的电脑」或「新增助手」弹窗。电脑页签锚点保留，新增弹窗打开后清掉地址栏锚点。
+助手共享开关由 `PUT /api/admin/acp/assistants/:id/share` 单独提交（带 `revision` 乐观锁，单独审计 `acp-assistant-share`）；`GET /api/admin/acp/workspace` 为每个可见助手返回 `canShare`，只有助手所有者本人的登录账号（普通成员）为真，管理员一律为 false。纯 Bearer、管理员（包括其名下的助手）与非所有者都返回 404；`shared` 是工作区 v3 的既有字段，`canShare` 不落盘，整份保存忽略 `shared` 并保留原值。开启后的共享意味着其他成员会在「数字员工」里向这个助手提问，对话在所有者电脑上、用所有者的 Agent 登录态执行；Codex、ZCode 和 DeepSeek Harness 对共享成员使用同等工具权限，个人配置与桌面联动仍仅限本人，非所有者每一轮写审计 `digital-employee-shared-run`。`/assistants#computers` 与 `/assistants#new` 由 `assistantDeepLink.ts` 解析为打开「我的电脑」或「新增助手」弹窗。电脑页签锚点保留，新增弹窗打开后清掉地址栏锚点。
 
 消息推送页（`push/`）独立于角色派发：按员工目录检索收件人、富文本编写与确认发送，并经 `/api/admin/message-push/keys` 管理推送密钥。推送专用 MCP `/mcp/message-push` 的密钥与角色派发 MCP 令牌（`smbmcp_`，经管理接口签发）互不通用，详见 `docs/guides/message-push.md`。
 

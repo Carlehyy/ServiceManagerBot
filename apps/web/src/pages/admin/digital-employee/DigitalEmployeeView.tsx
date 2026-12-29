@@ -1,6 +1,5 @@
 import { DeliveryContext, MessageDeliveries } from './Deliveries'
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
-import { useReplyText } from './useReplyText'
 import { useReplyScroll } from './useReplyScroll'
 import { useMessageWindow } from './useMessageWindow'
 import { QuestionRail } from './QuestionRail'
@@ -8,7 +7,7 @@ import { island } from '@/lib/island'
 import { type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation, formats } from './employeeExport'
 import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
-import { Quote, GitBranch, Search, ArrowUp, FolderOpen, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MessageSquareText, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, ShieldAlert, Square, Trash2 } from 'lucide-react'
+import { Quote, GitBranch, Search, ArrowUp, FolderOpen, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MessageSquareText, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { daemonProgressText } from '../daemonProgress'
@@ -27,7 +26,6 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { AskForm } from './AskForm'
-import { EmployeeSteps, stepVerbs } from './EmployeeSteps'
 import { EmployeeMarkdown } from './EmployeeMarkdown'
 import { EmployeeAvatar, EmployeeContactAvatar, employeeTone } from './EmployeeAvatar'
 import { isImage, MessageFile } from './MessageFile'
@@ -111,7 +109,7 @@ function AnsweredAsks({ asks }: { asks: DigitalEmployeeAsk[] }) {
 }
 
 /** 等待助手输出时的状态行：显示已等待时长；等得较久时说明可能需要几分钟，并提醒可以停止。 */
-function ThinkingStatus({ waiting, startedAt, phase }: { waiting: boolean; startedAt: number; phase?: string | undefined }) {
+function ThinkingStatus({ waiting, startedAt }: { waiting: boolean; startedAt: number }) {
   const [seconds, setSeconds] = useState(0)
   useEffect(() => {
     // 等待时长必须按真实时钟计算；后台标签页的定时器被节流后也不会虚报等待时间。
@@ -122,23 +120,23 @@ function ThinkingStatus({ waiting, startedAt, phase }: { waiting: boolean; start
   }, [startedAt])
   const waited = [Math.floor(seconds / 60),seconds % 60].map(n => String(n).padStart(2,'0')).join(':')
   return <span role="status" className="flex flex-wrap items-center gap-2 leading-6 text-muted-foreground">
-    <Spinner />{waiting ? '需要你补充信息' : phase ?? '正在思考…'}
+    <Spinner />{waiting ? '需要你补充信息' : '正在思考…'}
     {waited && !waiting && <span className="text-xs">{waited}</span>}
   </span>
 }
 
 /** 助手的一条回复：正文到达前显示等待状态，失败显示原因，被停止时保留停止前已生成的内容。 */
-function AssistantBody({ message, waiting, phase }: { message: DigitalEmployeeMessage; waiting: boolean; phase?: string | undefined }) {
+function AssistantBody({ message, waiting }: { message: DigitalEmployeeMessage; waiting: boolean }) {
   const shown = message.text
   if (message.status === 'failed') {
     return <Bubble variant="destructive" className={MESSAGE_WIDTH}><BubbleContent className="whitespace-pre-wrap">{message.text || '助手运行失败，请稍后重试'}</BubbleContent></Bubble>
   }
   // 中断且没有任何正文时，原因显示在下面的一行提示里，这里不再排一段正文。
   if (message.status === 'interrupted' && EMPLOYEE_INTERRUPT_NOTICES.includes(message.text)) return null
-  if (!shown) return <Bubble variant="muted" className={MESSAGE_WIDTH}><BubbleContent><ThinkingStatus phase={phase} startedAt={message.createdAt} waiting={waiting} /></BubbleContent></Bubble>
+  if (message.status === 'running') return <Bubble variant="muted" className={MESSAGE_WIDTH}><BubbleContent><ThinkingStatus startedAt={message.createdAt} waiting={waiting} /></BubbleContent></Bubble>
   return <Bubble variant="muted" className={MESSAGE_WIDTH}>
     <BubbleContent>
-      <EmployeeMarkdown text={shown} streaming={message.status === 'running'} />
+      <EmployeeMarkdown text={shown} />
     </BubbleContent>
   </Bubble>
 }
@@ -193,20 +191,17 @@ function QuotedMessage({ value, remove, locate }: { locate?: () => void; value: 
   </div>
 }
 
-function ChatMessageRow({ agent, locate, quote, branch, regenerate, ownerAgent, message, waiting, answered, fresh, latest, notice, runtimeError, onRetry, retryDisabled }: { agent: DigitalEmployeeAgent | null; locate?: () => void; quote?: () => void; branch?: () => void; regenerate?: () => void; ownerAgent?: string; message: DigitalEmployeeMessage; waiting: boolean; answered: DigitalEmployeeAsk[]; fresh: boolean; latest: boolean; notice: string | null; runtimeError?: string | null; onRetry?: () => void; retryDisabled?: boolean }) {
+function ChatMessageRow({ agent, locate, quote, branch, regenerate, ownerAgent, message, waiting, answered, latest, runtimeError, onRetry, retryDisabled }: { agent: DigitalEmployeeAgent | null; locate?: () => void; quote?: () => void; branch?: () => void; regenerate?: () => void; ownerAgent?: string; message: DigitalEmployeeMessage; waiting: boolean; answered: DigitalEmployeeAsk[]; latest: boolean; runtimeError?: string | null; onRetry?: () => void; retryDisabled?: boolean }) {
   const mine = message.role === 'user'
   const parts = splitAttachments(message.text)
   const quoted = splitQuote(parts.text)
   const unsent = !mine && message.status === 'interrupted' && /^(请将目标电脑上的 Daemon 升级到 [\d.]+ 或更高版本|电脑不可用或助手权限已变化)，本轮未发送$/.test(message.text)
   if (unsent) message = { ...message, status: 'failed' }
   const stopped = message.status === 'interrupted'
-  const step = message.steps?.slice().reverse().find(item => item.status === 'in_progress')
-  const progress = latest && !waiting && !message.text && (notice === '正在连接助手…' || notice?.startsWith('正在目标电脑上排队'))
-  const phase = progress ? notice ?? undefined : step ? `正在${stepVerbs[step.kind] ?? '执行工具'}…` : undefined
   const stoppedText = runtimeError || (EMPLOYEE_INTERRUPT_NOTICES.includes(message.text) ? message.text : '已停止生成，以上是停止前已经生成的内容')
-  const shown = useReplyText(message, latest && !waiting, fresh)
+  const shown = message.status === 'running' ? '' : message.text
   const elapsed = replyDuration(message.elapsedMs)
-  const showFooter = message.status !== 'running' && shown === message.text
+  const showFooter = message.status !== 'running'
   const desk = useContext(DeliveryContext)
   const display = showFooter && !mine && desk && desk.cid === message.conversationId && desk.agent === ownerAgent && desk.files
     ? displayDeliveryText(shown,desk.cwd,desk.files.filter(file => file.messageId === message.id).map(file => file.path)) : shown
@@ -228,9 +223,7 @@ function ChatMessageRow({ agent, locate, quote, branch, regenerate, ownerAgent, 
           {message.status === 'complete' && elapsed !== undefined && <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
             <Clock className="size-3" />用时 {elapsed}
           </span>}
-          <EmployeeSteps message={message} />
-          <AssistantBody message={{ ...message, text: display }} waiting={waiting} phase={phase} />
-          {step && shown && message.status === 'running' && !waiting && <ThinkingStatus waiting={false} startedAt={message.createdAt} phase={phase} />}
+          <AssistantBody message={{ ...message, text: display }} waiting={waiting} />
           {showFooter && ownerAgent && message.status === 'complete' && <MessageDeliveries
             agent={ownerAgent} cid={message.conversationId} mid={message.id} text={message.text} />}
         </>}
@@ -246,10 +239,6 @@ function ChatMessageRow({ agent, locate, quote, branch, regenerate, ownerAgent, 
         </MessageFooter>
       </MessageContent>
     </Message>
-    {!mine && message.status === 'running' && notice && latest && !progress && <Marker variant="default" className="text-xs">
-      <MarkerIcon><ShieldAlert aria-hidden /></MarkerIcon>
-      <MarkerContent>{notice}</MarkerContent>
-    </Marker>}
     {!mine && stopped && <Marker variant="default" className="text-xs">
       <MarkerIcon><Square aria-hidden /></MarkerIcon>
       <MarkerContent>{stoppedText}</MarkerContent>
@@ -489,7 +478,7 @@ interface ConversationViewProps {
   continuations?: Record<string, string>
 }
 
-export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, notice, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onDirectory, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
+export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onDirectory, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -497,13 +486,6 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
     messages: liveMessages, askHistory: liveAnswers, hasOlder, hasNewer: false,
   }, viewportRef, loading || error ? undefined : jump)
   const { messages, askHistory } = windowed
-  // 同一轮的用户消息和完整回复可能在一次轮询内同时到达。
-  const previousTail = useRef<string | undefined>(undefined)
-  const tail = liveMessages.at(-1)?.id
-  const freshReply = previousTail.current !== undefined && previousTail.current !== tail
-  useLayoutEffect(() => {
-    if (!loading && !error) previousTail.current = tail ?? ''
-  }, [tail, loading, error])
   const messageAreaRef = useRef<HTMLDivElement>(null)
   const initialScrollAreaMeasurable = useInitialScrollAreaMeasurable(messageAreaRef, mobileChatOpen, !loading && !error)
   const replyScroll = useReplyScroll(viewportRef, initialScrollAreaMeasurable && !loading && !error && !windowed.browsing, messages[0]?.id, messages.at(-1)?.id)
@@ -764,7 +746,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
                         quote={!readOnly && !composerLocked && message.text && message.status === 'complete' ? () => quote(message) : undefined}
                         branch={onBranch && agentBlock === null && message.status === 'complete' && !sending && !creating && !uploading ? () => onBranch(message.id) : undefined}
                         regenerate={last && message.status === 'complete' && previousPrompt && previousPrompt !== '/compact' && onRetryReply && !readOnly ? () => onRetryReply(previousPrompt) : undefined}
-                        ownerAgent={agent && !agent.shared && agent.description !== 'OpenBot' && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} fresh={freshReply} latest={last} notice={notice} runtimeError={last ? runtimeError : null} onRetry={last ? retry : undefined} retryDisabled={!!required || composerLocked || active || sending} />
+                        ownerAgent={agent && !agent.shared && agent.description !== 'OpenBot' && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} latest={last} runtimeError={last ? runtimeError : null} onRetry={last ? retry : undefined} retryDisabled={!!required || composerLocked || active || sending} />
                     </MessageScrollerItem>
                   </Fragment>
                 })}
@@ -816,7 +798,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
         <Spinner />{active ? '正在提交消息…' : '正在发送…'}
       </span>}
       {!sending && active && !liveMessages.some(message => message.status === 'running') && !waiting &&
-        <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner />正在连接助手…</span>}
+        <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner />正在思考…</span>}
       {required && agent && !agentBlock && <Alert variant="warning" role="status">
         <AlertTitle>需要 Daemon {required} 或更高版本</AlertTitle>
         <AlertDescription>{agent.shared ? '请联系助手所有者更新电脑上的 Daemon。' : '请先升级助手所在电脑，草稿会保留。'}</AlertDescription>

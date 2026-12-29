@@ -5,7 +5,7 @@ import { registerRoster } from "./employee-roster.js"
 import { normalizeDirectoryPath } from "../agent/acp/directories.js"
 import { posixDirectory } from "../agent/acp/daemon-protocol.js"
 import { randomUUID } from "node:crypto"
-import { resolveModelId, sessionPolicy } from "../agent/acp/presets.js"
+import { employeeMode, resolveModelId, sessionPolicy } from "../agent/acp/presets.js"
 import { EmployeeModelDirectory, hasDirectory, type ModelCatalog } from "./employee-model-directory.js"
 import { EmployeeTurns } from "./employee-turns.js"
 import { ACP_HOST_BUSY, ACP_HOST_BUSY_MESSAGE, type AcpNodeView } from "../agent/acp/daemon-service.js"
@@ -847,9 +847,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return {
       version: 1, exportedAt: new Date().toISOString(),
       conversation: { id, title, agentId, agentName: scope.agent.name, createdAt, updatedAt, model, status, archived, pinned },
-      messages: store.messages(id).map(message => publicMessage({
-        ...message, steps: message.steps?.map(({ changes: _, ...step }) => step),
-      })), asks: store.asks(id).map(publicAsk),
+      messages: store.messages(id).map(publicMessage), asks: store.asks(id).map(publicAsk),
     }
   })
 
@@ -1011,6 +1009,10 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           required: !!binding,
         },
       )
+    } else if (!agent.openbot && runtime.turns && employeeMode(agent.profile.preset)) {
+      // Queued work can outlive a node connection. Never fall back to a legacy stream.
+      store.finishRun(conversation.id, active.replyId, "无法确认电脑连接和自主执行能力，本轮未发送", "failed")
+      done = Promise.resolve()
     } else done = runPrompt(agent, conversation, text, turn.userMessage, turn.replyMessage, active)
     followUp(done, active, conversation, agent, username)
     return turn
@@ -1152,9 +1154,6 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     let sessionId: string | null = null
     // 本轮是否沿用了租约里的 agent 会话：没有沿用（新开的会话）时要为它接续此前的对话。
     let resumed = false
-    let permissionDenials = 0
-    let partialTimer: ReturnType<typeof setTimeout> | undefined
-    let partial = ""
     try {
       guard?.()
       const currentAgent = openbot.find(conversation.ownerId, agent.id)
@@ -1243,31 +1242,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       }
       if (!guard) promptText = withFiles(agent, conversation, text, promptText)
       const result = await connection.prompt(sessionId, promptText, signal, {
-        onSteps: agent.ownerId !== conversation.ownerId || guard ? undefined : steps => {
-          if (!signal.aborted && activeRuns.get(conversation.id) === active) store.appendSteps(conversation.id, message.id, steps)
-        },
-        onText: value => {
-          if (signal.aborted || activeRuns.get(conversation.id) !== active) return
-          if (agent.profile.preset === "zcode" && /\[(?:Turn failed:|回合失败：)/.test(value)) return
-          partial = value
-          if (partialTimer) return
-          partialTimer = setTimeout(() => {
-            partialTimer = undefined
-            if (signal.aborted || activeRuns.get(conversation.id) !== active) return
-            try { store.appendPartial(conversation.id, message.id, partial) }
-            catch { log("数字员工", "回复进度保存失败，将在结束时写入完整回复") }
-          }, 200)
-        },
-        onPermissionDenied: () => {
-          // 助手请求读写文件、运行命令等授权时平台一律拒绝；把这件事告诉用户，前 3 次每次提示，之后每 10 次提示一次。
-          permissionDenials += 1
-          if (permissionDenials <= 3 || permissionDenials % 10 === 0) {
-            try {
-              const suffix = permissionDenials > 1 ? "（共 " + permissionDenials + " 次）" : ""
-              store.appendEvent(conversation.id, "status", { status: "running", notice: "助手请求执行需要授权的操作（如读写文件、运行命令），已按安全设置自动拒绝" + suffix })
-            } catch (error) { log("数字员工", "会话 " + conversation.id + " 授权提示写入失败: " + errorText(error)) }
-          }
-        },
+        finalOnly: !guard,
         onElicitation: (request: AcpElicitationRequest) => {
           if (guard) { active.controller.abort(); return }
           // 问题记录、ask 事件与「等待输入」的会话状态由 store 在一个事务里写入。
@@ -1320,7 +1295,6 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       connection?.close()
     } finally {
       clearTimeout(timer)
-      clearTimeout(partialTimer)
       // 连接与 ASK 登记的清理不经过数据库：即使上面的收尾写库失败，连接也要关掉、登记也要清空。
       const lease = leases.get(conversation.id)
       if (connection && lease?.connection === connection) lease.lastUsed = Date.now()
@@ -1431,7 +1405,7 @@ function publicRunError(error: unknown): string {
 }
 
 function publicMessage(message: EmployeeMessage) {
-  return { ...(message.quoteId ? { quoteId: message.quoteId } : {}), ...(message.steps?.length ? { steps: message.steps } : {}), id: message.id, conversationId: message.conversationId, ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}), elapsedMs: message.elapsedMs, role: message.role, text: message.content, status: message.status, createdAt: message.createdAt }
+  return { ...(message.quoteId ? { quoteId: message.quoteId } : {}), id: message.id, conversationId: message.conversationId, ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}), elapsedMs: message.elapsedMs, role: message.role, text: message.status === "running" ? "" : message.content, status: message.status, createdAt: message.createdAt }
 }
 function publicAsk(ask: EmployeeAsk) {
   const payload = asRecord(ask.payload)

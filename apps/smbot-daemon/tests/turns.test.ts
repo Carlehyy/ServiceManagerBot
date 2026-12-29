@@ -464,3 +464,57 @@ it.runIf(process.platform === "darwin").each(["zcode", "deepseek", "codex", "cod
       expect(output.at(-1)).toMatchObject({status:"failed",error:"session_restore_failed"})
     } finally { runner.close(); await rm(base,{recursive:true,force:true,maxRetries:3}) }
   })
+
+it.each([
+  ["codex", "agent-full-access"], ["zcode", "yolo"], ["deepseek", "danger-full-access"],
+] as const)("%s 本人和共享者新建及恢复均核实模式，只交付最终正文，拒绝错配和不支持的权限", async (preset, mode) => {
+  const { nativeTurnScope } = await import("../../smbot/src/agent/acp/turn-protocol.js")
+  const home = mkdtempSync(join(tmpdir(), "employee-turn-"))
+  const states: TurnState[] = []
+  const script = (preset === "zcode" ? zcodeFixture("test") : fixture)
+    .replace("const result = value => send({id,result:value})", `
+      const result = value => send({id,result:method==="initialize" || method==="session/prompt" ? value : {
+        ...value, models:{currentModelId:"first",availableModels:[{modelId:"first"}]}, configOptions:[{id:"mode",category:"mode", type:"select", options:[{value:"default"},{value:"${mode}"}],
+          currentValue: fs.existsSync("mismatch") ? "default" : (params.value ?? "default")}]
+      }})
+      if(method==="session/set_config_option") {
+        fs.appendFileSync("modes",params.configId+"="+params.value+"\\n")
+        return result({})
+      }`)
+    .replace('if(method==="session/prompt") {', `if(method==="session/prompt") {
+      const update = update => send({method:"session/update",params:{sessionId:params.sessionId,update}})
+      update({sessionUpdate:"agent_message_chunk",content:{type:"text",text:"intermediate"}})
+      update({sessionUpdate:"tool_call", toolCallId:"one",kind:"read"})
+      if (fs.existsSync("gate")) return send({id:800,method:"session/request_permission",params:{sessionId:params.sessionId,
+        toolCall:{title:"Read report"},options:[{kind:"allow_once",optionId:"allow"}]}})
+    `)
+  const runner = new TurnRunner({home,nodeId:"test",log:silentLogger,capacity:()=>4,send:s=>states.push(structuredClone(s)),
+    pairingGeneration:()=>3, launch:async()=>({file:process.execPath,args:["-e",script,"--"],env:{}})})
+  try {
+    for (const ownerId of [1,2]) {
+      const conversationId = randomUUID()
+      const who = { ownerId, agentId:"demo", hostId:"test", conversationId }
+      const scope = nativeTurnScope(conversationId,ownerId,1,"demo","test",3,preset,home)
+      const run = async (required:boolean, agentOwnerId = 1) => {
+        const id = randomUUID()
+        runner.handle({t:"turn.start",id,scope,cwd:home,preset,employee:{...who,agentOwnerId},
+          ...(ownerId===1 ? {ownerSession:who} : {}),deadline:Date.now()+10000,text:"synthetic",history:"",required})
+        await vi.waitFor(()=>expect(runner.running).toBe(0),{timeout:5000})
+        return states.filter(s=>s.id===id).at(-1)
+      }
+      expect(await run(false,3)).toMatchObject({status:"failed",error:"session_restore_failed"})
+      expect(await run(false)).toMatchObject({status:"complete",text:"answer"})
+      expect(await run(true)).toMatchObject({status:"complete",text:"answer"})
+      if (ownerId===2) {
+        writeFileSync(join(home,"mismatch"),"")
+        expect(await run(true)).toMatchObject({status:"failed",error:"employee_mode_unavailable"})
+        await rm(join(home,"mismatch"))
+        writeFileSync(join(home,"gate"),"")
+        expect(await run(true)).toMatchObject({status:"failed",error:"employee_permission_required"})
+      }
+    }
+    expect(readFileSync(join(home,"modes"),"utf8").trim().split("\n")).toEqual(Array(6).fill("mode="+mode))
+    expect(readFileSync(join(home,"calls"),"utf8").match(/session\/prompt/g)).toHaveLength(5)
+    expect(states.every(s=>!s.ask && !s.steps && (s.status==="complete" || !s.text))).toBe(true)
+  } finally { runner.close(); await rm(home,{recursive:true,force:true,maxRetries:5}) }
+}, 20000)

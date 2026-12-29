@@ -540,10 +540,13 @@ describe('对话区', () => {
     expect(blocked).toContain('本轮未发送')
   })
 
-  it('生成中正文进入原气泡，完成前不提供回复复制按钮', () => {
-    const html = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: { ...conversations[0], status: 'running' }, messages: [user, { ...reply, text: '第一段正文', status: 'running' }], asks: [], notice: null, askHistory: [], draft: '' }))
-    expect(html).toContain('第一段正文')
-    expect(html).not.toContain('正在思考…')
+  it('生成中只显示计时，不渲染分段正文和执行详情', () => {
+    const html = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: { ...conversations[0], status: 'running' }, messages: [user, { ...reply, text: '第一段正文', status: 'running', steps: [{ kind:'execute', status:'in_progress', files:[] }] }], asks: [], notice: null, askHistory: [], draft: '' }))
+    expect(html).not.toContain('第一段正文')
+    expect(html).toContain('正在思考…')
+    expect(html).toContain('00:00')
+    expect(html).not.toContain('执行过程')
+    expect(html).not.toContain('正在执行命令')
     expect(html).not.toContain('aria-label="复制这条回复"')
   })
 
@@ -1130,7 +1133,7 @@ describe('动态已读与滚动目标', () => {
 })
 
 describe('授权提示', () => {
-  it('助手请求授权被自动拒绝时，在运行中的回复下方显示一行提示', () => {
+  it('旧节点的状态通知不混入思考气泡', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, {
       conversation: { ...conversations[0], status: 'running' }, agent: agents[0], notice: '助手请求执行需要授权的操作（如读写文件、运行命令），已按安全设置自动拒绝（共 2 次）',
       messages: [{ id: 'u1', conversationId: 'c1', role: 'user', text: '写个文件', status: 'complete', createdAt: 100 }, { id: 'a1', conversationId: 'c1', role: 'assistant', text: '', status: 'running', createdAt: 100 }],
@@ -1139,7 +1142,7 @@ describe('授权提示', () => {
       onSend: noop, onCancel: noop, onAnswerAsk: noop, onSuggestion: noop,
     }))
     expect(html).toContain('正在思考…')
-    expect(html).toContain('已按安全设置自动拒绝（共 2 次）')
+    expect(html).not.toContain('已按安全设置自动拒绝（共 2 次）')
   })
 })
 
