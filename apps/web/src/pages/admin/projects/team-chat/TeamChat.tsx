@@ -3,6 +3,7 @@ import { ArrowLeft, Ellipsis, FileSearch, MessagesSquare, Pin, PinOff, Search, U
 import { toast } from 'sonner'
 import { AccountAvatar } from '@/components/account-avatar'
 import { EmptyState } from '@/components/layout'
+import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, DropdownMenuItem } from '@/components/ui/dropdown-menu'
@@ -16,6 +17,12 @@ import { Composer } from './Composer'
 import { ChatError, Contacts } from './Contacts'
 import { SaveFile } from './SaveFile'
 import { Thread } from './Thread'
+
+const shortcuts = [
+  { panel: 'search', icon: Search, label: '搜索记录', title: '搜索聊天记录' },
+  { panel: 'files', icon: FileSearch, label: '文件', title: '查找文件' },
+  { panel: 'profile', icon: UserRound, label: '成员资料', title: '成员资料' },
+] as const
 
 type Props = {
   noticeSlot?: (node: HTMLDivElement | null) => void
@@ -47,26 +54,37 @@ export default function TeamChat(props: Props) {
     if (fromList.current) history.back()
     else location.replace(chatAddress())
   }
-  return <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_auto] md:grid-cols-[19rem_minmax(0,1fr)] xl:grid-cols-[21rem_minmax(0,1fr)]">
+  return <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_auto] gap-x-4 @min-[42rem]/chat:grid-cols-[clamp(18rem,28%,21rem)_minmax(0,1fr)]">
     <Contacts input={input} viewer={viewer} peer={peer} recent={recent} select={select} failed={failed} refresh={refresh}
       projects={data?.projects ?? []} drafts={all} current={contact} retryProjects={props.failedProjects ? props.refreshProjects : undefined} />
-    {!peer ? <div className="hidden items-center justify-center md:col-start-2 md:row-span-2 md:row-start-1 md:flex">
-      <EmptyState icon={<MessagesSquare />} title="与同事私聊"
-        desc="可以发送消息、图片和文件，也可以关联共同项目中的任务"
-        action={<Button type="button" variant="outline" onClick={() => input.current?.focus()}>
-          <Search data-icon="inline-start" />搜索同事
-        </Button>} />
-    </div> : <section aria-label="私聊" className="flex min-h-0 min-w-0 flex-col md:col-start-2 md:row-span-2 md:row-start-1 md:pl-5">
-      {failed && <ChatError title="会话更新失败" retry={refresh} />}
-      {!selected ? !failed && <Skeleton className="h-20 w-full" /> : !contact ?
-        <EmptyState title="该成员已不可用" action={<Button type="button" variant="outline" onClick={back}>返回会话列表</Button>} /> :
-        <Conversation key={peer} {...props} contact={contact} back={back} chat={chat} refresh={refresh} draft={all.get(peer)} />}
-    </section>}
-    <div ref={props.noticeSlot} className="col-start-1 row-start-2 max-h-[27dvh] min-w-0 overflow-y-auto overscroll-contain pt-2 empty:hidden md:border-r md:pr-4" />
+    <Frame spacing="sm" dense role="region" aria-label="私聊"
+      className={'@container/thread min-w-0 overflow-hidden @min-[42rem]/chat:col-start-2 @min-[42rem]/chat:row-span-2 @min-[42rem]/chat:row-start-1 '
+        + (peer ? 'flex' : 'hidden @min-[42rem]/chat:flex')}>
+      {!peer ? <>
+        <FrameHeader>
+          <div className="flex min-h-10 items-center"><FrameTitle>私聊</FrameTitle></div>
+        </FrameHeader>
+        <FramePanel className="flex flex-1 items-center justify-center">
+          <EmptyState icon={<MessagesSquare />} title="选择同事开始沟通"
+            desc="在左侧选择会话，或按项目查找负责人"
+            action={<Button type="button" variant="outline" onClick={() => input.current?.focus()}>
+              <Search data-icon="inline-start" />搜索同事
+            </Button>} />
+        </FramePanel>
+      </> : !selected || !contact ?
+        <FramePanel className="flex flex-1 items-center justify-center">
+          {failed ? <ChatError title="会话更新失败" retry={refresh} /> : !selected ?
+            <Skeleton className="h-20 w-full" /> :
+            <EmptyState title="该成员已不可用" action={<Button type="button" variant="outline" onClick={back}>返回会话列表</Button>} />}
+        </FramePanel> :
+        <Conversation key={peer} {...props} contact={contact} back={back} chat={chat} refresh={refresh} failed={failed} draft={all.get(peer)} />}
+    </Frame>
+    <div ref={props.noticeSlot} className="no-scrollbar! col-start-1 row-start-2 max-h-[27dvh] min-w-0 overflow-y-auto overscroll-contain pt-2 empty:hidden" />
   </div>
 }
 
-function Conversation({ viewer, peer, drafts, data, failedProjects, edit, refreshProjects, contact, chat, back, refresh, draft }: Props & {
+function Conversation({ viewer, peer, drafts, data, failedProjects, edit, refreshProjects, contact, chat, back, refresh, failed, draft }: Props & {
+  failed: boolean
   contact: Contact
   chat?: RecentChat
   back: () => void
@@ -75,7 +93,7 @@ function Conversation({ viewer, peer, drafts, data, failedProjects, edit, refres
 }) {
   const [panel, show] = useState<Panel>()
   const [file, save] = useState<ChatAttachment>()
-  const [cursor, navigate] = useState<{ id?: number; key: number }>({ key: 0 })
+  const [cursor, navigate] = useState<{ id?: number; sent?: number; key: number }>({ key: 0 })
   const work = useMemo(() => sharedWork(data?.projects ?? [], peer), [data, peer])
   const actions = useMemo(() => ({
     jump(id?: number) {
@@ -108,26 +126,32 @@ function Conversation({ viewer, peer, drafts, data, failedProjects, edit, refres
     } catch { toast.error('置顶设置未保存，请重试') }
   }
   return <>
-    <header className="flex min-w-0 items-center gap-2 border-b pb-3">
-      <Button type="button" variant="ghost" size="icon-sm" aria-label="返回会话列表" className="md:hidden" onClick={back}>
+    <FrameHeader className="min-w-0 shrink-0 flex-row items-center gap-2">
+      <Button type="button" variant="ghost" size="icon-sm" aria-label="返回会话列表" className="@min-[42rem]/chat:hidden" onClick={back}>
         <ArrowLeft />
       </Button>
-      <Button type="button" variant="ghost" size="icon" aria-label="查看成员资料" onClick={() => show('profile')}>
+      <Button type="button" variant="ghost" size="icon" aria-label="查看成员资料" title="查看成员资料" onClick={() => show('profile')}>
         <AccountAvatar name={contact.name} avatarRef={contact.avatarRef} size="lg" />
       </Button>
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <div className="flex min-h-10 min-w-0 flex-1 flex-col justify-center gap-0.5">
         <div className="flex items-center gap-2">
-          <h2 className="truncate font-semibold">{contact.name}</h2>
+          <FrameTitle className="truncate" title={contact.name}>{contact.name}</FrameTitle>
           <Badge variant={contact.online ? 'success-light' : 'outline'}>{contact.online ? '在线' : '离线'}</Badge>
         </div>
-        <span className="truncate text-xs text-muted-foreground">{contact.username}</span>
+        {contact.name !== contact.username && <span className="truncate text-xs text-muted-foreground">{contact.username}</span>}
       </div>
-      <Button type="button" size="icon-sm" variant="ghost" aria-label="搜索聊天记录" title="搜索聊天记录" onClick={() => show('search')}>
-        <Search />
-      </Button>
+      <div className="hidden items-center gap-1 md:@min-[22rem]/thread:flex" role="group" aria-label="会话工具">
+        {shortcuts.map(({ panel, icon: Icon, label, title }) => (
+          <Button key={panel} type="button" size="sm" variant="ghost" title={title} aria-label={title} onClick={() => show(panel)}>
+            <Icon /><span className="hidden @min-[34rem]/thread:inline">{label}</span>
+          </Button>
+        ))}
+      </div>
+      <Button type="button" size="icon-sm" variant="ghost" aria-label="搜索聊天记录" title="搜索聊天记录"
+        className="md:@min-[22rem]/thread:hidden" onClick={() => show('search')}><Search /></Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button type="button" variant="ghost" size="icon-sm" aria-label="会话操作"><Ellipsis /></Button>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="会话操作" title="会话操作"><Ellipsis /></Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <DropdownMenuItem onSelect={() => show('profile')}><UserRound />查看成员资料</DropdownMenuItem>
@@ -135,11 +159,19 @@ function Conversation({ viewer, peer, drafts, data, failedProjects, edit, refres
           <DropdownMenuItem disabled={!chat} onSelect={pin}>{chat?.pinned ? <><PinOff />取消置顶</> : <><Pin />置顶会话</>}</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-    </header>
-    <Composer name={contact.name} viewer={viewer} peer={peer} drafts={drafts} draft={draft} work={work}
-      choose={() => show('tasks')} sent={() => { actions.jump(0); refresh() }}>
-      <Thread key={cursor.key} anchor={cursor.id} viewer={viewer} peer={peer} chat={chat} refresh={refresh} actions={actions} work={work} />
-    </Composer>
+    </FrameHeader>
+    <FramePanel className="flex min-w-0 flex-1 flex-col">
+      {failed && <ChatError title="会话更新失败" retry={refresh} />}
+      <Composer name={contact.name} viewer={viewer} peer={peer} drafts={drafts} draft={draft} work={work}
+        choose={() => show('tasks')} sent={id => {
+          // Only explicit history jumps start a new window. A send advances the existing one.
+          navigate(old => ({ key: old.key, sent: id }))
+          refresh()
+        }}>
+        <Thread key={cursor.key} anchor={cursor.id} sent={cursor.sent} viewer={viewer} peer={peer}
+          chat={chat} refresh={refresh} actions={actions} work={work} />
+      </Composer>
+    </FramePanel>
     {panel && <ChatPanel panel={panel} close={() => show(undefined)} viewer={viewer} contact={contact} work={work}
       loading={!data} retry={failedProjects ? refreshProjects : undefined} jump={actions.jump} pick={task => {
         if (panel === 'profile') return actions.open(task)

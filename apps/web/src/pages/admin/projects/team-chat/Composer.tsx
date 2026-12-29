@@ -30,7 +30,7 @@ export function Composer({ viewer, peer, name, sent, children, drafts, draft, wo
   name: string
   viewer: string
   peer: string
-  sent: () => void
+  sent: (id: number) => void
   children: ReactNode
 }) {
   const input = useRef<HTMLTextAreaElement>(null)
@@ -93,12 +93,12 @@ export function Composer({ viewer, peer, name, sent, children, drafts, draft, wo
       const clientId = draft?.clientId ?? requestId()
       drafts.write(peer, { text, ...draft, clientId })
       const attachments = await Promise.all(files.map(item => encode(item.file as File)))
-      await chatRequest('send', viewer, { peer, clientId, text, files: attachments, reply: draft?.reply?.id, task: draft?.task })
+      const { id } = await chatRequest<{ id: number }>('send', viewer, { peer, clientId, text, files: attachments, reply: draft?.reply?.id, task: draft?.task })
       if (drafts.read().get(peer)?.clientId === clientId) {
         if (mounted.current) upload.clearFiles()
         drafts.write(peer)
       }
-      if (mounted.current) sent()
+      if (mounted.current) sent(id)
     } catch {
       setFailed(true)
     } finally {
@@ -121,7 +121,7 @@ export function Composer({ viewer, peer, name, sent, children, drafts, draft, wo
       add(event.clipboardData.files)
     }}>
     {children}
-    <div className="flex shrink-0 flex-col gap-2 pt-2">
+    <div className="flex shrink-0 flex-col gap-2 border-t pt-3">
       {draft?.reply && <div className="flex items-center gap-2 border-s-2 ps-2 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">回复 {draft.reply.mine ? '我' : peer} · {draft.reply.text}</span>
         <Button type="button" size="icon-xs" variant="ghost" aria-label="取消引用" disabled={pending}
@@ -141,7 +141,7 @@ export function Composer({ viewer, peer, name, sent, children, drafts, draft, wo
           event.target.value = ''
         }} />
       {files.length > 0 && <p className="text-xs text-muted-foreground">附件仅暂存在本页，刷新或关闭前请先发送。</p>}
-      {files.length > 0 && <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto p-1" aria-label="待发送附件">
+      {files.length > 0 && <div className="no-scrollbar! flex max-h-32 flex-wrap gap-2 overflow-y-auto p-1" aria-label="待发送附件">
         {files.map(({ file, id, preview }) => <div className="flex min-w-0 max-w-full items-center gap-2" key={id}>
           {/^image\/(png|gif|jpeg|webp)$/.test(file.type) ?
             <span role="img" aria-label={file.name} className="size-10 shrink-0 bg-contain bg-center bg-no-repeat"
@@ -157,7 +157,7 @@ export function Composer({ viewer, peer, name, sent, children, drafts, draft, wo
       </div>}
       <InputGroup className={isDragging ? 'bg-accent' : undefined}>
         <InputGroupTextarea ref={input} value={text} readOnly={pending} maxLength={messageLimit}
-          className="max-h-32" aria-label="输入消息" placeholder="输入消息，或粘贴图片"
+          className="no-scrollbar! max-h-32" aria-label="输入消息" placeholder="输入消息，或粘贴图片"
           onChange={e => patch({ text: e.target.value })}
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
@@ -168,22 +168,22 @@ export function Composer({ viewer, peer, name, sent, children, drafts, draft, wo
         <InputGroupAddon align="block-end">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button type="button" variant="ghost" size="icon" aria-label="添加内容" className="md:hidden" disabled={pending}><Plus /></Button>
+              <Button type="button" variant="ghost" size="icon" aria-label="添加内容" className="@min-[30rem]/thread:hidden" disabled={pending}><Plus /></Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
               <DropdownMenuItem onSelect={upload.openFileDialog}><Paperclip />附件</DropdownMenuItem>
               <DropdownMenuItem onSelect={choose}><ClipboardList />关联任务</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <Button type="button" variant="ghost" size="sm" className="hidden md:inline-flex" disabled={pending} onClick={upload.openFileDialog}
+          <Button type="button" variant="ghost" size="sm" className="hidden @min-[30rem]/thread:inline-flex" disabled={pending} onClick={upload.openFileDialog}
             title="选择或拖入文件，合计不超过 8 MB"><Paperclip data-icon="inline-start" />附件</Button>
-          <Button type="button" variant="ghost" size="sm" className="hidden md:inline-flex" disabled={pending} onClick={choose}>
+          <Button type="button" variant="ghost" size="sm" className="hidden @min-[30rem]/thread:inline-flex" disabled={pending} onClick={choose}>
             <ClipboardList data-icon="inline-start" />关联任务
           </Button>
           <span role="status" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
             {isDragging ? '松开添加附件' : text.length >= messageLimit - 100 ? `${text.length} / ${messageLimit}` :
               files.length ? formatBytes(files.reduce((n, f) => n + f.file.size, 0), 1) + ' / 8 MB' :
-              <span className="hidden lg:inline">Shift + Enter 换行</span>}
+              <span className="hidden @min-[38rem]/thread:inline">Shift + Enter 换行</span>}
           </span>
           {draft && <Button type="button" variant="ghost" size="xs" disabled={pending} onClick={() => {
             upload.clearFiles()

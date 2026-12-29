@@ -145,10 +145,11 @@ function useReadReceipts(list: React.RefObject<HTMLDivElement | null>, viewer: s
   }, [messages, peer, viewer, refresh, list])
 }
 
-export function Thread({ viewer, peer, chat, refresh, anchor, actions, work }: Pair & {
+export function Thread({ viewer, peer, chat, refresh, anchor, sent = 0, actions, work }: Pair & {
   chat?: RecentChat
   refresh: () => void
   anchor?: number
+  sent?: number
   actions: Actions
   work: SharedWork
 }) {
@@ -164,30 +165,51 @@ export function Thread({ viewer, peer, chat, refresh, anchor, actions, work }: P
   const [atBottom, setAtBottom] = useState(true)
   const list = useRef<HTMLDivElement>(null)
   const previousHeight = useRef(0)
+  const historyRequest = useRef<AbortController | null>(null)
+  useEffect(() => () => historyRequest.current?.abort(), [])
   const stick = useRef(!target)
+  const viewport = useRef({ width: 0, height: 0 })
   const follow = useCallback(() => {
     if (stick.current && list.current) list.current.scrollTop = list.current.scrollHeight
   }, [])
   // 附件预览、输入框换行和软键盘都会改变可用高度。只在原本位于底部时跟随。
   useEffect(() => {
     if (!list.current) return
-    const observer = new ResizeObserver(follow)
-    observer.observe(list.current)
+    const node = list.current
+    const observer = new ResizeObserver(() => {
+      viewport.current = { width: node.clientWidth, height: node.clientHeight }
+      follow()
+    })
+    observer.observe(node)
     return () => observer.disconnect()
   }, [follow])
-  const latest = chat?.latest ?? 0
+  const followed = useRef(0)
+  const latest = Math.max(sent, chat?.latest ?? 0)
   const last = messages?.at(-1)?.id ?? 0
   const loaded = messages !== undefined
 
   useEffect(() => {
-    if (loaded && (last >= latest || !atBottom)) return
+    if (loaded && (last >= latest || (!atBottom && sent <= last))) return
     const controller = new AbortController()
     async function update() {
       try {
-        const result = await chatRequest<MessagePage>('messages', viewer, { peer, after: last || undefined, around: !loaded && target ? target : undefined }, controller.signal)
+        const request = (query: { after?: number; around?: number }) =>
+          chatRequest<MessagePage>('messages', viewer, { peer, ...query }, controller.signal)
+        let result = await request(last ? { after: last } : { around: !sent && target ? target : undefined })
+        // A reply from a distant search result can be many pages behind. Keep the old
+        // window visible while resolving the latest page, without skipping a gap in-place.
+        const distant = last > 0 && result.more && sent > (result.messages.at(-1)?.id ?? last)
+        if (distant) result = await request({})
         if (controller.signal.aborted) return
-        if (!last) setEarlier(result.more)
-        setMessages(old => last ? [...(old ?? []), ...result.messages] : result.messages)
+        if (distant) {
+          // A slower "load earlier" belongs to the old window and must not prepend a disjoint page.
+          historyRequest.current?.abort()
+          previousHeight.current = 0
+          setPageError(false)
+          setPaging(false)
+        }
+        if (!last || distant) setEarlier(result.more)
+        setMessages(old => last && !distant ? [...(old ?? []), ...result.messages] : result.messages)
         setFailed(false)
       } catch {
         if (!controller.signal.aborted) setFailed(true)
@@ -195,28 +217,38 @@ export function Thread({ viewer, peer, chat, refresh, anchor, actions, work }: P
     }
     void update()
     return () => controller.abort()
-  }, [viewer, peer, last, loaded, latest, retry, target, atBottom])
+  }, [viewer, peer, last, loaded, latest, retry, target, atBottom, sent])
 
   async function loadEarlier() {
     if (paging || !messages?.length) return
+    const controller = new AbortController()
+    historyRequest.current = controller
     setPaging(true)
     setPageError(false)
     try {
-      const result = await chatRequest<MessagePage>('messages', viewer, { peer, before: messages[0].id })
+      const result = await chatRequest<MessagePage>('messages', viewer, { peer, before: messages[0].id }, controller.signal)
+      if (controller.signal.aborted) return
       previousHeight.current = list.current?.scrollHeight ?? 0
       setMessages(old => [...result.messages, ...(old ?? [])])
       setEarlier(result.more)
     } catch {
-      setPageError(true)
+      if (!controller.signal.aborted) setPageError(true)
     } finally {
-      setPaging(false)
+      if (!controller.signal.aborted) setPaging(false)
     }
   }
 
   useLayoutEffect(() => {
     const node = list.current
     if (!node) return
-    if (target && messages && !positioned.current) {
+    if (sent > followed.current && last >= sent) {
+      followed.current = sent
+      positioned.current = true
+      previousHeight.current = 0
+      stick.current = true
+      node.scrollTop = node.scrollHeight
+      setAtBottom(true)
+    } else if (target && messages && !positioned.current) {
       positioned.current = true
       const item = node.querySelector('[data-message="' + target + '"]')
       if (item) node.scrollTop += item.getBoundingClientRect().top - node.getBoundingClientRect().top - 68
@@ -229,12 +261,14 @@ export function Thread({ viewer, peer, chat, refresh, anchor, actions, work }: P
       node.scrollTop = node.scrollHeight
       setAtBottom(true)
     }
-  }, [messages, target])
+  }, [messages, target, sent, last])
   useReadReceipts(list, viewer, peer, messages, refresh)
   return <>
-    <div ref={list} role="log" aria-label="消息记录" className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain py-4 [overflow-anchor:none]"
+    <div ref={list} role="log" tabIndex={0} aria-label="消息记录" className="no-scrollbar! flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain pb-3 [overflow-anchor:none]"
       onScroll={event => {
         const node = event.currentTarget
+        // Resizing may emit a scroll before ResizeObserver restores the last line.
+        if (node.clientWidth !== viewport.current.width || node.clientHeight !== viewport.current.height) return
         stick.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24
         setAtBottom(stick.current)
       }}>
@@ -246,11 +280,11 @@ export function Thread({ viewer, peer, chat, refresh, anchor, actions, work }: P
       {!messages && !failed && <div role="status" aria-label="正在加载消息" className="flex flex-col gap-4">
         <Skeleton className="h-10 w-1/3" /><Skeleton className="h-10 w-1/2 self-end" />
       </div>}
-      {messages?.length === 0 && <EmptyState title="还没有消息" desc="可以发一条消息、图片或文件" />}
+      {messages?.length === 0 && <EmptyState title="还没有消息" desc="发条消息，或关联一项共同任务" />}
       {messages?.map((message, index) => {
         const next = messages[index + 1]
         return <Fragment key={message.id}>
-          {message.id === boundary && <div className="flex items-center gap-3 text-xs text-muted-foreground">
+          {!sent && message.id === boundary && <div className="flex items-center gap-3 text-xs text-muted-foreground">
             <Separator className="flex-1" />以下为新消息<Separator className="flex-1" />
           </div>}
           <ChatLine message={message} peer={peer} onLoad={follow} actions={actions} highlight={anchor === message.id}
@@ -261,7 +295,7 @@ export function Thread({ viewer, peer, chat, refresh, anchor, actions, work }: P
       })}
     </div>
     {failed && <ChatError title="消息加载失败" retry={() => setRetry(n => n + 1)} />}
-    {(!atBottom || !!chat?.unread) && <div className="flex flex-wrap justify-center gap-2">
+    {(!atBottom || !!chat?.unread) && <div className="flex shrink-0 flex-wrap justify-center gap-2 pb-2">
       {!!chat?.unread && <Button type="button" variant="secondary" size="sm" onClick={() => actions.jump(chat.firstUnread)}>
         {chat.unread} 条未读
       </Button>}

@@ -43,7 +43,7 @@ export function ChatPanel({ panel, close, viewer, contact, work, pick, jump, loa
           {profile ? '仅展示双方可见的项目和该成员在其中的待办' : search ? '与 ' + contact.name + ' 的私聊' : '选择双方都能查看的任务，确认后再发送'}
         </SheetDescription>
       </SheetHeader>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-4">
+      <div className="no-scrollbar! flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-4">
         {search ? <HistorySearch viewer={viewer} peer={contact.username} initialFiles={panel === 'files'} jump={jump} /> :
           <>
             {profile ? <div className="flex min-w-0 items-center gap-3">

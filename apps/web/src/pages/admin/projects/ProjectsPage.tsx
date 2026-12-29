@@ -217,7 +217,7 @@ function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Pro
         className={tab === 'overview' ? 'min-w-0 gap-5' : 'h-full min-w-0 gap-5'}
       >
         <div className="@container flex min-w-0 items-center justify-between gap-2">
-          <div className="-m-1 flex min-w-0 items-center overflow-x-auto p-1">
+          <div className={'-m-1 flex min-w-0 items-center overflow-x-auto p-1' + (chatting ? ' no-scrollbar!' : '')}>
             <TabsList aria-label="日程视图">
               {tabs
                 .filter((key) => key !== 'mine')
@@ -247,7 +247,7 @@ function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Pro
         <TabsContent
           key={tab}
           value={tab}
-          className={chatting ? 'flex min-h-0 min-w-0 flex-col' : tab === 'projects' ? 'flex min-h-96 min-w-0 flex-col' : 'flex min-w-0 flex-col gap-4'}
+          className={chatting ? '@container/chat flex min-h-0 min-w-0 flex-col' : tab === 'projects' ? 'flex min-h-96 min-w-0 flex-col' : 'flex min-w-0 flex-col gap-4'}
         >
           {chatting ? (
             <Suspense fallback={<Skeleton className="flex-1" />}>
