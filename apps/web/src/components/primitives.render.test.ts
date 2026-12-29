@@ -581,12 +581,17 @@ describe('应用外壳', () => {
     const render = (route: '/notes' | '/models') => renderToStaticMarkup(createElement(SidebarProvider, null,
       createElement(MobileNavigation, { route, navigate: () => {} })
     ))
+    const mobile = renderToStaticMarkup(createElement(SidebarProvider, null,
+      createElement(MobileNavigation, { route: '/notes', navigate: () => {}, unread: 125 })
+    ))
+    expect(mobile).toContain('未读消息 125 条')
+    expect(mobile).toContain('99+')
     const notes = render('/notes')
     expect(notes.match(/aria-current="page"/g)).toHaveLength(1)
     expect(notes).toMatch(/aria-current="page"[^>]*>[^]*?笔记<\/button>/)
     const models = render('/models')
     expect(models).not.toContain('aria-current="page"')
-    expect(models).toMatch(/数字员工.*项目.*笔记.*aria-haspopup="dialog".*更多/)
+    expect(models).toMatch(/数字员工.*日程.*笔记.*aria-haspopup="dialog".*更多/)
   })
 
   it('顶栏：当前页面导航在最左，主题切换是最右侧的图文按钮', () => {

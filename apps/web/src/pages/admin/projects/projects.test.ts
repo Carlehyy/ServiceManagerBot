@@ -5,6 +5,7 @@ import { expect, it } from 'vitest'
 import { parseHashTab } from '@/hooks/use-hash-tabs'
 import { directoryGroups, lastSelection, taskTree } from './taskWorkspace'
 import { readView } from './TaskView'
+import { conversationDrafts } from '@/lib/team-chat-drafts'
 import ProjectsPage from './ProjectsPage'
 import { detailTask, dateKey, performance, projectDay, schedule, scheduleChange, tabs, taskRows, type Project } from './model'
 
@@ -35,9 +36,9 @@ const project: Project = {
   tasks: [task, { ...task, id: 'b', mine: false, progress: 12, completedAt: null, due: '2028-02-28' }],
 }
 
-it('项目默认总览，团队成员在项目日历后，原项目和日历书签仍可用', () => {
-  const html = renderToStaticMarkup(createElement(ProjectsPage, { username: 'user1', unread: 127, onUnread: () => {} }))
-  expect(html.match(/项目总览|项目任务|项目日历|团队成员/g)).toEqual(['项目总览', '项目任务', '项目日历', '团队成员'])
+it('项目默认总览，团队沟通在项目日历后，原项目和日历书签仍可用', () => {
+  const html = renderToStaticMarkup(createElement(ProjectsPage, { drafts: conversationDrafts('user1'), username: 'user1', unread: 127, onUnread: () => {} }))
+  expect(html.match(/项目总览|项目任务|项目日历|团队沟通/g)).toEqual(['项目总览', '项目任务', '项目日历', '团队沟通'])
   expect(html.match(/role="tab"/g)).toHaveLength(4)
   expect(html).toContain('未读消息 127 条')
   expect(html).toContain('99+')

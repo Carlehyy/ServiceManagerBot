@@ -3,7 +3,7 @@ import { chatRoot, type Inbox } from '../../../smbot/src/admin/team-chat-contrac
 import { api, ApiError } from './api'
 
 export { messageLimit, chatRoot, chatFileBytes, chatFileCount } from '../../../smbot/src/admin/team-chat-contract'
-export type { ChatAttachment, Contact, RecentChat, ChatMessage, MessagePage } from '../../../smbot/src/admin/team-chat-contract'
+export type { ChatAttachment, QuotedMessage, Contact, RecentChat, ChatMessage, MessagePage } from '../../../smbot/src/admin/team-chat-contract'
 
 export function chatRequest<T>(action: string, viewer: string, data: object, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(action === 'send' ? 90_000 : 12_000)
@@ -12,7 +12,7 @@ export function chatRequest<T>(action: string, viewer: string, data: object, sig
   })
 }
 
-// 普通页面只取总数。打开团队成员时由聊天区接管心跳，同时取最近会话和当前联系人的状态。
+// 普通页面只取总数。打开团队沟通时由聊天区接管心跳，同时取最近会话和当前联系人的状态。
 export function useChatInbox(viewer: string | undefined, onUnread: (count: number) => void, details = false, peer?: string) {
   const [result, setResult] = useState<{ peer?: string; inbox: Inbox }>()
   const [failed, setFailed] = useState(false)

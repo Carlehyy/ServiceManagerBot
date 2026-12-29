@@ -21,7 +21,7 @@ export function Attachment({ file, align, onLoad }: {
     <Bubble align={align} variant="ghost">
       <BubbleContent asChild>
         <DialogTrigger type="button" aria-label={'查看大图 ' + file.name}>
-          <img src={url} alt={file.name} loading="lazy" className="max-h-64 max-w-[min(86cqw,20rem)] cursor-zoom-in object-contain"
+          <img src={url} alt={file.name} loading="lazy" className="max-h-64 max-w-[min(82cqw,20rem)] cursor-zoom-in object-contain"
             onLoad={onLoad} onError={() => setBroken(true)} />
         </DialogTrigger>
       </BubbleContent>
@@ -37,7 +37,7 @@ export function Attachment({ file, align, onLoad }: {
       </DialogFooter>
     </DialogContent>
   </Dialog>
-  return <Bubble align={align} variant="outline">
+  return <Bubble align={align} variant="outline" className="max-w-full">
     <BubbleContent asChild>
       <a href={download} download={file.name} aria-label={'下载 ' + file.name} className="flex items-center gap-3">
         <FileType aria-hidden="true" type={getFileType(file.name)} size="sm" />

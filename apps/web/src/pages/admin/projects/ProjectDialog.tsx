@@ -57,7 +57,8 @@ export function ProjectDialog({
   const project = editor.project
   const [projectId, setProjectId] = useState(() => project?.id ?? creationProject(owned, '')?.id ?? '')
   const destination = owned.find((p) => p.id === projectId)
-  const [title, setTitle] = useState(projectMode ? (project?.name ?? '') : (task?.title ?? ''))
+  const message = editor.type === 'task' && !task ? editor.fromMessage : undefined
+  const [title, setTitle] = useState(projectMode ? (project?.name ?? '') : (task?.title ?? message?.split(/\r?\n/)[0]?.slice(0, 160) ?? ''))
   const [description, setDescription] = useState(task?.description ?? '')
   const [priority, setPriority] = useState(task?.priority ?? 'normal')
   const day = (editor.type === 'task' && editor.day) || ''
@@ -107,7 +108,7 @@ export function ProjectDialog({
           projectRevision: destination?.revision,
           revision: task?.revision,
         })
-        if (!task && editor.type === 'task' && editor.fromCalendar) taskId = result.id
+        if (!task && editor.type === 'task' && (editor.fromCalendar || editor.fromMessage)) taskId = result.id
       }
       toast.success(
         remove
@@ -199,6 +200,7 @@ export function ProjectDialog({
                   </Field>
                 )}
                 <Field>
+                  {message && <FieldDescription>仅带入所选消息的首行，请核对标题、负责人和日期。保存后项目成员可见。</FieldDescription>}
                   <FieldLabel htmlFor="edit-assignee">负责人</FieldLabel>
                   <MemberPicker id="edit-assignee" value={assignee} me={data.me} change={setAssignee} />
                   {suggested && suggested.username !== assignee.username && (

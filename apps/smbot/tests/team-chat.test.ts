@@ -6,6 +6,7 @@ import Fastify from "fastify"
 import { afterEach, expect, it } from "vitest"
 import type { PlatformAccount } from "../src/admin/auth.js"
 import { chatRoot, messageLimit } from "../src/admin/team-chat-contract.js"
+import { registerProjectRoutes } from "../src/admin/projects.js"
 import { registerTeamChatRoutes } from "../src/admin/team-chat.js"
 
 const cleanup: Array<() => Promise<void>> = []
@@ -27,7 +28,9 @@ function setup() {
       const a = people[Number(req.headers.member) - 1]
       req.authUser = a ? { ...a, displayName: a.name! } : null
     })
-    registerTeamChatRoutes(app, { listPlatformAccounts: () => people }, file, () => now)
+    const auth = { listPlatformAccounts: () => people }
+    const access = registerProjectRoutes(app, auth, join(dir, "projects.db"))
+    registerTeamChatRoutes(app, auth, file, () => now, access)
     return app
   }
   let app = start()
@@ -47,7 +50,10 @@ function setup() {
   const fetchFile = (id: number, fileId: string, origin?: string) => app.inject({
     method: "GET", url: chatRoot + "/files/" + fileId, headers: { member: String(id), ...(origin && { origin }) },
   })
-  return { file, people, post, inbox, send, history, fetchFile, tick: (ms: number) => { now += ms },
+  const project = (id: number, method: "POST" | "GET" | "DELETE", path: string, payload?: object) => app.inject({
+    method, url: "/api/admin/projects" + path, headers: { member: String(id) }, ...(payload && { payload }),
+  })
+  return { file, people, post, inbox, send, history, fetchFile, project, tick: (ms: number) => { now += ms },
     restart: async () => { await app.close(); app = start() } }
 }
 
@@ -201,4 +207,64 @@ it("拒绝路径、空文件、非法编码、数量超限和合计超限，失�
     expect((await post(1, "send", { peer: "user2", clientId: randomUUID(), text: "也不发送", files })).statusCode).toBe(400)
   }
   expect(await inbox(2)).toEqual({ recent: [], unread: 0 })
+})
+
+it("55 条未读从第一条定位，只确认本人看到的消息，不能误清另一会话或较早未加载的消息", async () => {
+  const { send, inbox, history, post } = setup()
+  const foreign = (await send(3, 2, "其他会话")).json().id
+  const ids = []
+  for (let n = 1; n <= 55; n++) ids.push((await send(1, 2, "未读" + n)).json().id)
+  expect((await inbox(2)).recent[0]).toMatchObject({ unread: 55, firstUnread: ids[0] })
+  const page = await history(2, 1, { around: ids[0] })
+  expect(page.messages[0]).toMatchObject({ text: "未读1", unread: true })
+  expect(page.messages).toHaveLength(50)
+  await post(2, "seen", { peer: "user1", ids: [ids[0],ids[54],foreign] })
+  await post(2, "seen", { peer: "user1", ids: [ids[0]] })
+  expect(await inbox(2)).toMatchObject({ unread: 54, recent: [{ unread: 53, firstUnread: ids[1] }, { unread: 1 }] })
+  expect((await post(2,"messages",{peer:"user1",around:foreign})).statusCode).toBe(404)
+})
+
+it("分页通讯录与单方置顶，引用重试与消息、附件搜索只限会话双方", async () => {
+  const { post, history, send, inbox, restart } = setup()
+  const first = (await send(1,2,"确认报告")).json().id
+  const body = { clientId: randomUUID(), text: "已收到", peer: "user1", reply: first,
+    files: [{name:"报告.PDF", data:"eHl6"}] }
+  expect((await post(2,"send",body)).statusCode).toBe(200)
+  expect((await post(2,"send",body)).statusCode).toBe(200)
+  expect((await post(2,"send",{...body,reply:undefined})).statusCode).toBe(409)
+  expect((await post(3,"send",{...body,clientId:randomUUID()})).statusCode).toBe(404)
+  await send(3,1,"别的对话")
+  await post(1,"pin",{peer:"user2", pinned:true})
+  await restart()
+  expect((await inbox(1)).recent[0]).toMatchObject({ username:"user2", pinned:true })
+  expect((await inbox(2)).recent[0].pinned).toBeFalsy()
+  expect((await history(1,2)).messages[1].reply).toMatchObject({id:first,text:"确认报告",mine:true})
+  const search = async (id:number, peer:string, q:string, files=false) =>
+    (await post(id,"find",{peer,q,files})).json().messages
+  expect(await search(1,"user2","报告")).toHaveLength(2)
+  expect(await search(1,"user2","pdf",true)).toHaveLength(1)
+  expect(await search(1,"user2","已收到",true)).toHaveLength(0)
+  expect(await search(3,"user1","报告")).toEqual([])
+  expect((await post(1,"directory",{})).json().members.map((m:{username:string})=>m.username).sort()).toEqual(["user2","user3"])
+})
+
+it("任务卡片随双方项目权限失效，私聊附件必须选定可写项目且只能由会话成员保存", async () => {
+  const { post, history, project } = setup()
+  const pid = (await project(1,"POST","",{name:"共同评审"})).json().id
+  const task = (await project(1,"POST","/"+pid+"/tasks",{
+    title:"核对",description:"",priority:"normal",assignee:"user2",due:"",start:"",
+  })).json().id
+  const body = { peer:"user2", text:"", task, clientId:randomUUID(), files:[{name:"记录.txt",data:"eHl6"}] }
+  expect((await post(1,"send",{...body,peer:"user3"})).statusCode).toBe(404)
+  expect((await post(1,"send",body)).statusCode).toBe(200)
+  const [card] = (await history(2,1)).messages
+  expect(card.task).toBe(task)
+  const link = {peer:"user2",file:card.files[0].id,project:pid,task:""}
+  expect((await post(3,"save-file",link)).statusCode).toBe(404)
+  expect((await post(2,"save-file",{...link,peer:"user1"})).statusCode).toBe(404)
+  expect((await post(1,"save-file",link)).statusCode).toBe(200)
+  expect((await project(1,"GET","/"+pid+"/files")).json()).toMatchObject([{name:"记录.txt"}])
+  expect((await project(1,"DELETE","/tasks/"+task,{revision:1})).statusCode).toBe(200)
+  expect((await history(2,1)).messages[0].task).toBeNull()
+  expect((await post(1,"send",{...body,clientId:randomUUID()})).statusCode).toBe(404)
 })

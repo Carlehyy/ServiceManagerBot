@@ -15,7 +15,7 @@ export type Tab = (typeof tabs)[number]
 export type Row = ProjectTask & { project: Project }
 export type Editor =
   | { type: 'project'; project?: Project }
-  | { type: 'task'; project?: Project; task?: Row; day?: string; milestone?: boolean; suggested?: ProjectMember; fromCalendar?: boolean }
+  | { type: 'task'; project?: Project; task?: Row; day?: string; milestone?: boolean; fromMessage?: string; suggested?: ProjectMember; fromCalendar?: boolean }
   | { type: 'detail'; task: Row; parentScroll?: number }
 
 export function taskRows(projects: Project[], mine = false): Row[] {

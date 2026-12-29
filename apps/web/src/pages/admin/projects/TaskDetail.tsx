@@ -1,3 +1,4 @@
+import { MessageCircle } from 'lucide-react'
 import { EventResults } from './EventResults'
 import { conflicts } from './coordination'
 import { TaskEvents } from '../smart-routing/EventsPanel'
@@ -29,12 +30,14 @@ import {
 
 export function TaskDetail({
   task,
+  contact,
   parentScroll,
   edit,
   close,
   refresh,
 }: {
   task: Row
+  contact?: (task: Row) => void
   parentScroll?: number
   edit: (e: Editor) => void
   close: () => void
@@ -104,6 +107,11 @@ export function TaskDetail({
             {!task.group && (
               <span className="flex min-w-0 items-center gap-1">
                 <Person member={task.assignee} /> 负责
+                {contact && task.assignee.username && (
+                  <Button type="button" variant="outline" size="xs" disabled={busy} onClick={() => contact(task)}>
+                    <MessageCircle />联系负责人
+                  </Button>
+                )}
               </span>
             )}
             <span>{task.due ? '截止 ' + task.due : taskDate(task)}</span>

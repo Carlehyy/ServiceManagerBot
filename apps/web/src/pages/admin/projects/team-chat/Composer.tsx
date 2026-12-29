@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Paperclip, Send, X } from 'lucide-react'
+import type { ChatDrafts, Draft } from '@/lib/team-chat-drafts'
+import type { SharedWork } from './conversation'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { ClipboardList, Paperclip, Plus, Send, X } from 'lucide-react'
 import { Spinner } from '@/components/spinner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -19,29 +22,47 @@ function encode(file: File) {
   })
 }
 
-export function Composer({ viewer, peer, sent, children }: {
+export function Composer({ viewer, peer, name, sent, children, drafts, draft, work, choose }: {
+  drafts: ChatDrafts
+  draft?: Draft
+  work: SharedWork
+  choose: () => void
+  name: string
   viewer: string
   peer: string
   sent: () => void
   children: ReactNode
 }) {
   const input = useRef<HTMLTextAreaElement>(null)
-  const [text, setText] = useState('')
+  const text = draft?.text ?? ''
+  const task = draft?.task ? work.tasks.get(draft.task) : undefined
+  const initial = useRef(draft?.files)
+  const mounted = useRef(false)
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
   const [warning, setWarning] = useState('')
-  const receipt = useRef<string>(undefined)
   const previews = useRef<FileWithPreview[]>([])
   const [{ files, isDragging }, upload] = useFileUpload({
     multiple: true,
-    onFilesChange: next => { previews.current = next },
+    onFilesChange: next => {
+      previews.current = next
+      if (mounted.current) patch({ files: next.map(item => item.file as File) })
+    },
   })
-  useEffect(() => () => {
-    for (const item of previews.current) if (item.preview) URL.revokeObjectURL(item.preview)
+  useEffect(() => {
+    mounted.current = true
+    if (initial.current?.length) upload.addFiles(initial.current)
+    return () => {
+      mounted.current = false
+      for (const item of previews.current) if (item.preview) URL.revokeObjectURL(item.preview)
+    }
   }, [])
-  const ready = !!text.trim() || files.length > 0
-  function edit() {
-    receipt.current = undefined
+  useEffect(() => {
+    if (draft?.reply || draft?.task) input.current?.focus({ preventScroll: true })
+  }, [draft?.reply, draft?.task])
+  const ready = (!draft?.task || !!task) && (!!text.trim() || files.length > 0 || !!task)
+  function patch(changes: Partial<Draft>) {
+    drafts.write(peer, { text: '', ...drafts.read().get(peer), ...changes, name, clientId: undefined })
     setWarning('')
     setFailed(false)
   }
@@ -57,7 +78,6 @@ export function Composer({ viewer, peer, sent, children }: {
     if (all.reduce((sum, f) => sum + f.size, 0) > chatFileBytes) return setWarning('附件合计不能超过 8 MB')
     if (next.some(f => files.some(item => item.file.name === f.name && item.file.size === f.size)))
       return setWarning('已有同名且大小相同的附件，请先移除或重命名')
-    edit()
     upload.addFiles(next)
     input.current?.focus()
   }
@@ -70,13 +90,15 @@ export function Composer({ viewer, peer, sent, children }: {
     setWarning('')
     try {
       // 响应丢失后使用同一请求编号，编辑正文或更换附件才算新消息。
-      receipt.current ??= requestId()
+      const clientId = draft?.clientId ?? requestId()
+      drafts.write(peer, { text, ...draft, clientId })
       const attachments = await Promise.all(files.map(item => encode(item.file as File)))
-      await chatRequest('send', viewer, { peer, clientId: receipt.current, text, files: attachments })
-      edit()
-      upload.clearFiles()
-      setText('')
-      sent()
+      await chatRequest('send', viewer, { peer, clientId, text, files: attachments, reply: draft?.reply?.id, task: draft?.task })
+      if (drafts.read().get(peer)?.clientId === clientId) {
+        if (mounted.current) upload.clearFiles()
+        drafts.write(peer)
+      }
+      if (mounted.current) sent()
     } catch {
       setFailed(true)
     } finally {
@@ -100,6 +122,17 @@ export function Composer({ viewer, peer, sent, children }: {
     }}>
     {children}
     <div className="flex shrink-0 flex-col gap-2 pt-2">
+      {draft?.reply && <div className="flex items-center gap-2 border-s-2 ps-2 text-xs text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate">回复 {draft.reply.mine ? '我' : peer} · {draft.reply.text}</span>
+        <Button type="button" size="icon-xs" variant="ghost" aria-label="取消引用" disabled={pending}
+          onClick={() => patch({ reply: undefined })}><X /></Button>
+      </div>}
+      {draft?.task && <div className="flex items-center gap-2 text-sm">
+        <ClipboardList className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{task ? task.project.name + ' · ' + task.title : '关联任务不可用，请移除后重选'}</span>
+        <Button type="button" size="icon-xs" variant="ghost" aria-label="移除关联任务" disabled={pending}
+          onClick={() => patch({ task: undefined })}><X /></Button>
+      </div>}
       {failed && <ChatError title="消息发送失败" retry={() => void submit()} />}
       {warning && <p className="text-xs text-destructive" role="alert">{warning}</p>}
       <Input {...upload.getInputProps()} className="hidden" aria-label="选择附件" disabled={pending}
@@ -107,6 +140,7 @@ export function Composer({ viewer, peer, sent, children }: {
           if (event.target.files) add(event.target.files)
           event.target.value = ''
         }} />
+      {files.length > 0 && <p className="text-xs text-muted-foreground">附件仅暂存在本页，刷新或关闭前请先发送。</p>}
       {files.length > 0 && <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto p-1" aria-label="待发送附件">
         {files.map(({ file, id, preview }) => <div className="flex min-w-0 max-w-full items-center gap-2" key={id}>
           {/^image\/(png|gif|jpeg|webp)$/.test(file.type) ?
@@ -118,13 +152,13 @@ export function Composer({ viewer, peer, sent, children }: {
             <span className="text-xs text-muted-foreground">{formatBytes(file.size, 1)}</span>
           </div>
           <Button type="button" size="icon-xs" variant="ghost" aria-label={'移除 ' + file.name}
-            disabled={pending} onClick={() => { edit(); upload.removeFile(id) }}><X /></Button>
+            disabled={pending} onClick={() => upload.removeFile(id)}><X /></Button>
         </div>)}
       </div>}
       <InputGroup className={isDragging ? 'bg-accent' : undefined}>
         <InputGroupTextarea ref={input} value={text} readOnly={pending} maxLength={messageLimit}
           className="max-h-32" aria-label="输入消息" placeholder="输入消息，或粘贴图片"
-          onChange={e => { setText(e.target.value); edit() }}
+          onChange={e => patch({ text: e.target.value })}
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               event.preventDefault()
@@ -132,13 +166,30 @@ export function Composer({ viewer, peer, sent, children }: {
             }
           }} />
         <InputGroupAddon align="block-end">
-          <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={upload.openFileDialog}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" variant="ghost" size="icon" aria-label="添加内容" className="md:hidden" disabled={pending}><Plus /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem onSelect={upload.openFileDialog}><Paperclip />附件</DropdownMenuItem>
+              <DropdownMenuItem onSelect={choose}><ClipboardList />关联任务</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button type="button" variant="ghost" size="sm" className="hidden md:inline-flex" disabled={pending} onClick={upload.openFileDialog}
             title="选择或拖入文件，合计不超过 8 MB"><Paperclip data-icon="inline-start" />附件</Button>
+          <Button type="button" variant="ghost" size="sm" className="hidden md:inline-flex" disabled={pending} onClick={choose}>
+            <ClipboardList data-icon="inline-start" />关联任务
+          </Button>
           <span role="status" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
             {isDragging ? '松开添加附件' : text.length >= messageLimit - 100 ? `${text.length} / ${messageLimit}` :
               files.length ? formatBytes(files.reduce((n, f) => n + f.file.size, 0), 1) + ' / 8 MB' :
               <span className="hidden lg:inline">Shift + Enter 换行</span>}
           </span>
+          {draft && <Button type="button" variant="ghost" size="xs" disabled={pending} onClick={() => {
+            upload.clearFiles()
+            drafts.write(peer)
+            input.current?.focus()
+          }}>放弃草稿</Button>}
           <Button type="submit" variant={ready ? 'default' : 'secondary'} aria-disabled={!ready} disabled={pending}>
             {pending ? <Spinner data-icon="inline-start" /> : <Send data-icon="inline-start" />}{pending ? '发送中' : '发送'}
           </Button>

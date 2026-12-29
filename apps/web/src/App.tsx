@@ -1,9 +1,10 @@
 import { toast } from 'sonner'
 import { IslandDesk } from '@/components/IslandDesk'
 import { island, closeIslandStream } from '@/lib/island'
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ElementType } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ElementType } from 'react'
 import { api, type AuthRole, type AuthUserView } from '@/lib/api'
 import { isManagedPath, needsAnchorNotify, normalizeRoute, BEFORE_PAGE_CHANGE, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath, type WorkspaceRedirect } from '@/lib/router'
+import { conversationDrafts } from '@/lib/team-chat-drafts'
 import { useChatInbox } from '@/lib/team-chat'
 import { FEEDBACK_CHANGED_EVENT } from '@/lib/feedback'
 import { fetchPendingFeedbackCount } from '@/lib/feedbackApi'
@@ -386,6 +387,18 @@ export function App() {
 
   const inMembers = route === '/todo' && section.split('/')[0] === 'members'
   const chatUser = !island && user?.role === 'user' && !user.mustChangePassword ? user.username : undefined
+  // Keep pending files across in-app navigation, never across user changes or reloads.
+  const chatDrafts = useMemo(() => conversationDrafts(chatUser ?? ''), [chatUser])
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if ([...chatDrafts.read().values()].some(d => d.files?.length)) {
+        event.preventDefault()
+        event.returnValue = true
+      }
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [chatDrafts])
   useChatInbox(inMembers ? undefined : chatUser, setChatUnread)
 
   const RoutePage = ROUTE_PAGES[route] ?? DashboardPage
@@ -457,7 +470,7 @@ export function App() {
                 {/* 用户管理页要知道当前登录账号：自己所在的一行不给重置密码与停用（规则见 PlatformUsersTable 的 accountActions）。 */}
                 <div key={route} className={fillsWorkspace || fitProjectView ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
                   {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
-                    : route === '/todo' ? <ProjectsPage key={user.username} username={user.username} unread={chatUnread} onUnread={setChatUnread} />
+                    : route === '/todo' ? <ProjectsPage drafts={chatDrafts} key={user.username} username={user.username} unread={chatUnread} onUnread={setChatUnread} />
                     : route === '/user-portrait' ? <PortraitPage revision={portrait?.revision} key={user.username} username={user.username} onModels={() => navigate('/models')} />
                     : route === '/notes' ? <NotesPage key={user.username} username={user.username} />
                     : route === '/integrations' ? <IntegrationsPage key={user.username} username={user.username} />
@@ -465,7 +478,7 @@ export function App() {
                 </Suspense></div>
               </div>
             </div>
-            {user.role === 'user' && <MobileNavigation route={route} navigate={navigate} />}
+            {user.role === 'user' && <MobileNavigation route={route} navigate={navigate} unread={chatUnread} />}
           </SidebarInset>
         </WorkspaceShell>
         {user.role === 'user' && <Suspense fallback={null}><DecisionNotices key={user.username} username={user.username} slot={decisionSlot}/></Suspense>}

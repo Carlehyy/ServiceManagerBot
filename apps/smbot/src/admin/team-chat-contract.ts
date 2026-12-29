@@ -11,6 +11,8 @@ export interface Contact {
 }
 
 export interface RecentChat extends Contact {
+  firstUnread?: number
+  pinned?: boolean
   latest: number
   preview: string
   time: number
@@ -23,7 +25,15 @@ export interface Inbox {
   contact?: Contact
 }
 
+export interface QuotedMessage {
+  id: number
+  mine: boolean
+  text: string
+}
 export interface ChatMessage {
+  reply?: QuotedMessage
+  task?: string | null
+  unread?: boolean
   files?: ChatAttachment[]
   id: number
   mine: boolean

@@ -1,3 +1,5 @@
+import type { ChatDrafts } from '@/lib/team-chat-drafts'
+import { chatAddress, chatPeer } from './team-chat/conversation'
 import { DraftProvider } from './drafts'
 import { projectAddress, projectRoute } from './coordination'
 import type { CalendarMemory } from './Schedules'
@@ -5,7 +7,7 @@ import { routeLabel } from '@/lib/router'
 import { isValid, parseISO } from 'date-fns'
 import { projectRequest } from './request'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarDays, ChartNoAxesCombined, FolderPlus, ListChecks, RefreshCw, UsersRound } from 'lucide-react'
+import { CalendarDays, ChartNoAxesCombined, FolderPlus, ListChecks, RefreshCw, MessagesSquare } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { useHashTabs, subscribeHashChange } from '@/hooks/use-hash-tabs'
@@ -31,7 +33,7 @@ const nav = {
   overview: ['项目总览', ChartNoAxesCombined],
   projects: ['项目任务', ListChecks],
   calendar: ['项目日历', CalendarDays],
-  members: ['团队成员', UsersRound],
+  members: ['团队沟通', MessagesSquare],
 } as const
 
 function Loading() {
@@ -44,17 +46,21 @@ function Loading() {
   )
 }
 
-type Props = { username: string; unread: number; onUnread: (count: number) => void }
+type Props = { drafts: ChatDrafts; username: string; unread: number; onUnread: (count: number) => void }
 
 export default function ProjectsPage(props: Props) {
   return <DraftProvider username={props.username}><ProjectsContent {...props} /></DraftProvider>
 }
 
-function ProjectsContent({ username, unread, onUnread }: Props) {
+function ProjectsContent({ username, unread, onUnread, drafts }: Props) {
   const [route, select] = useHashTabs(tabs, 'overview')
   const tab = route === 'mine' ? 'projects' : route
   const chatting = tab === 'members'
   const [address, setAddress] = useState(() => (typeof window === 'undefined' ? '' : location.hash))
+  const lastChat = useRef('')
+  useEffect(() => {
+    if (address === '#members' || address.startsWith('#members/')) lastChat.current = chatPeer(address)
+  }, [address])
   const returnHash = useRef('')
   useEffect(
     () =>
@@ -78,6 +84,7 @@ function ProjectsContent({ username, unread, onUnread }: Props) {
   const [editor, setEditor] = useState<Editor>()
   const edit = useCallback((next?: Editor) => {
     setEditor(next)
+    if (location.hash.startsWith('#members')) return
     if (next?.type === 'detail') {
       const base = location.hash.split('/')[0] || '#overview'
       const from = projectRoute(location.hash)
@@ -127,7 +134,6 @@ function ProjectsContent({ username, unread, onUnread }: Props) {
     }
   }, [])
   useEffect(() => {
-    if (chatting) return
     void refresh()
     const active = () => {
       if (!document.hidden) void refresh()
@@ -180,6 +186,10 @@ function ProjectsContent({ username, unread, onUnread }: Props) {
     if (tab === 'projects' && /^#(projects|mine)(\/|$)/.test(address) && !linkedTask) lastView.current = address
   }, [tab, address, linkedTask])
   const open = (key: Tab) => {
+    if (key === 'members' && lastChat.current) {
+      window.location.hash = chatAddress(lastChat.current)
+      return
+    }
     if (key === 'projects' && data) {
       if (!lastView.current) return go(lastSelection(data))
       window.location.hash = lastView.current
@@ -190,7 +200,14 @@ function ProjectsContent({ username, unread, onUnread }: Props) {
     document.getElementById('admin-main')?.scrollTo({ top: 0 })
   }
   const props = { refresh, edit, complete, pending, go }
-  const current = !chatting && detailTask(data?.projects ?? [], editor, selected, linkedTask)
+  const current = detailTask(data?.projects ?? [], editor, selected, chatting ? undefined : linkedTask)
+  const contact = (task: Row) => {
+    const peer = task.assignee.username
+    const previous = drafts.read().get(peer)
+    drafts.write(peer, { text: '', ...previous, name: task.assignee.name, task: task.id, clientId: undefined })
+    setEditor(undefined)
+    window.location.hash = chatAddress(peer)
+  }
   return (
     <WorkspaceProjectIds.Provider value={projectIds}>
       <h1 className="sr-only">{routeLabel('/todo')}</h1>
@@ -234,7 +251,8 @@ function ProjectsContent({ username, unread, onUnread }: Props) {
         >
           {chatting ? (
             <Suspense fallback={<Skeleton className="flex-1" />}>
-              <TeamChat viewer={username} onUnread={onUnread} />
+              <TeamChat viewer={username} onUnread={onUnread} peer={chatPeer(address)} drafts={drafts}
+                data={data} failedProjects={failed} edit={edit} refreshProjects={refresh} />
             </Suspense>
           ) : failed ? (
             <Alert variant="destructive">
@@ -289,7 +307,7 @@ function ProjectsContent({ username, unread, onUnread }: Props) {
         </TabsContent>
       </WorkspaceTabs>
       {current && (
-        <TaskDetail key={current.id} task={current} edit={edit} close={() => edit(undefined)} refresh={refresh}
+        <TaskDetail key={current.id} task={current} contact={current.assignee.username === username ? undefined : contact} edit={edit} close={() => edit(undefined)} refresh={refresh}
           parentScroll={editor?.type === 'detail' ? editor.parentScroll : undefined} />
       )}
       {data && editor && editor.type !== 'detail' && (

@@ -1,28 +1,32 @@
 import { mkdirSync } from "node:fs"
 import { dirname } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import type { FastifyInstance } from "fastify"
+import { messages, MissingMember, requireMessage } from "./team-chat-history.js"
+import type { Projects } from "./projects.js"
+import { ProjectError } from "./project-state.js"
+import type { FastifyInstance, FastifyRequest } from "fastify"
 import { z } from "zod"
 import { DEFAULT_USER, isSameOriginRequest, type AuthService, type PlatformAccount } from "./auth.js"
-import { listAttachments, ReplayConflict, saveMessage, uploads } from "./team-chat-files.js"
+import { ReplayConflict, saveMessage, uploads } from "./team-chat-files.js"
 import { detectImageMime } from "./feedback-store.js"
-import { chatRoot, messageLimit, type Contact, type Inbox, type MessagePage } from "./team-chat-contract.js"
+import { chatRoot, messageLimit, type Contact, type Inbox } from "./team-chat-contract.js"
 
 type Directory = Pick<AuthService, "listPlatformAccounts">
 // 两个 HTTP 入口共用同一账号服务。在线只代表最近收到网页心跳，重启后重新判断。
 const presence = new WeakMap<Directory, Map<number, number>>()
-const pageSize = 50
 const viewer = z.string().min(1).max(128)
 const peer = viewer
 const cursor = z.int().positive()
 const inbox = z.strictObject({ viewer, details: z.boolean(), peer: peer.optional() })
 const search = z.strictObject({ viewer, q: z.string().max(80).trim().min(1) })
-const history = z.strictObject({ viewer, peer, before: cursor.optional(), after: cursor.optional() })
-  .refine(v => !(v.before && v.after))
+const history = z.strictObject({ viewer, peer, before: cursor.optional(), after: cursor.optional(), around: cursor.optional() })
+  .refine(v => [v.before, v.after, v.around].filter(Boolean).length <= 1)
+const findMessages = z.strictObject({ viewer, peer, q: z.string().trim().max(100), files: z.boolean(), before: cursor.optional() })
+  .refine(v => v.files || !!v.q)
 const send = z.strictObject({
-  viewer, peer, clientId: z.uuid(), files: uploads.optional(),
+  viewer, peer, clientId: z.uuid(), task: z.uuid().optional(), reply: cursor.optional(), files: uploads.optional(),
   text: z.string().max(messageLimit).trim().refine(v => !/\p{Cc}/u.test(v.replace(/[\r\n\t]/g, ""))),
-}).refine(body => !!body.text || !!body.files?.length)
+}).refine(body => !!body.text || !!body.task || !!body.files?.length)
 const read = z.strictObject({ viewer, peer, through: cursor })
 
 function open(file: string) {
@@ -46,6 +50,12 @@ function open(file: string) {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS thread ON messages(min(sender,recipient), max(sender,recipient), id);
       CREATE INDEX IF NOT EXISTS unread ON messages(recipient,sender,id) WHERE unread=1;
+      CREATE TABLE IF NOT EXISTS message_links(
+        message INTEGER PRIMARY KEY REFERENCES messages(id), task TEXT, reply INTEGER REFERENCES messages(id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS pins(
+        viewer INTEGER NOT NULL, peer INTEGER NOT NULL, PRIMARY KEY(viewer, peer)
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS recent(
         viewer INTEGER NOT NULL, peer INTEGER NOT NULL, latest INTEGER NOT NULL REFERENCES messages(id),
         PRIMARY KEY(viewer, peer)
@@ -62,26 +72,7 @@ function open(file: string) {
   }
 }
 
-function messages(db: DatabaseSync, me: number, other: number, query: z.infer<typeof history>): MessagePage {
-  // 首屏和向上翻页取最近一页；断线后按升序补齐中间每一页。
-  const forward = !!query.after
-  const rows = db.prepare(`
-    SELECT id,sender,text,time FROM messages
-    WHERE min(sender,recipient)=? AND max(sender,recipient)=? AND id ${forward ? ">" : "<"} ?
-    ORDER BY id ${forward ? "ASC" : "DESC"} LIMIT ?
-  `).all(Math.min(me, other), Math.max(me, other), query.after ?? query.before ?? Number.MAX_SAFE_INTEGER, pageSize + 1)
-  const page = rows.slice(0, pageSize)
-  if (!forward) page.reverse()
-  const files = listAttachments(db, page.map(row => Number(row.id)))
-  return {
-    messages: page.map(row => ({
-      id: Number(row.id), files: files.get(Number(row.id)), mine: row.sender === me, text: String(row.text), time: Number(row.time),
-    })),
-    more: rows.length > pageSize,
-  }
-}
-
-export function registerTeamChatRoutes(app: FastifyInstance, auth: Directory, file: string, now = Date.now) {
+export function registerTeamChatRoutes(app: FastifyInstance, auth: Directory, file: string, now = Date.now, projectFor?: (id: number) => Projects) {
   const seen = presence.get(auth) ?? new Map<number, number>()
   presence.set(auth, seen)
   let database: DatabaseSync | undefined
@@ -98,7 +89,7 @@ export function registerTeamChatRoutes(app: FastifyInstance, auth: Directory, fi
 
   function route<T extends { viewer: string }>(
     path: string, schema: z.ZodType<T>,
-    action: (body: T, context: Context) => unknown,
+    action: (body: T, context: Context, req: FastifyRequest) => unknown,
   ) {
     app.post(chatRoot + path, { bodyLimit: path === "/send" ? 12 * 1024 * 1024 : 32 * 1024 }, async (req, reply) => {
       reply.header("cache-control", "no-store")
@@ -131,9 +122,10 @@ export function registerTeamChatRoutes(app: FastifyInstance, auth: Directory, fi
           username: a.username, name: a.name?.trim() || a.username, avatarRef: a.avatarRef,
           online: !a.mustChangePassword && (seen.get(a.id) ?? -Infinity) > time - 60_000,
         })
-        return action(body, { me: me.id, members, contact, find, peerId })
+        return action(body, { me: me.id, members, contact, find, peerId }, req)
       } catch (error) {
-        if (error instanceof MissingMember) return reply.code(404).send({ error: "该成员已不可用" })
+        if (error instanceof ProjectError) return reply.code(error.status).send({ error: error.message })
+        if (error instanceof MissingMember) return reply.code(404).send({ error: "成员或内容已不可用" })
         if (error instanceof ReplayConflict) return reply.code(409).send({ error: "该消息已提交，请刷新页面" })
         return reply.code(503).send({ error: "私聊暂时不可用，请稍后重试" })
       }
@@ -148,26 +140,44 @@ export function registerTeamChatRoutes(app: FastifyInstance, auth: Directory, fi
     return { members: matches.slice(0, 30).map(contact), more: matches.length > 30 }
   })
 
+  route("/directory", z.strictObject({ viewer, offset: z.int().min(0).optional() }), ({ offset = 0 }, { members, contact }) => {
+    const all = [...members.values()].sort((a,b) => (a.name || a.username).localeCompare(b.name || b.username, "zh-CN")
+      || a.username.localeCompare(b.username))
+    return { members: all.slice(offset, offset + 50).map(contact), more: all.length > offset + 50 }
+  })
+
+  route("/pin", z.strictObject({ viewer, peer, pinned: z.boolean() }), ({ peer, pinned }, { me, peerId }) => {
+    const other = peerId(peer)
+    const db = store()
+    if (pinned) db.prepare("INSERT OR IGNORE INTO pins SELECT viewer,peer FROM recent WHERE viewer=? AND peer=?").run(me, other)
+    else db.prepare("DELETE FROM pins WHERE viewer=? AND peer=?").run(me, other)
+    return { ok: true }
+  })
+
   route("/inbox", inbox, ({ details, peer }, { me, members, contact, find }): Inbox => {
     seen.set(me, now())
     const db = store()
     const counts = new Map<number, number>()
-    for (const row of db.prepare("SELECT sender, count(*) n FROM messages WHERE recipient=? AND unread=1 GROUP BY sender").all(me)) {
+    const first = new Map<number, number>()
+    for (const row of db.prepare("SELECT sender, count(*) n, min(id) first FROM messages WHERE recipient=? AND unread=1 GROUP BY sender").all(me)) {
+      if (details) first.set(Number(row.sender), Number(row.first))
       if (members.has(Number(row.sender))) counts.set(Number(row.sender), Number(row.n))
     }
     const unread = [...counts.values()].reduce((n, v) => n + v, 0)
     if (!details) return { unread }
     const recent = db.prepare(`
-      SELECT peer, latest, time,
+      SELECT peer, latest, time, EXISTS(SELECT 1 FROM pins p WHERE p.viewer=recent.viewer AND p.peer=recent.peer) pinned,
         CASE WHEN text<>'' THEN substr(text,1,80)
+          WHEN EXISTS(SELECT 1 FROM message_links WHERE message=latest AND task IS NOT NULL) THEN '[任务]'
           ELSE (SELECT CASE WHEN image THEN '[图片]' ELSE '[文件] ' || name END
                 FROM attachments WHERE message=latest AND position=0) END preview
       FROM recent
-      JOIN messages ON messages.id=recent.latest WHERE viewer=? ORDER BY latest DESC
+      JOIN messages ON messages.id=recent.latest WHERE viewer=? ORDER BY pinned DESC,latest DESC
     `).all(me).flatMap(row => {
       const member = members.get(Number(row.peer))
       return member ? [{
         ...contact(member), latest: Number(row.latest), preview: String(row.preview),
+        pinned: !!row.pinned, firstUnread: first.get(member.id),
         time: Number(row.time), unread: counts.get(member.id) ?? 0,
       }] : []
     })
@@ -175,8 +185,39 @@ export function registerTeamChatRoutes(app: FastifyInstance, auth: Directory, fi
     return { unread, recent, contact: other ? contact(other) : undefined }
   })
 
-  route("/messages", history, (body, { me, peerId }) => messages(store(), me, peerId(body.peer), body))
-  route("/send", send, (body, { me, peerId }) => saveMessage(store(), me, peerId(body.peer), now(), body))
+  function page(body: z.infer<typeof history> | z.infer<typeof findMessages>, { me, peerId }: Context) {
+    const other = peerId(body.peer)
+    return messages(store(), me, other, body, ids => projectFor?.(me).sharedTasks(other, ids) ?? new Set())
+  }
+  route("/messages", history, page)
+  route("/find", findMessages, page)
+  route("/send", send, (body, { me, peerId }) => {
+    const other = peerId(body.peer)
+    if (body.reply) requireMessage(store(), me, other, body.reply)
+    if (body.task && !projectFor?.(me).sharedTasks(other, [body.task]).has(body.task)) throw new MissingMember()
+    return saveMessage(store(), me, other, now(), body)
+  })
+
+  route("/save-file", z.strictObject({
+    viewer, peer, project: z.uuid(), file: z.uuid(), task: z.union([z.literal(""), z.uuid()]),
+  }), (body, { me, peerId }, req) => {
+    const other = peerId(body.peer)
+    const row = store().prepare(`SELECT name,content FROM attachments a JOIN messages m ON m.id=a.message
+      WHERE a.id=? AND min(sender,recipient)=? AND max(sender,recipient)=?`)
+      .get(body.file, Math.min(me, other), Math.max(me, other))
+    if (!projectFor || !row || !(row.content instanceof Uint8Array)) throw new MissingMember()
+    const projects = projectFor(me)
+    projects.identify(req)
+    return projects.changeFile(body.project, {
+      action: "upload", name: row.name, task: body.task, data: Buffer.from(row.content).toString("base64"),
+    })
+  })
+
+  route("/seen", z.strictObject({ viewer, peer, ids: z.array(cursor).min(1).max(100) }), ({ peer, ids }, { me, peerId }) => {
+    store().prepare(`UPDATE messages SET unread=0 WHERE recipient=? AND sender=? AND unread=1
+      AND id IN (SELECT value FROM json_each(?))`).run(me, peerId(peer), JSON.stringify(ids))
+    return { ok: true }
+  })
 
   app.get(chatRoot + "/files/:id", async (req, reply) => {
     reply.header("cache-control", "no-store").header("x-content-type-options", "nosniff")
@@ -219,5 +260,3 @@ export function registerTeamChatRoutes(app: FastifyInstance, auth: Directory, fi
     return { ok: true }
   })
 }
-
-class MissingMember extends Error {}

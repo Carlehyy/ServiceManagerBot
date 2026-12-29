@@ -461,6 +461,16 @@ export function projectService(auth: Pick<AuthService, "listPlatformAccounts">, 
         ).all(me.id, JSON.stringify(selected))) reworked.add(String(row.project))
         return { ...space, reworked }
       },
+      // Only share identifiers. Resolve titles through the viewer's current workspace.
+      sharedTasks(other: number, ids: string[]) {
+        const { me, members } = account()
+        if (!members.some(m => m.id === other)) return new Set<string>()
+        const rows = store().prepare(`SELECT id FROM tasks WHERE cancelled=0 AND eventArchived=0
+          AND id IN (SELECT value FROM json_each(?))
+          AND project IN (SELECT id FROM projects WHERE (${visibleSQL}) AND (${visibleSQL}))`)
+          .all(JSON.stringify(ids), me.id, me.id, other, other)
+        return new Set(rows.map(row => String(row.id)))
+      },
       workspace() {
         const { me, members } = account()
         return workspace(store(), me, members)
@@ -870,4 +880,5 @@ export function registerProjectRoutes(app: FastifyInstance, auth: Pick<AuthServi
   route("PUT", "/tasks/:id", (p, req, id) => p.saveTask("PUT", id, req.body))
   route("DELETE", "/tasks/:id", (p, req, id) => p.saveTask("DELETE", id, req.body))
   route("PATCH", "/tasks/:id/progress", (p, req, id) => p.progress(id, req.body))
+  return access
 }
