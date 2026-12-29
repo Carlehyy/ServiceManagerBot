@@ -2,19 +2,19 @@ import { projectAddress, type ProjectView } from './coordination'
 import { useDraft } from './drafts'
 import { projectRequest } from './request'
 import { useRef, useEffect, useState } from 'react'
-import { ChevronRight, Ellipsis, Plus } from 'lucide-react'
+import { ChevronDown, ChevronRight, ChevronUp, Ellipsis, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
 import { Frame } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, DropdownMenuItem } from '@/components/ui/dropdown-menu'
-import { Field, FieldLabel, FieldError } from '@/components/ui/field'
+import { Field, FieldGroup, FieldLabel, FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Checkbox } from '@/components/ui/checkbox'
 import { ProjectHeader } from './ProjectHeader'
-import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { ProjectDirectory } from './ProjectDirectory'
 import { ProjectTaskTable } from './ProjectTaskTable'
 import { TaskGrid } from './TaskGrid'
@@ -30,6 +30,7 @@ import {
   AlertDialogCancel,
 } from '@/components/ui/alert-dialog'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
+import { TaskDates } from './TaskDates'
 import { MemberPicker } from './MemberPicker'
 import { Files, History, ProgressNote } from './Records'
 import {
@@ -163,94 +164,65 @@ function QuickAdd({ p, data, refresh }: { p: Project } & Pick<Props, 'data' | 'r
   }
   return (
     <form
-      className="flex min-w-0 flex-col gap-2"
+      className="flex min-h-0 min-w-0 flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault()
         void submit()
       }}
     >
-      <fieldset
-        disabled={busy}
-        className="grid min-w-0 items-end gap-2 grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_15rem_10rem_auto]"
-      >
-        <Field className="col-span-2 lg:col-span-1">
-          <FieldLabel htmlFor="quick-add">添加任务</FieldLabel>
-          <Input
-            ref={input}
-            id="quick-add"
-            autoFocus={!p.tasks.length}
-            maxLength={160}
-            placeholder="输入任务名称，回车添加"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-          />
-        </Field>
-        <Field className="col-span-2 lg:col-span-1">
-          <FieldLabel htmlFor="assignee">负责人</FieldLabel>
-          <MemberPicker value={who} change={setWho} me={data.me} />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="quick-due">截止日期{start || milestone ? '（必填）' : ''}</FieldLabel>
-          <Input
-            id="quick-due"
-            type="date"
-            required={!!start || milestone}
-            min={start || '1900-01-01'}
-            max="9999-12-31"
-            value={due}
-            onChange={(e) => setDue(e.target.value)}
-          />
-        </Field>
+      <FieldGroup className="-mx-1 min-h-0 w-auto overflow-y-auto overscroll-contain px-1 py-1">
+        <fieldset disabled={busy} className="flex min-w-0 flex-col gap-5">
+          <Field>
+            <FieldLabel htmlFor="quick-add">任务名称</FieldLabel>
+            <Input
+              ref={input}
+              id="quick-add"
+              autoFocus={!p.tasks.length}
+              maxLength={160}
+              placeholder="输入任务名称，回车添加"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="assignee">负责人</FieldLabel>
+            <MemberPicker value={who} change={setWho} me={data.me} />
+            {who.username !== data.me.username && (
+              <span className="text-xs text-muted-foreground">对方将能查看项目所有任务、动态和共享资料</span>
+            )}
+          </Field>
+          <TaskDates start={start} due={due} milestone={milestone} setStart={setStart} setDue={setDue} />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <FieldLabel htmlFor="quick-milestone">
+              <Checkbox id="quick-milestone" checked={milestone} onCheckedChange={(v) => setMilestone(v === true)} />
+              设为里程碑
+            </FieldLabel>
+            <Button type="button" variant="ghost" size="sm" aria-expanded={more} onClick={() => setMore(!more)}>
+              {more ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
+              {more ? '收起选项' : '更多选项'}
+            </Button>
+          </div>
+          {milestone && !due && (
+            <span role="status" className="text-xs text-muted-foreground">
+              请选定交付日期，完成任务时自动达成里程碑
+            </span>
+          )}
+          {more && (
+            <Field>
+              <FieldLabel htmlFor="quick-details">任务说明</FieldLabel>
+              <Textarea id="quick-details" maxLength={4000} value={description} onChange={(e) => setDescription(e.target.value)} />
+            </Field>
+          )}
+        </fieldset>
+      </FieldGroup>
+      {error && <FieldError role="alert">{error}</FieldError>}
+      <DialogFooter className="shrink-0 flex-row items-center justify-between sm:justify-between">
+        <span className="text-xs text-muted-foreground">添加后可继续输入下一项</span>
         <Button disabled={busy || !title.trim()} type="submit">
-          <Plus />
+          <Plus data-icon="inline-start" aria-hidden />
           添加
         </Button>
-      </fieldset>
-      <div className="flex flex-wrap items-center gap-3">
-        <FieldLabel htmlFor="quick-milestone">
-          <Checkbox
-            id="quick-milestone"
-            disabled={busy}
-            checked={milestone}
-            onCheckedChange={(v) => setMilestone(v === true)}
-          />
-          设为里程碑
-        </FieldLabel>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          className="self-start"
-          aria-expanded={more}
-          onClick={() => setMore(!more)}
-        >
-          {more ? '收起选项' : '更多选项'}
-        </Button>
-      </div>
-      <fieldset disabled={busy} hidden={!more} className="flex min-w-0 flex-col gap-2">
-        <Field>
-          <FieldLabel htmlFor="quick-start">开始日期</FieldLabel>
-          <Input id="quick-start" type="date" value={start} onChange={(e) => setStart(e.target.value)} />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="quick-details">任务说明</FieldLabel>
-          <Textarea
-            id="quick-details"
-            maxLength={4000}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-          />
-        </Field>
-      </fieldset>
-      {who.username !== data.me.username && (
-        <span className="text-xs text-muted-foreground">对方将能查看项目所有任务、动态和共享资料</span>
-      )}
-      {milestone && !due && (
-        <span role="status" className="text-xs text-muted-foreground">
-          请选定交付日期，完成任务时自动达成里程碑
-        </span>
-      )}
-      {error && <FieldError>{error}</FieldError>}
+      </DialogFooter>
     </form>
   )
 }
@@ -388,10 +360,10 @@ function Detail({ p, ...props }: Props & { p: Project }) {
       />
       {manage && quick && (
         <Dialog open onOpenChange={setQuick}>
-          <DialogContent className="sm:max-w-4xl">
+          <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-md">
             <DialogHeader>
               <DialogTitle>连续添加任务</DialogTitle>
-              <DialogDescription className="wrap-anywhere">{p.name}</DialogDescription>
+              <DialogDescription className="truncate" title={p.name}>{p.name}</DialogDescription>
             </DialogHeader>
             <QuickAdd p={p} {...props} />
           </DialogContent>

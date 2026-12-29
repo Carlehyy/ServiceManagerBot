@@ -16,7 +16,7 @@ import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/layout'
 import { DialogContent } from '@/components/dialog-content'
-import { Dialog, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { ProjectGrid } from './ProjectGrid'
 import { agenda } from './agenda'
 import { Person } from './MemberPicker'
@@ -199,13 +199,12 @@ function ProgressList({ view, go, edit }: { view: Portfolio } & Open) {
         )}
       </FramePanel>
       <Dialog open={!!current} onOpenChange={(open) => { if (!open) setRiskId('') }}>
-        <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-lg" aria-describedby={undefined}>
-          <DialogHeader>
-            <DialogTitle className="wrap-anywhere">
-              {current?.project.name} · 项目风险 · {current?.issues.length} 项
-            </DialogTitle>
+        <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-md">
+          <DialogHeader className="shrink-0">
+            <DialogTitle>项目风险 · {current?.issues.length} 项</DialogTitle>
+            <DialogDescription className="truncate" title={current?.project.name}>{current?.project.name}</DialogDescription>
           </DialogHeader>
-          <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+          <div className="-mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-1 py-1">
             {current?.issues.length ? (
               current.issues.map((action) => (
                 <div className="border-b pb-3 last:border-0" key={action.task?.id ?? action.project.id}>

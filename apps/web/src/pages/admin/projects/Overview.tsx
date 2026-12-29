@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
 import { DialogContent } from '@/components/dialog-content'
-import { Dialog, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { performance, type Period, type Row } from './model'
 
 const colors = ['var(--ring)', 'var(--info)', 'var(--success)']
@@ -96,54 +96,56 @@ export function Overview({ rows, show }: { rows: Row[]; show: () => void }) {
         )}
       </CardContent>
       <Dialog open={details} onOpenChange={setDetails}>
-        <DialogContent className="grid-cols-1 sm:max-w-3xl" aria-describedby={undefined}>
-          <div className="flex flex-wrap items-center gap-3">
+        <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-3xl" aria-describedby={undefined}>
+          <DialogHeader className="shrink-0 flex-row flex-wrap items-center gap-3">
             <DialogTitle>更多统计</DialogTitle>
             {cycle}
-          </div>
-          <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
-            {Object.entries(pace).map(([key, line]) => (
-              <span key={key} className="flex items-center gap-1.5 tabular-nums">
-                <span aria-hidden className="size-2 rounded-full" style={{ backgroundColor: line.color }} />
-                {line.label} {key === 'added' ? added : key === 'due' ? due : done}
-              </span>
-            ))}
-          </div>
-          <ChartContainer className="aspect-auto h-40 w-full" config={pace}>
-            <AreaChart data={points} margin={{ right: 18, top: 10 }}>
-              <CartesianGrid vertical={false} strokeDasharray="3 3" />
-              <XAxis
-                tick={{ fill: 'var(--muted-foreground)' }}
-                dataKey="label"
-                axisLine={false}
-                tickLine={false}
-                padding={{ left: 12 }}
-                minTickGap={8}
-                interval="preserveStartEnd"
-              />
-              <YAxis
-                tick={{ fill: 'var(--muted-foreground)' }}
-                allowDecimals={false}
-                axisLine={false}
-                tickLine={false}
-                width="auto"
-              />
-              <ChartTooltip content={<ChartTooltipContent />} />
-              {(['due', 'added', 'done'] as const).map((key) => (
-                <Area
-                  key={key}
-                  dataKey={key}
-                  type="linear"
-                  fill="none"
-                  stroke={pace[key].color}
-                  strokeWidth={key === 'done' ? 2.5 : 1.5}
-                  strokeDasharray={key === 'due' ? '4 4' : undefined}
-                  isAnimationActive={false}
-                />
+          </DialogHeader>
+          <div className="-mx-1 grid min-h-0 min-w-0 auto-rows-max grid-cols-1 gap-4 overflow-y-auto overscroll-contain px-1 py-1">
+            <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
+              {Object.entries(pace).map(([key, line]) => (
+                <span key={key} className="flex items-center gap-1.5 tabular-nums">
+                  <span aria-hidden className="size-2 rounded-full" style={{ backgroundColor: line.color }} />
+                  {line.label} {key === 'added' ? added : key === 'due' ? due : done}
+                </span>
               ))}
-            </AreaChart>
-          </ChartContainer>
-          <Statistics stats={stats} period={period} show={show} />
+            </div>
+            <ChartContainer className="aspect-auto h-40 w-full" config={pace}>
+              <AreaChart data={points} margin={{ right: 18, top: 10 }}>
+                <CartesianGrid vertical={false} strokeDasharray="3 3" />
+                <XAxis
+                  tick={{ fill: 'var(--muted-foreground)' }}
+                  dataKey="label"
+                  axisLine={false}
+                  tickLine={false}
+                  padding={{ left: 12 }}
+                  minTickGap={8}
+                  interval="preserveStartEnd"
+                />
+                <YAxis
+                  tick={{ fill: 'var(--muted-foreground)' }}
+                  allowDecimals={false}
+                  axisLine={false}
+                  tickLine={false}
+                  width="auto"
+                />
+                <ChartTooltip content={<ChartTooltipContent />} />
+                {(['due', 'added', 'done'] as const).map((key) => (
+                  <Area
+                    key={key}
+                    dataKey={key}
+                    type="linear"
+                    fill="none"
+                    stroke={pace[key].color}
+                    strokeWidth={key === 'done' ? 2.5 : 1.5}
+                    strokeDasharray={key === 'due' ? '4 4' : undefined}
+                    isAnimationActive={false}
+                  />
+                ))}
+              </AreaChart>
+            </ChartContainer>
+            <Statistics stats={stats} period={period} show={show} />
+          </div>
         </DialogContent>
       </Dialog>
     </Card>
@@ -173,7 +175,7 @@ function Statistics({ stats, period, show }: { stats: ReturnType<typeof performa
   const featuredCount = points.reduce((sum, p) => sum + (p.byProject.get(featured?.id) ?? 0), 0)
   return (
     <>
-      <Card>
+      <Card size="sm">
         <CardHeader>
           <CardTitle>执行概况</CardTitle>
         </CardHeader>
@@ -211,7 +213,7 @@ function Statistics({ stats, period, show }: { stats: ReturnType<typeof performa
           </Button>
         </CardFooter>
       </Card>
-      <Frame dense className="min-w-0">
+      <Frame spacing="sm" dense className="min-w-0">
         <FrameHeader>
           <div className="flex items-center justify-between gap-2">
             <div className="flex shrink-0 flex-col gap-0.5">

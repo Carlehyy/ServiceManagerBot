@@ -36,10 +36,10 @@ export function ChatPanel({ panel, close, viewer, contact, work, pick, jump, loa
     (row.project.name + ' ' + row.title).toLowerCase().includes(term))
     .sort((a,b) => Number(a.progress === 100) - Number(b.progress === 100) || (a.due || '9999').localeCompare(b.due || '9999'))
   return <Sheet open onOpenChange={open => { if (!open) close() }}>
-    <SheetContent className="data-[side=right]:w-full gap-0 data-[side=right]:sm:max-w-lg">
-      <SheetHeader>
+    <SheetContent className="data-[side=right]:w-full gap-0 data-[side=right]:sm:max-w-md">
+      <SheetHeader className="min-w-0 shrink-0 border-b">
         <SheetTitle>{{ profile: '成员资料', tasks: '关联任务', search: '搜索聊天记录', files: '查找文件' }[panel]}</SheetTitle>
-        <SheetDescription className="wrap-anywhere">
+        <SheetDescription className="truncate">
           {profile ? '仅展示双方可见的项目和该成员在其中的待办' : search ? '与 ' + contact.name + ' 的私聊' : '选择双方都能查看的任务，确认后再发送'}
         </SheetDescription>
       </SheetHeader>
@@ -60,23 +60,23 @@ export function ChatPanel({ panel, close, viewer, contact, work, pick, jump, loa
             </InputGroup>}
             {retry ? <ChatError title="共同项目加载失败" retry={retry} /> : loading ? <Skeleton className="h-12" /> :
               !work.shared.length ? <EmptyState title="暂无共同项目" /> : <>
-                {profile && <section className="flex flex-col gap-2">
+                {profile && <section className="flex flex-col gap-2 border-t pt-4">
                   <h3 className="text-sm font-medium">共同项目 · {work.shared.length}</h3>
-                  {work.shared.map(p => <Button type="button" variant="outline" key={p.id} asChild>
+                  {work.shared.map(p => <Button type="button" variant="ghost" key={p.id} asChild>
                     <a href={projectAddress(p.id, 'list')}><span className="min-w-0 flex-1 truncate">{p.name}</span>
                       <span className="text-xs text-muted-foreground">{p.owner.username === contact.username ? '项目负责人' : '任务负责人'}</span>
                     </a>
                   </Button>)}
                 </section>}
-                <section className="flex min-w-0 flex-col gap-3">
+                <section className="flex min-w-0 flex-col gap-3 border-t pt-4">
                   {profile && <h3 className="text-sm font-medium">负责的待办 · {rows.length}</h3>}
                   {!rows.length && <EmptyState title={profile ? '暂无待办' : term ? '未找到匹配任务' : '暂无可关联任务'} />}
                   {rows.map(task => <div className="flex min-w-0 flex-col gap-1" key={task.id}>
-                    <Button type="button" variant="outline" className="justify-start" onClick={() => pick(task)}>
+                    <Button type="button" variant="ghost" className="justify-start" onClick={() => pick(task)}>
                       <ClipboardList /><span className="min-w-0 flex-1 truncate text-start">{task.title}</span>
                       <span className="text-xs text-muted-foreground">{status(task)}</span>
                     </Button>
-                    <span className="truncate text-xs text-muted-foreground">{taskDate(task)} · {task.project.name}</span>
+                    <span className="truncate ps-8 text-xs text-muted-foreground">{taskDate(task)} · {task.project.name}</span>
                   </div>)}
                 </section>
               </>}

@@ -3,12 +3,11 @@ import { Badge } from '@/components/reui/badge'
 import { creationProject } from './taskList'
 import { projectRequest } from './request'
 import { useState } from 'react'
-import { Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronUp, Flag, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
-import { ReturnFocusTarget, useReturnFocus } from '@/hooks/use-return-focus'
-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { TaskDates } from './TaskDates'
 import { Checkbox } from '@/components/ui/checkbox'
 import { RequiredMark } from '@/components/required-mark'
 import { Button } from '@/components/ui/button'
@@ -23,7 +22,7 @@ import {
   AlertDialogMedia,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
+import { Field, FieldGroup, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -32,25 +31,16 @@ import { MemberPicker } from './MemberPicker'
 import { editable, priorities, root, type Editor, type ProjectWorkspace, type ProjectTaskInput } from './model'
 
 export function ProjectDialog({
-  panel,
   editor,
   data,
   close,
   saved,
 }: {
-  panel: boolean
   editor: Exclude<Editor, { type: 'detail' }>
   data: ProjectWorkspace
   close: () => void
   saved: (created?: string) => void
 }) {
-  const Root = panel ? Sheet : Dialog
-  const Content = panel ? SheetContent : DialogContent
-  const Header = panel ? SheetHeader : DialogHeader
-  const Title = panel ? SheetTitle : DialogTitle
-  const Description = panel ? SheetDescription : DialogDescription
-  const Footer = panel ? SheetFooter : DialogFooter
-  const focus = useReturnFocus()
   const projectMode = editor.type === 'project'
   const task = !projectMode ? editor.task : undefined
   const owned = data.projects.filter((p) => p.owned && editable(p))
@@ -135,30 +125,29 @@ export function ProjectDialog({
   }
   const heading = projectMode ? (project ? '编辑项目' : '新建项目') : task ? '编辑任务' : '新建任务'
   return (
-    <Root
+    <Dialog
       open
       onOpenChange={(open) => {
         if (!open && !pending) close()
       }}
     >
-      <Content
-        className={panel ? 'data-[side=right]:w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-lg' : 'sm:max-w-lg'}
-        showCloseButton={!pending}
-        onCloseAutoFocus={panel ? focus.onCloseAutoFocus : undefined}
-      >
-        {panel && <ReturnFocusTarget capture={focus.capture} />}
-        <Header className={panel ? 'border-b' : undefined}>
-          <Title className="me-5 wrap-anywhere">{heading}</Title>
-          <Description className="sr-only">{heading}</Description>
-        </Header>
+      <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-md" showCloseButton={!pending}>
+        <DialogHeader className="shrink-0">
+          <DialogTitle>{heading}</DialogTitle>
+          <DialogDescription className="truncate" title={task?.project.name}>
+            {projectMode
+              ? project ? '更新项目名称、目标和完成条件' : '创建后可添加任务并分配负责人'
+              : task ? task.project.name : milestone ? '里程碑需要明确的截止日期' : '日期留空的任务将列入待排期'}
+          </DialogDescription>
+        </DialogHeader>
         <form
-          className="flex min-w-0 flex-1 flex-col gap-4"
+          className="flex min-h-0 min-w-0 flex-col gap-4"
           onSubmit={(event) => {
             event.preventDefault()
             void save()
           }}
         >
-          <div className={panel ? 'flex flex-1 flex-col gap-5 p-5' : 'flex flex-col gap-4'}>
+          <FieldGroup className="-mx-1 min-h-0 w-auto overflow-y-auto overscroll-contain px-1 py-1">
             <Field>
               <FieldLabel htmlFor="project-title">
                 {projectMode ? '项目名称' : '任务名称'}
@@ -166,12 +155,14 @@ export function ProjectDialog({
               </FieldLabel>
               <Input
                 id="project-title"
+                placeholder={projectMode ? '输入项目名称' : '输入任务名称'}
                 required
                 maxLength={projectMode ? 80 : 160}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 autoFocus
               />
+              {message && <FieldDescription>已带入消息首行，请核对内容。保存后项目成员可见。</FieldDescription>}
             </Field>
             {!projectMode && (
               <>
@@ -186,8 +177,10 @@ export function ProjectDialog({
                       onValueChange={setProjectId}
                       disabled={owned.length === 1 && !!destination}
                     >
-                      <SelectTrigger id="project" className="w-full">
-                        <SelectValue placeholder="请选择所属项目" />
+                      <SelectTrigger id="project" className="min-w-0 w-full">
+                        <SelectValue placeholder="请选择所属项目" className="min-w-0">
+                          {destination && <span className="truncate">{destination.name}</span>}
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectContent>
                         {owned.map((p) => (
@@ -200,7 +193,6 @@ export function ProjectDialog({
                   </Field>
                 )}
                 <Field>
-                  {message && <FieldDescription>仅带入所选消息的首行，请核对标题、负责人和日期。保存后项目成员可见。</FieldDescription>}
                   <FieldLabel htmlFor="edit-assignee">负责人</FieldLabel>
                   <MemberPicker id="edit-assignee" value={assignee} me={data.me} change={setAssignee} />
                   {suggested && suggested.username !== assignee.username && (
@@ -214,19 +206,20 @@ export function ProjectDialog({
                   )}
                 </Field>
                 <Field>
-                  <FieldLabel htmlFor="due">截止日期{(milestone || start) && <RequiredMark />}</FieldLabel>
-                  <Input
-                    id="due"
-                    type="date"
-                    min={start || '1900-01-01'}
-                    max="9999-12-31"
-                    required={milestone || !!start}
-                    value={due}
-                    onChange={(e) => setDue(e.target.value)}
-                  />
-                  {warning && <Badge variant="warning-light" className="max-w-full whitespace-normal wrap-anywhere">{warning}</Badge>}
-                  {!milestone && !start && <FieldDescription>留空则暂不排期</FieldDescription>}
+                  <FieldLabel htmlFor="priority">优先级</FieldLabel>
+                  <Select value={priority} onValueChange={(v) => setPriority(v as typeof priority)}>
+                    <SelectTrigger id="priority" className="w-full">
+                      <SelectValue><Flag aria-hidden className="text-muted-foreground" />{priorities[priority]}</SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(priorities).map(([key, label]) => (
+                        <SelectItem key={key} value={key}>{label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </Field>
+                <TaskDates start={start} due={due} milestone={milestone} setStart={setStart} setDue={setDue} />
+                {warning && <Badge variant="warning-light" className="max-w-full whitespace-normal wrap-anywhere">{warning}</Badge>}
               </>
             )}
             <Button
@@ -237,6 +230,7 @@ export function ProjectDialog({
               aria-expanded={more}
               onClick={() => setMore(!more)}
             >
+              {more ? <ChevronUp data-icon="inline-start" aria-hidden /> : <ChevronDown data-icon="inline-start" aria-hidden />}
               {more ? '收起选项' : '更多选项'}
             </Button>
             {more &&
@@ -263,38 +257,14 @@ export function ProjectDialog({
               ) : (
                 <>
                   {!task?.parent && (
-                    <Field orientation="horizontal">
-                      <Checkbox id="milestone" checked={milestone} onCheckedChange={(v) => setMilestone(v === true)} />
-                      <FieldLabel htmlFor="milestone">设为里程碑</FieldLabel>
-                    </Field>
+                    <div className="flex flex-col gap-1.5">
+                      <Field orientation="horizontal">
+                        <Checkbox id="milestone" checked={milestone} onCheckedChange={(v) => setMilestone(v === true)} />
+                        <FieldLabel htmlFor="milestone">设为里程碑</FieldLabel>
+                      </Field>
+                      {milestone && <FieldDescription>项目和日历会突出这项交付，勾选完成即达成。</FieldDescription>}
+                    </div>
                   )}
-                  {milestone && <FieldDescription>项目和日历会突出这项交付，勾选完成即达成。</FieldDescription>}
-                  <Field>
-                    <FieldLabel htmlFor="start">计划开始日</FieldLabel>
-                    <Input
-                      id="start"
-                      type="date"
-                      min="1900-01-01"
-                      max="9999-12-31"
-                      value={start}
-                      onChange={(e) => setStart(e.target.value)}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="priority">优先级</FieldLabel>
-                    <Select value={priority} onValueChange={(v) => setPriority(v as typeof priority)}>
-                      <SelectTrigger id="priority" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {Object.entries(priorities).map(([key, label]) => (
-                          <SelectItem key={key} value={key}>
-                            {label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Field>
                   <Field>
                     <FieldLabel htmlFor="description">任务说明</FieldLabel>
                     <Textarea
@@ -306,17 +276,17 @@ export function ProjectDialog({
                   </Field>
                 </>
               ))}
-            {error && <FieldError>{error}</FieldError>}
-          </div>
-          <Footer className={panel ? 'flex-row flex-wrap items-center border-t bg-muted' : undefined}>
+          </FieldGroup>
+          {error && <FieldError role="alert">{error}</FieldError>}
+          <DialogFooter className="shrink-0 flex-row flex-wrap items-center justify-end">
             {canDelete && (
               <Button type="button" variant="destructive" disabled={pending} onClick={() => setConfirm(true)}>
                 {projectMode ? '删除' : '取消任务'}
               </Button>
             )}
             <div className="grow" />
-            <Button type="button" variant="ghost" disabled={pending} onClick={close}>
-              关闭
+            <Button type="button" variant="outline" disabled={pending} onClick={close}>
+              取消
             </Button>
             <Button
               type="submit"
@@ -324,7 +294,7 @@ export function ProjectDialog({
             >
               {pending && <Spinner data-icon="inline-start" />}保存
             </Button>
-          </Footer>
+          </DialogFooter>
         </form>
         <AlertDialog
           open={confirm}
@@ -359,7 +329,7 @@ export function ProjectDialog({
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-      </Content>
-    </Root>
+      </DialogContent>
+    </Dialog>
   )
 }

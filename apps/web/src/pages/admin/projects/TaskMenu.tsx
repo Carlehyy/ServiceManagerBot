@@ -233,14 +233,15 @@ function TaskMenu({ row, edit, refresh, emptyParent }: Props) {
           }}
         >
           {dialog && (
-            <DialogContent className="max-h-[90dvh] overflow-y-auto">
-              <DialogHeader>
+            <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-md">
+              <DialogHeader className="shrink-0">
                 <DialogTitle>{dialog.action === 'mark' ? '设为里程碑' : '添加子任务'}</DialogTitle>
-                <DialogDescription>
+                <DialogDescription className="flex min-w-0 flex-col gap-1 wrap-anywhere">
+                  <span className="block truncate font-medium text-foreground" title={dialog.row.title}>{dialog.row.title}</span>
                   {dialog.action === 'mark'
-                    ? '选定交付日期后，这项任务将在项目和日历中突出显示。'
+                    ? '选定交付日期后，项目和日历会突出显示这项任务。'
                     : dialog.row.group
-                      ? '每行一项，默认由你负责。'
+                      ? '新增子任务默认由你负责。'
                       : '首项由 ' +
                         dialog.row.assignee.name +
                         ' 负责，' +
@@ -248,40 +249,42 @@ function TaskMenu({ row, edit, refresh, emptyParent }: Props) {
                         '。其余由你负责，后续可改派。'}
                 </DialogDescription>
               </DialogHeader>
-              <Field>
-                <FieldLabel htmlFor="change">{dialog.action === 'mark' ? '截止日期' : '每行一个子任务'}</FieldLabel>
-                {dialog.action === 'mark' ? (
-                  <Input id="change" type="date" value={value} onChange={(e) => setValue(e.target.value)} />
-                ) : (
-                  <Textarea id="change" value={value} onChange={(e) => {
-                    const next = e.target.value.split('\n').map(s => s.trim()).filter(Boolean)
-                    setDates(next.map((title, i) => titles[i] === title || next.length === titles.length ? deadlines[i] : (!i && !row.group ? row.due : '')))
-                    setValue(e.target.value)
-                  }} />
-                )}
-                {warning && <Badge variant="warning-light">{warning}</Badge>}
-                {titles.length > 30 && <FieldError>一次最多添加 30 项</FieldError>}
-                {invalidDates && <FieldError>第一项的截止日不能早于计划开始日 {row.start}</FieldError>}
-                {error && <FieldError>{error}</FieldError>}
-              </Field>
-              {titles.slice(0, 30).map((title, i) => {
-                const inherit = !i && !row.group
-                const delay = row.milestone && milestoneDelay(deadlines[i], row.due)
-                return (
-                  <div key={i} className="flex min-w-0 flex-wrap items-center gap-2">
-                    <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <span className="truncate text-sm" title={title}>{title}</span>
-                      <span className="truncate text-xs text-muted-foreground">{inherit ? row.assignee.name : '我'} · {deadlines[i] ? '截止日期' : '待排期'}</span>
-                      {!!delay && <Badge variant="warning-light">晚于里程碑 {delay} 天</Badge>}
+              <div className="-mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-1 py-1">
+                <Field>
+                  <FieldLabel htmlFor="change">{dialog.action === 'mark' ? '截止日期' : '每行一个子任务'}</FieldLabel>
+                  {dialog.action === 'mark' ? (
+                    <Input id="change" type="date" value={value} onChange={(e) => setValue(e.target.value)} />
+                  ) : (
+                    <Textarea id="change" className="max-h-32" value={value} onChange={(e) => {
+                      const next = e.target.value.split('\n').map(s => s.trim()).filter(Boolean)
+                      setDates(next.map((title, i) => titles[i] === title || next.length === titles.length ? deadlines[i] : (!i && !row.group ? row.due : '')))
+                      setValue(e.target.value)
+                    }} />
+                  )}
+                  {warning && <Badge variant="warning-light">{warning}</Badge>}
+                  {titles.length > 30 && <FieldError>一次最多添加 30 项</FieldError>}
+                  {invalidDates && <FieldError>第一项的截止日不能早于计划开始日 {row.start}</FieldError>}
+                  {error && <FieldError>{error}</FieldError>}
+                </Field>
+                {titles.slice(0, 30).map((title, i) => {
+                  const inherit = !i && !row.group
+                  const delay = row.milestone && milestoneDelay(deadlines[i], row.due)
+                  return (
+                    <div key={i} className="flex min-w-0 flex-wrap items-center gap-2 border-t pt-3">
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <span className="truncate text-sm" title={title}>{title}</span>
+                        <span className="truncate text-xs text-muted-foreground">{inherit ? row.assignee.name : '我'} · {deadlines[i] ? '截止日期' : '待排期'}</span>
+                        {!!delay && <Badge variant="warning-light">晚于里程碑 {delay} 天</Badge>}
+                      </div>
+                      <Input type="date" aria-label={title + ' 截止日期'} className="w-40" disabled={busy}
+                        min={(inherit && row.start) || '1900-01-01'} max="9999-12-31" value={deadlines[i]}
+                        onChange={(e) => setDates(deadlines.map((date, index) => index === i ? e.target.value : date))} />
                     </div>
-                    <Input type="date" aria-label={title + ' 截止日期'} className="w-40" disabled={busy}
-                      min={(inherit && row.start) || '1900-01-01'} max="9999-12-31" value={deadlines[i]}
-                      onChange={(e) => setDates(deadlines.map((date, index) => index === i ? e.target.value : date))} />
-                  </div>
-                )
-              })}
-              <DialogFooter>
-                <Button type="button" variant="ghost" onClick={() => setDialog(undefined)} disabled={busy}>
+                  )
+                })}
+              </div>
+              <DialogFooter className="shrink-0 flex-row justify-end">
+                <Button type="button" variant="outline" onClick={() => setDialog(undefined)} disabled={busy}>
                   取消
                 </Button>
                 <Button

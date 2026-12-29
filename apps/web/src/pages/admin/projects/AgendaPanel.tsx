@@ -4,7 +4,7 @@ import { DialogContent } from '@/components/dialog-content'
 import { Card, CardContent, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { TaskLine } from './TaskLine'
 import type { agenda } from './agenda'
 import type { Editor, Row } from './model'
@@ -55,8 +55,8 @@ export function AgendaPanel({ week, selection, ...actions }: Props) {
         }}
       >
         {selected && (
-          <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-lg">
-            <DialogHeader>
+          <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-md">
+            <DialogHeader className="shrink-0">
               <DialogTitle>
                 {selected.date} 截止 · {selected.count} 项
               </DialogTitle>
@@ -64,17 +64,19 @@ export function AgendaPanel({ week, selection, ...actions }: Props) {
                 普通任务 {selected.ordinary} 项，里程碑 {selected.milestones} 项
               </DialogDescription>
             </DialogHeader>
-            <div className="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto">
+            <div className="-mx-1 flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain px-1 py-1">
               {selected.rows.map((row) => (
                 <TaskLine key={row.id} row={row} {...actions} hideDue />
               ))}
             </div>
-            <Button asChild variant="outline" size="sm" className="self-end">
-              <a href={calendar}>
-                <CalendarDays />
-                查看日历
-              </a>
-            </Button>
+            <DialogFooter className="shrink-0 flex-row justify-end">
+              <Button asChild variant="outline">
+                <a href={calendar}>
+                  <CalendarDays data-icon="inline-start" aria-hidden />
+                  查看日历
+                </a>
+              </Button>
+            </DialogFooter>
           </DialogContent>
         )}
       </Dialog>

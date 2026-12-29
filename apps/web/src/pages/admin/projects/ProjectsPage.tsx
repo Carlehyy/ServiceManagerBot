@@ -322,7 +322,6 @@ function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Pro
       {data && editor && editor.type !== 'detail' && (
         <ProjectDialog
           key={editor.type}
-          panel={editor.type !== 'project'}
           editor={editor}
           data={data}
           close={() => edit(undefined)}

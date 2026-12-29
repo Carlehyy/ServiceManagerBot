@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
+import { Field, FieldLabel } from '@/components/ui/field'
+import { Spinner } from '@/components/ui/spinner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
@@ -43,33 +45,39 @@ export function SaveFile({ viewer, peer, projects, file, close, create }: {
     }
   }
   return <Dialog open onOpenChange={open => { if (!open && !pending) close() }}>
-    <DialogContent className="grid-cols-1">
+    <DialogContent className="grid-cols-1 sm:max-w-md" showCloseButton={!pending}>
       <DialogHeader>
         <DialogTitle>保存到项目资料</DialogTitle>
         <DialogDescription className="wrap-anywhere">项目成员将能查看「{file.name}」。仅复制这个文件，聊天记录保持私密。</DialogDescription>
       </DialogHeader>
       {!eligible.length ? <p className="text-sm">暂无可写入的项目或任务。</p> : <>
-        <Select disabled={pending} value={projectId} onValueChange={value => {
-          select(value)
-          choose(eligible.find(p => p.id === value)?.owned ? 'project' : '')
-        }}>
-          <SelectTrigger className="w-full" aria-label="所属项目"><SelectValue placeholder="选择所属项目" /></SelectTrigger>
-          <SelectContent>
-            {eligible.map(p => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
-          </SelectContent>
-        </Select>
-        {project && <Select disabled={pending} value={scope} onValueChange={choose}>
-          <SelectTrigger className="w-full" aria-label="保存位置"><SelectValue placeholder="选择你负责的任务" /></SelectTrigger>
-          <SelectContent>
-            {project.owned && <SelectItem value="project">项目资料</SelectItem>}
-            {tasks.map(t => <SelectItem key={t.id} value={t.id}>{t.title}</SelectItem>)}
-          </SelectContent>
-        </Select>}
+        <Field>
+          <FieldLabel htmlFor="file-project">所属项目</FieldLabel>
+          <Select disabled={pending} value={projectId} onValueChange={value => {
+            select(value)
+            choose(eligible.find(p => p.id === value)?.owned ? 'project' : '')
+          }}>
+            <SelectTrigger id="file-project" className="min-w-0 w-full"><SelectValue placeholder="选择所属项目" /></SelectTrigger>
+            <SelectContent>
+              {eligible.map(p => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </Field>
+        {project && <Field>
+          <FieldLabel htmlFor="file-scope">保存位置</FieldLabel>
+          <Select disabled={pending} value={scope} onValueChange={choose}>
+            <SelectTrigger id="file-scope" className="min-w-0 w-full"><SelectValue placeholder="选择你负责的任务" /></SelectTrigger>
+            <SelectContent>
+              {project.owned && <SelectItem value="project">项目资料</SelectItem>}
+              {tasks.map(t => <SelectItem key={t.id} value={t.id}>{t.title}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </Field>}
       </>}
-      <DialogFooter>
+      <DialogFooter className="flex-row justify-end">
         <Button type="button" variant="outline" onClick={close} disabled={pending}>取消</Button>
         {eligible.length ? <Button type="button" disabled={!ready || pending} onClick={save}>
-          {pending ? '保存中' : '确认保存'}
+          {pending && <Spinner data-icon="inline-start" />}确认保存
         </Button> : <Button type="button" onClick={create}>新建项目</Button>}
       </DialogFooter>
     </DialogContent>

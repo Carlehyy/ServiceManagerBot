@@ -1,4 +1,4 @@
-import { ArrowRight, CalendarDays, ChartNoAxesColumn, ChevronRight, FolderOpen, MessageCircle, Pencil, UserRound } from 'lucide-react'
+import { ArrowRight, CalendarDays, ChartNoAxesColumn, ChevronRight, CircleDot, Flag, FolderOpen, MessageCircle, Pencil, UserRound } from 'lucide-react'
 import { EventResults } from './EventResults'
 import { conflicts } from './coordination'
 import { TaskEvents } from '../smart-routing/EventsPanel'
@@ -90,11 +90,11 @@ export function TaskDetail({
       }}
     >
       <SheetContent
-        className="data-[side=right]:w-full gap-0 data-[side=right]:sm:max-w-lg"
+        className="data-[side=right]:w-full gap-0 data-[side=right]:sm:max-w-md"
         onCloseAutoFocus={focus.onCloseAutoFocus}
       >
         <ReturnFocusTarget capture={focus.capture} />
-        <SheetHeader className="min-w-0 gap-2 border-b">
+        <SheetHeader className="min-w-0 gap-3 border-b">
           <SheetDescription className="flex min-w-0 items-center gap-1.5 pe-8">
             <FolderOpen className="size-4 shrink-0" aria-hidden />
             <a className="truncate underline-offset-4 hover:underline" title={project.name} href={'#projects/' + project.id}>
@@ -117,21 +117,8 @@ export function TaskDetail({
               </>
             )}
           </SheetDescription>
-          <SheetTitle className="max-h-[30dvh] overflow-y-auto wrap-anywhere">{task.title}</SheetTitle>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex flex-1 flex-wrap items-center gap-1.5">
-              {delivered && <Badge variant="success-light">助手已交稿</Badge>}
-              {(!delivered || !!task.blockedAt) && (
-                <Badge variant={task.blockedAt ? 'warning-light' : task.progress === 100 ? 'success-light' : 'secondary'}>
-                  {status(task)}
-                </Badge>
-              )}
-              {!canEdit && project.phase && <Badge variant="secondary">{phaseNames[project.phase]}</Badge>}
-              {canEdit && (!task.group || task.milestone) && late(task, projectDay()) && <Badge variant="destructive-light">已逾期</Badge>}
-              {delay && <Badge variant="warning-light">比里程碑晚 {delay.days} 天</Badge>}
-              {task.milestone && <Badge variant="outline">里程碑</Badge>}
-              {task.priority !== 'normal' && <Badge variant="outline">{priorities[task.priority]}优先级</Badge>}
-            </div>
+          <div className="flex min-w-0 items-center justify-between gap-3">
+            <SheetTitle className="max-h-[30dvh] overflow-y-auto wrap-anywhere">{task.title}</SheetTitle>
             {!task.group && canEdit && project.owned && (
               <Button
                 type="button"
@@ -146,8 +133,31 @@ export function TaskDetail({
             )}
           </div>
         </SheetHeader>
-        <div ref={body} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-4">
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-5 gap-y-3">
+        <div ref={body} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain p-4">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-5 gap-y-4">
+            <dt className="flex items-center gap-2 text-muted-foreground">
+              <CircleDot className="size-4" aria-hidden />状态
+            </dt>
+            <dd className="flex flex-wrap items-center gap-1.5">
+              {delivered && <Badge variant="success-light">助手已交稿</Badge>}
+              {(!delivered || !!task.blockedAt) && (
+                <Badge variant={task.blockedAt ? 'warning-light' : task.progress === 100 ? 'success-light' : 'secondary'}>
+                  {status(task)}
+                </Badge>
+              )}
+              {!canEdit && project.phase && <Badge variant="secondary">{phaseNames[project.phase]}</Badge>}
+              {canEdit && (!task.group || task.milestone) && late(task, projectDay()) && <Badge variant="destructive-light">已逾期</Badge>}
+              {delay && <Badge variant="warning-light">比里程碑晚 {delay.days} 天</Badge>}
+              {task.milestone && <Badge variant="outline">里程碑</Badge>}
+            </dd>
+            {(!task.group || task.priority !== 'normal') && (
+              <>
+                <dt className="flex items-center gap-2 text-muted-foreground">
+                  <Flag className="size-4" aria-hidden />优先级
+                </dt>
+                <dd>{priorities[task.priority]}</dd>
+              </>
+            )}
             {!task.group && (
               <>
                 <dt className="flex items-center gap-2 text-muted-foreground">
@@ -192,7 +202,12 @@ export function TaskDetail({
             </dd>
           </dl>
           {!task.group && <div className="flex flex-wrap gap-2 empty:hidden"><TaskEvents task={task.id} /></div>}
-          {task.description && <p className="whitespace-pre-wrap wrap-anywhere leading-relaxed">{task.description}</p>}
+          {task.description && (
+            <div className="flex flex-col gap-2">
+              <h3 className="font-medium">任务说明</h3>
+              <p className="whitespace-pre-wrap wrap-anywhere leading-relaxed text-muted-foreground">{task.description}</p>
+            </div>
+          )}
           {!!task.blockedAt && (
             <p className="wrap-anywhere border-s-2 ps-3">受阻原因 · {task.reason || '等待协调'}</p>
           )}

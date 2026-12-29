@@ -70,9 +70,11 @@ export function MemberPicker({
     >
       <PopoverTrigger asChild>
         <Button type="button" id={id} variant="outline" className="w-full justify-between">
-          <Person member={value} />
-          <span className="truncate text-muted-foreground">{value.username === me.username ? '我' : value.username}</span>
-          <ChevronsUpDown />
+          <span className="flex min-w-0 items-center gap-2">
+            <Person member={value} />
+            <span className="truncate text-muted-foreground">{value.username === me.username ? '我' : value.username}</span>
+          </span>
+          <ChevronsUpDown aria-hidden className="text-muted-foreground" />
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-[var(--radix-popover-trigger-width)]">

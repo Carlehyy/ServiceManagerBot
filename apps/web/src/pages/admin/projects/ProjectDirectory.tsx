@@ -12,7 +12,7 @@ import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/fr
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
-import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { directoryGroups, pendingCount } from './taskWorkspace'
 import { useProjectColor } from './useProjectColor'
 import { editable, phaseNames, type Project } from './model'
@@ -133,9 +133,11 @@ export function ProjectDirectory({ create, ...props }: Props) {
               <ChevronDown />
             </Button>
           </SheetTrigger>
-          <SheetContent side="left" aria-describedby={undefined}>
-            <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
+          <SheetContent side="left" aria-describedby={undefined} className="gap-0">
+            <SheetHeader className="border-b">
               <SheetTitle>项目清单</SheetTitle>
+            </SheetHeader>
+            <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
               <DirectoryList
                 {...props}
                 go={(id) => {
