@@ -52,6 +52,8 @@
 
 [![事件中枢完整工作区。左侧列出复测依据和暂缓影响，右侧比较两种方案，选中后显示本次批准范围。](docs/assets/readme/decision.webp)](docs/assets/readme/decision.webp)
 
+在超级助理里描述分派要求，核对规则、试跑样例后一次保存。需要你决定时，卡片出现在正在使用的超级助理对话中，其他页面在右下角提醒。可先讨论或稍后再看，确认后沿用原任务续办。
+
 [体验模拟告警](https://ai.carleopoc.top/home#examples) · [接入事件中枢](docs/guides/smart-routing.md) · [查看受阻后如何协调](docs/guides/smart-routing.md#工作受阻后谁来跟进)
 
 ## 智能工作空间

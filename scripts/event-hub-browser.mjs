@@ -80,7 +80,109 @@ try {
     }
     throw Error('timeout ' + String(f))
   }
-  try {
+  // --secretary covers the natural-language setup and proactive decision flow in a separate, fresh fixture.
+  async function verifySecretary(a) {
+    await click('超级助理')
+    const box = page.getByRole('textbox', { name: '消息', exact: true })
+    await box.fill('帮我配置事件中枢，将 GitHub 新消息交给超级助理，涉及承诺先问我')
+    await click('发送')
+    const dialog = page.getByRole('dialog', { name: '核对处理方案' })
+    await dialog.waitFor()
+    assert.equal((await get(sr)).rules.length, 0)
+    await dialog.getByRole('switch', { name: /自动处理所有通道/ }).click()
+    await click('用样例试跑')
+    await page.locator('#strategytitle').fill('模拟投递')
+    await dialog.getByRole('button', { name: /接入字段/ }).click()
+    await page.locator('#strategysource').fill('github')
+    await page.locator('#strategytype').fill('created')
+    await text('命中第 1 条规则「核实内部安排」').waitFor()
+    assert.equal((await get(sr + '/events')).total, 0)
+    await click('收起试跑')
+    await click('确认并保存方案')
+    await dialog.waitFor({ state: 'hidden' })
+    assert((await get(sr)).enabled)
+    assert((await get(sr)).assistant.enabled)
+    await click('关闭超级助理')
+    await open('#rules')
+    await button('编辑规则：核实内部安排').waitFor()
+    await click('生成处理方案')
+    await page.locator('#plan-request').fill('处理我的 GitHub 消息')
+    await page.getByRole('dialog').getByRole('button', { name: '生成处理方案' }).click()
+    await dialog.waitFor()
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    assert.equal((await get(sr)).rules.length, 1)
+    console.log('chat -> review -> publish; rules -> cancel PASS')
+    const sendOne = id =>
+      call(
+        'POST',
+        '/api/smart-routing/ingest',
+        { source: 'github', type: 'created', title: '内部安排' + id, body: '仅限内部讨论', event_id: id, thread_id: id },
+        a.token,
+        202,
+      )
+    const started = Date.now()
+    const receipt = await sendOne('review')
+    const card = page.locator('[aria-label="决策提醒"]')
+    await card.waitFor({ timeout: 5000 })
+    console.log('urgent displayed in ms', Date.now() - started)
+    assert.equal(await card.count(), 1)
+    const eventDetail = () => get(sr + '/events/' + receipt.eventRef)
+    const task = (await eventDetail()).task
+    assert(task.taskId)
+    for (const width of [1512, 390])
+      for (const theme of ['dark', 'light']) {
+        await page.setViewportSize({ width, height: 844 })
+        await page.evaluate(t => localStorage.setItem('smbot-theme', t), theme)
+        await page.reload()
+        await card.waitFor()
+        assert(
+          await card.evaluate(
+            el =>
+              el.scrollWidth <= el.clientWidth + 1 &&
+              el.getBoundingClientRect().right <= innerWidth + 1 &&
+              el.getBoundingClientRect().bottom <= innerHeight + 1,
+          ),
+        )
+        assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), theme === 'dark')
+      }
+    await page.setViewportSize({ width: 1512, height: 900 })
+    await click('超级助理')
+    await box.fill('尚未发送的对话')
+    await page.locator('[aria-label="当前对话"] [aria-label="决策提醒"]').waitFor()
+    assert.equal(await card.count(), 1)
+    await card.getByRole('button', { name: '与我讨论' }).click()
+    const input = page.getByRole('textbox', { name: '与超级助理讨论' })
+    await input.fill('这会给客户发消息吗？')
+    await click('发送讨论')
+    await text('仅起草内部安排，不会发送。').waitFor()
+    assert.equal(await button('确认决定并续办').count(), 0)
+    await input.fill('仅整理内部安排，不对外发送。')
+    await click('发送讨论')
+    await button('确认决定并续办').waitFor()
+    assert.equal((await eventDetail()).event.status, 'decision')
+    await click('确认决定并续办')
+    await wait(async () => (await eventDetail()).event.status === 'completed')
+    assert.equal((await eventDetail()).task.taskId, task.taskId)
+    assert.equal(await box.inputValue(), '尚未发送的对话')
+    console.log('workspace -> chat, multi-turn discussion, explicit confirmation, same project task PASS')
+    await sendOne('later')
+    await card.waitFor()
+    await card.getByRole('button', { name: '稍后' }).click()
+    await page.getByRole('menuitem', { name: '15 分钟后' }).click()
+    await card.waitFor({ state: 'hidden' })
+    await page.reload()
+    await page.getByRole('tab', { name: '路由规则', exact: true }).waitFor()
+    assert.equal((await get(sr)).pendingCount, 1)
+    assert.equal(await card.count(), 0)
+    await sendOne('dismiss')
+    await card.waitFor()
+    await card.getByRole('button', { name: '收起这条提醒' }).click()
+    await card.waitFor({ state: 'hidden' })
+    assert.equal((await get(sr)).pendingCount, 2)
+    console.log('snooze and dismiss preserve manual inbox PASS')
+  }
+  async function verifyHub() {
     await page.goto(url + '/smart-routing')
     await page.locator('#username').fill(user)
     await page.locator('#password').fill(pass)
@@ -143,6 +245,7 @@ try {
     await text('验证通过').waitFor()
     await click('我已保存')
     await page.reload()
+    if (process.argv.includes('--secretary')) return verifySecretary(a)
     await button('管理通道：' + a.key.name).click()
     await page.getByRole('menuitem', { name: '查看密钥' }).click()
     const current = page.locator('#current-channel-key')
@@ -595,6 +698,9 @@ try {
     assert(await button('上移规则：更正').isDisabled())
     assert.equal((await get(sr)).rules[0].name, '创建')
     console.log('two-window draft conflict, local edits and reorder restored PASS')
+  }
+  try {
+    await verifyHub()
     assert(readFileSync(outbox, 'utf8') === startup, 'Unexpected outbound frame after fixture startup')
     assert.deepEqual(errors, [])
     console.log('No browser page errors or external outbox frames')

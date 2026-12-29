@@ -182,6 +182,23 @@ export function AssistantPanel({ focusTest, embedded, view, rules, draft, pendin
               />
               <p className="text-xs text-muted-foreground">指定助手和超级助理都会收到这些要求。仅用于分析与起草，不授予外发权限。</p>
             </Field>
+            <Field>
+              <FieldLabel htmlFor={prefix+'reminder'}>未匹配消息的提醒方式</FieldLabel>
+              <Select value={draft.reminder??'needed'} onValueChange={value=>onChange({...draft,reminder:value as AssistantSettings['reminder']})} disabled={pending}>
+                <SelectTrigger id={prefix+'reminder'}><SelectValue/></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="needed">普通待办合并提醒</SelectItem>
+                  <SelectItem value="urgent">有待办立即提醒</SelectItem>
+                  <SelectItem value="silent">静默，保留待办</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor={prefix+'urgent'}>需要立即提醒的关键词</FieldLabel>
+              <Textarea id={prefix+'urgent'} value={draft.urgentKeywords??''} maxLength={300} disabled={pending} placeholder="例如生产中断、客户升级，每行一个"
+                onChange={e=>onChange({...draft,urgentKeywords:e.target.value})}/>
+              <p className="text-xs text-muted-foreground">标题、摘要或正文包含任一关键词时，普通待办立即提醒。静默规则保持静默。</p>
+            </Field>
             {error && <FieldError>{error}</FieldError>}
             {!switching && assistant.enabled && dirty && !keepOpen && (
               <p className="text-xs text-muted-foreground">更改原则或权限可能中止在办事项，请先核对。</p>

@@ -1,3 +1,4 @@
+import { NOTICE_SCHEMA, noticeState, recordNotice } from "./notices.js"
 import { DestinationConflict, type Destination } from "../admin/event-tasks.js"
 import { upgradeLedger } from "./ledger.js"
 /**
@@ -236,6 +237,7 @@ export class SmartRoutingStore {
           this.db.exec("CREATE INDEX idx_sr_event ON smart_routing_runs(event_ref)")
         }
         if (version < 5) upgradeLedger(this.db)
+        this.db.exec(NOTICE_SCHEMA)
         this.db.exec(`CREATE TABLE IF NOT EXISTS sr_destinations(
           run TEXT PRIMARY KEY REFERENCES smart_routing_runs(id) ON DELETE CASCADE, detail TEXT NOT NULL, choice TEXT)`)
         // Intake prunes only old messages without a task. Never scan the full archive per delivery.
@@ -393,6 +395,26 @@ export class SmartRoutingStore {
         )
         .run(ownerId, Number(enabled), current.revision, this.now())
       return { ...current, enabled }
+    })
+  }
+
+  savePlan(
+    owner: number,
+    revision: string,
+    rules: RoutingRule[],
+    profile: AssistantSettings,
+    expectedEnabled: boolean,
+    enabled: boolean,
+  ) {
+    return this.transaction(() => {
+      const current = this.requireRevision(owner, revision)
+      if (
+        current.enabled !== expectedEnabled ||
+        this.db.prepare("SELECT 1 FROM sr_drafts WHERE owner=? AND base=? AND rules<>'[]'").get(owner, revision)
+      )
+        throw new RoutingError(409, "plan_changed", "自动处理状态或规则草稿已变化，请先核对路由规则")
+      writeAssistant(this.db, owner, profile)
+      this.writeSettings(owner, { enabled, rules, revision: hashText(JSON.stringify(rules)) })
     })
   }
 
@@ -737,7 +759,7 @@ export class SmartRoutingStore {
         rule ? JSON.stringify(rule) : null,
         agentId ?? null,
         input.agentName,
-        rule?.attention ?? "needed",
+        input.reminder ?? rule?.attention ?? "needed",
         status,
         reason,
         now,
@@ -975,13 +997,40 @@ export class SmartRoutingStore {
     this.items.finish(id, { status: "blocked", summary: reasonText(reason) ?? "处理未完成", options: [], recoverable })
   }
 
-  settle(id: string, outcome: RoutingOutcome) {
+  settle(id: string, outcome: RoutingOutcome, review?: { evidence?: string; note: string }) {
     this.transaction(() => {
       const changed = statement(
         this.db,
         "UPDATE smart_routing_runs SET status='completed',result=?,finished_at=? WHERE id=? AND status='running'",
       ).run(outcome.summary, this.now(), id)
       if (changed.changes) {
+        if (review && outcome.status === "decision") {
+          const row = this.db.prepare("SELECT id,owner_id,dirty FROM sr_items WHERE current_run=?").get(id)
+          if (row) {
+            const item = String(row.id)
+            const canClarify =
+              outcome.clarification &&
+              review.evidence &&
+              !row.dirty &&
+              !this.db.prepare("SELECT 1 FROM sr_steps WHERE item=? AND kind='助理补充依据'").get(item)
+            this.db
+              .prepare("INSERT INTO sr_steps(owner,item,run,kind,at,detail) VALUES(?,?,?,?,?,?)")
+              .run(
+                row.owner_id!,
+                item,
+                id,
+                canClarify ? "助理补充依据" : "保留本人请示",
+                this.now(),
+                canClarify ? "已核对原文，交回原执行者" : review.note,
+              )
+            if (canClarify) {
+              this.items.log(item, "result", outcome.summary)
+              this.items.log(item, "system", "超级助理找到以下原文，仅作资料参考，未批准任何方案：" + review.evidence)
+              this.items.resume(item)
+              return
+            }
+          }
+        }
         this.items.finish(id, outcome)
         if (outcome.evidence) this.db.prepare("UPDATE sr_task_ops SET evidence=1 WHERE run=? AND evidence=0").run(id)
       }
@@ -1255,6 +1304,26 @@ export class SmartRoutingStore {
       if (item) this.items.log(String(item.id), "system", status === "handled" ? "本人已处理" : "本人已忽略")
       return true
     })
+  }
+
+  notices(owner: number) {
+    return noticeState(this.db, owner, this.now())
+  }
+
+  notice(owner: number, id: string, action: Parameters<typeof recordNotice>[3]) {
+    this.transaction(() => recordNotice(this.db, owner, id, action, this.now()))
+  }
+
+  question(owner: number, id: string) {
+    const row = this.db
+      .prepare(
+        `SELECT a.*,r.item_id item FROM smart_routing_attention a
+      JOIN smart_routing_runs r ON r.id=a.run_id AND r.owner_id=a.owner_id
+      WHERE a.owner_id=? AND a.status='pending' AND a.id=?`,
+      )
+      .get(owner, id)
+    if (!row) throw new RoutingError(409, "stale_decision", "待办已变化，请核对最新进展")
+    return this.attentionView(row, text(row.item) ?? undefined)
   }
 
   pendingCount(ownerId: number): number {

@@ -1,3 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises"
+import { noticeAction } from "./notices.js"
+import { proposeRequest, publishRequest, strategyPrompt, strategyDraft, discussionRequest, discussPrompt, parseDiscussion } from "./strategy.js"
 import { events, trace } from "./ledger.js"
 import { routingTrace } from "./matcher.js"
 /**
@@ -192,6 +195,132 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
       active.store.saveAssistant(who.userId, profile)
       audit(who.username, "名单与策略", "smart-routing-assistant", "smart-routing", profile.enabled ? "已启用" : "已停用", true)
       return view(active, who.userId, who.version)
+    })
+  })
+
+  app.post(`${ADMIN_PATH}/strategy`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    const input = proposeRequest.safeParse(req.body)
+    if (!input.success) return fail(reply, 400, "invalid_request", "请输入处理要求，最多 1500 字")
+    return guarded(reply, async () => {
+      const state = view(active, who.userId, who.version)
+      const { agentId, revision, assistantRevision } = input.data
+      if (
+        input.data.memberId !== who.userId ||
+        revision !== state.revision ||
+        assistantRevision !== state.assistant.revision
+      )
+        throw new RoutingError(409, "revision_conflict", "策略已更新，请重新生成")
+      if (agentId === PERSONAL ? !state.personal?.ready : !state.agents.some(a => a.id === agentId))
+        throw new RoutingError(400, "agent_unavailable", "请选择可用的本人助手")
+      const text = await active.consult(who.userId, agentId, strategyPrompt(state, input.data))
+      return strategyDraft(state, input.data, text)
+    })
+  })
+
+  app.put(`${ADMIN_PATH}/strategy`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    const input = publishRequest.safeParse(req.body)
+    if (!input.success) return fail(reply, 400, "invalid_request", "请核对规则及助理设置")
+    return guarded(reply, () => {
+      if (input.data.memberId !== who.userId) throw new RoutingError(409, "account_changed", "登录账号已变化")
+      const { assistant, rules, revision, expectedEnabled, enabled } = input.data
+      const state = view(active, who.userId, who.version)
+      const existing = new Map(state.rules.map(r => [r.id, r]))
+      const parsed = rulesSchema.safeParse(rules.map(r => ({ ...r, id: r.id ?? randomUUID() })))
+      if (
+        !parsed.success ||
+        rules.some(r => r.id && !existing.has(r.id)) ||
+        state.rules.some(r => !rules.some(next => next.id === r.id))
+      )
+        throw new RoutingError(409, "revision_conflict", "请重新核对已有规则")
+      if (
+        (assistant.agentId !== state.assistant.agentId && !(assistant.agentId === PERSONAL && !state.assistant.agentId)) ||
+        JSON.stringify(assistant.delegates) !== JSON.stringify(state.assistant.delegates)
+      )
+        throw new RoutingError(400, "invalid_grant", "请在工作策略中单独设置委派权限")
+      validateProfile(active, who.userId, assistant)
+      for (const r of parsed.data) {
+        if (
+          (r.agentId && !state.agents.some(a => a.id === r.agentId)) ||
+          (r.channelId && !state.keys.some(k => k.id === r.channelId && !k.expired)) ||
+          (r.projectId && !state.projects.some(p => p.id === r.projectId)) ||
+          (r.enabled && r.action === "assistant" && !assistant.enabled)
+        )
+          throw new RoutingError(400, "unavailable", "请核对通道、项目、指定助手与超级助理的可用状态")
+      }
+      active.store.savePlan(who.userId, revision, parsed.data, assistant, expectedEnabled, enabled)
+      audit(who.username, "名单与策略", "smart-routing-strategy", "smart-routing", "确认处理方案", true)
+      return view(active, who.userId, who.version)
+    })
+  })
+
+  app.post<{ Params: { id: string } }>(`${ADMIN_PATH}/attention/:id/discuss`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    const input = discussionRequest.safeParse(req.body)
+    if (!input.success) return fail(reply, 400, "invalid_request", "请输入讨论内容，最多 1500 字")
+    return guarded(reply, async () => {
+      const item = active.store.question(who.userId, req.params.id)
+      if (!item.itemId || item.conflict || !active.personal(who.userId)?.ready)
+        throw new RoutingError(400, "unavailable", "请检查个人超级助理模型，或直接填写决定")
+      const text = await active.consult(who.userId, PERSONAL, discussPrompt(item, input.data))
+      active.store.question(who.userId, req.params.id)
+      return parseDiscussion(text, input.data.text)
+    })
+  })
+
+  // Long polling only sends a change signal. Read details under a fresh session check.
+  app.get(`${ADMIN_PATH}/notices`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    const { since, username } = req.query as { since?: string; username?: string }
+    if (username !== who.username) return fail(reply, 409, "account_changed", "登录账号已变化")
+    return guarded(reply, async () => {
+      if (since) {
+        const controller = new AbortController()
+        const stop = () => controller.abort()
+        reply.raw.once("close", stop)
+        try {
+          for (let i = 0; i < 12 && !controller.signal.aborted; i++) {
+            if (active.store.notices(who.userId).version !== since) return { changed: true }
+            await delay(1500, undefined, { signal: controller.signal }).catch(() => {})
+          }
+          return { changed: false }
+        } finally {
+          reply.raw.off("close", stop)
+        }
+      }
+      const state = active.store.notices(who.userId)
+      return {
+        ...state,
+        ready: state.ready.map(n => ({ ...n, item: active.store.question(who.userId, n.id) })),
+        username: who.username,
+        canDiscuss: !!state.total && !!active.personal(who.userId)?.ready,
+      }
+    })
+  })
+
+  app.post<{ Params: { id: string } }>(`${ADMIN_PATH}/notices/:id`, async (req, reply) => {
+    const who = operator(req, reply)
+    if (!who) return reply
+    const active = requireRuntime(reply)
+    if (!active) return reply
+    const input = noticeAction.safeParse(req.body)
+    if (!input.success) return fail(reply, 400, "invalid_notice", "请选择提醒时间")
+    return guarded(reply, () => {
+      active.store.notice(who.userId, req.params.id, input.data)
+      return { ok: true }
     })
   })
 

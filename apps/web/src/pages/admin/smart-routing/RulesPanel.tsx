@@ -13,12 +13,14 @@ import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { AssistantSettings, SmartRoutingAgent, SmartRoutingKey, SmartRoutingRule } from './smartRoutingApi'
 import { MAX_RULES, agentNameOf, attentionLabel, conditionParts, describeConditions, emptyRuleDraft, moveRule, type RuleDraft } from './smartRoutingFlow'
+import { StrategyPlan } from './StrategyPlan'
 import { DescribeRule } from './DescribeRule'
 import { RulePreview } from './RulePreview'
 import { RuleDialog } from './RuleDialog'
 
 /** 规则列表：顺序即优先级；改动先留在草稿里，点保存才写回服务端。 */
-export function RulesPanel({ projects,rules, channels = [], initialSource = '', agents, assistant, onPrinciple, dirty, pending, onChange, onSave, onReset }: {
+export function RulesPanel({ unsavedPolicy,projects,rules, channels = [], initialSource = '', agents, assistant, onPrinciple, dirty, pending, onChange, onSave, onReset }: {
+  unsavedPolicy?:boolean
   projects?:{id:string;name:string}[]
   channels?: readonly SmartRoutingKey[]
   initialSource?: string
@@ -32,6 +34,7 @@ export function RulesPanel({ projects,rules, channels = [], initialSource = '', 
   onSave: (rules?:SmartRoutingRule[]) => void
   onReset: () => void
 }) {
+  const [planning,setPlanning]=useState(false)
   const [describing, setDescribing] = useState(false)
   const [editing, setEditing] = useState<{ index: number; draft: RuleDraft; note?: string } | null>(null)
   const [deleting, setDeleting] = useState<number | null>(null)
@@ -90,9 +93,12 @@ export function RulesPanel({ projects,rules, channels = [], initialSource = '', 
             </SelectContent>
           </Select>}
           {(rules.length > 0 || assistant?.enabled) && <RulePreview channels={channels} channel={source} key={source} initialSource={selected?.sample?.source??""} rules={rules} agents={agents} assistant={assistant} />}
+          <Button type="button" disabled={dirty || pending || unsavedPolicy} onClick={()=>setPlanning(true)}>
+            <WandSparkles data-icon="inline-start" aria-hidden />生成处理方案
+          </Button>
           <Button type="button" variant="outline" disabled={!canCreate || pending || !agents.length}
             onClick={event => { trigger.current = event.currentTarget; setDescribing(true) }}>
-            <WandSparkles data-icon="inline-start" aria-hidden />描述需求
+            描述需求（单条）
           </Button>
           <Button type="button" variant={dirty || !rules.length ? 'outline' : 'default'} disabled={!canCreate || pending}
             onClick={event => openEditor(null, event.currentTarget)}>
@@ -154,6 +160,7 @@ export function RulesPanel({ projects,rules, channels = [], initialSource = '', 
                   <TableCell className="whitespace-normal @max-[52rem]:col-span-2 @min-[52rem]:min-w-52">
                     <div className="flex min-w-0 flex-col gap-1.5">
                       <span className="font-medium break-all">{rule.name}</span>
+                      {rule.startsAt && <span className="text-xs text-muted-foreground">{new Date(rule.startsAt).toLocaleString()} 起</span>}
                       {rule.instruction && <span className="line-clamp-2 max-w-md text-xs break-all text-muted-foreground">{rule.instruction}</span>}
                       <div className="flex flex-wrap items-center gap-1.5" aria-label={describeConditions(rule)}>
                         {!rule.source && !rule.eventType && !rule.eventTypes?.length && !rule.keyword && <Badge variant="outline">全部消息</Badge>}
@@ -169,7 +176,7 @@ export function RulesPanel({ projects,rules, channels = [], initialSource = '', 
                   </TableCell>
                   <TableCell className="@max-[52rem]:col-span-2">
                     <Badge variant="outline">
-                      {rule.attention === 'needed' ? <BellRing aria-hidden /> : <BellOff aria-hidden />}
+                      {rule.attention !== 'silent' ? <BellRing aria-hidden /> : <BellOff aria-hidden />}
                       {attentionLabel(rule.attention)}
                     </Badge>
                   </TableCell>
@@ -197,6 +204,7 @@ export function RulesPanel({ projects,rules, channels = [], initialSource = '', 
     <p className="text-xs text-muted-foreground">
       {dirty ? '草稿尚未生效，请点击「保存规则」。' : `全部规则中已启用 ${rules.filter(rule => rule.enabled).length} 条，最多可建 ${MAX_RULES} 条。`}
     </p>
+    {planning && <StrategyPlan channelId={source} onClose={()=>setPlanning(false)}/>}
     {describing && <DescribeRule agents={agents} onPrinciple={onPrinciple} onClose={() => setDescribing(false)}
       onReview={({ rule, note }) => { setDescribing(false); setEditing({ index: -1, draft: rule, note }) }} />}
     <RuleDialog position={editing?.index} rules={rules} assistant={assistant} dirty={dirty} projects={projects} channels={channels} open={editing !== null} draft={editing?.draft ?? null} agents={agents}

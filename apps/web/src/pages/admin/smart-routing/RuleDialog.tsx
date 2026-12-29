@@ -141,6 +141,7 @@ export function RuleDialog({
           <DialogDescription>选择要处理的消息，再安排谁来处理、做什么。</DialogDescription>
         </DialogHeader>
         <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-1 py-1">
+          {form.startsAt && <Label><Switch checked onCheckedChange={()=>setForm({...form,startsAt:undefined})}/>保留生效时间 · {new Date(form.startsAt).toLocaleString()}</Label>}
           {preview ? (
             <Simulation
               key={form.channelId}
@@ -398,6 +399,7 @@ export function RuleDialog({
                       <SelectContent position="popper">
                         <SelectGroup>
                           <SelectItem value="needed">需要我处理时才提醒</SelectItem>
+                          <SelectItem value="urgent">立即提醒</SelectItem>
                           <SelectItem value="silent">静默，不主动提醒</SelectItem>
                         </SelectGroup>
                       </SelectContent>
@@ -405,7 +407,7 @@ export function RuleDialog({
                     <FieldDescription>
                       {form.attention === 'silent'
                         ? '需要决定或处理受阻时，仍会在总览生成待办。'
-                        : '正常完成不提醒，需要你决定或处理受阻时生成待办。'}
+                        : form.attention === 'urgent' ? '仅在需要决定或处理受阻时立即提醒。' : '普通待办合并提醒，正常完成不打扰。'}
                     </FieldDescription>
                   </Field>
                 </>

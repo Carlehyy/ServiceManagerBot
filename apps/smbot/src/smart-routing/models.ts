@@ -70,6 +70,7 @@ export const ruleSchema = z
     id: idSchema.optional(),
     name: label,
     enabled: z.boolean(),
+    startsAt: z.int().positive().max(8_640_000_000_000_000).optional(),
     channelId: z.uuid().optional(),
     eventTypes: z.array(z.string().max(100).regex(identifier)).max(30).optional(),
     action: z.enum(["direct", "assistant", "archive"]).optional(),
@@ -92,7 +93,7 @@ export const ruleSchema = z
     instruction: multiline.refine(value => value.length <= 1000).optional(),
     completion: multiline.refine(value => value.length <= 300).optional(),
     agentId: z.union([z.string().regex(ACP_AGENT_ID), z.literal("")]),
-    attention: z.enum(["silent", "needed"]),
+    attention: z.enum(["silent", "needed", "urgent"]),
   })
   .refine(rule => (rule.action === "archive" || rule.action === "assistant" ? !rule.agentId : !!rule.agentId))
   .refine(rule => !rule.eventTypes?.length || !rule.eventType)
@@ -180,9 +181,11 @@ const receiptSchema = z.strictObject({
   summary: multiline.refine(value => value.length > 0 && value.length <= 4000),
   options: z.array(singleLine.refine(value => value.length > 0 && value.length <= 200)).max(5).optional(),
   brief: decisionDraftSchema.optional(),
+  clarification: z.literal(true).optional(),
   evidence: multiline.refine(value => value.length > 0 && value.length <= 1000).optional(),
   checkAfterMinutes: z.number().int().min(1).max(1440).optional(),
-}).refine(value => (value.status === "waiting") === (value.checkAfterMinutes !== undefined))
+}).refine(value => !value.clarification || (value.status === "needs_attention" && !value.brief && !value.options))
+  .refine(value => (value.status === "waiting") === (value.checkAfterMinutes !== undefined))
   .refine(value => !value.brief || (value.status === "needs_attention" && !value.options && !value.evidence))
 
 function readReceipt(text: string) {
@@ -211,6 +214,7 @@ export interface RoutingOutcome {
   options: string[]
   brief?: DecisionDraft
   checkAfterMinutes?: number
+  clarification?: boolean
   recoverable?: boolean
   evidence?:boolean
 }
@@ -228,6 +232,7 @@ export function parseRoutingOutcome(text: string, completion?: string): RoutingO
     ...(evidence ? { evidence: true } : {}),
     summary: evidence ? receipt.summary + "\n依据：" + evidence : receipt.summary,
     options: [...new Set(receipt.options ?? [])],
+    ...(receipt.clarification ? {clarification:true} : {}),
     ...(receipt.brief ? { brief: receipt.brief } : {}),
     checkAfterMinutes: receipt.checkAfterMinutes,
     ...(receipt.status === "blocked" ? { recoverable: true } : {}),

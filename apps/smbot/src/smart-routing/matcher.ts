@@ -2,6 +2,7 @@ import type { RoutingEvent, RoutingRule } from "./models.js"
 
 function mismatch(rule: RoutingRule, event: RoutingEvent, channel?: string) {
   if (!rule.enabled || rule.semantic || rule.judgeId) return "未启用"
+  if (rule.startsAt && rule.startsAt > Date.now()) return "尚未生效"
   if (rule.channelId && rule.channelId !== channel) return "通道不同"
   if (rule.source && rule.source !== event.source) return "来源不同"
   if (rule.eventTypes?.length ? !rule.eventTypes.includes(event.type) : rule.eventType && rule.eventType !== event.type)

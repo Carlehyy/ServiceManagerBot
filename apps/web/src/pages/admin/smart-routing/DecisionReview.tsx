@@ -1,3 +1,4 @@
+import { DecisionDiscussion } from './DecisionDiscussion'
 import { useEffect, useId, useRef, useState } from 'react'
 import { ChevronDown, ClipboardCheck, FileText, Files, Scale } from 'lucide-react'
 import { toast } from 'sonner'
@@ -76,6 +77,7 @@ function DecisionContext({ brief, summary }: { brief?: Brief; summary: string })
 }
 
 type ReviewProps = {
+  discuss?: boolean
   item: SmartRoutingAttention
   onChanged: () => void
   onAnswered?: () => void
@@ -84,8 +86,9 @@ type ReviewProps = {
   setReply: (text: string | null) => void
 }
 
-function DecisionReview({ item, onChanged, onAnswered, onOpen, reply, setReply, split = false }: ReviewProps & { split?: boolean }) {
+function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, reply, setReply, split = false }: ReviewProps & { split?: boolean }) {
   const fieldId = useId()
+  const [discussion,setDiscussion]=useState(discuss)
   const focusCustom = useRef(false)
   const [selected, setSelected] = useState('')
   const [pending, setPending] = useState(false)
@@ -100,7 +103,8 @@ function DecisionReview({ item, onChanged, onAnswered, onOpen, reply, setReply, 
       if(!controller.signal.aborted && detail.decision?.id!==item.id)setChanged(true)
     }).catch(()=>{})}
     window.addEventListener('focus',check)
-    return ()=>{controller.abort();channel?.close();window.removeEventListener('focus',check)}
+    const timer=window.setInterval(()=>{if(!document.hidden)check()},4000)
+    return ()=>{window.clearInterval(timer);controller.abort();channel?.close();window.removeEventListener('focus',check)}
   },[item.id,item.itemId])
   const brief = item.brief
   const labels = brief?.options.map(option => option.label) ?? item.options
@@ -161,7 +165,7 @@ function DecisionReview({ item, onChanged, onAnswered, onOpen, reply, setReply, 
     </Frame>
   }
 
-  return <div className={'grid min-w-0 items-start gap-4 ' + (split ? 'lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]' : '')}>
+  return <div data-review-id={item.id} className={'grid min-w-0 items-start gap-4 ' + (split ? 'lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]' : '')}>
     <div className="flex min-w-0 flex-col gap-2">
       <DecisionContext brief={brief} summary={item.summary} />
       {item.origin && <div className="flex flex-wrap gap-2">
@@ -173,12 +177,16 @@ function DecisionReview({ item, onChanged, onAnswered, onOpen, reply, setReply, 
       <FrameHeader className="flex-row items-center gap-2">
         <IconTile variant="frame" size="xs" aria-hidden><Scale /></IconTile>
         <FrameTitle role="heading" aria-level={3}>建议与决策</FrameTitle>
+        {item.itemId && <Button type="button" size="sm" variant="outline" disabled={locked} onClick={()=>setDiscussion(!discussion)}>{discussion?'返回方案':'与我讨论'}</Button>}
       </FrameHeader>
       {brief && <FramePanel className="flex min-w-0 flex-col gap-1">
         <h4 className="font-medium">助理建议</h4>
         <p className="wrap-anywhere leading-relaxed text-muted-foreground">{brief.recommendation}</p>
       </FramePanel>}
-      {(labels.length > 0 || showCustom || changed) && <FramePanel className="flex min-w-0 flex-col gap-3">
+      {discussion && <FramePanel>
+        {changed?<p role="status">待办已变化，请核对最新进展。</p>:<DecisionDiscussion id={item.id} locked={locked} confirm={value=>void submit('answer',value)}/>}
+      </FramePanel>}
+      {!discussion && (labels.length > 0 || showCustom || changed) && <FramePanel className="flex min-w-0 flex-col gap-3">
         {labels.length > 0 && <>
           <h4 id={fieldId + '-options'} className="font-medium">可选方案</h4>
           <RadioGroup aria-labelledby={fieldId + '-options'} value={selected} onValueChange={setSelected} disabled={optionsDisabled}>
@@ -221,6 +229,7 @@ function DecisionReview({ item, onChanged, onAnswered, onOpen, reply, setReply, 
         {item.retry && <Button type="button" variant="outline" disabled={locked} onClick={()=>void submit('answer',{choice:'retry'})}>
           已核实，按原要求重试
         </Button>}
+        {showCustom && <Button type="button" variant="ghost" size="sm" disabled={locked} className="self-start" onClick={()=>{setReply('请进一步调查，补充可核对的依据后再提交方案。');focusCustom.current=true}}>要求进一步调查</Button>}
         {showCustom && <Field>
           <FieldLabel htmlFor={fieldId + '-reply'}>自定义决定</FieldLabel>
           <Textarea id={fieldId + '-reply'} value={reply ?? ''} onChange={event => setReply(event.target.value || null)}
@@ -233,7 +242,7 @@ function DecisionReview({ item, onChanged, onAnswered, onOpen, reply, setReply, 
             }} />
         </Field>}
       </FramePanel>}
-      <FrameFooter className="gap-3">
+      {!discussion && <FrameFooter className="gap-3">
         {scope && <dl className="flex min-w-0 flex-col gap-1" aria-live="polite">
           <dt className="text-xs font-medium text-muted-foreground">本次批准范围</dt>
           <dd className="wrap-anywhere font-medium">{scope}</dd>
@@ -256,7 +265,7 @@ function DecisionReview({ item, onChanged, onAnswered, onOpen, reply, setReply, 
               {pending && <Spinner data-icon="inline-start" />}{showCustom ? '提交自定义决定' : brief ? '确认决定' : '采用方案'}
             </Button>}
         </div>
-      </FrameFooter>
+      </FrameFooter>}
     </Frame>
   </div>
 }
@@ -268,7 +277,7 @@ export function DecisionDialog({ close, returnFocusTo, ...review }: ReviewProps 
   const title = useRef<HTMLHeadingElement>(null)
   const { item } = review
   return <Dialog open onOpenChange={open => { if (!open) close() }}>
-    <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-2xl lg:max-w-4xl xl:max-w-5xl" returnFocusTo={returnFocusTo}
+    <DialogContent data-review-id={item.id} className="flex min-w-0 flex-col overflow-hidden sm:max-w-2xl lg:max-w-4xl xl:max-w-5xl" returnFocusTo={returnFocusTo}
       onOpenAutoFocus={event => { event.preventDefault(); title.current?.focus() }}>
       <DialogHeader className="shrink-0 flex-row items-start gap-3 pe-8">
         <IconTile variant="frame" className="hidden sm:inline-flex" aria-hidden><ClipboardCheck /></IconTile>

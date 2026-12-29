@@ -248,6 +248,14 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
   const routing = () => {
     if (text !== "处理事件中枢事项") return
     const context = messages.find((message: {role:string}) => message.role === "user").content
+    if (context.includes("事件处理方案草稿")) {
+      const channels = JSON.parse(context.split("\n").find((line:string)=>line.startsWith("通道：")).slice(3))
+      if (!channels.length) return JSON.stringify({question:"请先接入通道。"})
+      return JSON.stringify({rules:[{name:"核实内部安排",channel:channels[0].id,eventType:"created",agent:"assistant",attention:"urgent",instruction:"先列出内部安排"}],fallback:true,askWhen:"涉及承诺先问我",principles:"核实资料"})
+    }
+    if (context.includes("讨论本张待决卡")) return JSON.stringify({
+      reply:"仅起草内部安排，不会发送。",decision:context.includes('本人本轮："仅整理')?"仅整理内部安排，不对外发送。":""
+    })
     if (!context.includes("智能路由超级助手")) return JSON.stringify({ status:"completed", summary:"离线演示已按决定整理安排，实际交付待核实。", evidence:"本人决定" })
     if (context.includes('"kind":"answer"')) return JSON.stringify({ action:"handle", reason:"已收到决定", instruction:"整理安排" })
     const event = JSON.parse(context.split("\n").find((line: string) => line.startsWith("外部事件："))!.slice("外部事件：".length)) as {

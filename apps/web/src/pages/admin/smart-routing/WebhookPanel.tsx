@@ -317,9 +317,12 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules }: {
                     </TableCell>
                     <TableCell>
                       {key.sample && (
-                        <Button variant="outline" size="sm" onClick={() => onRules?.(key.id)}>
-                          样本通过 · 建规则
-                        </Button>
+                        <div className="flex flex-col items-start gap-1 whitespace-normal">
+                          <span className="break-all text-xs text-muted-foreground">{key.sample.source} / {key.sample.type} · {key.sample.title}</span>
+                          <Button type="button" variant="outline" size="sm" onClick={() => onRules?.(key.id)}>
+                            样本通过 · 建规则
+                          </Button>
+                        </div>
                       )}
                       {key.expired ? (
                         <Badge variant="destructive-light">密钥失效</Badge>

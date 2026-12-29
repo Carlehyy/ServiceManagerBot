@@ -800,3 +800,98 @@ it.each(["reuse","split"])("跨项目先停下等本人选择 %s，单次续办�
   }
   expect((await original()).task.progress).toBe(0)
 })
+
+describe("本人核对事件处理方案", () => {
+  it("生成仅返回草稿，保存时检查委派、版本及总开关，规则和原则一起生效", async () => {
+    let channel = ""
+    const w = await start(() => ({
+      rules: [
+        { name: "明日排查", channel, agent: "agent-11", eventType: "created", tomorrow: true, attention: "urgent" },
+        { name: "仅归档", channel, agent: "archive", eventType: "closed" },
+      ],
+      askWhen: "变更先请示",
+    }))
+    const owner = await w.login(OWNER)
+    await w.ready(owner, [rule({ source: "sales" })])
+    const read = async () => (await w.call("GET", ADMIN_PATH, owner)).json()
+    const base = await read()
+    channel = base.keys[0].id
+    const path = ADMIN_PATH + "/strategy"
+    const request = {
+      memberId: OWNER.id,
+      description: "新增交给我的助手，关闭仅归档",
+      agentId: "agent-11",
+      revision: base.revision,
+      assistantRevision: base.assistant.revision,
+    }
+    expect((await w.call("POST", path, owner, { ...request, agentId: "agent-22" })).statusCode).toBe(400)
+    const result = await w.call("POST", path, owner, request)
+    expect(result.statusCode, result.body).toBe(200)
+    const draft = result.json()
+    expect(draft.rules[1].startsAt).toBeGreaterThan(Date.now())
+    expect(draft.rules[2].action).toBe("archive")
+    expect((await read()).rules).toEqual(base.rules)
+    const save = { ...draft, memberId: OWNER.id, revision: base.revision, expectedEnabled: true, enabled: true }
+    expect(
+      (
+        await w.call("PUT", path, owner, {
+          ...save,
+          assistant: { ...draft.assistant, delegates: [{ agentId: "agent-11", capability: "跟进" }] },
+        })
+      ).statusCode,
+    ).toBe(400)
+    expect((await w.call("PUT", path, owner, { ...save, expectedEnabled: false })).statusCode).toBe(409)
+    expect((await read()).assistant).toEqual(base.assistant)
+    const saved = await w.call("PUT", path, owner, save)
+    expect(saved.statusCode, saved.body).toBe(200)
+    expect((await read()).assistant.askWhen).toBe("变更先请示")
+    expect((await read()).rules).toHaveLength(3)
+    expect((await w.call("PUT", path, owner, save)).statusCode).toBe(409)
+  })
+
+  it("无法确定意图时追问，通道来自其他人也不猜测", async () => {
+    const w = await start(({ prompt }) =>
+      prompt.includes("不确定")
+        ? { question: "哪个通道？" }
+        : { rules: [{ name: "错误通道", channel: randomUUID(), agent: "agent-11" }] },
+    )
+    const owner = await w.login(OWNER)
+    const base = (await w.call("GET", ADMIN_PATH, owner)).json()
+    const body = {
+      memberId: OWNER.id,
+      description: "不确定",
+      agentId: "agent-11",
+      revision: base.revision,
+      assistantRevision: base.assistant.revision,
+    }
+    const path = ADMIN_PATH + "/strategy"
+    expect((await w.call("POST", path, owner, body)).json()).toEqual({ question: "哪个通道？" })
+    expect((await w.call("POST", path, owner, { ...body, description: "处理消息" })).statusCode).toBe(422)
+  })
+
+  it("仅本人收到提醒，显示回执幂等，稍后和收起都不代答", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER),
+      other = await w.login(OTHER)
+    const token = await w.ready(owner, [rule({ attention: "urgent" })])
+    const run = (await w.send(token, event())).json().run
+    await w.settled(owner, run.id)
+    const path = ADMIN_PATH + "/notices"
+    const read = path + "?username=" + OWNER.username
+    expect((await w.call("GET", read, other)).statusCode).toBe(409)
+    expect((await w.call("GET", path + "?username=" + OTHER.username, other)).json().ready).toEqual([])
+    const response = await w.call("GET", read, owner)
+    expect(response.statusCode, response.body).toBe(200)
+    const notice = response.json().ready[0]
+    expect(notice).toMatchObject({ urgent: true, item: { summary: "需要选值班人" } })
+    const action = path + "/" + notice.id
+    const input = { generation: null, surface: "chat", action: "shown" }
+    expect((await w.call("POST", action, other, input)).statusCode).toBe(409)
+    for (let i = 0; i < 2; i++) expect((await w.call("POST", action, owner, input)).statusCode).toBe(200)
+    expect(w.store.db.prepare("SELECT * FROM sr_steps WHERE kind='已展示提醒'").all()).toHaveLength(1)
+    expect((await w.call("POST", action, owner, { ...input, action: "quarter" })).statusCode).toBe(200)
+    expect((await w.call("POST", action, owner, { ...input, action: "dismiss" })).statusCode).toBe(409)
+    expect((await w.call("GET", read, owner)).json().ready).toEqual([])
+    expect(w.store.pendingCount(OWNER.id)).toBe(1)
+  })
+})

@@ -19,6 +19,8 @@ const profileSchema = z.strictObject({
   enabled: z.boolean(),
   agentId: z.union([agent, z.literal(""), z.literal(PERSONAL)]),
   principles: multiline.refine(text => text.length <= 4000),
+  reminder: z.enum(["silent", "needed", "urgent"]).optional(),
+  urgentKeywords: multiline.refine(text => text.length <= 300).optional(),
   askWhen: multiline.refine(text => text.length <= 1000).optional(),
   delegates: z
     .array(
@@ -97,6 +99,16 @@ export function writeAssistant(db: DatabaseSync, owner: number, input: Assistant
     .run(owner, json, hashText(json))
   const next = readAssistant(db, owner)
   if (current.revision === next.revision) return next
+  // Delivery preferences never change task permissions or reset an existing handoff.
+  const grants = ({revision,reminder,urgentKeywords,...rest}: AssistantSettings) => JSON.stringify(rest)
+  if (grants(current) === grants(next)) {
+    db.prepare(`UPDATE sr_coordination SET revision=? WHERE revision=? AND supervisor_id=?
+      AND item_id IN (SELECT id FROM sr_items WHERE owner_id=? AND status NOT IN ('closed','completed'))`)
+      .run(next.revision,current.revision,current.agentId,owner)
+    db.prepare("UPDATE sr_handoff SET active_revision=? WHERE owner_id=? AND active_revision=?")
+      .run(next.revision,owner,current.revision)
+    return next
+  }
   const switching = current.agentId && next.agentId && (current.agentId === PERSONAL) !== (next.agentId === PERSONAL)
   if (switching) {
     const legacyId = current.agentId === PERSONAL ? next.agentId : current.agentId

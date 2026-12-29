@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SmartRoutingRule } from './smartRoutingApi'
 import {
-  MAX_RULES, agentNameOf, attentionLabel, conditionParts, describeConditions, emptyRuleDraft, formatRoutingTime,
+  isStrategyIntent, MAX_RULES, agentNameOf, attentionLabel, conditionParts, describeConditions, emptyRuleDraft, formatRoutingTime,
   ingestExample, ingestUrl, previewRule, moveRule, assistantError, legacyPrinciple, routingToggleIsCurrent, ruleDraftError, runStatusView, sameRules,
 } from './smartRoutingFlow'
 
@@ -150,4 +150,15 @@ describe('超级助理与直接规则', () => {
     const text = legacyPrinciple(old, [{ id: 'helper', name: '客服助手', online: true }])
     for (const part of ['tickets', '客户投诉', '客服助手', '拟回复', '有依据']) expect(text).toContain(part)
   })
+})
+
+it('只将明确的配置要求送入核对页，进度查询和决定仍留在普通对话', () => {
+  for (const request of [
+    '从明天开始，GitHub 所有新建的 Issue 都交给研发助手，有架构调整的必须问我',
+    '帮我暂停路由规则',
+    '配置事件中枢',
+  ])
+    expect(isStrategyIntent(request)).toBe(true)
+  for (const text of ['我同意', '先别调整规则', '事件中枢现在交给谁了？', '如何设置路由规则', '有哪些未匹配消息'])
+    expect(isStrategyIntent(text)).toBe(false)
 })

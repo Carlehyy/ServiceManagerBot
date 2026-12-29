@@ -7,6 +7,7 @@ import { isManagedPath, needsAnchorNotify, normalizeRoute, BEFORE_PAGE_CHANGE, P
 import { useChatInbox } from '@/lib/team-chat'
 import { FEEDBACK_CHANGED_EVENT } from '@/lib/feedback'
 import { fetchPendingFeedbackCount } from '@/lib/feedbackApi'
+import { DecisionSlot } from '@/pages/admin/smart-routing/decisionSlot'
 import { SMART_ROUTING_CHANGED_EVENT, getSmartRoutingAttentionCount } from '@/pages/admin/smart-routing/smartRoutingApi'
 import { TeamName, useTeamName } from '@/lib/team-name'
 import { Login } from '@/pages/Login'
@@ -52,6 +53,7 @@ const ModelsPage = lazy(() => import('@/pages/admin/models/ModelsPage'))
 const IntegrationsPage = lazy(() => import('@/pages/admin/integrations/IntegrationsPage').then(m => ({ default: m.IntegrationsPage })))
 const SessionsPage = lazy(() => import('@/pages/admin/sessions/SessionsPage').then(m => ({ default: m.SessionsPage })))
 const AssistantsPage = lazy(() => import('@/pages/admin/users/AssistantsPage').then(m => ({ default: m.AssistantsPage })))
+const DecisionNotices = lazy(() => import('@/pages/admin/smart-routing/DecisionNotices').then(m => ({ default: m.DecisionNotices })))
 const SmartRoutingPage = lazy(() => import('@/pages/admin/smart-routing/SmartRoutingPage').then(m => ({ default: m.SmartRoutingPage })))
 const KnowledgePage = lazy(() => import('@/pages/admin/knowledge/KnowledgePage').then(m => ({ default: m.KnowledgePage })))
 const SharedAppsPage = lazy(() => import('@/pages/admin/shared-apps/SharedAppsPage').then(m => ({ default: m.SharedAppsPage })))
@@ -143,6 +145,7 @@ export function App() {
   const [pendingFeedback, setPendingFeedback] = useState(0)
   const [chatUnread, setChatUnread] = useState(0)
   // 平台用户侧栏的事件中枢待办计数：只有需要本人处理的事项才计数，助手顺利完成的不打扰。
+  const [decisionSlot, setDecisionSlot] = useState<HTMLDivElement | null>(null)
   const [pendingRouting, setPendingRouting] = useState(0)
   // 弹窗的触发按钮：关闭后把焦点交还给它。强制改密时没有工作区，保持为 null。
   const [dialogTrigger, setDialogTrigger] = useState<HTMLButtonElement | null>(null)
@@ -408,6 +411,7 @@ export function App() {
           <IslandDialog trigger={dialogTrigger} close={() => setIslandOpen(false)} />
         </Suspense>}
         <Button asChild className="fixed left-3 top-3 z-[100] -translate-y-20 focus:translate-y-0"><a href="#admin-main">跳到主要内容</a></Button>
+        <DecisionSlot.Provider value={setDecisionSlot}>
         <WorkspaceShell>
           {/* 个人信息（账户菜单）在页面左下角；触发元素同时交给改密、用户信息与意见反馈三个弹窗，关闭后焦点回到这里。 */}
           <Suspense fallback={<Skeleton role="status" aria-label="正在加载导航" className="hidden w-(--sidebar-width) shrink-0 md:block" />}>
@@ -459,6 +463,8 @@ export function App() {
             {user.role === 'user' && <MobileNavigation route={route} navigate={navigate} />}
           </SidebarInset>
         </WorkspaceShell>
+        {user.role === 'user' && <Suspense fallback={null}><DecisionNotices key={user.username} username={user.username} slot={decisionSlot}/></Suspense>}
+        </DecisionSlot.Provider>
       </CurrentAvatar.Provider>}
       {user && !needLogin && <ChangePasswordDialog
         trigger={dialogTrigger}

@@ -858,3 +858,105 @@ it("三类来源各十条合成输入重复三轮，按预设回执核实分诊�
   expect(w.executor.calls).toHaveLength(18)
   expect(projects.access(OWNER).workspace().projects[0]?.tasks).toHaveLength(72)
 },15000)
+
+it("普通请求满五分钟才展示，静默只留待办，稍后到期可再次展示，过期操作不生效", async () => {
+  const w = world({ behavior: needsAttention })
+  enable(w, [rule({ keyword: "仅记录", attention: "silent" }), rule()])
+  await settle(w.store, w.runtime.ingest(OWNER, { ...event("quiet"), title: "仅记录" }).id)
+  await settle(w.store, w.runtime.ingest(OWNER, event()).id)
+  const base = Date.now()
+  const clock = vi.spyOn(Date, "now")
+  try {
+    expect(w.store.notices(OWNER).total).toBe(0)
+    clock.mockReturnValue(base + 300000)
+    expect(w.store.notices(OWNER).total).toBe(1)
+    const { id } = w.store.notices(OWNER).ready[0]!
+    const input = { surface: "workspace", generation: null, action: "hour" } as const
+    w.store.notice(OWNER, id, input)
+    clock.mockReturnValue(base + 3899999)
+    expect(w.store.notices(OWNER).ready).toEqual([])
+    clock.mockReturnValue(base + 3900000)
+    expect(() => w.store.notice(OWNER, id, input)).toThrow()
+    const { generation } = w.store.notices(OWNER).ready[0]!
+    w.store.notice(OWNER, id, { ...input, action: "dismiss", generation })
+    expect(w.store.notices(OWNER).total).toBe(0)
+    expect(w.store.pendingCount(OWNER)).toBe(2)
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+it.each(["原文", "幻觉", "需本人", "重复追问"])("明确分派后由超级助理复核资料问题 · %s", async mode => {
+  const review = vi.fn(async () => ({ text: JSON.stringify({ quote: mode === "幻觉" ? "后天交付" : "周五交付" }) }))
+  let calls = 0
+  const w = world({
+    personal: () => ({ id: "@personal", name: "秘书", fingerprint: "model", infer: review }),
+    behavior: async () =>
+      ++calls === 1 || mode === "重复追问"
+        ? { text: JSON.stringify({ status: "needs_attention", summary: "交付日是哪天？", clarification: true }) }
+        : done()(),
+  })
+  enable(w, [rule()])
+  w.store.saveAssistant(OWNER, {
+    ...w.store.assistant(OWNER),
+    agentId: "@personal",
+    enabled: true,
+    principles: "查证原文",
+    askWhen: mode === "需本人" ? "交期要确认" : "",
+  })
+  const run = await settle(w.store, w.runtime.ingest(OWNER, { ...event(), body: "合同写明周五交付" }).id)
+  await vi.waitFor(() =>
+    expect(w.store.items.detail(OWNER, run!.itemId!).item.status).toBe(mode === "原文" ? "completed" : "decision"),
+  )
+  expect(calls).toBe(["原文", "重复追问"].includes(mode) ? 2 : 1)
+  if (calls === 2) expect(w.executor.calls[1]!.prompt).toContain("未批准任何方案：周五交付")
+  if (mode === "需本人") expect(review).not.toHaveBeenCalled()
+  expect(w.store.pendingCount(OWNER)).toBe(mode === "原文" ? 0 : 1)
+})
+
+it("新事实替换旧卡并升级提醒，收起不能压掉替换卡，仅调整偏好不影响续办", async () => {
+  const w = world({
+    behavior: needsAttention,
+    personal: () => ({ id: "@personal", name: "秘书", fingerprint: "model", infer: done() }),
+  })
+  enable(w, [rule()])
+  const saved = w.store.saveAssistant(OWNER, {
+    ...w.store.assistant(OWNER),
+    enabled: true,
+    agentId: "@personal",
+    urgentKeywords: "中断",
+  })
+  const first = { ...event("original"), thread_id: "same" }
+  await settle(w.store, w.runtime.ingest(OWNER, first).id)
+  const before = w.store.listAttention(OWNER, 1).items[0]!
+  expect(w.store.notices(OWNER).total).toBe(0)
+  w.runtime.ingest(OWNER, { ...first, event_id: "update", body: "服务中断" })
+  const receipt = w.store.notices(OWNER).ready[0]!
+  expect(receipt.urgent).toBe(true)
+  expect(receipt.id).not.toBe(before.id)
+  expect(() => w.store.question(OWNER, before.id)).toThrow()
+  w.store.notice(OWNER, receipt.id, { action: "dismiss", surface: "chat", generation: null })
+  w.runtime.ingest(OWNER, { ...first, event_id: "second", body: "服务仍然中断" })
+  const latest = w.store.notices(OWNER).ready[0]!
+  expect(latest.id).not.toBe(receipt.id)
+  w.store.saveAssistant(OWNER, { ...saved, reminder: "silent" })
+  expect(() => w.runtime.answer(OWNER, receipt.id, "旧卡不能提交")).toThrow()
+  w.runtime.answer(OWNER, latest.id, "只列缺项")
+  expect(w.store.notices(OWNER).total).toBe(0)
+  expect(w.store.db.prepare("SELECT * FROM sr_notices").all()).toHaveLength(0)
+})
+
+it("本人仅回复同意时不能生成授权范围，查看规则和分工不泄露入站正文", async () => {
+  const { parseDiscussion } = await import("../src/smart-routing/strategy.js")
+  expect(parseDiscussion(JSON.stringify({ reply: "请核对", decision: "发布" }), "同意！").decision).toBe("")
+  const { eventBrief } = await import("../src/personal-assistant/routing.js")
+  const w = world({ behavior: needsAttention })
+  enable(w, [rule()])
+  await settle(w.store, w.runtime.ingest(OWNER, { ...event(), body: "合成私有正文" }).id)
+  const projects = { itemTasks: () => new Map() } as unknown as Parameters<typeof eventBrief>[1]
+  const brief = eventBrief(w.runtime, projects, OWNER, "哪些助手在跟进？")!
+  expect(brief).toContain("测试助手")
+  expect(brief).not.toContain("合成私有正文")
+  expect(eventBrief(w.runtime, projects, OWNER, "有哪些路由规则？")).toContain("检查新工单")
+  expect(eventBrief(w.runtime, projects, OTHER, "有哪些路由规则？")).not.toContain("检查新工单")
+})

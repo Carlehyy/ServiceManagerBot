@@ -117,6 +117,10 @@ export const MEMBER_ROUTE_TEMPLATES: readonly string[] = [
   "/api/admin/smart-routing/runs/:id",
   "/api/admin/smart-routing/attention",
   "/api/admin/smart-routing/attention/count",
+  "/api/admin/smart-routing/strategy",
+  "/api/admin/smart-routing/notices",
+  "/api/admin/smart-routing/notices/:id",
+  "/api/admin/smart-routing/attention/:id/discuss",
   "/api/admin/smart-routing/attention/:id",
 ]
 

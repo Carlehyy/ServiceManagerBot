@@ -52,7 +52,7 @@ export function agentNameOf(agents: readonly SmartRoutingAgent[], agentId: strin
 }
 
 export function attentionLabel(policy: SmartRoutingAttentionPolicy): string {
-  return policy === 'needed' ? '需要时才提醒我' : '只留记录，不提醒'
+  return policy === 'urgent' ? '立即提醒' : policy === 'needed' ? '需要时才提醒我' : '只留记录，不提醒'
 }
 
 /** 列表里逐行重复的状态：只有失败与需要被看见的少数行用彩色徽章，其余保持中性。 */
@@ -164,4 +164,20 @@ export function assistantError(settings: AssistantSettings) {
     used.add(delegate.agentId)
   }
   return null
+}
+
+/** Only intercept explicit requests to change routing, never answers to a pending card. */
+export function isStrategyIntent(text: string) {
+  if (
+    text.length > 1500 ||
+    /[？?]|怎么|如何|为什么|哪些|多少|查[看一]|告诉我|是否|不要修改|先别|模拟|假如|举例/u.test(text)
+  )
+    return false
+  return (
+    /(?:配置|管理|修改|设置|新增|暂停|停用|启用|调整|更新).{0,18}(?:事件中枢|通道规则|路由规则|分派规则|工作策略|事件规则)/u.test(
+      text,
+    ) ||
+    (/事件|通道|路由|工单|邮件|邮箱|github|issue|私信|未匹配|规则|消息/iu.test(text) &&
+      /交给|转交|派给|分派|派发|归档|必须问我|先问我|自动处理|暂停|停用|启用|改成|改为|立即提醒|静默|修改规则/u.test(text))
+  )
 }

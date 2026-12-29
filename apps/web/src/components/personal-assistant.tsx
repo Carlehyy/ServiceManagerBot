@@ -1,3 +1,7 @@
+import { useContext } from 'react'
+import { isStrategyIntent } from '@/pages/admin/smart-routing/smartRoutingFlow'
+import { StrategyPlan } from '@/pages/admin/smart-routing/StrategyPlan'
+import { DecisionSlot } from '@/pages/admin/smart-routing/decisionSlot'
 import { OPEN_ASSISTANT_BRIEFS_EVENT } from '@/pages/admin/smart-routing/smartRoutingApi'
 import { AssistantCat } from '@/components/assistant-cat'
 import { AssistantBriefsDrawer } from '@/components/assistant-briefs-drawer'
@@ -251,6 +255,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
 }) {
   const full = mode === 'full'
   useAssistantEntrance(title, origin, mode)
+  const slot = useContext(DecisionSlot)
   const minimized = mode === 'minimized'
   const composer = useRef<HTMLTextAreaElement>(null)
   const [retry, setRetry] = useState(0)
@@ -264,6 +269,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
   const [file, setFile] = useState('')
   const [drafts, setDrafts] = useState(() => readDrafts(username))
   const [pane, setPane] = useState('对话')
+  const [strategy,setStrategy]=useState<string>()
   const [itemCount, setItemCount] = useState<number>()
   useEffect(() => { setItemCount(status?.routingCount) }, [status?.routingCount])
   const [error, setError] = useState('')
@@ -554,8 +560,12 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
     setPane(next)
     title.current?.focus()
   }
-  function send(message = draft) {
+  function send(message = draft, ordinary = false) {
     if (!space?.model || busy || active.current || !message.trim()) return
+    if(!ordinary && itemCount!==undefined && !readOnly && !following && !plugin && !file && message===draft && isStrategyIntent(message)){
+      setStrategy(message)
+      return
+    }
     setEarlier(undefined)
     const turn = { id: requestId(), room: current?.id, stopping: false }
     sending.current = turn
@@ -800,7 +810,10 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
             select={openConversation} forget={id => void submit('forget', { room: id })} />
         </section>
         <section aria-label="当前对话" className={layout('对话')}>
-          {itemCount !== undefined && <div className="flex items-center gap-2">
+          {strategy!==undefined && <StrategyPlan initial={strategy} onClose={published=>{setStrategy(undefined);if(published&&strategy&&draft===strategy)setDraft('')}}
+            sendChat={strategy?()=>{setStrategy(undefined);send(strategy,true)}:undefined}/>}
+          {itemCount !== undefined && <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>setStrategy('')}>管理事件</Button>
             <Button type="button" size="sm" variant="outline" aria-label="工作事项" onClick={() => changePane('事项')}>
               工作事项{itemCount > 0 && <Badge variant="warning-light">{itemCount} 待处理</Badge>}<ChevronRight data-icon="inline-end" />
             </Button>
@@ -865,6 +878,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
             {running && <Processing status={status} />}
             <div ref={end} />
           </div>
+          {!minimized && pane==='对话' && <div ref={slot} className="max-h-[35dvh] min-w-0 shrink-0 overflow-y-auto empty:hidden" />}
           <div className="flex shrink-0 flex-col gap-2">
             {following && !file && !plugin && <div className="flex min-w-0 items-center gap-2">
               <span className="truncate text-xs text-muted-foreground">跟进 · {following.text}</span>

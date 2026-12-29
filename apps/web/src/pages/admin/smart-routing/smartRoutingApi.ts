@@ -7,11 +7,12 @@ export const SMART_ROUTING_PATH = '/api/admin/smart-routing'
 export const SMART_ROUTING_CHANGED_EVENT = 'smbot:smart-routing-changed'
 export const OPEN_ASSISTANT_BRIEFS_EVENT = 'smbot:open-assistant-briefs'
 
-export type SmartRoutingAttentionPolicy = 'silent' | 'needed'
+export type SmartRoutingAttentionPolicy = 'silent' | 'needed' | 'urgent'
 export type SmartRoutingRunStatus = 'accepted' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'ignored'
 export type SmartRoutingAttentionStatus = 'handled' | 'ignored'
 
 export interface SmartRoutingRule {
+  startsAt?: number
   channelId?: string
   eventTypes?: string[]
   projectId?: string
@@ -54,6 +55,8 @@ export interface AssistantSettings {
   enabled: boolean
   agentId: string
   principles: string
+  reminder?: SmartRoutingAttentionPolicy
+  urgentKeywords?: string
   askWhen?:string
   delegates: { agentId: string; capability: string }[]
   revision: string

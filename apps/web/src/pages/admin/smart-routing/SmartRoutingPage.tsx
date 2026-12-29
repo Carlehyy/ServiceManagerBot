@@ -141,6 +141,17 @@ export function SmartRoutingPage() {
   const lead = fallback?.agentId === '@personal' ? view?.personal && { name: view.personal.name, online: view.personal.ready }
     : view?.agents.find(a => a.id === fallback?.agentId)
   const dirty = view !== null && !sameRules(draft, view.rules)
+  useEffect(()=>{
+    const refresh=()=>{
+      if(dirty || pending || assistant!==view?.assistant){
+        toast.info('方案已更新，当前未保存的内容已保留')
+        return
+      }
+      reload('all')
+    }
+    window.addEventListener('smbot:strategy-saved',refresh)
+    return ()=>window.removeEventListener('smbot:strategy-saved',refresh)
+  },[dirty,pending,assistant,view,reload])
   const toggleCurrent = toggleRequest !== null && routingToggleIsCurrent(toggleRequest, view)
 
   const onCount = useCallback((total: number) => {
@@ -326,7 +337,7 @@ export function SmartRoutingPage() {
       </TabsContent>
       <TabsContent value="rules" className="min-w-0">
         <div className="flex min-w-0 flex-col gap-4">
-          <RulesPanel projects={view.projects} channels={view.keys} initialSource={ruleSource} rules={draft} assistant={assistant ?? undefined}
+          <RulesPanel unsavedPolicy={assistant!==view.assistant} projects={view.projects} channels={view.keys} initialSource={ruleSource} rules={draft} assistant={assistant ?? undefined}
             onPrinciple={appendPrinciple} agents={view.agents} dirty={dirty} pending={pending !== null}
             onChange={stage} onSave={rules=>void save(rules)} onReset={() => {setDraft(view.rules);persist([])}} />
           <Frame spacing="sm">

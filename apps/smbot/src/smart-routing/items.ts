@@ -39,6 +39,7 @@ export interface Receipt {
   agentName: string | null
   keyId?: string
   fingerprint?: string | null
+  reminder?: RoutingRule["attention"]
   supervisor?: Supervisor
 }
 const ITEM_COLUMNS = `id,title,source,thread_id AS threadId,agent_name AS agentName,rule_name AS ruleName,
@@ -252,6 +253,11 @@ export class WorkItems {
         runId,
       )
     } else {
+      // A new urgent fact raises the priority of the existing thread, even when
+      // it only invalidates an open decision. Never promote a silent thread.
+      if (input.reminder === "urgent") {
+        statement(this.db,"UPDATE smart_routing_runs SET attention='urgent' WHERE id=? AND attention='needed'").run(existing.current_run!)
+      }
       if (existing.status === "decision") this.invalidateDecision(id, String(existing.current_run))
       const dispatch = existing.status === "waiting" || existing.status === "completed"
       // 等待期间收到新消息，唤醒正在跟进的执行者，不改回最初的接收者。
