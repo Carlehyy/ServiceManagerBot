@@ -5,7 +5,7 @@ import gfm from 'remark-gfm'
 import html from 'remark-rehype'
 import raw from 'rehype-raw'
 import sanitize from 'rehype-sanitize'
-import { parseChart } from '@/components/ai-content/chartData'
+import { chartTable, parseChart } from '@/components/ai-content/chartData'
 import { richText } from '@/components/ai-content/richText'
 
 const parser = unified().use(parse).use(gfm).use(html, { allowDangerousHtml: true }).use(raw).use(sanitize, richText)
@@ -57,8 +57,7 @@ export function printBlocks(body: string): PrintBlock[] {
       const spec = code?.tagName === 'code' && String(code.properties.className) === 'language-smbot-chart' ? parseChart(text) : undefined
       if (spec) {
         result.push({ kind: 'heading', text: spec.title + ' · 模型生成，请核实数据', depth })
-        const unit = spec.type === 'progress' ? '%' : spec.unit || ''
-        result.push({ kind: 'table', rows: [['类别', '数值'], ...spec.points.map(p => [p.label, p.value + unit])] })
+        result.push({ kind: 'table', rows: chartTable(spec) })
       } else result.push({ kind: 'code', text, depth })
     }
     else if (tag === 'hr') result.push({ kind: 'text', text: '────────────', depth })

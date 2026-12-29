@@ -120,6 +120,8 @@ describe('会话摘要的纯文本显示', () => {
     const raw = '```smbot-chart\n{"version":1,"type":"donut","title":"甲乙占比","points":[{"label":"甲","value":25},{"label":"乙","value":75}]}\n```'
     const preview = raw.slice(0, 100).replace(/\s+/g, ' ')
     expect(contactPreviewText(preview)).toBe('环形图 · 甲乙占比')
+    expect(contactPreviewText('```smbot-chart {"version":2,"type":"line","title":"交付","series":["计划","实际"],"points":['))
+      .toBe('折线图 · 交付')
     expect(contactPreviewText(raw.slice(0, raw.indexOf('占比')))).toBe('环形图')
     expect(contactPreviewText('结论 ' + raw + ' ```s')).toBe('结论 环形图 · 甲乙占比')
     expect(contactPreviewText('本月业绩 ```smbot-cha')).toBe('本月业绩')

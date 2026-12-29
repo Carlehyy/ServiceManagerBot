@@ -36,7 +36,8 @@ function projectStep(
   toolText?: string,
 ): string | { name: string; args: object } | undefined {
   if (toolText?.startsWith("已加入预览")) return "已准备好变更。"
-  if (text === "生成一份数据分析报告") return "# 交付统计\n\n## 核对范围\n\n第一批 25 件，第二批 75 件。"
+  if (text === "生成一份数据分析报告") return "# 交付统计\n\n## 核对范围\n\n第一批 25 件，第二批 75 件。\n\n" +
+    replyExample("展示对照：一月 计划 12件 实际 10件；二月 计划 18件 实际 19件")!.split("\n\n")[0]
   if (text === "修订这份报告，增加合计" || text === "这份报告里第一批多少件") {
     const file = JSON.parse(context.split("\n")[1]!).file
     if (!file?.text.includes("第一批 25 件")) return "未收到原报告"

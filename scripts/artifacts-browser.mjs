@@ -105,13 +105,77 @@ try {
     await verifyWidth(panel)
     if (process.env.ARTIFACT_SCREENSHOTS) await page.screenshot({ path: join(process.env.ARTIFACT_SCREENSHOTS, 'csv.png'), animations: 'disabled' })
     const charts = '展示统计：甲 25，乙 75'
+    const comparison = '展示对照：一月 计划 12件 实际 10件；二月 计划 18件 实际 19件'
+    const chartCard = (scope, type) => scope.locator('[data-slot=card]').filter({
+      has: page.getByText('交付对照 ' + type, {exact:true}),
+    }).last()
+    const verifyMulti = async scope => {
+      for (const type of ['bar','line','area']) {
+        const card = chartCard(scope,type)
+        await card.getByRole('group', { name:'图例' }).waitFor()
+        await card.getByText(/数据点来自本轮输入/).waitFor()
+        await card.locator('.recharts-' + type).nth(1).waitFor({ state:'attached' })
+        await verifyWidth(card)
+        if (type !== 'bar' && scope === chat && page.viewportSize().width === 1512) {
+          const visibleDots = card.locator('.recharts-dot:visible')
+          await visibleDots.nth(3).waitFor()
+          await button('实际',card).press('Space')
+          assert.equal(await visibleDots.count(),2, type + ' must hide the entire series including markers')
+          await click('实际',card)
+          await visibleDots.nth(3).waitFor()
+        }
+      }
+      const card = chartCard(scope,'bar')
+      await click('计划',card)
+      assert.equal(await button('计划',card).getAttribute('aria-pressed'),'false')
+      assert.equal(await button('实际',card).isEnabled(),false)
+      await card.locator('.recharts-bar.invisible').waitFor({state:'attached'})
+      await click('放大图表',card)
+      const dialog = page.getByRole('dialog',{name:'交付对照 bar'})
+      await dialog.locator('.recharts-bar.invisible').waitFor({state:'attached'})
+      await verifyWidth(dialog)
+      if (scope === chat && page.viewportSize().width > 1000) {
+        await dialog.locator('.recharts-bar-rectangle:visible').first().hover()
+        const tip = dialog.locator('.recharts-tooltip-wrapper')
+        await tip.getByText('10件').waitFor()
+        assert.doesNotMatch(await tip.innerText(),/计划/)
+        const saved = async name => {
+          const ready = page.waitForEvent('download')
+          await click(name,dialog)
+          return readFileSync(await (await ready).path(),'utf8')
+        }
+        const svg = await saved('下载图表 SVG')
+        assert.match(svg,/计划（件）/)
+        assert.match(svg,/实际（件）/)
+        assert.doesNotMatch(svg,/invisible|<script/i)
+        assert.match(svg,/二月\t18\t19/)
+        assert.equal((svg.match(/class="recharts-layer recharts-bar-rectangle"/g) ?? []).length,4)
+        const csv = await saved('下载图表数据')
+        assert.match(csv,/"类别","计划（件）","实际（件）"/)
+        assert.match(csv,/"一月","12","10"/)
+        assert.match(csv,/"二月","18","19"/)
+      }
+      await click('数据表',dialog)
+      await dialog.getByRole('row',{name:'一月 12 10'}).waitFor()
+      await dialog.getByRole('row',{name:'二月 18 19'}).waitFor()
+      await click('图形',dialog)
+      await click('计划',dialog)
+      await dialog.locator('.recharts-bar-rectangle').nth(3).waitFor()
+      await page.keyboard.press('Escape')
+      await dialog.waitFor({state:'hidden'})
+      assert.equal(await button('计划',card).getAttribute('aria-pressed'),'true')
+      if (process.env.ARTIFACT_SCREENSHOTS) await card.screenshot({
+        path:join(process.env.ARTIFACT_SCREENSHOTS,'compare-'+(scope===chat?'employee':'assistant')+'-'+page.viewportSize().width+'.png'),
+      })
+      await verifyWidth(scope)
+    }
     await click('关闭预览',panel)
     await draft.fill(charts)
     await click('发送',chat)
     const verifyCharts = async scope => {
       await button('数据表',scope).nth(6).waitFor()
       await scope.locator('.recharts-surface').first().waitFor()
-      assert.equal(await scope.locator('[data-slot=chart]').count(),5)
+      assert.equal(await scope.locator('[data-slot=chart][aria-label^="对比 "]').count(),5)
       await scope.getByText('模型生成 · 数据未核实',{exact:false}).first().waitFor()
       await scope.getByText('数据点来自本轮输入',{exact:false}).first().waitFor()
       await scope.getByText('对比 metric',{exact:true}).waitFor()
@@ -121,8 +185,8 @@ try {
     const history = page.getByRole('region', { name: '历史对话' })
     const employeeHistory = page.getByRole('list', { name: /预览成员助手一 的会话/ })
     const roster = page.getByRole('list', { name: '助手名册' })
-    const verifySummary = async scope => {
-      const row = scope.getByRole('button').filter({ hasText: '柱状图 · 对比 bar' }).first()
+    const verifySummary = async (scope, title = '对比 bar') => {
+      const row = scope.getByRole('button').filter({ hasText: '柱状图 · ' + title }).first()
       await row.waitFor()
       assert.doesNotMatch(await row.innerText(), /smbot-chart|"(?:version|points|value|label)"|```/)
     }
@@ -142,6 +206,12 @@ try {
     }
     await page.keyboard.press('Escape')
     await large.waitFor({state:'hidden'})
+    await draft.fill(comparison)
+    await click('发送',chat)
+    await verifyMulti(chat)
+    await verifySummary(employeeHistory,'交付对照 bar')
+    await verifySummary(roster,'交付对照 bar')
+    console.log('Employee comparison, legend, full SVG, CSV and table PASS')
     await draft.fill('保留草稿')
     await click('预览 示意图.png')
     await panel.getByRole('img',{name:'示意图.png'}).waitFor()
@@ -201,6 +271,7 @@ try {
     await assistant.getByText('第一批共 25 件。').waitFor()
     await ask('修订这份报告，增加合计')
     await panel.getByText(/合计 100 件/).waitFor()
+    await panel.getByRole('group',{name:'图例'}).waitFor()
     const pdfReady = page.waitForEvent('download',{timeout:30000})
     await click('导出 PDF',panel)
     const bytes = readFileSync(await (await pdfReady).path())
@@ -214,7 +285,8 @@ try {
       const content = await (await doc.getPage(1)).getTextContent()
       const text = content.items.map(item => item.str).join('').replace(/\s/g, '')
       assert(text.includes('交付统计') && text.includes('核对范围') && text.includes('合计100件'))
-      assert(!text.includes('#'))
+      assert(text.includes('计划') && text.includes('实际') && text.includes('一月1210') && text.includes('二月1819'))
+      assert(!text.includes('#') && !text.includes('smbot-chart'))
     } finally { await task.destroy() }
     await click('关闭预览',panel)
     await ask(charts)
@@ -226,6 +298,10 @@ try {
     assert.doesNotMatch(await history.innerText(), /smbot-chart|"points"|```/)
     await search.clear()
     await verifySummary(history)
+    await ask(comparison)
+    await verifyMulti(assistant)
+    await verifySummary(history,'交付对照 bar')
+    console.log('Assistant comparison and report PDF with both series PASS')
     console.log('Readable chart summaries in contacts, both histories and assistant search PASS')
     if (process.env.ARTIFACT_SCREENSHOTS) await page.screenshot({path:join(process.env.ARTIFACT_SCREENSHOTS,'charts.png')})
     console.log('Trusted project and task sources, report follow-up, revision, PDF and seven chart formats in both clients PASS')
@@ -239,10 +315,11 @@ try {
       await openAssistant()
       if (await button('全屏').isVisible()) await click('全屏')
       await verifyCharts(assistant)
+      await verifyMulti(assistant)
       if (width === 390) await click('历史对话')
-      await verifySummary(history)
+      await verifySummary(history,'交付对照 bar')
       if (width === 390) await click('返回对话',history)
-      await button('放大图表',assistant).nth(3).click()
+      await assistant.locator('[data-slot=card]').filter({hasText:'对比 pie'}).getByRole('button',{name:'放大图表'}).click()
       const pie = page.getByRole('dialog',{name:'对比 pie'})
       await pie.locator('.recharts-surface').first().waitFor()
       await verifyWidth(pie)
@@ -259,9 +336,10 @@ try {
       await click('关闭预览',area)
       await click('关闭超级助理')
       await verifyCharts(chat)
+      await verifyMulti(chat)
       if (width === 390) await click('展开会话侧栏',chat)
-      else await verifySummary(roster)
-      await verifySummary(employeeHistory)
+      else await verifySummary(roster,'交付对照 bar')
+      await verifySummary(employeeHistory,'交付对照 bar')
       if (width === 390) await page.keyboard.press('Escape')
       await click('预览 记录.csv')
       const sheet = width === 390 ? page.getByRole('dialog',{name:'记录.csv'}) : panel

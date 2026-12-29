@@ -1,5 +1,9 @@
 // Shared offline replies so both chat surfaces can be inspected side by side.
 const preview = {
+  "展示对照：一月 计划 12件 实际 10件；二月 计划 18件 实际 19件": ["bar", "line", "area"].flatMap(type => [
+    "```smbot-chart", JSON.stringify({ version: 2, type, title: "交付对照 " + type, unit: "件", series: ["计划", "实际"],
+      points: [{ label: "一月", values: [12, 10] }, { label: "二月", values: [18, 19] }] }), "```", "",
+  ]),
   "展示统计：甲 25，乙 75": ["本轮数据", "", ...["bar", "line", "area", "pie", "donut", "progress", "metric"].flatMap(type => [
     "```smbot-chart", JSON.stringify({ version: 1, type, title: "对比 " + type, points: [{ label: "甲", value: 25 }, { label: "乙", value: 75 }] }), "```", "",
   ]), "```smbot-chart", '{"version":2,"type":"unknown"}', "```"],
