@@ -4,6 +4,7 @@ import { useReplyScroll } from './useReplyScroll'
 import { useMessageWindow } from './useMessageWindow'
 import { QuestionRail } from './QuestionRail'
 import { island } from '@/lib/island'
+import { ChatNoticeSlot, transcriptSpace, type NoticeTarget } from '../smart-routing/ChatNoticeSlot'
 import { type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation, formats } from './employeeExport'
 import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type RefObject } from 'react'
@@ -418,6 +419,7 @@ function UnreadObserver({ conversationId, messages, readPositionId, unreadMessag
 }
 
 interface ConversationViewProps {
+  noticeSlot?: NoticeTarget
   jump?: { id: string }
   onBranches?: () => void
   onLocate?: (id: string) => void
@@ -479,7 +481,7 @@ interface ConversationViewProps {
   continuations?: Record<string, string>
 }
 
-export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onDirectory, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
+export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onDirectory, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -687,7 +689,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
       if (!event.clipboardData.files.length || !receive.current) return
       event.preventDefault()
       receive.current(event.clipboardData.files)
-    }} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background" aria-label="当前聊天">
+    }} className={cn('flex min-h-0 min-w-0 flex-1 flex-col bg-background', noticeSlot && 'overflow-y-auto')} aria-label="当前聊天">
     <div className="@container shrink-0">
     <header className={cn(
       'flex h-14 min-w-0 shrink-0 items-center gap-2 border-b border-border px-3 sm:px-4',
@@ -745,7 +747,8 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
         <span className="text-muted-foreground">本机预览将自动恢复，云端文件可用</span>}
     </div>}
 
-    {withMenu(<div ref={messageAreaRef} inert={welcome} className="employee-stream relative flex min-h-0 min-w-0 flex-1 flex-col">
+    {withMenu(<div ref={messageAreaRef} inert={welcome} className={cn('employee-stream relative flex min-w-0 flex-col',
+      noticeSlot && !welcome ? transcriptSpace : 'min-h-0 flex-1')}>
       {loading || (!error && !initialScrollAreaMeasurable) ? <MessageSkeleton /> : error ? <div className="p-3 sm:p-4"><RetryAlert title="消息加载失败" error={error} onRetry={onRetry} /></div>
         : <MessageScrollerProvider autoScroll={false} defaultScrollPosition={initialScrollPositionRef.current ?? 'end'}>
           {!island && messages.some(m => m.role === 'user') &&
@@ -800,6 +803,7 @@ export function ConversationView({ jump, onBranch, onBranches, onLocate, onSearc
         </MessageScrollerProvider>}
     </div>, contextEnabled && !welcome)}
 
+    {noticeSlot && <ChatNoticeSlot register={noticeSlot} welcome={welcome} className="mx-auto w-full max-w-3xl p-1" />}
     {conversation?.archived ? <div className="flex items-center justify-center gap-2 border-t p-3 text-sm">
       此会话已归档<Button size="sm" variant="outline" onClick={onRestore}>恢复会话</Button>
     </div> : readOnly && agent
