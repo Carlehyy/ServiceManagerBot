@@ -58,7 +58,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | `EmployeeSearch.tsx`、`useMessageWindow.ts` | 全局和会话内搜索、结果翻页、历史窗口定位与高亮 |
 | `EmployeeBranches.tsx` | 构建当前会话的分支树，切换分支或跳回分叉点 |
 | `employeeExport.ts`、`employeePdfBlocks.ts`、`employeePdf.ts` | 获取会话快照，生成 Markdown、PDF 或 JSON 下载 |
-| `EmployeeMarkdown.tsx`、`employee-markdown.css`、`MessageFile.tsx` | 消息排版、代码复制、会话附件预览和下载 |
+| `components/ai-content/AIContent.tsx`、`MessageFile.tsx` | 共用回复正文，附件预览和下载仍由数字员工管理 |
 | `../daemonProgress.ts` | 数字员工会话和「我的电脑」共用的 Daemon 升级阶段与传输百分比。预览遇到升级切换时由 `workspaceRead.ts` 等待并重试只读请求。 |
 | `Deliveries.tsx` | 本人会话回复下的交付文件卡片，读取云端状态、触发保存、定位到工作空间。与工作空间共用只读预览。 |
 | `QuestionRail.tsx` | 按提问轮次显示刻度、预览和滚动定位 |
@@ -96,7 +96,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 |---|---|
 | `community/CommunityPage.tsx` | 页内标签、地址栏锚点联动、切换标签的揭示动效；热点话题标签下挂 `TeamNews`，优秀实践标签与列表导航、案例操作或编辑操作共用一行，下面挂 `BestPracticesPanel` |
 | `community/hot-topics/TeamNews.tsx` | 成员列表、筛选、详情与受控媒体 |
-| `community/hot-topics/Flowchart.tsx`、`flowchart.worker.ts`、`renderFlowchart.ts` | Mermaid 流程图预览、放大与本地绘制 |
+| `community/hot-topics/Flowchart.tsx`、`components/diagram/` | Mermaid 流程图预览、放大与本地绘制 |
 | `community/hot-topics/NewsAdmin.tsx`、`NewsSettings.tsx`、`NewsControls.tsx` | 管理端、设置表单与通用查询控件 |
 | `community/hot-topics/HotTopicsPanel.tsx` | 旧版 AI Hot 数据区域的容器：请求、翻页与每页条数状态、三态切换、过期请求丢弃、翻页后回到顶部并移交焦点、读屏状态文案 |
 | `community/hot-topics/HotTopicsList.tsx` | 列表与分页的展示组件（无状态）：按日期分组后的整体版式、单条动态卡片与整卡外链、空页与分页 |
@@ -198,7 +198,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 `components/assistant-items.tsx` 展示本人的待决策、处理设置和跟进结果，通过 `AttentionPanel` 显示待办卡片，与事件中枢共用 `DecisionReview`、`AssistantPanel` 和 `Timeline`。事件总览由 `Workbench` 将办理入口放在 `RoutingItems` 表格的操作列。两个入口共享已保存的经办人和委派名单，保留本地未提交草稿。试用成员可改用个人助理或改回原助手。事项内的 `smart-routing/ProjectLink.tsx` 提供任务选择和确认，正式办理先自动登记或复用任务。日程管理按地址中的项目、任务编号打开详情并保存进展。任务详情可反查本人的关联消息。并行窗口的待办变化提示和跨项目选择由 `DecisionReview` 负责。`smart-routing/navigation.ts` 按账号保留当前浏览历史条目的筛选与页码，`EventsPanel` 负责消息历程、任务反查和分诊归档。`smart-routing/EventLinks.tsx` 展示对话下的本人事项入口。`DecisionNotices` 和 `DeliveryDialog` 共用前台提醒区域，查看和退改不共享。`projects/EventResults.tsx` 负责私人成果版本比对、正文和依据预览及采纳到任务资料。
 
-`components/personal-assistant.tsx` 为普通成员维护状态与非模态对话。历史列表由 `assistant-conversation.tsx` 展示，`use-conversation-history.ts` 负责分页、搜索、取消过期请求与重试。同目录的 `assistant-learning.tsx` 在历史中展示跟进事项，在回复下收集采用反馈，在设置中展示本人的学习效果、当前版本验证进度和自动调整原因，支持查看经验来源、近期使用效果和停用原因，重新试用自动停用的经验、开关自主反思、暂停或删除经验、管理已学技能与停止重学。助理名称随成员个人空间保存，通过状态接口同步到侧栏和悬浮窗。侧栏底部的 `assistant-launcher.tsx` 展示用户设置的名称、心情、近 28 天完成轮次和 `assistant-cat.tsx` 插画。单击摸猫，双击或点击标题打开对话，触屏轻点即可打开。状态与弹窗独立于移动端导航抽屉，切页与收起导航保留草稿。`lib/assistantDrafts.ts` 在当前标签页按账号和会话保存未发送文字，独立处理新对话，重新打开时按请求编号核对发送结果。`assistant-window.tsx` 管理窗口手势与浏览器偏好，`lib/assistantWindow.ts` 负责比例和可视范围。标题栏双击切换全屏，浮窗四边和四角都能调整大小。`assistant-conversation.tsx` 负责会话搜索、主会话置顶、右键删除确认和正文展示。会话操作与数字员工共用 `components/row-menu.tsx` 的右键、长按和键盘交互。助理回复按需加载数字员工的 Markdown 渲染组件，加载期间先显示纯文本。工作事项面板在打开时加载。临时只读在本次窗口设置中控制。`lib/assistantRoom.ts` 按账号在浏览器保存上次查看的会话编号，重新打开时根据本人会话列表恢复选择。`lib/assistantTurn.ts` 按请求编号定位停止后的对话，追问沿用该对话和刷新后的空间版本。打开时从侧栏猫咪位置展开至保存的窗口位置，支持减少动态效果。个人设置可选备用模型，切换后在回复下方显示实际接手的模型。限流演练只对带演练记录的回复标明模拟状态和下一轮实际路由。登录、模型和工作空间权限沿用原接口，见[超级助理预览](../../../../../docs/guides/personal-assistant-preview.md)。
+`components/personal-assistant.tsx` 为普通成员维护状态与非模态对话。历史列表由 `assistant-conversation.tsx` 展示，`use-conversation-history.ts` 负责分页、搜索、取消过期请求与重试。同目录的 `assistant-learning.tsx` 在历史中展示跟进事项，在回复下收集采用反馈，在设置中展示本人的学习效果、当前版本验证进度和自动调整原因，支持查看经验来源、近期使用效果和停用原因，重新试用自动停用的经验、开关自主反思、暂停或删除经验、管理已学技能与停止重学。助理名称随成员个人空间保存，通过状态接口同步到侧栏和悬浮窗。侧栏底部的 `assistant-launcher.tsx` 展示用户设置的名称、心情、近 28 天完成轮次和 `assistant-cat.tsx` 插画。单击摸猫，双击或点击标题打开对话，触屏轻点即可打开。状态与弹窗独立于移动端导航抽屉，切页与收起导航保留草稿。`lib/assistantDrafts.ts` 在当前标签页按账号和会话保存未发送文字，独立处理新对话，重新打开时按请求编号核对发送结果。`assistant-window.tsx` 管理窗口手势与浏览器偏好，`lib/assistantWindow.ts` 负责比例和可视范围。标题栏双击切换全屏，浮窗四边和四角都能调整大小。`assistant-conversation.tsx` 负责会话搜索、主会话置顶、右键删除确认和正文展示。会话操作与数字员工共用 `components/row-menu.tsx` 的右键、长按和键盘交互。助理回复按需加载两端共用的 `components/ai-content/AIContent.tsx`，加载期间先显示纯文本。该目录管理中文排版、富文本清洗、代码、表格、公式与图表操作。`components/diagram/` 负责在本地 Worker 中绘图，社区仍只解析流程图。工作事项面板在打开时加载。临时只读在本次窗口设置中控制。`lib/assistantRoom.ts` 按账号在浏览器保存上次查看的会话编号，重新打开时根据本人会话列表恢复选择。`lib/assistantTurn.ts` 按请求编号定位停止后的对话，追问沿用该对话和刷新后的空间版本。打开时从侧栏猫咪位置展开至保存的窗口位置，支持减少动态效果。个人设置可选备用模型，切换后在回复下方显示实际接手的模型。限流演练只对带演练记录的回复标明模拟状态和下一轮实际路由。登录、模型和工作空间权限沿用原接口，见[超级助理预览](../../../../../docs/guides/personal-assistant-preview.md)。
 
 ### 灵动岛
 

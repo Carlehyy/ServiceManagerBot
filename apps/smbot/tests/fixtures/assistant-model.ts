@@ -1,3 +1,4 @@
+import { replyExample } from "./reply-examples.mjs"
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { ModelStorage } from "../../src/model-config/storage.js"
@@ -292,7 +293,7 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
       }catch{return "无法核实项目进度。"}
     }
   }
-  const step = routing() ?? eventAnswer() ?? (text === "展示 Markdown 示例" ? [
+  const step = routing() ?? eventAnswer() ?? replyExample(text) ?? (text === "展示 Markdown 示例" ? [
     "## 本周进展", "", "**已完成** 2 个事项。", "",
     "- 复核交付", "- 归档记录", "",
     "| 项目 | 进度 |", "| --- | --- |", "| 验收 | 100% |", "",

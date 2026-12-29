@@ -1,5 +1,5 @@
 import { parseMermaid, renderMermaidSVG } from 'beautiful-mermaid'
-import { isFlowchart, maxDiagramLength } from '../../../../../../smbot/src/topics/flowchart'
+import { isFlowchart, maxDiagramLength } from '../../../../smbot/src/topics/flowchart'
 
 // The renderer accepts one statement per line. Keep punctuation in labels,
 // including quoted <br> and semicolons, and separate arrows from bare IDs.
@@ -28,9 +28,12 @@ function statements(source: string) {
   return lines.join('\n')
 }
 
+type Palette = { bg: string; fg: string }
+const solid = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i
+
 // Called in a disposable worker only. Never insert SVG into the document
 // or expose it as a navigable URL, even for diagrams from internal feeds.
-export function renderFlowchart(source: string) {
+export function renderFlowchart(source: string, defaults?: Palette) {
   if (source.length > maxDiagramLength || !isFlowchart(source)) return null
   try {
     const text = statements(source.replace(/^\s*%%.*$/gm, ''))
@@ -45,19 +48,37 @@ export function renderFlowchart(source: string) {
     // A dark classDef default needs a matching canvas and connector color.
     // Never interpolate font names, external paints or arbitrary CSS.
     const theme = graph.classDefs.get('default')
-    const solid = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i
     const palette =
-      theme && solid.test(theme.fill) && solid.test(theme.color) ? { bg: theme.fill, fg: theme.color } : {}
-    const svg = renderMermaidSVG(text, { ...palette, font: 'system-ui', padding: 16, layerSpacing: 18 }).replace(
-      /@import[^\n]*/g,
-      '',
-    )
-    if (
-      svg.length > 500_000 ||
-      /@import|(?:href|on\w+)\s*=|<(?:script|foreignObject|image|use|a|animate|set)\b|url\((?!#)/i.test(svg)
-    )
-      return null
-    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)
+      theme && solid.test(theme.fill) && solid.test(theme.color) ? { bg: theme.fill, fg: theme.color } : defaults
+    return staticDiagram(text, palette)
+  } catch {
+    return null
+  }
+}
+
+function staticDiagram(text: string, colors?: Palette) {
+  const palette = colors && solid.test(colors.bg) && solid.test(colors.fg) ? colors : {}
+  const svg = renderMermaidSVG(text, { ...palette, font: 'system-ui', padding: 16, layerSpacing: 18 }).replace(
+    /@import[^\n]*/g,
+    '',
+  )
+  if (
+    svg.length > 500_000 ||
+    /@import|(?:href|on\w+)\s*=|<(?:script|foreignObject|image|use|a|animate|set)\b|url\((?!#)/i.test(svg)
+  )
+    return null
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)
+}
+
+// Additional grammars are opt-in for chat only. Articles keep the original graph checks.
+export function renderChatDiagram(source: string, palette?: Palette) {
+  if (source.length > maxDiagramLength) return null
+  const text = source.trim()
+  if (isFlowchart(text)) return renderFlowchart(text, palette)
+  if (!/^(?:sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram)\s*\n/i.test(text)) return null
+  if (text.split('\n').length > 120 || /%%\{|^\s*(?:click|link|links|style|classDef)\b|@import|url\s*\(|(?:https?|data|javascript):|<[a-z!/]/im.test(text)) return null
+  try {
+    return staticDiagram(text, palette)
   } catch {
     return null
   }

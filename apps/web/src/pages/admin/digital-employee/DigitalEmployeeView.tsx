@@ -26,7 +26,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { AskForm } from './AskForm'
-import { EmployeeMarkdown } from './EmployeeMarkdown'
+import { AIContent } from '@/components/ai-content/AIContent'
 import { EmployeeAvatar, EmployeeContactAvatar, employeeTone } from './EmployeeAvatar'
 import { isImage, MessageFile } from './MessageFile'
 import type { DigitalEmployeeAgent, DigitalEmployeeAsk, DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
@@ -136,7 +136,7 @@ function AssistantBody({ message, waiting }: { message: DigitalEmployeeMessage; 
   if (message.status === 'running') return <Bubble variant="muted" className={MESSAGE_WIDTH}><BubbleContent><ThinkingStatus startedAt={message.createdAt} waiting={waiting} /></BubbleContent></Bubble>
   return <Bubble variant="muted" className={MESSAGE_WIDTH}>
     <BubbleContent>
-      <EmployeeMarkdown text={shown} />
+      <AIContent text={shown} />
     </BubbleContent>
   </Bubble>
 }

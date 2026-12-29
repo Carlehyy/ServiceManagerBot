@@ -1,6 +1,6 @@
 import { branchRows } from './EmployeeBranches'
 import { printBlocks } from './employeePdfBlocks'
-import { EmployeeMarkdown } from './EmployeeMarkdown'
+import { AIContent } from '@/components/ai-content/AIContent'
 import { DropdownMenu } from 'radix-ui'
 import { ModelItems, ModelPicker } from './EmployeeTools'
 import { EmployeeCatalogContext } from './useEmployeeCatalog'
@@ -521,7 +521,7 @@ describe('对话区', () => {
     expect(html).toContain('帮我写个脚本')
     expect(html).toContain('<strong')
     expect(html).toContain('<pre')
-    expect(html).toContain('hljs')
+    expect(html).toContain('data-slot="code-block-header"')
     expect(html.replace(/<[^>]+>/g, '')).toContain('echo hi')
     expect(html).toContain('aria-label="复制这条回复"')
     expect(html).toContain('data-slot="message-scroller-button"')
@@ -745,7 +745,7 @@ describe('对话区', () => {
   it('富文本保留排版，移除脚本和事件，远程图片不自动加载', () => {
     const text = '<p><strong onclick="bad()">重要</strong><br><em>提示</em></p>' +
       '<script>bad()</script><img src="https://example.org/p.png" onerror="bad()">'
-    const html = renderToStaticMarkup(createElement(EmployeeMarkdown, { text }))
+    const html = renderToStaticMarkup(createElement(AIContent, { text }))
     expect(html).toContain('<strong>重要</strong>')
     expect(html).toContain('<em>提示</em>')
     expect(html).not.toMatch(/bad\(\)|<img|<script/)

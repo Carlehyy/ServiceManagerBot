@@ -22,13 +22,13 @@ import type { AssistantMessage } from './assistant-context'
 export type Conversation = { id: string; title: string; pending?: boolean; pages?: number; summary?: string; summarized?: number; messages: AssistantMessage[] }
 
 // 延后加载 Markdown、HTML 清洗及代码高亮。等待时只显示 React 转义的纯文本。
-const EmployeeMarkdown = lazy(() => import('@/pages/admin/digital-employee/EmployeeMarkdown').then(m => ({ default: m.EmployeeMarkdown })))
+const AIContent = lazy(() => import('@/components/ai-content/AIContent').then(m => ({ default: m.AIContent })))
 
 export function AssistantMessageBody({ message }: { message: AssistantMessage }) {
   const plain = <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{message.text}</BubbleContent>
   if (message.role !== 'assistant') return plain
   return <Suspense fallback={plain}>
-    <BubbleContent><EmployeeMarkdown text={message.text} /></BubbleContent>
+    <BubbleContent className="w-full min-w-0"><AIContent text={message.text} appearance="assistant" /></BubbleContent>
   </Suspense>
 }
 
