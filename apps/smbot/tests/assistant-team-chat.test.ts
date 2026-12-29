@@ -310,7 +310,7 @@ it("只把发出的改稿作为新样本，取消、原样发送、改稿重试�
 
 it("拟稿超时或 JSON 无法解析时允许重试", () => {
   expect(failure(Error("aborted"), true)).toEqual({ reason: "timeout", retryable: true })
-  expect(failure(new SyntaxError(), false)).toEqual({ reason: "format", retryable: true })
+  expect(failure(new SyntaxError(), false)).toEqual({ reason: "json", retryable: true })
 })
 
 it("拟稿限流后无需新消息或网页，按退避时间自动重试并原地更新；重启不丢失进度", async () => {
@@ -341,7 +341,7 @@ it("草稿格式错误保留摘要，退避时已读的批次继续拟稿且不�
   send(2, 1, "拟稿重试演练")
   send(2, 1, "后续问题")
   queue.tick()
-  await vi.waitFor(() => expect(notices()[0]?.summary).toMatch(/正在演练私聊拟稿重试.*格式.*自动重试/), { timeout: 10000 })
+  await vi.waitFor(() => expect(notices()[0]?.summary).toMatch(/正在演练私聊拟稿重试.*自动重试.*没有返回回复正文/), { timeout: 10000 })
   expect(notices()[0]?.draft).toBeUndefined()
   store().prepare("UPDATE messages SET unread=0").run()
   expect(notices()).toEqual([])
@@ -371,7 +371,7 @@ it("连续失败最多尝试三次，第二次退避十八秒，重启也不重�
     await vi.waitFor(() => expect(state()?.attempts).toBe(attempts), { timeout: 10000 })
   }
   expect(state()?.due).toBeNull()
-  expect(notices()[0]?.summary).toContain("已重试两次")
+  expect(notices()[0]?.replyError).toContain("已重试两次")
   expect(JSON.stringify([state(), notices()])).not.toMatch(/上游错误详情|不应进入重试表的原文/)
   queue.close()
   advance(100000)
@@ -379,7 +379,11 @@ it("连续失败最多尝试三次，第二次退避十八秒，重启也不重�
   expect(transport).toHaveBeenCalledTimes(3)
   expect(store().prepare("SELECT * FROM messages WHERE sender=1").all()).toEqual([])
   store().prepare("UPDATE messages SET unread=0").run()
+  const last = notices()[0]!.last
+  expect(notices()[0]).toMatchObject({ count: 0, retryGeneration: 0 })
+  expect(queue.retry(1, last, "user2", "王明", 0, true)).toBe(true)
   expect(state()).toBeUndefined()
+  expect(notices()).toEqual([])
 }, 35000)
 
 it("认证问题提示检查配置，不重复调用", async () => {
@@ -387,7 +391,7 @@ it("认证问题提示检查配置，不重复调用", async () => {
   transport.mockResolvedValueOnce(new Response(null, { status: 401 }))
   send(2, 1, "请处理")
   queue.tick()
-  await vi.waitFor(() => expect(notices()[0]?.summary).toContain("模型认证失败"), { timeout: 10000 })
+  await vi.waitFor(() => expect(notices()[0]?.replyError).toContain("模型认证失败"), { timeout: 10000 })
   advance(100000)
   queue.tick()
   await new Promise(resolve => setImmediate(resolve))
@@ -418,3 +422,45 @@ it.each(["自己已答", "新来信", "关闭拟稿", "对方停用", "换模型
     expect(notices().some(n => n.draft)).toBe(false)
   }
 }, 25000)
+
+it("重试耗尽后已读仍能查看服务状态码，手动拟稿去重，失败后可再次点击，成功不发送", async () => {
+  const { send, transport, queue, advance, restart, notices, store, people, doc } = drafts()
+  const last = send(2, 1, "会议调整").id
+  for (const [attempt, delay] of [[1, 0], [2, 6000], [3, 18000]] as const) {
+    advance(delay)
+    transport.mockResolvedValueOnce(new Response("不可展示的内部信息", { status: 503 }))
+    queue.tick()
+    await vi.waitFor(() => expect(store().prepare("SELECT attempts FROM chat_reply_attempts").get()?.attempts)
+      .toBe(attempt), { timeout: 10000 })
+    if (attempt < 3) expect(queue.retry(1, last, "user2", "王明", 0)).toBe(false)
+  }
+  const retry = (generation = 0) => queue.retry(1, last, "user2", "王明", generation)
+  expect(notices()[0]?.replyError).toContain("HTTP 503")
+  expect(JSON.stringify(notices())).not.toContain("不可展示")
+  store().prepare("UPDATE messages SET unread=0").run()
+  expect(notices()[0]).toMatchObject({ count: 0, retryGeneration: 0 })
+  expect(queue.retry(2, last, "user2", "王明", 0)).toBe(false)
+  expect(queue.retry(1, last, "user3", "周舟", 0)).toBe(false)
+  people[1]!.enabled = false
+  expect(retry()).toBe(false)
+  people[1]!.enabled = true
+  doc.replySince = last
+  expect(retry()).toBe(false)
+  doc.replySince = 0
+  expect(retry()).toBe(true)
+  expect(retry()).toBe(false)
+  expect(notices()[0]?.redrafting).toBe(true)
+  queue.close()
+  const service = restart()
+  transport.mockResolvedValueOnce(new Response(null, { status: 429 }))
+  service.tick()
+  await vi.waitFor(() => expect(notices()[0]).toMatchObject({ retryGeneration: 1, replyError: expect.stringContaining("HTTP 429") }), { timeout: 10000 })
+  expect(service.retry(1, last, "user2", "王明", 0)).toBe(false)
+  expect(service.retry(1, last, "user2", "王明", 1)).toBe(true)
+  service.tick()
+  await vi.waitFor(() => expect(notices()[0]?.draft).toBeTruthy(), { timeout: 10000 })
+  expect(notices()[0]?.retryGeneration).toBeUndefined()
+  expect(service.retry(1, last, "user2", "王明", 1)).toBe(false)
+  expect(transport).toHaveBeenCalledTimes(5)
+  expect(store().prepare("SELECT sender,unread FROM messages").all()).toEqual([{ sender: 2, unread: 0 }])
+}, 55000)

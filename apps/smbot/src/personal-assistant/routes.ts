@@ -68,6 +68,7 @@ const replyTarget = { ...mutation, last: z.int().positive(), peer: z.string().mi
 const command = z.discriminatedUnion("action", [
   z.strictObject({ ...replyTarget, action: z.literal("confirm-chat-reply"), text: privateMessage }),
   z.strictObject({ ...replyTarget, action: z.literal("dismiss-chat-reply") }),
+  z.strictObject({ ...replyTarget, action: z.literal("retry-chat-reply"), generation: revision, dismiss: z.boolean().optional() }),
   z.strictObject({ action: z.literal("stop"), username: z.string(), id: z.uuid() }),
   z.strictObject({
     ...mutation,
@@ -512,6 +513,12 @@ export function registerAssistant(
         }
         if (doc.revision !== cmd.revision || (!reading && (doc.run || doc.rooms.some((r) => r.committing))))
           return conflict()
+        if (cmd.action === "retry-chat-reply") {
+          if (!valid() || !owner || doc.owner !== owner) return expired()
+          if (!digests.retry(id, cmd.last, cmd.peer, cmd.name, cmd.generation, cmd.dismiss))
+            return deny(409, "拟稿状态已变化，请查看最新消息。")
+          return { ok: true }
+        }
         if (cmd.action === "confirm-chat-reply" || cmd.action === "dismiss-chat-reply") {
           if (!valid() || !owner || doc.owner !== owner) return expired()
           const text = cmd.action === "confirm-chat-reply" ? cmd.text : undefined

@@ -164,7 +164,7 @@ export function usePersonalAssistant(member?: Member) {
     notified.current = latest.last
     if (mode && mode !== 'minimized') return
     chatToast.current = toast(assistantName || DEFAULT_ASSISTANT_NAME, {
-      id: 'team-chat-digest', description: latest.name + ' · ' + (latest.summary || '私聊暂时无法概括，请查看原消息。'),
+      id: 'team-chat-digest', description: latest.name + ' · ' + (latest.replyError || latest.summary || '私聊暂时无法概括，请查看原消息。'),
       action: { label: '查看摘要', onClick: () => setMode('floating') },
     })
   }, [latest, mode, username, assistantName])
