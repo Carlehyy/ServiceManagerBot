@@ -137,7 +137,7 @@ export function Settings({
       )}
       <p className="text-sm text-muted-foreground">
         {semantic
-          ? '向所选公网模型发送脱敏后的问答、必要前文和执行证据。重评只处理未关联事项且未经人工处理的已分析案例，计入每日额度。'
+          ? '向所选公网模型发送脱敏后的问答、必要前文和执行证据。重评计入每日额度，包含尚未人工复核的事项，保留原有关联。'
           : current?.scope === 'signals'
             ? '复用平台模型，仅向模型服务商发送本地提取的固定分类和状态。原文、备注和身份信息留在本地，具体原因需对照原文核实。'
             : current?.scope === 'private'
@@ -186,6 +186,7 @@ export function Settings({
             model: current?.id ?? null,
             semantic,
             recheck,
+            includePending: recheck ? true : undefined,
             limit: Number(limit),
             paused: state === '暂停',
           })

@@ -91,17 +91,18 @@ export function withOperations(
             { role: "system", content: "kind" in data ? semanticInstruction : signalInstruction },
             { role: "user", content: JSON.stringify(data) },
           ],
-          max_tokens: 8192,
+          max_tokens: "kind" in data ? 12288 : 8192,
           ...(chosen.startsWith("glm-") ? { response_format: { type: "json_object" } } : {}),
         },
-        AbortSignal.any([cancel.signal, AbortSignal.timeout(58000)]),
+        AbortSignal.any([cancel.signal, AbortSignal.timeout("kind" in data ? 135000 : 58000)]),
         chosen,
       )
       const response = output.safeParse(result.body)
-      if (!response.success || response.data.model !== chosen) return reply(result.status === 429 ? 429 : 503)
+      if (!response.success || response.data.model !== chosen)
+        return reply([429, 502, 504].includes(result.status) ? result.status : 503)
       reply(200, { text: response.data.choices[0]!.message.content })
-    } catch {
-      reply(503)
+    } catch (error) {
+      reply(error instanceof Error && error.name === "TimeoutError" ? 504 : 503)
     } finally {
       busy = false
     }
@@ -135,6 +136,8 @@ function send(to: Connection, signal: AbortSignal, session?: string, body?: stri
       async (res) => {
         if (res.statusCode !== 200) {
           res.destroy()
+          if (res.statusCode === 504) return reject(new AnalysisError("模型响应超时，请稍后重试"))
+          if (res.statusCode === 502) return reject(new AnalysisError("模型输出不完整，未通过格式校验"))
           return reject(res.statusCode === 429 ? new AnalysisError("所选模型正在限流或额度不足，请稍后重试") : Error())
         }
         try {

@@ -7,6 +7,7 @@ export type Context = {
   identities: string[]
   previous?: Pick<Evidence, "question" | "answer">[]
   checks?: string[]
+  observations?: import("./checks.js").Observation[]
 }
 
 const hidden = "（敏感内容已隐藏）"

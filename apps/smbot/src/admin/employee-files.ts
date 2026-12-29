@@ -20,7 +20,7 @@ const safeName = (name: unknown): name is string => typeof name === "string" && 
 export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonService | undefined,
   owned: (req: FastifyRequest, reply: FastifyReply, id: string) => ManagedAgent | null,
   env: NodeJS.Dict<string> = {}, authorized?: (token: string, agent: ManagedAgent, cid?: string) => boolean,
-  saved?: (cid: string, id: string) => {path: string; data: Buffer} | undefined,
+  saved?: (cid: string, id: string) => {path: string; data: Buffer; sent?:()=>void} | undefined,
   updateState?: (agent: ManagedAgent) => string | undefined) {
   const editor = registerEditor(app, daemon, env)
   let busy = 0
@@ -162,6 +162,13 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
         } finally { busy-- }
       }
       const file = await read(path)
+      if (cloud?.sent && req.method === "GET") {
+        const sent=cloud.sent
+        reply.raw.once("finish",()=>{
+          if (reply.raw.statusCode!==200 || !file.stream.readableEnded) return
+          try { sent() } catch { /* Never interrupt a completed response for bookkeeping. */ }
+        })
+      }
       return reply.type("application/octet-stream").header("content-length", file.size)
         .header("content-disposition", attachment(name)).send(file.stream)
     } catch (error) {

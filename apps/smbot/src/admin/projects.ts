@@ -401,6 +401,15 @@ export function projectService(auth: Pick<AuthService, "listPlatformAccounts">, 
           }
         })
       },
+      // Use the same results and membership boundary as itemTasks, as of the reply.
+      versionAt(item: string, at: number) {
+        const { me } = account()
+        const row = store().prepare(`SELECT count(e.op) n FROM routing_tasks r
+          JOIN tasks t ON t.id=r.task AND t.project IN (SELECT id FROM projects WHERE ${visibleSQL})
+          LEFT JOIN event_results e ON e.owner=r.owner AND e.task=r.task AND e.created<=?
+          WHERE r.owner=? AND r.item=? GROUP BY r.task`).get(me.id,me.id,at,me.id,item)
+        return row ? Number(row.n) : undefined
+      },
       itemTasks(items: string[]) {
         const { me, members } = account()
         const names = new Map(members.map(m => [m.id, member(m).name]))

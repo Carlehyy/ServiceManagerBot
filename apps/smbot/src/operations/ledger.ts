@@ -1,3 +1,4 @@
+import type { Attempt } from "./contract.js"
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
@@ -30,6 +31,13 @@ export interface Entry {
   positive?: boolean
   concealed?: boolean
   recheck?: string
+  attempts?: Attempt[]
+  observations?: { kind: string; result: string; issue?: string }[]
+  decision?: Diagnosis
+  // Extra review threads are sealed inside the original record, never sampled or billed as cases.
+  parent?: string
+  extras?: Entry[]
+  ruleKind?: string
   mode?: string
   previous?: { verdict: string; mode?: string }
   checks?: string[]
@@ -63,6 +71,7 @@ export const command = z.discriminatedUnion("action", [
     action: z.literal("设置"),
     model: key.nullable().optional(),
     semantic: z.boolean().optional(),
+    includePending: z.boolean().optional(),
     recheck: z.array(key).min(1).max(capacity).optional(),
     revision: z.int(),
     paused: z.boolean(),
@@ -277,6 +286,11 @@ export class Ledger {
           }
         }
         s.entries.set(key, previous)
+        for (const child of previous.extras ?? []) {
+          if (child.parent !== key || child.signature !== signature || keyOf(child.ref) !== key)
+            throw Error("invalid secondary finding")
+          s.entries.set(child.key, child)
+        }
         continue
       }
       const r: Entry = {
@@ -309,19 +323,42 @@ export class Ledger {
     }
     // A review cannot outlive its supporting evidence. Keep unreadable records for retry,
     // but never return summaries or allow edits of partially unavailable groups.
-    const hidden = new Set([...unavailable].map((k) => saved.get(k)?.issue).filter(Boolean))
+    const hidden = new Set(
+      [...unavailable]
+        .flatMap((k) => {
+          const r = saved.get(k)
+          return [r?.issue, ...(r?.extras ?? []).map((x) => x.issue)]
+        })
+        .filter(Boolean),
+    )
+    // A hidden primary and its secondary findings share one encrypted source record.
+    let expanded = true
+    while (expanded) {
+      expanded = false
+      for (const r of s.entries.values()) {
+        if (!r.extras?.length) continue
+        const group = [r, ...r.extras]
+        if (!group.some((e) => e.issue && hidden.has(e.issue))) continue
+        for (const e of group)
+          if (e.issue && !hidden.has(e.issue)) {
+            hidden.add(e.issue)
+            expanded = true
+          }
+      }
+    }
     const alive = new Set<string>()
     for (const entry of s.entries.values()) if (entry.issue && !entry.positive) alive.add(entry.issue)
-    for (const [k, item] of saved)
-      if (item.issue && !s.entries.has(k) && !unavailable.has(k)) {
-        const v = s.reviews.get(item.issue)
-        if (v) {
-          v.revision++
-          v.events = []
-          delete v.feedback
-          if (v.state === "已验证") v.state = "待验证"
+    for (const [k, parent] of saved)
+      for (const item of [parent, ...(parent.extras ?? [])])
+        if (item.issue && !s.entries.has(item.key) && !unavailable.has(k)) {
+          const v = s.reviews.get(item.issue)
+          if (v) {
+            v.revision++
+            v.events = []
+            delete v.feedback
+            if (v.state === "已验证") v.state = "待验证"
+          }
         }
-      }
     for (const id of s.reviews.keys()) if (!alive.has(id) && !hidden.has(id)) s.reviews.delete(id)
     for (const r of s.entries.values())
       if (r.issue && !s.reviews.has(r.issue)) {
@@ -341,7 +378,8 @@ export class Ledger {
         s.protected.add(id)
       }
     for (const r of s.entries.values())
-      if (r.issue && hidden.has(r.issue)) {
+      if ((r.issue && hidden.has(r.issue)) || r.extras?.some((e) => e.issue && hidden.has(e.issue))) {
+        for (const child of r.extras ?? []) s.entries.delete(child.key)
         s.entries.delete(r.key)
         s.protected.add(r.key)
       }
@@ -352,7 +390,7 @@ export class Ledger {
     const db = this.db
     db.exec("BEGIN IMMEDIATE")
     try {
-      const entries = [...s.entries.values(), ...offline]
+      const entries = [...s.entries.values(), ...offline].filter((e) => !e.parent)
       db.prepare("DELETE FROM records WHERE k NOT IN (SELECT value FROM json_each(?))").run(
         JSON.stringify([...entries.map((e) => e.key), ...s.protected]),
       )

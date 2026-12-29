@@ -173,6 +173,7 @@ export async function startServers(opts: HttpOptions) {
   }
   // 智能路由运行库起不来（目录不可写、库损坏、版本高于当前服务）只降级这一个模块：记录原因、接口一律 503，平台其余部分照常启动。
   let smartRouting: SmartRoutingRuntime | null = null
+  const routingProjects = projectService(auth, runtimeDataPath(opts.admin.baseDir, "projects", opts.admin.dataMode ?? "isolated"))
   try {
     smartRouting =
       opts.admin.smartRouting !== undefined
@@ -181,7 +182,7 @@ export async function startServers(opts: HttpOptions) {
             new SmartRoutingStore(runtimeDataPath(opts.admin.baseDir, "smart_routing", opts.admin.dataMode ?? "isolated")),
             {
               registry,
-              projects: projectService(auth, runtimeDataPath(opts.admin.baseDir, "projects", opts.admin.dataMode ?? "isolated")),
+              projects: routingProjects,
               personal: access ? personalLead(opts.admin.baseDir, auth, opts.assistantPreviewFetch, access) : undefined,
               allowsPersonal: access?.allows,
               presence: hosts => acpDaemon?.nodeViews(hosts) ?? {},
@@ -301,7 +302,8 @@ export async function startServers(opts: HttpOptions) {
   } else {
     try {
       const sources = new Sources(auth, digitalEmployee.store.db, smartRouting?.store.db,
-        runtimeDataPath(admin.baseDir, "personalAssistant", opsMode), access, owner => digitalEmployee.visibleAgentIds?.(owner) ?? [], digitalEmployee.store.failedDeliveries)
+        runtimeDataPath(admin.baseDir, "personalAssistant", opsMode), access, owner => digitalEmployee.visibleAgentIds?.(owner) ?? [], digitalEmployee.store.failedDeliveries,
+        opts.admin.smartRouting === undefined && smartRouting ? (uid,item,at) => routingProjects.access(uid).versionAt(item,at) : undefined)
       operations = new Operations(new Ledger(runtimeDataPath(admin.baseDir, "operations", opsMode), sources, Date.now()),
         privateModel(opsEnv), admin.feedback ?? createFeedbackStore(admin.baseDir, opsMode), Date.now, news, cloudDirectory())
     } catch { log("平台运行", "采集暂不可用，成员服务不受影响") }

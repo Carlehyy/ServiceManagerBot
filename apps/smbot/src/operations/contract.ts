@@ -105,7 +105,14 @@ export interface Detail {
   events: { at: number; action: string; note: string }[]
   change?: { version: string; at: number; description: string; expected: string; passed?: boolean }
 }
+export type Attempt = {
+  status: "已发起" | "成功" | "格式错误" | "引用无效" | "超时" | "限流" | "调用失败" | "上下文变化"
+  ms?: number
+}
 export interface Original {
+  modelVerdict?: string
+  attempts?: Attempt[]
+  observations?: { kind: string; result: string; issue?: string }[]
   aiModel?: string
   mode?: string
   previous?: { verdict: string; mode?: string }

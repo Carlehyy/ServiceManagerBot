@@ -323,8 +323,8 @@ export function createTransport(db?: DatabaseSync): Transport {
       const body = JSON.stringify({
         model,
         stream: false,
-        max_tokens: analysis ? 8192 : 4096,
-        ...(analysis ? { response_format: { type: "json_object" } } : {}),
+        max_tokens: analysis ? 12288 : 4096,
+        ...(analysis ? { thinking: { type: "enabled" }, reasoning_effort: "low", response_format: { type: "json_object" } } : {}),
         messages: [
           {
             role: "system",

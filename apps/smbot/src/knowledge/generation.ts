@@ -68,7 +68,7 @@ function usableSummary(text: string) {
   } catch { return false }
 }
 
-async function call(route: Route, input: Input, opts: GenerationOptions, signal: AbortSignal) {
+async function call(route: Route, input: Input, opts: GenerationOptions, signal: AbortSignal, diagnostic = false) {
   const profile = documentProfile(input)
   const requested = input.max_tokens ?? input.max_completion_tokens
   const glm = route.provider === "zhipu"
@@ -78,6 +78,7 @@ async function call(route: Route, input: Input, opts: GenerationOptions, signal:
     method: "POST", redirect: "error", signal,
     headers: { "content-type": "application/json", authorization: "Bearer " + opts[route.provider] },
     body: JSON.stringify({ model: route.model, messages: input.messages, stream: false,
+      ...(diagnostic && glm ? { thinking: { type: "enabled" }, reasoning_effort:"low" } : {}),
       response_format: profile && glm ? { type: "json_object" } : input.response_format, temperature: input.temperature, max_tokens }),
   })
   const data = await readResponse(response)
@@ -173,7 +174,8 @@ export class GenerationRouter {
           if (this.until(route) > this.now()) break
           const start = this.now()
           attempt++
-          const result = await call(route, input, this.options, AbortSignal.any([signal, AbortSignal.timeout(80_000)]))
+          const deadline = AbortSignal.timeout(selected ? 125_000 : 80_000)
+          const result = await call(route, input, this.options, AbortSignal.any([signal, deadline]), !!selected)
             .catch(() => ({ kind: "transient" as const, status: 503, retry: null }))
           signal.throwIfAborted()
           const event: Event = { model: route.model, attempt, status: result.status, result: result.kind, elapsedMs: this.now() - start }
@@ -182,6 +184,10 @@ export class GenerationRouter {
             for (const key of [route.model, route.provider]) if ((this.cooldown.get(key) ?? 0) <= start) this.cooldown.delete(key)
             this.options.log?.(event)
             return { status: 200, body: result.body }
+          }
+          if (selected && (deadline.aborted || result.kind === "incomplete")) {
+            this.options.log?.(event)
+            return failure(deadline.aborted ? 504 : 502)
           }
           if (result.kind === "blocked") {
             this.options.log?.(event)

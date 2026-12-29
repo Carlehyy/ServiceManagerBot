@@ -39,7 +39,13 @@ export function Diagnosis({ finding: d, ai }: { finding: Finding; ai: boolean })
   return (
     <>
       <SectionHead
-        title={ai ? 'AI 研判 · ' + verdictLabel(d.verdict) : '待核实线索'}
+        title={
+          ai
+            ? 'AI 研判 · ' + verdictLabel(d.verdict)
+            : d.verdict === '待核实'
+              ? '待核实线索'
+              : '规则核验 · ' + verdictLabel(d.verdict)
+        }
         action={<Badge variant="outline">{d.category}</Badge>}
       />
       <Lines
@@ -100,6 +106,20 @@ export function Evidence({
       <Lines
         items={Object.entries(refs).map(([k, label]) => [label, data.evidence[k as keyof typeof refs] || '未采集'])}
       />
+      {!!data.attempts?.length && (
+        <Lines
+          items={[
+            [
+              '本轮调用',
+              data.attempts.length +
+                ' 次 · ' +
+                data.attempts
+                  .map((a) => a.status + (a.ms !== undefined ? ' ' + (a.ms / 1000).toFixed(1) + ' 秒' : ''))
+                  .join('、'),
+            ],
+          ]}
+        />
+      )}
       {data.analysis && (
         <>
           <Separator />
@@ -110,6 +130,7 @@ export function Evidence({
               ]}
             />
           )}
+          {data.modelVerdict && <Lines items={[['模型判断', verdictLabel(data.modelVerdict)]]} />}
           {!!data.checks?.length && <Lines items={[['核对记录', data.checks.join('\n')]]} />}
           <Diagnosis finding={data.analysis} ai={data.ai} />
         </>

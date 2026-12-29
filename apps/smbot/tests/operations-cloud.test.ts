@@ -141,6 +141,12 @@ it("uses a fixed semantic prompt with redacted input and rejects unsafe document
   )
   const body = JSON.parse(String(send.mock.calls[0]![1].body))
   expect(body.messages[0].content).toContain("脱敏语义")
+  expect(body).toMatchObject({
+    max_tokens: 12288,
+    reasoning_effort: "low",
+    thinking: { type: "enabled" },
+    response_format: { type: "json_object" },
+  })
   expect(body.messages[1].content).toContain("只查最新交稿版本")
   expect(body.messages[1].content).not.toMatch(/7393|13812345678|demo@example/)
   expect(body.messages[1].content).not.toContain(marker)

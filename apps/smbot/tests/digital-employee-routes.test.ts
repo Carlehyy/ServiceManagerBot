@@ -2776,13 +2776,18 @@ it("交付文件按会话隔离，旧绝对路径可保存，离线预览和下�
     const file = AGENTS + "/" + id + "/files?conversationId=" + cid + "&delivery=" + result.files[0].id
     expect((await server.get(AGENTS + "/" + id + "/files?path=x.txt&preview=1")).statusCode).toBe(423)
     expect((await server.get(file+"&preview=1")).body).toBe("abc")
+    const receipts = () => server.store.db.prepare("SELECT sent FROM employee_delivery_receipts WHERE delivery=?").get(result.files[0].id)?.sent
+    expect(receipts()).toBeUndefined()
     expect((await server.get(file+"&download=1")).body).toBe("abc")
+    expect(receipts()).toBe(1)
     expect((await other.get(file+"&download=1")).statusCode).toBe(404)
     expect((await server.get(file.replace(cid,another)+"&download=1")).statusCode).toBe(404)
+    expect(receipts()).toBe(1)
     expect(workspace).toHaveBeenCalledTimes(1)
     expect((await server.del(CONVERSATIONS+"/"+cid)).statusCode).toBe(200)
     expect((await server.get(file+"&download=1")).statusCode).toBe(404)
     expect(server.store.db.prepare("SELECT count(*) AS n FROM employee_deliveries").get()?.n).toBe(0)
+    expect(receipts()).toBeUndefined()
   } finally { await other.app.close(); await other.runtime.close(); await server.close() }
 })
 

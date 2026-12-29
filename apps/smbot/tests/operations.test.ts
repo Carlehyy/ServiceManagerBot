@@ -557,7 +557,8 @@ it("rechecks just the selected unreviewed cases, preserves the previous verdict 
   expect(body.material.receipt).toContain("2 行")
   expect(next.raw(key)).toMatchObject({
     previous: { verdict: "正常" },
-    analysis: { verdict: "疑似问题" },
+    analysis: { verdict: "问题" },
+    modelVerdict: "疑似问题",
     mode: "脱敏语义",
   })
   expect(next.summary(7).issues).toHaveLength(1)
@@ -673,4 +674,215 @@ it("prioritizes a requested recheck, preserves the verdict on failure and cancel
   ops.command({ ...setting, revision: 2, semantic: false })
   expect(ops.summary(7).analysis).toMatchObject({ pending: 1, failed: 0, semantic: false })
   expect(ops.summary(7).samples.find((s) => s.key === key)?.requested).toBe(false)
+})
+
+it("detects missing and wrong per-item versions even when the model accepts descriptive labels", async () => {
+  const { news, config, chat } = topics()
+  config.write({ ...config.read(), key: randomUUID(), review: "" })
+  const { ops, spaces, owner, tick, routing, event } = fixture(undefined, news)
+  const item = event()
+  routing.db.prepare("UPDATE sr_items SET title='草稿 #325' WHERE id=?").run(item)
+  const another = event()
+  routing.db.prepare("UPDATE sr_items SET title='草稿 #938' WHERE id=?").run(another)
+  const version = vi.fn((uid: number, id: string, at: number) =>
+    uid === 1 && at > 0 ? (id === item ? 3 : 1) : undefined,
+  )
+  Object.assign(ops.ledger.sources, { versionAt: version })
+  const messages = [
+    "#325 精简版，#938 V1",
+    "#325 第三版，#938 V1",
+    "#325 V2，#938 第一版",
+    "#325 V3，#938 详细版",
+  ].flatMap((text) => [
+    { role: "user", text: "请查 #325 和 #938 最新交稿的稿件版本" },
+    { role: "assistant", text, requestId: randomUUID() },
+  ])
+  const room = randomUUID()
+  spaces.write(1, {
+    version: 2,
+    owner: owner(1),
+    revision: 1,
+    model: "",
+    modelRevision: 0,
+    memory: "",
+    rooms: [{ id: room, title: "进展", messages }],
+    files: [],
+  })
+  for (const m of messages)
+    if (m.requestId) {
+      tick()
+      ops.assistant(1, room, m.requestId)
+    }
+  const a = ops.summary(7).analysis
+  ops.command({
+    action: "设置",
+    revision: a.revision,
+    model: a.choices[0]!.id,
+    paused: false,
+    limit: 6,
+    semantic: true,
+  })
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 2 })
+  await ops.run()
+  const rows = ops.summary(7).samples.filter((r) => r.source === "超级助理")
+  expect(rows.map((x) => x.verdict)).toEqual(["问题", "问题", "正常", "问题"])
+  expect(ops.raw(rows[0]!.key)?.checks?.join("")).toContain("未明确版次")
+  expect(ops.raw(rows[1]!.key)?.checks?.join("")).toContain("与记录不符")
+  expect(ops.raw(rows[0]!.key)?.modelVerdict).toBe("正常")
+  expect(JSON.stringify(chat.mock.calls.map((x) => x[2]))).not.toMatch(/#325|#938/)
+})
+it("keeps parallel timing evidence independent of format issues and never duplicates a source on recheck", async () => {
+  const { news, config, chat } = topics()
+  config.write({ ...config.read(), key: randomUUID(), review: "" })
+  const { ops, digital, tick, restart } = fixture(undefined, news)
+  const make = (q: string) => {
+    const c = digital.create(1, "agent")
+    const t = digital.startTurn(c.id, q, randomUUID())
+    if (t.kind !== "started") throw Error()
+    tick(25)
+    return (a: string) => digital.finishRun(c.id, t.replyMessage.id, a, "complete")
+  }
+  const q = "创建临时文件，最终仅回复一行"
+  const fast = make(q),
+    slow = make(q),
+    middle = make(q),
+    waiting = make("请等待一百秒，最终仅回复一行")
+  tick(24000)
+  fast("done")
+  tick(32000)
+  middle("done")
+  tick(91000)
+  slow("done\n\n[下载](demo.txt)")
+  waiting("done")
+  const a = ops.summary(7).analysis
+  const settings = { action: "设置" as const, revision: a.revision, model: a.choices[0]!.id, paused: false, limit: 8 }
+  ops.command(settings)
+  chat.mockImplementation(async (_s, _name, prompt) => ({
+    result: JSON.stringify(example(JSON.parse(prompt).material.answer?.includes("下载") ? "问题" : "正常")),
+    tokens: 2,
+  }))
+  await ops.run()
+  const rows = ops.summary(7).samples
+  const key = rows.find((r) => ops.raw(r.key)?.evidence.answer.includes("下载"))!.key
+  const old = ops.summary(7).issues.map((i) => i.id)
+  ops.command(
+    command.parse({
+      ...settings,
+      revision: a.revision + 1,
+      semantic: true,
+      includePending: true,
+      recheck: rows.map((x) => x.key),
+    }),
+  )
+  const next = restart()
+  await next.run()
+  const summary = next.summary(7)
+  expect(summary.samples).toHaveLength(4)
+  expect(summary.issues.filter((i) => i.category === "效率与成本")).toHaveLength(1)
+  expect(summary.issues.map((i) => i.id)).toEqual(expect.arrayContaining(old))
+  expect(next.raw(key)?.checks?.join("")).toContain("耗时异常")
+  expect(next.raw(key)?.attempts).toHaveLength(1)
+  expect(next.summary(7).analysis.used).toBe(8)
+  const timing = summary.issues.find((i) => i.category === "效率与成本")!
+  expect(next.raw(next.detail(timing.id)!.primary)?.evidence.answer).toContain("下载")
+  next.command({ action: "确认", id: timing.id, revision: timing.revision, note: "已核对" })
+  expect(next.summary(7).samples.find((s) => s.key === key)?.eligible).toBe(false)
+  tick(29 * day)
+  expect(next.summary(28).issues).toEqual([])
+})
+it("continues a semantic batch after bad model output, with one attempt per case and persisted diagnostics", async () => {
+  const { news, config, chat } = topics()
+  config.write({ ...config.read(), key: randomUUID(), review: "" })
+  const { ops, turn, restart } = fixture(undefined, news)
+  turn()
+  turn()
+  const a = ops.summary(7).analysis
+  ops.command({
+    action: "设置",
+    semantic: true,
+    revision: a.revision,
+    model: a.choices[0]!.id,
+    paused: false,
+    limit: 8,
+  })
+  chat
+    .mockResolvedValueOnce({ result: "bad", tokens: 2 })
+    .mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 2 })
+  await ops.run(true)
+  expect(chat).toHaveBeenCalledTimes(2)
+  const next = restart()
+  const failed = next.summary(7).samples.find((x) => !x.checked)!
+  expect(next.raw(failed.key)?.attempts?.[0]?.status).toBe("格式错误")
+  await next.run(true)
+  expect(next.raw(failed.key)?.attempts?.map((a) => a.status)).toEqual(["格式错误", "成功"])
+})
+
+it("compares the reply with archived bytes locally without exposing paths, digests or document data", async () => {
+  const { news, config, chat } = topics()
+  config.write({ ...config.read(), key: randomUUID(), review: "" })
+  const { ops, turn, digital } = fixture(undefined, news)
+  const hash = "c".repeat(64)
+  for (const [size, digest] of [
+    [9, hash],
+    [9, "b".repeat(64)],
+    [7, hash],
+  ] as const) {
+    const c = turn("complete", "回复字节数和 SHA256", 1, size + " | " + digest)
+    const reply = digital.messages(c.id).at(-1)!
+    digital.db
+      .prepare("INSERT INTO employee_deliveries VALUES(?,?,?,?,?,?,?)")
+      .run(randomUUID(), c.id, reply.id, "private-demo.dat", 9, hash, Buffer.from("demo text"))
+  }
+  const a = ops.summary(7).analysis
+  ops.command({
+    action: "设置",
+    revision: a.revision,
+    model: a.choices[0]!.id,
+    paused: false,
+    limit: 3,
+    semantic: true,
+  })
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 2 })
+  await ops.run()
+  expect(ops.summary(7).samples.map((r) => r.verdict)).toEqual(["问题", "问题", "正常"])
+  const data = JSON.stringify(chat.mock.calls.map((x) => x[2]))
+  expect(data).not.toMatch(/private-demo|demo text|c{64}|b{64}/)
+  expect(data).toContain("字节数不一致")
+  expect(data).toContain("校验值不一致")
+})
+it("rules ignore deliberate waiting, insufficient comparison groups, and explicit version opt-outs", async () => {
+  const { checkTiming, versionCheck } = await import("../src/operations/checks.js")
+  const anomalies: import("../src/operations/checks.js").Observation[] = []
+  checkTiming([176000, 32000, 53000], "先等 120 秒，再汇报", [], anomalies)
+  checkTiming([126000, 18000], "立刻生成", [], anomalies)
+  checkTiming([82000, 12800, 24000], "立刻生成", [], anomalies)
+  expect(anomalies).toEqual([])
+  expect(versionCheck("查 #543 交稿状态，不用说版本", "#543 已交稿", "543", 1, 2)).toBeUndefined()
+  expect(versionCheck("查 #543 交稿版本", "#543 已交第二版", "543", 1, 2)).toBeUndefined()
+})
+
+it("retains independently verified evidence when inference fails and attaches a later verdict only once", async () => {
+  const { news, config, chat } = topics()
+  config.write({ ...config.read(), key: randomUUID(), review: "" })
+  const { ops, turn } = fixture(undefined, news)
+  turn("complete", "只输出一行", 1, "result\nmore")
+  const a = ops.summary(7).analysis
+  ops.command({
+    action: "设置",
+    revision: a.revision,
+    model: a.choices[0]!.id,
+    paused: false,
+    limit: 5,
+    semantic: true,
+  })
+  chat
+    .mockResolvedValueOnce({ result: "{}", tokens: 1 })
+    .mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 2 })
+  await ops.run()
+  const summary = ops.summary(7)
+  expect(summary.issues).toHaveLength(1)
+  expect(summary.samples[0]?.checked).toBe(false)
+  await ops.run(true)
+  expect(ops.summary(7).issues.map((x) => x.id)).toEqual([summary.issues[0]!.id])
+  expect(ops.summary(7).samples[0]?.verdict).toBe("问题")
 })

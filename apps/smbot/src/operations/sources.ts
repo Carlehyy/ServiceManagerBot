@@ -51,6 +51,7 @@ export class Sources {
     readonly access?: AssistantAccess,
     readonly visible?: (uid: number) => string[],
     readonly failedDeliveries?: ReadonlySet<string>,
+    readonly versionAt?: (uid: number, item: string, at: number) => number | undefined,
   ) {}
   members() {
     return new Map(

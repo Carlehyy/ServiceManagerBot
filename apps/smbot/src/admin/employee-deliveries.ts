@@ -14,6 +14,10 @@ CREATE TABLE IF NOT EXISTS employee_deliveries (
   path TEXT NOT NULL, size INTEGER, sha256 TEXT, content BLOB,
   UNIQUE(conversation_id,message_id,path)
 );
+CREATE TABLE IF NOT EXISTS employee_delivery_receipts (
+  delivery TEXT PRIMARY KEY REFERENCES employee_deliveries(id) ON DELETE CASCADE,
+  sent INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0
+);
 `
 
 export function indexOutputs(db: DatabaseSync, cid: string, mid: string, files: Array<Partial<Output> & { path: string }>) {
@@ -30,7 +34,13 @@ export function indexOutputs(db: DatabaseSync, cid: string, mid: string, files: 
 export function savedDelivery(db: DatabaseSync, cid: string, id: string) {
   const row = db.prepare("SELECT path,content FROM employee_deliveries WHERE conversation_id=? AND id=? AND content IS NOT NULL").get(cid,id)
   if (row && (deliveryPath(String(row.path)) || externalDelivery(String(row.path))) && row.content instanceof Uint8Array)
-    return { path: String(row.path).split("/").at(-1)!, data: Buffer.from(row.content) }
+    return { path: String(row.path).split("/").at(-1)!, data: Buffer.from(row.content),
+      sent() {
+        db.prepare(`INSERT INTO employee_delivery_receipts(delivery,sent)
+          SELECT id,1 FROM employee_deliveries WHERE id=? AND conversation_id=?
+          ON CONFLICT(delivery) DO UPDATE SET sent=sent+1`).run(id,cid)
+      }
+    }
 }
 
 type Owner = { agent: ManagedAgent; c: EmployeeConversation }
@@ -113,6 +123,13 @@ export function registerDeliveries(app: FastifyInstance, store: DigitalEmployeeS
     }).catch(error => {
       if (failed.size >= 512) failed.delete(failed.values().next().value!)
       failed.add(id)
+      if (!closed) {
+        try {
+          db.prepare(`INSERT INTO employee_delivery_receipts(delivery,failed)
+            SELECT id,1 FROM employee_deliveries WHERE id=? AND conversation_id=? AND content IS NULL
+            ON CONFLICT(delivery) DO UPDATE SET failed=failed+1`).run(id,c.id)
+        } catch { /* Evidence is best effort. Keep the original copy error. */ }
+      }
       throw error
     }).finally(() => {
       pending.delete(id)
