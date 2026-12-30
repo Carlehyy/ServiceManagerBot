@@ -3154,3 +3154,79 @@ it.each(["codex", "zcode", "deepseek"] as const)("%s 本人已绑定的原生模
     expect(starts).toHaveLength(2)
   } finally { await s.close() }
 })
+
+it.each(["normal","deleted","expired","changed","unsent"])("跨进程恢复只接受提交前证据且只交接到原队列项 %s", async scenario => {
+  const dir = mkdtempSync(path.join(tmpdir(),"employee-activity-"))
+  dirs.push(dir)
+  const id = "demo", hostId = "host", ownerId = OWNER.id
+  const agent = makeAgent(ownerId,{id,host:{id:hostId,name:hostId,ownerId,kind:"daemon",os:"linux"},
+    profile:{id,name:id,hostId,ownerId,preset:"codex",cwd:"/tmp"}})
+  type Command = import("../src/agent/acp/turn-protocol.js").TurnCommand
+  const sent:Command[] = []
+  const hub = {
+    onTurn: undefined as ((node:string,state:import("../src/agent/acp/turn-protocol.js").TurnState)=>void)|undefined,
+    nodeStatus:()=>({online:true,hello:{turns:true,ownerTurns:true,employeeTurns:true,employeeChecks:true,activityTurns:true,commandMonitoring:true,turnControl:true,turnRecovery:true}}),
+    sendTurn:(_:string,cmd:Command)=>{ sent.push(cmd); return true },
+  }
+  const daemon = {hub,generation:()=>1,nodes:{byHost:()=>({nodeId:hostId,generation:1,ownerId})}}
+  const boot = ()=>start({agent,acpDaemon:daemon as never,store:new DigitalEmployeeStore(path.join(dir,"db"))})
+  let now = Date.now()
+  vi.spyOn(Date,"now").mockImplementation(()=>now)
+  let server = await boot()
+  try {
+    const cid = await server.createConversation(id)
+    await server.post(CONVERSATIONS+"/"+cid+"/messages",{clientMessageId:"long-turn",text:"hello"})
+    const url = CONVERSATIONS+"/"+cid
+    const first = sent[0]!
+    expect(first).toMatchObject({t:"turn.start",generation:1,grantAt:now,recoverable:true})
+    const state = { t:"turn.state", id:first.id, scope:first.scope, text:"", generation:1 } as const
+    const pending=server.store.pendingTurns()[0]!
+    expect(pending.dispatchHash).toMatch(/^[a-f0-9]{64}$/)
+    expect(server.store.markDispatch(first.id,"b".repeat(64))).toBe(false)
+    const starts=()=>sent.filter(c=>c.t==="turn.start")
+    await server.close()
+    now+=5000
+    server=await boot()
+    expect(starts()).toHaveLength(1)
+    const ready = {...state,status:"running",queued:true,recovery:"ready",seq:2} as const
+    hub.onTurn!(hostId,{...ready,generation:2})
+    hub.onTurn!(hostId,{...ready,scope:"d".repeat(64)})
+    hub.onTurn!(hostId,{...ready,recovery:"reading"})
+    expect(starts()).toHaveLength(1)
+    hub.onTurn!(hostId,{...ready,seq:3})
+    hub.onTurn!(hostId,{...ready,seq:3})
+    expect(starts()).toHaveLength(2)
+    expect(starts().at(-1)).toMatchObject({...first,grantAt:now,resumeSeq:3})
+    hub.onTurn!(hostId,{...state,status:"running",seq:4})
+    if (scenario==="unsent") {
+      server.store.finishRun(cid,first.id,"ok","complete")
+      server.store.startTurn(cid,"reconstruct","unsent-client",pending)
+      await server.close()
+      server=await boot()
+      expect(starts().at(-1)).toMatchObject({text:"reconstruct",recoverable:true})
+      expect(starts()).toHaveLength(3)
+      return
+    }
+    await server.post(url+"/messages",{clientMessageId:"next-001",text:"successor"})
+    await server.post(url+"/messages",{clientMessageId:"next-002",text:"different"})
+    // Crash after terminal commit, before the in-memory completion callback.
+    server.store.finishRun(cid,first.id,"ok","complete",undefined,undefined,true)
+    expect(server.store.handoffs()).toHaveLength(1)
+    if (scenario==="deleted") await server.patch(url,{removeQueued:"next-001"})
+    if (scenario==="expired") now+=24*3600000
+    if (scenario==="changed") agent.profile.model="changed"
+    await server.close()
+    server=await boot()
+    expect(server.store.handoffs()).toHaveLength(0)
+    expect(starts()).toHaveLength(scenario==="normal"?3:2)
+    if (scenario==="normal") expect(starts().at(-1)?.text).toBe("successor")
+    hub.onTurn!(hostId,{...state,status:"complete",seq:5,text:"replayed"})
+    await server.close()
+    server=await boot()
+    expect(starts()).toHaveLength(scenario==="normal"?3:2)
+    expect(server.store.messages(cid)[1]?.content).toBe("ok")
+  } finally {
+    await server.close()
+    vi.restoreAllMocks()
+  }
+})

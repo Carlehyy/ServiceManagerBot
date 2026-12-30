@@ -858,3 +858,108 @@ it("重启后仅在本连接获授权后读取 Codex 原写入端，断线中的
     expect(desktop).toHaveBeenCalledTimes(2)
   } finally { runner.close(); await rm(home, {recursive:true,force:true}) }
 })
+
+it("崩溃前尚未提交的任务必须用同代、同序号和同摘要恢复且只运行一次", async () => {
+  const { nativeTurnScope } = await import("../../smbot/src/agent/acp/turn-protocol.js")
+  const home = mkdtempSync(join(tmpdir(), "controlled-turn-"))
+  const states: TurnState[] = []
+  const script = fixture.replace('if(method==="session/new")', `
+    const mode = {id:"mode",category:"mode",type:"select",options:[{value:"agent-full-access"}]}
+    if(method==="session/new" || method==="session/set_config_option")
+      return result({sessionId:"s",configOptions:[{...mode,currentValue:"agent-full-access"}]})
+    if(method==="session/new")`)
+  const id = randomUUID(), conversationId = randomUUID()
+  const scope = nativeTurnScope(conversationId,2,1,"agent","host",1,"codex",home)
+  const frame = {t:"turn.start",id,scope,cwd:home,preset:"codex",renewOnActivity:true,generation:1,recoverable:true,
+    employee:{ownerId:2,agentOwnerId:1,conversationId,agentId:"agent",hostId:"host"},
+    deadline:Date.now()+600_000,grantAt:Date.now(),text:"work",history:"",required:false} as const
+  let capacity = 0
+  const open = () => new TurnRunner({home,nodeId:"local",log:silentLogger,capacity:()=>capacity,available:async()=>true,send:s=>states.push(s),
+    pairingGeneration:()=>1,turnControl:()=>true,launch:async()=>({file:process.execPath,args:["-e",script],env:{}})})
+  let runner = open()
+  try {
+    runner.handle(frame)
+    await vi.waitFor(() => expect(states.at(-1)?.queued).toBe(true))
+    runner.close()
+    capacity = 1
+    runner = open()
+    const sync = {t:"turn.sync",id,scope,seq:0,grantAt:Date.now(),generation:1} as const
+    runner.handle(sync)
+    const ready = states.at(-1)!
+    expect(ready).toMatchObject({status:"running",recovery:"ready",queued:true})
+    const resume = {...frame,resumeSeq:ready.seq,grantAt:Date.now()}
+    for (const change of [{text:"injected"}, {scope:"d".repeat(64)}, {generation:2}, {resumeSeq:ready.seq+1},
+      {cwd:"/elsewhere"}, {required:true}, {grantAt:1}, {id:randomUUID()}, {recoverable:undefined}, {resumeSeq:undefined}])
+      runner.handle({...resume,...change})
+    expect(runner.running).toBe(0)
+    expect(existsSync(join(home,"calls"))).toBe(false)
+    runner.handle(resume)
+    runner.handle(resume)
+    await vi.waitFor(()=>expect(states.at(-1)).toMatchObject({text:"answer",status:"complete"}),{timeout:5000})
+    const seq=states.at(-1)!.seq
+    runner.close()
+    runner=open()
+    runner.handle(resume)
+    expect(states.at(-1)?.seq).toBe(seq)
+    runner.handle({...sync,t:"turn.ack",seq})
+    runner.handle(resume)
+    runner.handle(sync)
+    expect(states.at(-1)?.status).toBe("missing")
+    expect(readFileSync(join(home,"calls"),"utf8").match(/session\/prompt/g)).toHaveLength(1)
+  } finally {
+    runner.close()
+    await rm(home,{recursive:true,force:true,maxRetries:3})
+  }
+})
+
+it.each(["result","cancel","other","submitted","pre-stop"])("恢复边界 %s 只用原作用域的已提交结果，不启动进程",async scenario=>{
+  const {DatabaseSync}=await import("node:sqlite")
+  const {TurnJournal}=await import("../src/turn-journal.js")
+  const home=mkdtempSync(join(tmpdir(),"recovery-phase-"))
+  const id=randomUUID(),scope="a".repeat(64),native=randomUUID()
+  const states:TurnState[]=[]
+  const launch=vi.fn(async()=>{throw Error("unexpected execution")})
+  const boot=()=>new TurnRunner({home,nodeId:"peer",log:silentLogger,capacity:()=>1,launch,
+    pairingGeneration:()=>1,turnControl:()=>true,send:s=>states.push(s)})
+  let runner=boot()
+  try {
+    runner.close()
+    const db=new DatabaseSync(join(home,"turns-"+createHash("sha256").update("peer").digest("hex")+".sqlite"))
+    const at=Date.now()
+    const frame={t:"turn.start",id,scope,generation:1,recoverable:true,preset:"codex",text:"never store this prompt",
+      employee:{ownerId:1,agentOwnerId:1,conversationId:randomUUID(),agentId:"agent",hostId:"host"},
+      cwd:home,required:false,deadline:at+600000,history:"",grantAt:at} as const
+    const s:TurnState={t:"turn.state",id,scope,generation:1,status:"running",text:"",bound:true,seq:3}
+    try {
+      db.prepare("INSERT INTO bindings VALUES(?,?)").run(scope,native)
+      db.prepare("INSERT INTO background_scopes VALUES(?)").run(scope)
+      db.prepare("INSERT INTO tasks VALUES(?,?,?,?,0)").run(id,scope,at+600000,JSON.stringify(s))
+      const journal=new TurnJournal(db)
+      journal.begin(frame)
+      if (scenario!=="pre-stop") {
+        journal.submit(frame,native)
+        expect(()=>journal.submit(frame,native)).toThrow()
+        if (scenario!=="submitted") journal.result({...s,status:"complete",text:"settled"})
+        if (scenario==="other") db.prepare("UPDATE bindings SET native=?").run(randomUUID())
+      }
+      expect(JSON.stringify(journal.read(s))).not.toContain(frame.text)
+    } finally {db.close()}
+    runner=boot()
+    const sync={t:"turn.sync",id,scope,generation:1,grantAt:at,seq:3} as const
+    runner.handle({...sync,generation:2})
+    expect(states).toHaveLength(0)
+    if (scenario==="cancel"||scenario==="pre-stop") runner.handle({t:"turn.cancel",id,scope,generation:1})
+    else runner.handle(sync)
+    if (scenario==="result"||scenario==="cancel") expect(states.at(-1)).toMatchObject({status:"complete",text:"settled"})
+    else expect(states.at(-1)).toMatchObject({status:"interrupted",stop:scenario==="pre-stop"?"not_started":"unconfirmed",text:""})
+    const terminal=states.at(-1)!
+    runner.close()
+    runner=boot()
+    runner.handle(frame)
+    expect(states.at(-1)).toEqual(terminal)
+    expect(launch).not.toHaveBeenCalled()
+  }finally{
+    runner.close()
+    await rm(home,{recursive:true,force:true,maxRetries:3})
+  }
+})

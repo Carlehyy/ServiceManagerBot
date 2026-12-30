@@ -70,6 +70,8 @@ export const turnCommand = z.discriminatedUnion("t", [
   z.object({
     ...execution, ...grant,
     t: z.literal("turn.start"),
+    recoverable: z.literal(true).optional(),
+    resumeSeq: z.int().positive().optional(),
     deadline: seq,
     renewOnActivity: z.literal(true).optional(),
     monitorCommands: z.literal(true).optional(),
@@ -92,7 +94,7 @@ export const turnCommand = z.discriminatedUnion("t", [
     personal: personalIdentity.optional(),
     conversationId: z.uuid().optional(),
     codexOwner: z.strictObject({ conversationId: z.uuid(), agentName: z.string().min(1).max(512) }).optional(),
-  }),
+  }).refine(f => (!f.resumeSeq || f.recoverable) && (!f.recoverable || (!!f.generation && !!f.employee && !!f.grantAt))),
   z.object({ ...execution, t: z.literal("turn.ack"), seq }),
   z.object({ ...execution, t: z.literal("turn.sync"), ...grant, seq }),
   z.object({ ...execution, t: z.literal("turn.cancel") }),
@@ -115,6 +117,7 @@ export const turnState = z.object({
   // A fresh check of a quiet command is not new output or work.
   quietCommandAt: seq.optional(),
   queued: z.literal(true).optional(),
+  recovery: z.enum(["ready", "reading"]).optional(),
   text: z.string().max(ACP_MAX_REPLY_CHARS + 128),
   error: z.string().max(100).optional(),
   steps: employeeSteps.optional(),
@@ -127,8 +130,19 @@ export const turnState = z.object({
   ask: z
     .object({ id: requestId, message: z.string().max(2000), fields: z.array(field).max(ACP_ELICITATION_MAX_FIELDS) })
     .optional(),
-}).refine(state => !state.stop || (state.generation !== undefined &&
+}).refine(state => !state.recovery || (!!state.generation && state.status === "running" && !state.stop && !state.ask &&
+  (state.recovery === "ready" ? !!state.queued && !state.text : !state.queued)))
+  .refine(state => !state.stop || (state.generation !== undefined &&
   (state.stop === "pending" ? state.status === "running" : state.status === "interrupted")))
 export type TurnCommand = z.infer<typeof turnCommand>
 export type TurnStart = Extract<TurnCommand, { t: "turn.start" }>
 export type TurnState = z.infer<typeof turnState>
+
+
+// Stable across time offsets and link replacement. Reconstruct the original
+// request from the platform's conversation, never from the native transcript.
+export function turnRequestDigest(frame: TurnStart) {
+  const f = turnCommand.parse(frame) as TurnStart
+  const { grantAt, deadline, turnSession, resumeSeq, ...body } = f
+  return createHash("sha256").update(JSON.stringify(body)).digest("hex")
+}

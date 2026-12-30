@@ -115,6 +115,7 @@ export class DaemonClient {
   private turns?: TurnRunner
   private generation = 0
   private turnControl = false
+  private turnRecovery = false
   private negotiated = false
   private clockOffset = 0
   private controlEnabled = false
@@ -253,7 +254,7 @@ export class DaemonClient {
         if (!this.online || !this.negotiated || !this.socket ||
             this.socket.bufferedAmount >= DAEMON_MAX_FRAME_BYTES + (state.stop ? 16384 : 0)) return
         if (state.generation !== undefined) {
-          if (!this.turnControl || state.generation !== this.channel?.generation) return
+          if (!this.turnControl || state.generation !== this.channel?.generation || state.recovery && !this.turnRecovery) return
           this.send({ ...state, turnSession: this.channel.session })
         } else this.send(state)
       },
@@ -368,7 +369,7 @@ export class DaemonClient {
           ...(this.posixUpdate ? { posixUpdate: true } : {}),
           t: "hello", modelChanges: true,
           ...(this.turns ? {
-            turns: true, telemetry: true, controlV1: true, controlV2: true, turnControl: true,
+            turns: true, telemetry: true, controlV1: true, controlV2: true, turnControl: true, turnRecovery: true,
             ownerTurns: true, employeeTurns: true, employeeChecks: true, activityTurns: true, commandMonitoring: true,
             sessionGuards: true, sessionControls: true, isolatedSelection: true,
           } : {}),
@@ -554,6 +555,7 @@ export class DaemonClient {
         if (frame.generation !== undefined && (!this.turnControl || !this.channel ||
             frame.generation !== this.channel.generation || frame.turnSession !== this.channel.session)) return
         if (this.turnControl && type === "turn.start" && frame.employee && frame.generation === undefined) return
+        if (type === "turn.start" && (frame.recoverable || frame.resumeSeq) && !this.turnRecovery) return
         const parsed = turnCommand.safeParse(frame)
         if (parsed.success) {
           if (parsed.data.t === "turn.start") parsed.data.deadline += this.clockOffset
@@ -671,6 +673,7 @@ export class DaemonClient {
     }
     if (this.connectedOnce) this.counters.reconnects++
     this.turnControl = frame.turnControl === true && !!this.channel?.generation
+    this.turnRecovery = this.turnControl && frame.turnRecovery === true
     this.connectedOnce = true
     this.negotiated = frame.turns === true
     this.online = true

@@ -64,7 +64,7 @@ async function lockAliases(dir: string, signal: AbortSignal) {
   }
 }
 
-function verifyAlias(db: DatabaseSync, dir: string, scope: string, alias: string, cwd: string) {
+function resolveAlias(dir: string, alias: string) {
   const table = readAliases(dir)
   const record = Object.hasOwn(table, alias) ? (table[alias] as { cwd?: unknown; zcodeSid?: unknown }) : null
   const backend = record?.zcodeSid
@@ -73,8 +73,7 @@ function verifyAlias(db: DatabaseSync, dir: string, scope: string, alias: string
     !/^[A-Za-z0-9_-]{1,200}$/.test(backend) ||
     Object.hasOwn(table, backend) ||
     typeof record?.cwd !== "string" ||
-    !isAbsolute(record.cwd) ||
-    relative(realpathSync(record.cwd), realpathSync(cwd)) !== ""
+    !isAbsolute(record.cwd)
   )
     throw new AcpError("zcode_binding_invalid")
   // A duplicate alias could steal an old, not-yet-pinned conversation during migration.
@@ -82,6 +81,16 @@ function verifyAlias(db: DatabaseSync, dir: string, scope: string, alias: string
     if (id !== alias && (value as { zcodeSid?: unknown } | null)?.zcodeSid === backend)
       throw new AcpError("zcode_binding_invalid")
   }
+  return { backend, cwd: record.cwd }
+}
+
+export function recoveryAlias(root: string, alias: string) {
+  return resolveAlias(join(root, ".zcode", "v2"),alias)
+}
+
+function verifyAlias(db: DatabaseSync, dir: string, scope: string, alias: string, cwd: string) {
+  const {backend, cwd: original} = resolveAlias(dir,alias)
+  if (relative(realpathSync(original), realpathSync(cwd)) !== "") throw new AcpError("zcode_binding_invalid")
   // Old rows contain the ACP placeholder only. Pin once, never replace an existing owner.
   db.prepare("INSERT INTO zcode_backends(scope,backend) VALUES(?,?) ON CONFLICT DO NOTHING").run(scope, backend)
   if (db.prepare("SELECT backend FROM zcode_backends WHERE scope=?").get(scope)?.backend !== backend)
@@ -211,6 +220,7 @@ function harnessModels(path: string) {
 export interface NativeHarnessMode {
   verify?: (sessionId: string) => boolean
   cursor?: (sessionId: string) => string
+  offset?: () => number | undefined
 }
 
 // The disposable ACP profile owns this plugin. It never runs in the GUI.
@@ -255,6 +265,8 @@ export function apply(ctx, { choice, employee, cursor }) {
         presets.set(agent.session, employee.mode)
         if (presets.current(agent.session) === employee.mode)
           writeFileSync(employee.receipt, agent.session.id, { flag: "wx", mode: 0o600 })
+        if (Number.isSafeInteger(agent.session.seq))
+          writeFileSync(employee.receipt + ".seq", String(agent.session.seq), { flag: "wx", mode: 0o600 })
       }
     }
     if (source !== "startup" || !choice.reasoningEffort) return
@@ -481,6 +493,14 @@ function prepareHarness(launch: StreamLaunch, probe: boolean, linked: boolean, s
       }
       if (nativeMode && employee) {
         // Fresh, private and disposed with the process. No wire input controls this path.
+        nativeMode.offset = () => {
+          try {
+            const file = employee.receipt + ".seq"
+            const stat = lstatSync(file)
+            if (stat.isFile() && stat.size > 0 && stat.size <= 12)
+              return Number(readFileSync(file, "utf8"))
+          } catch { /* Older launchers may lack an event cursor. */ }
+        }
         nativeMode.verify = id => {
           try {
             const stat = lstatSync(employee.receipt)

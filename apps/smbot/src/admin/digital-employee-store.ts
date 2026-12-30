@@ -90,6 +90,15 @@ export interface PendingTurn {
   stopAt?: number
   handoff?: number
   lastSeq?: number
+  // Empty digest means startTurn committed but dispatch has not been attempted.
+  dispatchHash?: string
+  wasBound?: number
+  policy?: string
+}
+
+export type Handoff = {
+  conversationId:string; ownerId:number; id:string; nodeId:string; generation:number
+  scope:string; clientId:string; username:string; policy:string; expires:number
 }
 
 const SCHEMA = `
@@ -125,6 +134,16 @@ CREATE TABLE IF NOT EXISTS digital_employee_queue (
   conversation_id TEXT NOT NULL REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
   client_id TEXT NOT NULL, content TEXT NOT NULL, priority INTEGER NOT NULL,
   UNIQUE(conversation_id, client_id)
+);
+CREATE TABLE IF NOT EXISTS digital_employee_dispatch (
+  message_id TEXT PRIMARY KEY REFERENCES digital_employee_turns(message_id) ON DELETE CASCADE,
+  request_hash TEXT NOT NULL DEFAULT '', was_bound INTEGER NOT NULL, policy TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS digital_employee_handoffs (
+  conversation_id TEXT PRIMARY KEY REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL, queue_seq INTEGER UNIQUE NOT NULL REFERENCES digital_employee_queue(seq) ON DELETE CASCADE,
+  node_id TEXT NOT NULL, generation INTEGER NOT NULL, scope TEXT NOT NULL, username TEXT NOT NULL,
+  policy TEXT NOT NULL, expires INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS digital_employee_messages (
   id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
@@ -204,6 +223,7 @@ export class DigitalEmployeeStore {
       this.db.exec("PRAGMA foreign_keys=ON")
       this.db.exec("PRAGMA busy_timeout=5000")
       this.db.exec("PRAGMA journal_mode=WAL")
+      this.db.exec("PRAGMA synchronous=FULL")
       const version = Number((this.db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version ?? 0)
       if (version > 1) throw new Error("数字员工数据库版本高于当前服务支持版本")
       // 启动收敛（把遗留的运行态改写为中断/取消）只由确认「没有别的进程在使用这个库」的那一个执行。
@@ -683,11 +703,31 @@ export class DigitalEmployeeStore {
     return this.db
       .prepare(
         `SELECT t.conversation_id conversationId,t.message_id id,t.scope,t.node_id nodeId,
-      t.deadline,t.username,t.answer,c.owner_id ownerId, x.generation, x.stop_at stopAt, x.handoff, x.last_seq lastSeq
+      t.deadline,t.username,t.answer,c.owner_id ownerId, x.generation, x.stop_at stopAt, x.handoff, x.last_seq lastSeq,
+      d.request_hash dispatchHash,d.was_bound wasBound,d.policy
       FROM digital_employee_turns t LEFT JOIN digital_employee_controls x ON x.message_id=t.message_id
+      LEFT JOIN digital_employee_dispatch d ON d.message_id=t.message_id
       JOIN digital_employee_conversations c ON c.id=t.conversation_id`,
       )
       .all().map(row => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null))) as unknown as PendingTurn[]
+  }
+
+  markDispatch(id: string, digest: string) {
+    return this.db.prepare(`UPDATE digital_employee_dispatch SET request_hash=? WHERE message_id=?
+      AND (request_hash='' OR request_hash=?) AND EXISTS(SELECT 1 FROM digital_employee_controls
+      WHERE message_id=? AND stop_at IS NULL)`).run(digest,id,digest,id).changes === 1
+  }
+
+  handoffs(conversationId?:string) {
+    return this.db.prepare(`SELECT h.conversation_id conversationId,h.message_id id,c.owner_id ownerId,
+      h.node_id nodeId,h.generation,h.scope,h.username,h.policy,h.expires,q.client_id clientId
+      FROM digital_employee_handoffs h JOIN digital_employee_conversations c ON c.id=h.conversation_id
+      JOIN digital_employee_queue q ON q.seq=h.queue_seq AND q.conversation_id=c.id
+      WHERE (? IS NULL OR c.id=?) ORDER BY h.expires`).all(conversationId ?? null,conversationId ?? null) as Handoff[]
+  }
+
+  dropHandoff(id: string) {
+    this.db.prepare("DELETE FROM digital_employee_handoffs WHERE message_id=?").run(id)
   }
 
   requestTurnStop(id: string, now: number, handoff: boolean, seq: number) {
@@ -731,13 +771,14 @@ export class DigitalEmployeeStore {
    * 幂等重放与「会话是否仍在运行」的判断都在事务内：同一 clientMessageId 只开跑一次，
    * 运行中或等待输入的会话不会被写入新的一轮。写入中途失败时整轮回滚，会话保持发送前的样子。
    */
-  startTurn(conversationId: string, text: string, clientMessageId: string, pending?: Pick<PendingTurn,"nodeId"|"scope"|"deadline"|"username"|"generation">): StartTurnResult {
+  startTurn(conversationId: string, text: string, clientMessageId: string, pending?: Pick<PendingTurn,"nodeId"|"scope"|"deadline"|"username"|"generation"|"policy">): StartTurnResult {
     const createdAt = this.now()
     return this.transaction<StartTurnResult>(() => {
       const prior = this.findClientMessage(conversationId, clientMessageId)
       if (prior) return { kind: "replayed", userMessage: prior }
       if (this.isConversationActive(conversationId)) return { kind: "busy" }
       // 出队与消息写入共用事务，失败时原队列仍可恢复。
+      this.db.prepare("DELETE FROM digital_employee_handoffs WHERE conversation_id=?").run(conversationId)
       this.removeQueued(conversationId, clientMessageId)
       // 只在首条消息到达时替换默认标题，保留显式命名和后续轮次的标题。
       // The draft and queue carry the anchor. Neither the model nor the transcript needs the ID.
@@ -760,6 +801,9 @@ export class DigitalEmployeeStore {
         .run(conversationId,replyMessage.id,pending.nodeId,pending.scope,pending.deadline,pending.username)
       if (pending?.generation) this.db.prepare("INSERT INTO digital_employee_controls(message_id,generation) VALUES(?,?)")
         .run(replyMessage.id,pending.generation)
+      if (pending?.generation && pending.policy)
+        this.db.prepare("INSERT INTO digital_employee_dispatch(message_id,was_bound,policy) VALUES(?,?,?)")
+          .run(replyMessage.id,+!!this.binding(conversationId),pending.policy)
       this.insertEvent(conversationId, "message", replyMessage, createdAt)
       this.setConversationStatus(conversationId, "running")
       return { kind: "started", userMessage, replyMessage }
@@ -770,10 +814,19 @@ export class DigitalEmployeeStore {
    * 本轮收尾：助手回复的终态、对应的消息事件、会话状态与状态事件在同一事务里落库；
    * 失败或中断时再记一条 error 事件，仍在等待的 ASK 一并取消。写入中途失败时整笔回滚。
    */
-  finishRun(conversationId: string, messageId: string, content: string, status: "complete" | "failed" | "interrupted", files?: Array<Partial<Output> & { path: string }>, holdScope?: string): void {
+  finishRun(conversationId: string, messageId: string, content: string, status: "complete" | "failed" | "interrupted", files?: Array<Partial<Output> & { path: string }>, holdScope?: string, handoff = false): void {
     const conversationStatus = status === "interrupted" ? "interrupted" : "idle"
     const createdAt = this.now()
     this.transaction(() => {
+      // Commit the exact successor alongside the terminal message. The
+      // queue FK invalidates the intent on removal or replacement.
+      if (handoff && !holdScope) this.db.prepare(`INSERT INTO digital_employee_handoffs
+        SELECT t.conversation_id,t.message_id,q.seq,t.node_id,x.generation,t.scope,t.username,d.policy,?
+        FROM digital_employee_turns t JOIN digital_employee_controls x USING(message_id)
+        JOIN digital_employee_dispatch d USING(message_id) JOIN digital_employee_queue q USING(conversation_id)
+        WHERE t.conversation_id=? AND t.message_id=? AND (x.stop_at IS NULL OR x.handoff=1)
+        ORDER BY q.priority DESC, CASE WHEN q.priority>0 THEN -q.seq ELSE q.seq END LIMIT 1`)
+        .run(Date.now()+23*3600000,conversationId,messageId)
       if (holdScope) this.db.prepare(`INSERT OR REPLACE INTO digital_employee_holds
         SELECT conversation_id,scope,message_id FROM digital_employee_turns WHERE conversation_id=? AND message_id=? AND scope=?`)
         .run(conversationId, messageId, holdScope)

@@ -57,6 +57,7 @@ class RunRefusedError extends Error {}
 
 export type ActiveRun = {
   managed?: boolean
+  durableHandoff?: boolean
   stopping?: boolean
   hostId?: string
   botId?: string
@@ -1007,6 +1008,21 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return { message: publicMessage(turn.userMessage), conversation: store.get(id, scope.who.userId), queue: store.queue(id) }
   })
 
+  // Both first delivery and a proven pre-submission restart use the exact
+  // stored question and history boundary. The dispatch digest guards drift.
+  function prepareStart(agent: EmployeeAgent, c: EmployeeConversation, user: EmployeeMessage,
+    target: NonNullable<ReturnType<EmployeeTurns["target"]>>, id: string, deadline: number, required: boolean) {
+    const text = user.content
+    const plan = employeeMode(target.preset) && planningRequest(text)
+    return {
+      t: "turn.start" as const, id, scope: target.scope, deadline, cwd: target.cwd,
+      model: target.model, thought: c.ownerId === agent.ownerId ? c.thought : undefined,
+      preset: target.preset, required,
+      ...(plan ? { planOnly: true as const, text: plan } : { text: withFiles(agent,c,text,text) }),
+      history: required ? "" : continuationPrefix(store.recentMessages(c.id,user.id,REPLAY_SCAN))?.prompt ?? "",
+    }
+  }
+
   function launch(agent: EmployeeAgent, conversation: EmployeeConversation, text: string, clientMessageId: string, username: string) {
     // 用户消息、两条消息事件与「运行中」的助手回复由 store 在一个事务里写入，中途失败时整轮回滚。
     // 幂等重放与会话是否仍在运行的判断也在事务内，这里只处理它的结果。
@@ -1017,6 +1033,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     if (turn.kind !== "started") return turn
     text = turn.userMessage.content
     const active = newRun(turn.replyMessage.id, !!target, agent)
+    active.durableHandoff = !!target?.policy
     activeRuns.set(conversation.id, active)
     auditSharedRun(username, agent, conversation.ownerId)
     let done: Promise<void>
@@ -1039,26 +1056,9 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       done = Promise.resolve()
     } else if (target) {
       const id = active.replyId
-      const history = binding
-        ? ""
-        : (continuationPrefix(store.recentMessages(conversation.id, turn.userMessage.id, REPLAY_SCAN))?.prompt ?? "")
-      const plan = employeeMode(target.preset) && planningRequest(text)
       done = runtime.turns!.track(
         { ...target, id, conversationId: conversation.id, ownerId: conversation.ownerId, username, deadline },
-        active,
-        {
-          t: "turn.start",
-          id,
-          scope: target.scope,
-          deadline,
-          cwd: target.cwd,
-          model: target.model,
-          thought: conversation.ownerId === agent.ownerId ? conversation.thought : undefined,
-          preset: target.preset,
-          ...(plan ? { planOnly: true, text: plan } : { text: withFiles(agent, conversation, text, text) }),
-          history,
-          required: !!binding,
-        },
+        active, prepareStart(agent,conversation,turn.userMessage,target,id,deadline,!!binding),
       )
     } else if (!agent.openbot && runtime.turns && employeeMode(agent.profile.preset)) {
       // Queued work can outlive a node connection. Never fall back to a legacy stream.
@@ -1078,6 +1078,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (activeRuns.get(runKey) !== active) return
       activeRuns.delete(runKey)
       if (!active.insertNow && (active.controller.signal.aborted || !store.completed(active.replyId))) return
+      if (active.durableHandoff) return runtime.turns?.handoff(runKey)
       const next = store.queue(runKey)[0]
       if (!next) return
       // 同一运行槽内串行交接。每轮重新校验成员、共享、电脑状态与配置归属。
@@ -1411,7 +1412,37 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     }))
   }
   if (!runtime.turns && deps.acpDaemon?.hub) {
-    const turns = (runtime.turns = new EmployeeTurns(store, deps, deps.acpDaemon.hub, publicRunError, syncFiles))
+    const turns: EmployeeTurns = (runtime.turns = new EmployeeTurns(store, deps, deps.acpDaemon.hub, publicRunError, syncFiles,
+      (c,agent,row) => {
+        const target = turns.target(c,agent)
+        const user = store.recentMessages(c.id,row.id,1)[0]
+        if (!target?.policy || target.scope !== row.scope || target.nodeId !== row.nodeId ||
+            target.generation !== row.generation || user?.role !== "user") return
+        const binding = store.binding(c.id)
+        if (binding && binding !== target.scope || row.wasBound && !binding) return
+        return prepareStart(agent,c,user,target,row.id,row.deadline,!!row.wasBound)
+      },
+      conversationId => {
+        for (const row of store.handoffs(conversationId)) {
+          if (activeRuns.has(row.conversationId)) continue
+          const current = turns.current(row)
+          if (!current || current.c.archived || store.held(row.conversationId) || Date.now() >= row.expires) {
+            store.dropHandoff(row.id)
+            continue
+          }
+          const {agent,c} = current
+          const next = store.queue(c.id)[0]
+          if (!next || next.clientMessageId !== row.clientId || hostOffline(agent)) continue
+          const target = turns.target(c,agent)
+          if (!target?.policy || !deps.acpDaemon?.hub?.nodeStatus(row.nodeId).online) continue
+          if (target.policy !== row.policy || target.scope !== row.scope || target.generation !== row.generation ||
+              target.nodeId !== row.nodeId) {
+            store.dropHandoff(row.id)
+            continue
+          }
+          launch(agent,c,next.text,next.clientMessageId,row.username)
+        }
+      }))
     for (const row of store.pendingTurns()) {
       const current = turns.current(row)
       if (!current) {
@@ -1430,9 +1461,11 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         continue
       }
       const active = newRun(row.id, true, current.agent)
+      active.durableHandoff = !!row.policy
       activeRuns.set(row.conversationId, active)
       followUp(turns.track(row, active), active, current.c, current.agent, row.username)
     }
+    turns.handoff()
   }
 }
 

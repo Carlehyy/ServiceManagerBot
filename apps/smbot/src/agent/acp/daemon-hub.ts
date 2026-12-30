@@ -189,7 +189,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
       ...(limit === undefined ? {} : { maxStreams: limit }),
       ...(frame.turnControl === true && frame.turns === true && frame.controlV1 === true && frame.controlV2 === true &&
           frame.telemetry === true && frame.activityTurns === true && frame.employeeChecks === true &&
-          frame.ownerTurns === true && frame.employeeTurns === true ? { turnControl: true } : {}),
+          frame.ownerTurns === true && frame.employeeTurns === true ? { turnControl: true, ...(frame.turnRecovery === true ? { turnRecovery: true } : {}) } : {}),
       ...(frame.turns === true && frame.telemetry === true && frame.controlV1 === true
         ? { controlV1: true, ...(frame.controlV2 === true ? { controlV2: true } : {}) } : {}),
       ...(frame.turns === true && frame.telemetry === true ? { telemetry: true } : {}),
@@ -423,6 +423,7 @@ export class DaemonHub {
     if (s.ws.bufferedAmount >= DAEMON_MAX_FRAME_BYTES + (urgent ? 16384 : 0)) return false
     if (frame.generation !== undefined) {
       if (!s.hello.turnControl || !s.device || frame.generation !== s.generation) return false
+      if (frame.t === "turn.start" && frame.recoverable && !s.hello.turnRecovery) return false
       const { t, ...body } = frame
       return sendFrame(s, { t, ...body, turnSession: s.device.session } as TurnCommand)
     }
@@ -978,6 +979,7 @@ export class DaemonHub {
       ...(parsed.hello.turns ? { turns: true } : {}),
       ...(session.hello.controlV2 ? { controlV2: true } : {}),
       ...(session.hello.turnControl ? { turnControl: true } : {}),
+      ...(session.hello.turnRecovery ? { turnRecovery: true } : {}),
       ...(session.device ? { controlV1: session.device.session } : {}),
       ...(parsed.hello.telemetry ? { telemetry: true } : {}),
       ...(parsed.hello.modelChanges ? { modelChanges: true } : {}),
@@ -1153,6 +1155,7 @@ export class DaemonHub {
       if (frame.generation !== undefined && (!session.hello.turnControl || !session.device ||
           frame.generation !== session.generation || frame.turnSession !== session.device.session)) return
       if (frame.stop !== undefined && frame.generation === undefined) return
+      if (frame.recovery !== undefined && !session.hello.turnRecovery) return
       const result = turnState.safeParse(frame)
       if (!result.success) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "invalid turn")
       try { this.onTurn?.(session.nodeId, result.data) }

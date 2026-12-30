@@ -320,6 +320,7 @@ export interface DaemonHelloFrame {
   controlV1?: true
   controlV2?: true
   turnControl?: true
+  turnRecovery?: true
   telemetry?: true
   modelChanges?: true
   /** 目标机的本地并发上限，缺省使用协议上限。 */
@@ -407,6 +408,7 @@ export interface DaemonWelcomeFrame {
   controlV1?: string
   controlV2?: true
   turnControl?: true
+  turnRecovery?: true
   telemetry?: true
   modelChanges?: true
   sessionOwnership?: true

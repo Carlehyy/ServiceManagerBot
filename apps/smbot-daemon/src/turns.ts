@@ -1,3 +1,6 @@
+import { TurnJournal, type Evidence } from "./turn-journal.js"
+import { captureNative, readNative } from "./native-recovery.js"
+import { turnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import { TurnLease } from "./turn-lease.js"
 import { CommandReceipts } from "./command-receipts.js"
 import { monitorWorkers } from "./command-processes.js"
@@ -19,7 +22,7 @@ import { CodexSettings } from "./codex-settings.js"
 import { hasCodexGrant, checkCodexOwner, loadCodexSession, personalBinding } from "./codex-session.js"
 import { SessionControl, changed, nextHead, digestText, type SessionHead } from "./session-control.js"
 import { connectors } from "./connectors.js"
-import type { NativeHarnessMode } from "./session-guards.js"
+import { recoveryAlias, type NativeHarnessMode } from "./session-guards.js"
 import { StreamManager, type StreamLauncher } from "./streams.js"
 import { ZcodePluginCache } from "./zcode-plugin-cache.js"
 
@@ -69,6 +72,8 @@ const MAX_WAITING = DAEMON_MAX_STREAMS
 
 /** The socket owns neither the ACP process nor its output. Never persist or replay a prompt. */
 export class TurnRunner {
+  private readonly journal: TurnJournal
+  private readonly nextProbe = new Map<string,{ at:number; delay:number }>()
   private connectionEpoch = 0
   private readonly recovering = new Set<string>()
   private readonly reading = new Set<string>()
@@ -163,6 +168,8 @@ export class TurnRunner {
     if (process.platform !== "win32") chmodSync(file, 0o600)
     this.db.exec(`
       PRAGMA journal_mode=WAL;
+      PRAGMA synchronous=FULL;
+      PRAGMA busy_timeout=3000;
       CREATE TABLE IF NOT EXISTS bindings(scope TEXT PRIMARY KEY, native TEXT UNIQUE NOT NULL);
       CREATE TABLE IF NOT EXISTS background_scopes(scope TEXT PRIMARY KEY REFERENCES bindings(scope));
       CREATE TABLE IF NOT EXISTS codex_owner_scopes(scope TEXT PRIMARY KEY REFERENCES bindings(scope));
@@ -175,6 +182,7 @@ export class TurnRunner {
         id TEXT PRIMARY KEY, cwd_hash TEXT NOT NULL, digest TEXT NOT NULL, chain TEXT NOT NULL
       );
     `)
+    this.journal = new TurnJournal(this.db)
     this.receipts = new CommandReceipts(this.db)
     this.control = new SessionControl(this.db)
     this.settings = new CodexSettings(this.db, {
@@ -200,6 +208,20 @@ export class TurnRunner {
     this.cleanup()
     for (const row of this.db.prepare("SELECT id FROM tasks WHERE snapshot IS NOT NULL").all()) {
       const state = this.read(String(row.id))
+      if (state?.status === "running" && state.generation) {
+        const e = this.journal.read(state)
+        if (e?.phase === "ready") {
+          if (state.stop || e.deadline <= Date.now() || !this.journal.unchanged(e,state)) {
+            this.save({ ...state, recovery:undefined, queued:undefined, status:"interrupted", stop:"not_started", error:"queue_timeout" }, false)
+          } else this.save({ ...state, recovery:"ready", queued:true, ask:undefined }, false)
+          continue
+        }
+        if (e && (e.phase === "result" || (!state.stop && e.proof))) {
+          this.recovering.add(state.id)
+          this.save({ ...state, recovery:"reading", queued:undefined, stop:undefined, ask:undefined }, false)
+          continue
+        }
+      }
       if (state?.status === "running" && state.generation && state.desktop && state.selection &&
           !state.stop && this.db.prepare("SELECT 1 FROM turn_recovery WHERE id=?").get(state.id)) {
         this.recovering.add(state.id)
@@ -252,7 +274,7 @@ export class TurnRunner {
   }
 
   get running() {
-    return this.jobs.size
+    return this.jobs.size + this.recovering.size
   }
   get size() {
     // Closing processes still count until the OS reports exit. Waiting jobs own no process.
@@ -327,6 +349,11 @@ export class TurnRunner {
 
   private cleanup() {
     this.db.prepare("DELETE FROM tasks WHERE expires < ?").run(Date.now())
+    this.db.exec("DELETE FROM turn_execution WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id=turn_execution.id AND snapshot IS NOT NULL)")
+    for (const id of this.recovering) if (!this.db.prepare("SELECT 1 FROM tasks WHERE id=?").get(id)) {
+      this.recovering.delete(id)
+      this.nextProbe.delete(id)
+    }
     this.db.exec("DELETE FROM turn_recovery WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id=turn_recovery.id AND snapshot IS NOT NULL)")
     for (const [scope, lease] of this.idle) {
       if (lease.expires < Date.now() || !lease.connection.alive) {
@@ -378,14 +405,63 @@ export class TurnRunner {
     }
     // Keep the deduplication row and the final receipt for a full day after work,
     // including turns that run longer than the retention interval.
-    this.db.prepare("UPDATE tasks SET snapshot=?,bytes=?,expires=? WHERE id=?")
+    const update = () => this.db.prepare("UPDATE tasks SET snapshot=?,bytes=?,expires=? WHERE id=?")
       .run(data, Buffer.byteLength(data), Date.now() + RETENTION, state.id)
+    if (state.status !== "running" && state.generation) {
+      // Also safe inside SessionControl.confirm's transaction on Node 22.13.
+      this.db.exec("SAVEPOINT terminal")
+      try {
+        update()
+        this.journal.end(state)
+        this.db.exec("RELEASE terminal")
+      } catch (err) {
+        this.db.exec("ROLLBACK TO terminal; RELEASE terminal")
+        throw err
+      }
+    } else update()
     if (publish) this.options.send({ ...state })
+  }
+
+  private retryRead(state: TurnState, evidence?: Evidence) {
+    if (this.closed || !this.recovering.has(state.id)) return
+    if (evidence && Date.now() > evidence.deadline + TURN_RECOVERY_MS) throw changed()
+    const delay = Math.min(60_000,(this.nextProbe.get(state.id)?.delay ?? 1500) * 2)
+    this.nextProbe.set(state.id,{at:performance.now()+delay,delay})
+  }
+
+  private restoreNative(state: TurnState, e: Evidence) {
+    const { id, scope } = state
+    const binding = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
+    if (typeof binding !== "string" || digestText(binding) !== e.native || !isAcpPresetId(e.preset)) return false
+    const raw = e.result ? JSON.parse(e.result) : undefined
+    let text = raw?.text
+    if (!raw && e.proof && e.phase === "submitted" && this.background(scope)) {
+      const backend = e.preset === "zcode" ? this.db.prepare("SELECT backend FROM zcode_backends WHERE scope=?").get(scope)?.backend : binding
+      if (typeof backend !== "string") return false
+      const root = sessionRoot(this.options.home,e.preset,scope)
+      if (e.preset === "zcode") {
+        const alias = recoveryAlias(root,binding)
+        if (alias.backend !== backend || digestText(alias.cwd) !== JSON.parse(e.proof).cwd) return false
+      }
+      text = readNative(root, e.preset, backend, e.proof)
+    }
+    if (typeof text !== "string" || !text.trim() || (e.phase === "result") !== !!raw) return false
+    const result = turnState.parse({ ...state, recovery:undefined, text, usage:raw?.usage, status:"complete" })
+    connectors[e.preset].validate?.(text)
+    const save = () => {
+      this.save(result,false)
+      return result.status === "complete"
+    }
+    if (raw?.next) this.control.confirm(scope,binding,id,raw.next,save)
+    else if (this.background(scope)) this.journal.transaction(save)
+    else return false
+    Object.assign(state,result)
+    return true
   }
 
   private async recover(state: TurnState, at: number) {
     const { id, scope, generation, selection } = state
-    if (!selection || this.reading.has(id)) return
+    if (this.reading.has(id) || this.reading.size >= 4 || (this.nextProbe.get(id)?.at ?? 0) > performance.now()) return
     this.reading.add(id)
     let client: DesktopClient | undefined
     const epoch = this.connectionEpoch
@@ -393,26 +469,46 @@ export class TurnRunner {
       this.options.turnControl?.() && this.recovering.has(id) &&
       this.options.pairingGeneration?.() === generation && this.now() < at + TURN_LEASE_MS
     try {
+      const evidence = this.journal.read(state)
+      if (evidence && (evidence.result || evidence.proof)) {
+        if (!valid()) return
+        if (this.restoreNative(state, evidence)) {
+          this.recovering.delete(id)
+          this.nextProbe.delete(id)
+          this.options.send({ ...state })
+          return
+        }
+        if (!evidence.result) return this.retryRead(state,evidence)
+        throw changed()
+      }
+      if (!selection) throw changed()
       const row = this.db.prepare(`SELECT r.digest,r.chain,r.cwd_hash,b.native
         FROM turn_recovery r JOIN desktop_heads h ON h.client=r.id JOIN bindings b ON b.scope=h.scope
         WHERE r.id=? AND h.scope=? AND h.digest='external'`).get(id, scope)
       if (!row || this.mode("codex") === "off") throw changed()
       const native = String(row.native)
       const head = { digest: String(row.digest), chain: String(row.chain), client: id }
-      client = await (this.options.desktop ?? openSharedDesktop)(native)
+      try { client = await (this.options.desktop ?? openSharedDesktop)(native) }
+      catch { return this.retryRead(state, evidence) }
       if (!valid()) return
       const text = await recoverDesktopResult(client, native, head, String(row.cwd_hash), selection, AbortSignal.timeout(10000))
-      if (!valid() || !text) return
+      if (!valid()) return
+      if (!text) return this.retryRead(state, evidence)
       this.control.confirm(scope, native, id, head, () => {
-        Object.assign(state, { text, status: "complete" })
+        Object.assign(state, { text, status: "complete", recovery: undefined })
         this.save(state, false)
         return state.status === "complete"
       })
       this.recovering.delete(id)
+      this.nextProbe.delete(id)
       this.options.send(state)
     } catch {
       if (!valid()) return
-      this.save({ ...state, status: "interrupted", stop: "unconfirmed", text: "", error: "codex_desktop_pending" })
+      const evidence = this.journal.read(state)
+      if (evidence?.phase === "submitted" && evidence.proof && Date.now() <= evidence.deadline + TURN_RECOVERY_MS)
+        return this.retryRead(state,evidence)
+      this.nextProbe.delete(id)
+      this.save({ ...state, status: "interrupted", recovery:undefined, stop: "unconfirmed", text: "", error: state.desktop ? "codex_desktop_pending" : "process_lost" })
       this.recovering.delete(id)
     } finally {
       client?.close()
@@ -430,10 +526,27 @@ export class TurnRunner {
     const { generation } = frame
     if (generation !== undefined && (!this.options.turnControl?.() || generation !== this.options.pairingGeneration?.())) return
     if ((state && state.generation !== generation) || (job && job.state.generation !== generation)) return
+    if (state?.recovery === "ready" && !job) {
+      if (frame.t === "turn.cancel" || frame.t === "turn.sync" && Date.now() >= (this.journal.read(state)?.deadline ?? 0)) {
+        this.save({ ...state, queued:undefined, recovery:undefined, status:"interrupted", stop:"not_started", error:"queue_timeout" })
+        return
+      }
+      if (frame.t !== "turn.start" || !frame.resumeSeq) {
+        if (frame.t === "turn.sync") this.options.send(state)
+        return
+      }
+    }
     if (state && this.recovering.has(id)) {
       if (frame.t === "turn.cancel") {
         this.recovering.delete(id)
-        this.save({ ...state, status: "interrupted", stop: "unconfirmed", error: "codex_desktop_pending" })
+        this.nextProbe.delete(id)
+        const evidence = this.journal.read(state)
+        if (evidence?.phase === "result") {
+          try {
+            if (this.restoreNative(state,evidence)) return this.options.send(state)
+          } catch { /* An unverifiable result cannot release the scope. */ }
+        }
+        this.save({ ...state, recovery:undefined, status: "interrupted", stop: "unconfirmed", text:"", error: "process_lost" })
       } else if (frame.t === "turn.sync" && new TurnLease().renew(frame.grantAt, this.now())) {
         void this.recover(state, frame.grantAt!).catch(() => this.options.log.warn("turns", "未能保存恢复结果"))
       }
@@ -478,7 +591,7 @@ export class TurnRunner {
         this.db.prepare("UPDATE tasks SET snapshot=NULL WHERE id=?").run(id)
       return
     }
-    if (frame.t === "turn.sync" || row) {
+    if (frame.t === "turn.sync" || (row && state?.recovery !== "ready")) {
       if (frame.t === "turn.sync" && job && !job.stopping && frame.seq <= job.state.seq) {
         // A busy model may advance seq between sending progress and receiving
         // its grant. Starting queued work still requires the exact snapshot.
@@ -491,25 +604,39 @@ export class TurnRunner {
         this.options.send({ t: "turn.state", id, scope, generation, seq: 1, status: "missing", text: "" })
       return
     }
+    if ((frame.recoverable || frame.resumeSeq) && !generation) return
+    const resume = state && this.journal.read(state)
+    if (frame.resumeSeq !== undefined) {
+      if (!resume || !state || !this.journal.matches(resume,state,frame)) return
+      frame.deadline = Math.min(frame.deadline,resume.deadline)
+    } else if (row) return
+    if (frame.recoverable && (!frame.employee || !employeeMode(frame.preset))) return
     const execution = generation !== undefined ? new TurnLease() : undefined
     if (execution && (!frame.employee || !execution.renew(frame.grantAt, this.now()))) return
-    const initial: TurnState = { t: "turn.state", id, scope, generation, seq: 1, status: "running", text: "" }
+    const initial: TurnState = { t: "turn.state", id, scope, generation, seq: (state?.seq ?? 0) + 1, status: "running", text: "" }
     const remaining = frame.deadline - Date.now()
     const queueable = !!this.options.available && isAcpPresetId(frame.preset) && frame.preset !== "codeagent"
     // Reserve room for each live task to grow to a full frame. Avoid scanning stored reply bodies.
     const bytes = this.db.prepare("SELECT sum(bytes) AS bytes,count(*) AS n FROM tasks WHERE snapshot IS NOT NULL").get()!
     if (
       this.syncing.has(scope) || remaining <= 0 ||
+      !!this.db.prepare("SELECT 1 FROM turn_execution WHERE scope=? AND phase!='ended' AND id<>?").get(scope,id) ||
       remaining > 11 * 60_000 ||
       Number(bytes.n) >= 256 ||
       Number(bytes.bytes) + (this.jobs.size + 1) * DAEMON_MAX_FRAME_BYTES > 160 * 1024 * 1024 ||
       [...this.jobs.values()].some((j) => j.state.scope === scope) ||
       (queueable ? this.waiting.size >= MAX_WAITING : this.size >= this.options.capacity() && !this.idle.has(scope))
     ) {
-      this.options.send({ ...initial, status: "failed", error: "acp_host_busy" })
+      if (!resume) this.options.send({ ...initial, status: "failed", error: "acp_host_busy" })
       return
     }
-    this.db.prepare("INSERT INTO tasks VALUES(?,?,?,?,0)").run(id, scope, Date.now() + RETENTION, JSON.stringify(initial))
+    this.journal.transaction(() => {
+      if (resume) this.save(initial,false)
+      else {
+        this.db.prepare("INSERT INTO tasks VALUES(?,?,?,?,0)").run(id, scope, Date.now() + RETENTION, JSON.stringify(initial))
+        if (frame.recoverable) this.journal.begin(frame)
+      }
+    })
     const lease = this.idle.get(scope)
     this.idle.delete(scope)
     const warm = !frame.employee && lease?.connection.alive && lease.owner === this.isOwner(frame) && lease.model === frame.model && !frame.required
@@ -603,10 +730,15 @@ export class TurnRunner {
     let next: SessionHead | undefined
     let bound = ""
     let event: string | undefined
-    const submit = () => {
+    const submit = (proof?: string) => {
       if (job.stopping || job.lease?.expired(this.now(), true)) {
         this.stopJob(job, "lease_expired")
         throw new AcpError(ACP_ERROR.ABORTED)
+      }
+      if (frame.recoverable) {
+        const native = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
+        if (!state.bound || typeof native !== "string") throw new AcpError("session_restore_failed")
+        this.journal.submit(frame,native,proof)
       }
       if (linked) {
         if (!state.bound || !bound) throw new AcpError("session_restore_failed")
@@ -832,7 +964,11 @@ export class TurnRunner {
       if (linked && !personal() && !hasCodexGrant(this.options, frame)) throw new AcpError("desktop_disabled")
       if (pinned) checkCodexOwner(this.db, this.options, frame)
       if (linked && nativeMode?.cursor && event !== nativeMode.cursor(job.session)) throw changed()
-      submit()
+      const source = frame.preset === "zcode"
+        ? this.db.prepare("SELECT backend FROM zcode_backends WHERE scope=?").get(scope)?.backend : job.session
+      const proof = typeof source === "string" && frame.recoverable && owner && root && !linked && !frame.planOnly && frame.text !== "/compact"
+        ? captureNative(root,frame.preset,source,frame.cwd,history + frame.text,nativeMode?.offset?.(),!native) : undefined
+      submit(proof)
       const result = await connection.prompt(job.session, history + frame.text, signal, {
         autonomous, finalOnly: autonomous,
         onActivity: job.activity,
@@ -903,6 +1039,12 @@ export class TurnRunner {
       delete state.queued
       clearTimeout(timeout)
       clearTimeout(job.timer)
+      if (frame.recoverable && state.status === "complete" && !this.closed && !signal.aborted) {
+        try { this.journal.result(state,linked ? next : undefined) }
+        catch {
+          Object.assign(state,{status:"interrupted", stop:"unconfirmed", text:"", error:"process_lost"})
+        }
+      }
       if (collect) {
         try {
           const files = await collect(state.status === "complete" ? state.text : undefined, deliverySteps ?? state.steps)
@@ -951,6 +1093,7 @@ export class TurnRunner {
       clearTimeout(job.forceStop)
       job.controller.abort()
       job.connection?.close()
+      if (this.journal.read(job.state)) continue
       if (!job.cancelled && !(job.state.desktop && job.state.generation && !job.stopping &&
           this.db.prepare("SELECT 1 FROM turn_recovery WHERE id=?").get(job.state.id))) this.save({ ...job.state, status: "interrupted", queued: undefined, ask: undefined,
         ...(job.state.generation ? { stop: "unconfirmed" as const } : {}),

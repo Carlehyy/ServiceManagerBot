@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { DAEMON_RPC_ERROR, type DaemonHelloFrame } from "../agent/acp/daemon-protocol.js"
 import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
@@ -6,7 +7,7 @@ import { ACP_MODEL_ID, planSession } from "../agent/acp/launch.js"
 import type { ManagedAgent } from "../agent/acp/registry.js"
 import { DaemonHubError, type DaemonHub } from "../agent/acp/daemon-hub.js"
 import { deliveryRefs } from "../agent/acp/deliveries.js"
-import { EMPLOYEE_IDLE_MS, TURN_RECOVERY_MS, nativeTurnScope, turnCommand, type TurnCommand, type TurnState } from "../agent/acp/turn-protocol.js"
+import { EMPLOYEE_IDLE_MS, TURN_RECOVERY_MS, nativeTurnScope, turnCommand, turnRequestDigest, type TurnStart, type TurnCommand, type TurnState } from "../agent/acp/turn-protocol.js"
 import { log } from "../logger.js"
 import type { ActiveRun } from "./digital-employee.js"
 import type { DigitalEmployeeStore, EmployeeConversation, PendingTurn } from "./digital-employee-store.js"
@@ -36,6 +37,14 @@ export function turnScope(c: EmployeeConversation, agent: ManagedAgent): string 
   )
 }
 
+// The registry fingerprint includes a process-local counter. A persisted
+// handoff instead pins the execution-affecting profile across process restarts.
+function executionPolicy(agent: ManagedAgent) {
+  return createHash("sha256").update(JSON.stringify([agent.ownerId,agent.nodeGeneration,
+    agent.host.id,agent.host.ownerId,agent.host.os,agent.profile])).digest("hex")
+}
+
+const VERIFYING = "正在核对目标电脑上的原任务，未重复发送"
 const STOPPING = "employee_stop_requested"
 const UNCONFIRMED = "无法确认任务已停止，请先到目标电脑核对，后续消息已暂停"
 const WAITING = "连接中断，正在等待电脑补发本轮回复"
@@ -52,6 +61,8 @@ export class EmployeeTurns {
     private readonly hub: DaemonHub,
     private readonly publicError: (e: unknown) => string,
     private readonly syncFiles?: (c: EmployeeConversation, mid: string) => void,
+    private readonly reconstruct?: (c: EmployeeConversation, agent: ManagedAgent, row: PendingTurn) => TurnStart | undefined,
+    private readonly dispatchQueue?: (conversationId?: string) => void,
   ) {
     hub.onCodexChange = (node, scope) => {
       const c = this.store.boundConversation(scope)
@@ -66,6 +77,7 @@ export class EmployeeTurns {
           log("数字员工", "恢复检查失败，稍后重试")
         }
       }
+      try { this.dispatchQueue?.() } catch { log("数字员工", "队列交接暂未完成，稍后核对") }
     }, 3000)
     this.timer.unref()
   }
@@ -104,7 +116,8 @@ export class EmployeeTurns {
     return {
       nodeId: node.nodeId,
       ...(this.hub.nodeStatus(node.nodeId).hello?.turnControl && employeeMode(agent.profile.preset)
-        ? { generation: node.generation } : {}),
+        ? { generation: node.generation, ...(this.hub.nodeStatus(node.nodeId).hello?.turnRecovery
+          ? { policy: executionPolicy(agent), dispatchHash:"", wasBound:+!!this.store.binding(c.id) } : {}) } : {}),
       scope: turnScope(c, agent),
       cwd: plan.sessionCwd,
       model: plan.model,
@@ -244,69 +257,104 @@ export class EmployeeTurns {
         if (ask.messageId === row.id && ask.requestId !== null)
           active.asks.set(ask.id, { requestId: ask.requestId, sessionId: "" })
       }
-    if (start) {
-      if (ticket.generation) {
-        start.generation = ticket.generation
-        start.grantAt = ticket.grantSent = Date.now()
-      }
-      const current = this.current(ticket)
-      if (current && employeeMode(start.preset)) {
-        const hello = this.hub.nodeStatus(row.nodeId).hello
-        if (hello?.activityTurns) {
-          start.renewOnActivity = true
-          if (hello.commandMonitoring) start.monitorCommands = true
-        }
-        start.employee = {
-          conversationId: current.c.id, ownerId: current.c.ownerId, agentOwnerId: current.agent.ownerId,
-          agentId: current.agent.id, hostId: current.agent.host.id,
-        }
-      }
-      if (current && current.c.ownerId === current.agent.ownerId) {
-        if (!start.planOnly && start.text !== "/compact") start.reportFiles = true
-        if (this.hub.nodeStatus(row.nodeId).hello?.ownerTurns) {
-          start.ownerSession = {
-            conversationId: current.c.id, ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id,
-          }
-        }
-      }
-      if (current && current.c.ownerId === current.agent.ownerId &&
-          (start.preset === "zcode" || start.preset === "deepseek") && this.hub.nodeStatus(row.nodeId).hello?.desktopSettings) {
-        start.conversationId = current.c.id
-        start.personal = { ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id }
-      }
-      if (current && current.agent.profile.preset === "codex" && current.c.ownerId === current.agent.ownerId) {
-        if (this.settingsTarget(current.c)) start.syncedSettings = true
-        if (this.hub.nodeStatus(row.nodeId).hello?.personalSettings || (start.required && start.employee && start.ownerSession))
-          start.personal = { ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id }
-        start.platformControls = true
-        start.codexOwner = { conversationId: current.c.id, agentName: current.agent.name }
-      }
-      if (start.employee && !supportsEmployee(this.hub.nodeStatus(row.nodeId).hello))
-        this.cancel(ticket, `请将目标电脑上的 Daemon 升级到 ${EMPLOYEE_VERSION} 或更高版本，本轮未发送`)
-      else if ((start.thought || start.text === "/compact") && !this.hub.nodeStatus(row.nodeId).hello?.sessionControls)
-        this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.13.0 或更高版本，本轮未发送")
-      else if (needsSessionGuards(start.preset) && !this.hub.nodeStatus(row.nodeId).hello?.sessionGuards)
-        this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.9.0 或更高版本，本轮未发送")
-      else if ((start.model || start.thought) && needsSessionGuards(start.preset) && !this.hub.nodeStatus(row.nodeId).hello?.isolatedSelection)
-        this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.18.0 或更高版本，本轮未发送")
-      else if (!current || !this.hub.sendTurn(row.nodeId, start))
-        this.cancel(ticket, "电脑不可用或助手权限已变化，本轮未发送")
-      else {
-        ticket.last = Date.now()
-        if (start.preset !== "codex" || !start.employee) active.notice = "正在连接助手…"
-        this.store.appendEvent(row.conversationId, "status", { status: "running", notice: active.notice })
-      }
-    } else {
+    if (start) this.dispatch(ticket,start)
+    else {
       active.notice = WAITING
       this.sync(ticket)
     }
     return done
   }
 
+  private sendStart(ticket: Ticket, start: TurnStart) {
+    if (ticket.policy) {
+      start.recoverable = true
+      const digest = turnRequestDigest(start)
+      if (!this.store.markDispatch(ticket.id,digest)) return false
+      ticket.dispatchHash = digest
+    }
+    return this.hub.sendTurn(ticket.nodeId,start)
+  }
+
+  private dispatch(ticket: Ticket, start: TurnStart) {
+    const { active } = ticket
+    const row = ticket
+    if (ticket.generation) {
+      start.generation = ticket.generation
+      start.grantAt = ticket.grantSent = Date.now()
+    }
+    const current = this.current(ticket)
+    if (current && employeeMode(start.preset)) {
+      const hello = this.hub.nodeStatus(row.nodeId).hello
+      if (hello?.activityTurns) {
+        start.renewOnActivity = true
+        if (hello.commandMonitoring) start.monitorCommands = true
+      }
+      start.employee = {
+        conversationId: current.c.id, ownerId: current.c.ownerId, agentOwnerId: current.agent.ownerId,
+        agentId: current.agent.id, hostId: current.agent.host.id,
+      }
+    }
+    if (current && current.c.ownerId === current.agent.ownerId) {
+      if (!start.planOnly && start.text !== "/compact") start.reportFiles = true
+      if (this.hub.nodeStatus(row.nodeId).hello?.ownerTurns) {
+        start.ownerSession = {
+          conversationId: current.c.id, ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id,
+        }
+      }
+    }
+    if (current && current.c.ownerId === current.agent.ownerId &&
+        (start.preset === "zcode" || start.preset === "deepseek") && this.hub.nodeStatus(row.nodeId).hello?.desktopSettings) {
+      start.conversationId = current.c.id
+      start.personal = { ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id }
+    }
+    if (current && current.agent.profile.preset === "codex" && current.c.ownerId === current.agent.ownerId) {
+      if (this.settingsTarget(current.c)) start.syncedSettings = true
+      if (this.hub.nodeStatus(row.nodeId).hello?.personalSettings || (start.required && start.employee && start.ownerSession))
+        start.personal = { ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id }
+      start.platformControls = true
+      start.codexOwner = { conversationId: current.c.id, agentName: current.agent.name }
+    }
+    if (start.employee && !supportsEmployee(this.hub.nodeStatus(row.nodeId).hello))
+      this.cancel(ticket, `请将目标电脑上的 Daemon 升级到 ${EMPLOYEE_VERSION} 或更高版本，本轮未发送`)
+    else if ((start.thought || start.text === "/compact") && !this.hub.nodeStatus(row.nodeId).hello?.sessionControls)
+      this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.13.0 或更高版本，本轮未发送")
+    else if (needsSessionGuards(start.preset) && !this.hub.nodeStatus(row.nodeId).hello?.sessionGuards)
+      this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.9.0 或更高版本，本轮未发送")
+    else if ((start.model || start.thought) && needsSessionGuards(start.preset) && !this.hub.nodeStatus(row.nodeId).hello?.isolatedSelection)
+      this.cancel(ticket, "请将目标电脑上的 Daemon 升级到 0.18.0 或更高版本，本轮未发送")
+    else if (!current || (ticket.policy && executionPolicy(current.agent) !== ticket.policy))
+      this.cancel(ticket, "助手配置已变化，本轮未发送")
+    else if (!this.sendStart(ticket, start))
+      this.cancel(ticket, "电脑不可用或助手权限已变化，本轮未发送")
+    else {
+      ticket.last = Date.now()
+      if (start.preset !== "codex" || !start.employee) active.notice = "正在连接助手…"
+      this.store.appendEvent(row.conversationId, "status", { status: "running", notice: active.notice })
+    }
+  }
+
+  // A normal reconnect only queries. Redispatch requires either the local
+  // unsent outbox row or the original daemon's pre-submission fence and seq.
+  private resume(ticket: Ticket, current: NonNullable<ReturnType<EmployeeTurns["current"]>>, seq?: number) {
+    if (!ticket.policy || ticket.stopAt || ticket.active.controller.signal.aborted) return
+    const node = this.hub.nodeStatus(ticket.nodeId)
+    if (current.c.archived || Date.now() >= ticket.deadline || executionPolicy(current.agent) !== ticket.policy) {
+      this.cancel(ticket, "原任务已过期或配置已变化，本轮未发送")
+      return
+    }
+    if (!node.online || !node.hello?.turnRecovery) return
+    const start = this.reconstruct?.(current.c,current.agent,ticket)
+    if (!start) return this.cancel(ticket,"原任务内容无法核实，本轮未发送")
+    if (seq !== undefined) start.resumeSeq = seq
+    this.dispatch(ticket,start)
+  }
+
   private sync(ticket: Ticket) {
     const { id, nodeId, scope, deadline, seq, active, conversationId } = ticket
     if (ticket.stopAt) return this.deliverStop(ticket)
-    if (active.controller.signal.aborted || !this.current(ticket)) return this.cancel(ticket, "本轮已停止或助手权限已变化")
+    const current = this.current(ticket)
+    if (active.controller.signal.aborted || !current) return this.cancel(ticket, "本轮已停止或助手权限已变化")
+    if (ticket.dispatchHash === "") return this.resume(ticket,current)
     if (Date.now() > deadline + TURN_RECOVERY_MS) return this.cancel(ticket, "等待补发超时，本轮已结束")
     const now = Date.now()
     if (now - ticket.last < 2500 && (!ticket.generation || now - (ticket.grantSent ?? 0) < 60000)) return
@@ -375,13 +423,26 @@ export class EmployeeTurns {
         const reason = !ended ? UNCONFIRMED : !current ? "助手权限已变化，本轮已结束"
           : state.error === "lease_expired" ? "执行授权已到期，目标电脑已停止任务"
           : state.stop === "not_started" ? "已取消，任务尚未提交" : "目标电脑已确认停止"
-        this.store.finishRun(conversationId, id, reason, "interrupted", undefined, ended ? undefined : scope)
+        this.store.finishRun(conversationId, id, reason, "interrupted", undefined, ended ? undefined : scope,
+          confirmed && !!current && !!active.insertNow)
         this.finish(ticket)
         this.hub.sendTurn(nodeId, { t: "turn.ack", id, scope, seq, generation })
         return
       }
     }
     if (!current) return
+    if (state.recovery && generation && ticket.policy && !ticket.stopAt && status === "running") {
+      if (seq < ticket.seq || (seq === ticket.seq && (state.recovery !== "ready" || Date.now()-ticket.last < 2500))) return
+      if (state.recovery === "ready") {
+        if (!ticket.dispatchHash || ticket.answer || active.asks.size) return
+        this.resume(ticket,current,seq)
+      } else if (active.notice !== VERIFYING) {
+        active.notice = VERIFYING
+        this.store.appendEvent(conversationId,"status",{status:"running",notice:VERIFYING})
+      }
+      ticket.seq = seq
+      return
+    }
     if (!ticket.stopAt && Date.now() > ticket.deadline + TURN_RECOVERY_MS) return this.cancel(ticket, "等待补发超时，本轮已结束")
     if (status === "missing") return this.cancel(ticket, "电脑未保留该任务，本轮已中断，未自动重试")
     if (ask && ticket.answer) {
@@ -433,7 +494,7 @@ export class EmployeeTurns {
           ? "DeepSeek Harness 的这条会话正在使用中，本次提问未发送。请稍后重试。"
           : this.reason(state.error),
         complete ? "complete" : status === "interrupted" ? "interrupted" : "failed",
-        files,
+        files, undefined, complete && (!ticket.stopAt || !!active.insertNow),
       )
       this.finish(ticket)
       this.hub.sendTurn(nodeId, { t: "turn.ack", id, scope, seq, generation })
@@ -601,6 +662,10 @@ export class EmployeeTurns {
     this.pending.delete(ticket.id)
     ticket.active.asks.clear()
     ticket.resolve()
+  }
+
+  handoff(conversationId?: string) {
+    if (!this.closed) this.dispatchQueue?.(conversationId)
   }
 
   close() {
