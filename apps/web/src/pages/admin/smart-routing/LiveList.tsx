@@ -3,7 +3,15 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/r
 import { FrameFooter } from '@/components/reui/frame'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { ApiError } from '@/lib/api'
 import { smartRoutingErrorMessage } from './smartRoutingApi'
+
+const retryDelays = [2000, 5000]
+
+function transientReadFailure(error: unknown) {
+  return error instanceof TypeError ||
+    (error instanceof ApiError && [408, 500, 502, 503, 504].includes(error.status))
+}
 
 /** 只在页面可见时刷新。轮询保留上次内容，切换页码或详情时清空。 */
 export function useLiveQuery<K, T>(load: (key: K, signal: AbortSignal) => Promise<T>, key: K, epoch: number) {
@@ -14,16 +22,29 @@ export function useLiveQuery<K, T>(load: (key: K, signal: AbortSignal) => Promis
     const controller = new AbortController()
     const { signal } = controller
     let timer: number
+    let failures = 0
+    let loaded = false
+    setError('')
     async function refresh() {
       if (!document.hidden) {
         try {
           const data = await load(key, signal)
           if (signal.aborted) return
+          failures = 0
+          loaded = true
           setResult({ key, data })
           setError('')
         } catch (caught) {
           if (signal.aborted) return
-          setError(smartRoutingErrorMessage(caught, '暂时无法读取，请稍后重试'))
+          const message = smartRoutingErrorMessage(caught, '暂时无法读取，请稍后重试')
+          if (transientReadFailure(caught) && failures < retryDelays.length) {
+            // 只有本轮查询已成功过，才允许在短暂断线时保留当前内容。
+            if (!loaded) setError(message)
+            timer = window.setTimeout(refresh, retryDelays[failures++])
+            return
+          }
+          setResult(undefined)
+          setError(message)
           return
         }
       }
