@@ -1,17 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AlarmClock, X } from 'lucide-react'
+import { AlarmClock, ArrowRight, BellOff } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/reui/badge'
-import { Card, CardHeader, CardTitle, CardContent, CardFooter } from '@/components/ui/card'
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { CardTitle, CardContent, CardFooter } from '@/components/ui/card'
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
+import { NoticeDeck } from './NoticeDeck'
+import { freeToInterrupt, useEditing, useShortViewport } from './useNoticeActivity'
 import { DecisionDialog } from './DecisionReview'
 import { DeliveryDialog, respond, type Delivery } from './DeliveryDialog'
 import { noticeOrder, waitLabel, type Head } from './noticeOrder'
 import { Timeline } from './Workbench'
 import {
+  NOTICE_PREFERENCE_EVENT,
+  type NoticePreference,
   SMART_ROUTING_CHANGED_EVENT,
   SMART_ROUTING_PATH,
   smartRoutingErrorMessage,
@@ -20,6 +24,9 @@ import {
 
 type Notice = { id: string; urgent: boolean; generation: number | null; item: SmartRoutingAttention }
 type Batch = {
+  memberId: number
+  preference: NoticePreference
+  popup: string | null
   asOf: number
   queue: Head[]
   deliveries: Delivery[]
@@ -151,7 +158,6 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
   const key = chosen?.key ?? rows[0]?.key
   const current = batch?.ready.find((n) => n.id === key)
   const delivery = batch?.deliveries.find((d) => d.op === key)
-  const others = rows.filter((r) => r.key !== key)
   useEffect(() => {
     if (!current) {
       setBusyElsewhere(false)
@@ -163,14 +169,73 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
     observer.observe(document.body, { childList: true, subtree: true })
     return () => observer.disconnect()
   }, [current])
-  const visible = active && !busyElsewhere && !timeline && !opened && !reading
-  // Pin even the automatically presented card before the next snapshot can reorder it.
-  // Request its detail by id too, since only the newest three are sent by default.
+  const [minimized, minimize] = useState(false)
+  const [completed, complete] = useState(false)
+  const [seen, acknowledge] = useState<Set<string>>()
+  const typing = useEditing()
+  const short = useShortViewport()
+  const [showShort, setShowShort] = useState(false)
+  useEffect(() => { if (!short) setShowShort(false) }, [short])
+  const compact = minimized || typing || (short && !showShort)
+  const listing = expanded && rows.length > 1
+  const available = active && !busyElsewhere && !timeline && !opened && !reading
+  const visible = available && !compact && !listing
+  const additions = new Set(rows.filter(row => seen && !seen.has(row.key) && row.key !== key).map(row => row.key))
+  // Phone cards and folded reminders reserve their own space above navigation.
+  const target = slot ?? workspaceSlot ?? footerSlot
+  const surface = slot ? 'chat' : 'workspace'
+
+  // Keep the selected identity stable across reordering, paging and foreground changes.
   useLayoutEffect(() => {
-    if (!batch || !visible) return
-    const next = key ?? ''
-    if (next !== focus) select(next)
-  }, [batch, visible, key, focus])
+    if (!batch || !available) return
+    if ((key ?? '') !== focus) select(key ?? '')
+    if (!seen || !chosen) acknowledge(new Set(rows.map(row => row.key)))
+    if (rows.length < 2) expand(false)
+    if (!rows.length) { minimize(false); setShowShort(false) }
+  }, [batch, available, key, focus])
+
+  function choose(id: string) {
+    acknowledge(previous => new Set(previous).add(id))
+    select(id)
+    expand(false)
+  }
+
+  useEffect(() => {
+    if (!batch) return
+    window.dispatchEvent(new CustomEvent(NOTICE_PREFERENCE_EVENT, {
+      detail: { memberId: batch.memberId, preference: batch.preference },
+    }))
+  }, [batch?.memberId, batch?.preference.revision])
+
+  function openCard(notice: Notice, discuss: boolean) {
+    choose(notice.id)
+    complete(false)
+    setOpened({ item: notice.item, discuss, at: batch?.asOf ?? 0 })
+    void api('POST', path + '/' + notice.id, { action: 'opened', surface, generation: notice.generation }).catch(() => {})
+  }
+
+  // The server serializes competing tabs. If the user was busy at either end of
+  // this round trip, consume the interruption but keep every card in the queue.
+  const canInterrupt = useRef(false)
+  const claiming = useRef('')
+  useLayoutEffect(() => {
+    canInterrupt.current = available && !minimized && !typing && !listing && !saving && !slot && !!batch?.preference.autoOpen
+    return () => { canInterrupt.current = false }
+  })
+  useEffect(() => {
+    if (!batch?.popup || !active || claiming.current === batch.version) return
+    const notice = batch.ready.find(n => n.id === batch.popup)
+    if (!notice) return
+    const allowed = canInterrupt.current && freeToInterrupt()
+    const { memberId, preference, version } = batch
+    claiming.current = version
+    void api<{ popup: string | null }>('POST', path, { memberId, revision: preference.revision, version })
+      .then(result => {
+        if (result.popup === notice.id && allowed && canInterrupt.current && freeToInterrupt()) openCard(notice, false)
+      })
+      .catch(() => { claiming.current = '' })
+  }, [active, batch])
+
   useEffect(() => {
     if (!visible || !delivery || lastShown.current === delivery.op) return
     const timer = setTimeout(() => {
@@ -181,14 +246,6 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
     }, 250)
     return () => clearTimeout(timer)
   }, [visible, delivery])
-  // Chat takes precedence over the page footer, including while switching tabs.
-  const target = slot ?? workspaceSlot ?? footerSlot
-  const docked = !!footerSlot && target === footerSlot
-  // The next notice starts at its title even if the previous queue was scrolled to the end.
-  useEffect(() => {
-    if (docked && key) footerSlot.scrollTop = 0
-  }, [footerSlot, docked, key])
-  const surface = slot ? 'chat' : 'workspace'
   useEffect(() => {
     if (!visible || !current) return
     const key = current.id + ':' + current.generation
@@ -228,6 +285,25 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
       />
     )
   if (timeline) return <Timeline id={timeline} close={() => setTimeline('')} refresh={changed} />
+  const remaining = rows.filter(row => row.key !== opened?.item.id && row.decision)
+  async function continueReading() {
+    const next = remaining[0]
+    if (!next || saving) return
+    setSaving(true)
+    try {
+      const latest = await api<Batch>('GET', path + '?' + new URLSearchParams({ username, focus: next.key }))
+      const notice = latest.ready.find(n => n.id === next.key)
+      if (notice && latest.username === username) openCard(notice, false)
+      else {
+        toast.info('该事项已变化，请查看最新提醒')
+        refresh()
+      }
+    } catch (error) {
+      toast.error(smartRoutingErrorMessage(error, '未能读取下一条，请重试'))
+    } finally {
+      setSaving(false)
+    }
+  }
   if (opened)
     return (
       <DecisionDialog
@@ -237,22 +313,21 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
         discuss={opened.discuss}
         reply={drafts[opened.item.id] ?? null}
         setReply={(value) => setDrafts((old) => ({ ...old, [opened.item.id]: value }))}
-        close={() => setOpened(undefined)}
+        close={() => { if (!saving) setOpened(undefined) }}
+        continuation={completed ? { remaining: remaining.length, pending: saving, next: continueReading } : undefined}
         returnFocusTo={() => button.current}
         onOpen={(id) => {
           setOpened(undefined)
           setTimeline(id)
         }}
         onChanged={changed}
-        onAnswered={() => setOpened(undefined)}
+        onAnswered={() => {
+          if (remaining.length) complete(true)
+          else setOpened(undefined)
+        }}
       />
     )
-  if (!visible || !batch || !key) return null
-  function openCard(discuss: boolean) {
-    if (!current) return
-    setOpened({ item: current.item, discuss, at: batch?.asOf ?? 0 })
-    void api('POST', path + '/' + current.id, { action: 'opened', surface, generation: current.generation }).catch(() => {})
-  }
+  if (!available || !batch || !key) return null
   async function handle(entry: Delivery, action: 'later' | 'receive') {
     setSaving(true)
     try {
@@ -266,151 +341,76 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
       refresh()
     }
   }
-  const layout = docked
-    ? 'min-w-0 @min-[44rem]/schedule-notice:grid @min-[44rem]/schedule-notice:grid-cols-[minmax(0,1fr)_auto] @min-[44rem]/schedule-notice:items-center'
-    : 'min-w-0'
-  const list = others.length > 0 && (
-    <CardContent className="col-span-full flex min-w-0 flex-col gap-1 @min-[44rem]/schedule-notice:grid @min-[44rem]/schedule-notice:grid-cols-2 @min-[60rem]/schedule-notice:grid-cols-3" aria-live="polite">
-      {(expanded ? others : others.slice(0, 2)).map((r) => (
-        <Button
-          key={r.key}
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="min-w-0 justify-start"
-          onClick={() => {
-            select(r.key)
-            expand(false)
-          }}
-        >
-          <span className="shrink-0">
-            {r.unread ? '新' : ''}
-            {r.kind}
-          </span>
-          <span className="truncate">{r.title}</span>
-          {batch.asOf - r.at >= 60000 && (
-            <span className="shrink-0 text-xs text-muted-foreground">{waitLabel(batch.asOf - r.at)}</span>
-          )}
-        </Button>
-      ))}
-      {others.length > 2 && (
-        <Button type="button" size="sm" variant="outline" onClick={() => expand(!expanded)}>
-          {expanded ? '收起列表' : '查看全部 ' + rows.length + ' 条'}
-        </Button>
-      )}
-    </CardContent>
-  )
-  const card = delivery ? (
-    <Card key={delivery.op} size="sm" aria-label="成果提醒" className={layout}>
-      <CardHeader className="flex min-w-0 flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="success-light">已交稿</Badge>
-          <span className="min-w-0 truncate text-xs text-muted-foreground">
-            {delivery.agent} · V{delivery.version}
-            {delivery.finished ? ' · 草稿任务已完成' : ''}
-          </span>
-        </div>
-        <CardTitle className="line-clamp-2 wrap-anywhere" role="status">
-          {delivery.title}
-        </CardTitle>
-        <p className="line-clamp-2 text-sm wrap-anywhere">{delivery.snippet}</p>
-      </CardHeader>
-      <CardContent className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" onClick={() => read({ entry: delivery, edit: false })}>
-          查看成果
-        </Button>
-        {delivery.editable && (
-          <Button type="button" size="sm" variant="outline" onClick={() => read({ entry: delivery, edit: true })}>
-            请它修改
-          </Button>
-        )}
-        <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => void handle(delivery, 'receive')}>
-          收下
-        </Button>
-        <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => void handle(delivery, 'later')}>
-          稍后提醒
-        </Button>
-      </CardContent>
-      {list}
-    </Card>
-  ) : current ? (
-    decisionCard(current)
-  ) : (
-    <p role="status">正在读取提醒…</p>
-  )
-  function decisionCard({ item, urgent, generation }: Notice) {
-    const Actions = docked ? CardContent : CardFooter
-    const summary = (
-      <>
-        <p className="line-clamp-2 wrap-anywhere text-sm">{item.summary}</p>
-        {item.brief && (
-          <p className="line-clamp-2 wrap-anywhere text-xs text-muted-foreground">建议 · {item.brief.recommendation}</p>
-        )}
-      </>
-    )
-    return (
-      <Card key={item.id + ':' + generation} size="sm" className={layout} aria-label="决策提醒">
-        <CardHeader className="flex min-w-0 flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={urgent ? 'destructive-light' : 'warning-light'}>
-              {urgent ? '立即处理' : item.brief || item.options.length ? '待决策' : '需要协助'}
-            </Badge>
-            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{item.brief ? item.title : '超级助理'}</span>
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              aria-label="收起这条提醒"
-              disabled={saving}
-              onClick={() => void postpone('dismiss')}
-            >
-              <X />
-            </Button>
+  const item = current?.item
+  const decision = (chosen ?? rows[0]!).decision
+  const newUrgent = rows.some(row => additions.has(row.key) && row.kind === '紧急')
+  const age = waitLabel(batch.asOf - (chosen ?? rows[0]!).at)
+  const card = (
+    <NoticeDeck floating={!!footerSlot && target === footerSlot} rows={rows} now={batch.asOf} current={key} compact={compact}
+      listing={listing} saving={saving} minimize={value => {
+        if (!value && typing && document.activeElement instanceof HTMLElement) document.activeElement.blur()
+        if (short) setShowShort(!value)
+        minimize(value)
+      }} expand={expand} choose={choose} additions={additions}>
+      {item || delivery ? <>
+        <CardContent className="flex min-w-0 flex-col gap-2">
+          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+            {delivery ? <Badge variant="success-light">已交稿</Badge> :
+              <Badge variant={current?.urgent ? 'destructive-light' : 'warning-light'}>
+                {current?.urgent ? '紧急' : decision ? '待决策' : '需要协助'}
+              </Badge>}
+            <span className="min-w-0 flex-1 truncate">
+              {delivery ? delivery.agent + ' · V' + delivery.version + (delivery.finished ? ' · 草稿任务已完成' : '')
+                : item?.brief ? item.title : '超级助理'}
+            </span>
+            {additions.size ? <Badge variant={newUrgent ? 'destructive-light' : 'primary-light'} role="status">
+              {newUrgent ? '新增紧急项' : '新增 ' + additions.size}
+            </Badge> : <span className="shrink-0">{age}</span>}
           </div>
           <CardTitle className="line-clamp-2 wrap-anywhere" role="status">
-            {item.brief?.question ?? item.title}
+            {delivery?.title ?? item?.brief?.question ?? item?.title}
           </CardTitle>
-          {docked && summary}
-        </CardHeader>
-        {!docked && <CardContent className="flex flex-col gap-1">{summary}</CardContent>}
-        <Actions className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" ref={button} onClick={() => openCard(false)}>
-            {item.brief || item.options.length ? '查看并决定' : '查看待办'}
-          </Button>
-          {batch?.canDiscuss && item.itemId && !item.conflict && (
-            <Button type="button" size="sm" variant="outline" onClick={() => openCard(true)}>
-              与我讨论
+          <p className="line-clamp-2 wrap-anywhere text-muted-foreground">
+            {item?.brief && <span className="font-medium text-foreground">建议　</span>}
+            {delivery?.snippet ?? item?.brief?.recommendation ?? item?.summary}
+          </p>
+        </CardContent>
+        <CardFooter className="flex-wrap justify-between gap-1">
+          {delivery ? <>
+            <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => void handle(delivery, 'later')}>稍后提醒</Button>
+            <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => void handle(delivery, 'receive')}>收下</Button>
+            {delivery.editable && <Button type="button" size="sm" variant="outline" disabled={saving}
+              onClick={() => read({ entry: delivery, edit: true })}>请它修改</Button>}
+            <Button type="button" size="sm" disabled={saving} onClick={() => read({ entry: delivery, edit: false })}>查看成果</Button>
+          </> : current && <>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button type="button" disabled={saving} variant="ghost"><AlarmClock data-icon="inline-start" aria-hidden />稍后</Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" collisionPadding={12}>
+                {[
+                  ['quarter', '15 分钟后'],
+                  ['hour', '1 小时后'],
+                  ['tomorrow', '明天此时'],
+                ].map(([value, label]) => (
+                  <DropdownMenuItem key={value} onSelect={() => void postpone(value!)}>{label}</DropdownMenuItem>
+                ))}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => void postpone('dismiss')}><BellOff aria-hidden />收起这条提醒</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {batch.canDiscuss && item?.itemId && !item.conflict && (
+              <Button type="button" variant="outline" disabled={saving} onClick={() => openCard(current, true)}>与我讨论</Button>
+            )}
+            <Button type="button" ref={button} disabled={saving} onClick={() => openCard(current, false)}>
+              {decision ? '去决策' : '查看待办'}<ArrowRight data-icon="inline-end" className="hidden min-[360px]:block" aria-hidden />
             </Button>
-          )}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button type="button" size="sm" disabled={saving} variant="ghost">
-                <AlarmClock data-icon="inline-start" />
-                稍后
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent>
-              {[
-                ['quarter', '15 分钟后'],
-                ['hour', '1 小时后'],
-                ['tomorrow', '明天此时'],
-              ].map(([value, label]) => (
-                <DropdownMenuItem key={value} onSelect={() => void postpone(value!)}>
-                  {label}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </Actions>
-        {list}
-      </Card>
-    )
-  }
-  return target ? (
-    createPortal(card, target)
-  ) : (
-    <aside className="fixed inset-x-3 bottom-20 z-40 max-h-[65dvh] overflow-y-auto sm:inset-x-auto sm:right-5 sm:bottom-5 sm:w-96">
-      {card}
-    </aside>
+          </>}
+        </CardFooter>
+      </> : <CardContent role="status">正在读取提醒…</CardContent>}
+    </NoticeDeck>
+  )
+  return target ? createPortal(card, target) : (
+    <div className="fixed inset-x-3 bottom-20 z-40 md:inset-x-auto md:end-6 md:bottom-6 md:w-96">{card}</div>
   )
 }

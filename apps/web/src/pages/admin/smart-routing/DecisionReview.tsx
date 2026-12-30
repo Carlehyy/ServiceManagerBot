@@ -1,6 +1,6 @@
 import { DecisionDiscussion } from './DecisionDiscussion'
 import { useEffect, useId, useRef, useState } from 'react'
-import { ChevronDown, ClipboardCheck, FileText, Files, Scale } from 'lucide-react'
+import { ChevronDown, ChevronRight, ClipboardCheck, FileText, Files, Scale } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
 import { DialogContent } from '@/components/dialog-content'
@@ -11,7 +11,7 @@ import { Frame, FrameFooter, FrameHeader, FramePanel, FrameTitle } from '@/compo
 import { IconTile } from '@/components/reui/icon-tile'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldContent, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Separator } from '@/components/ui/separator'
@@ -278,7 +278,8 @@ function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, 
   </div>
 }
 
-export function DecisionDialog({ close, returnFocusTo, incoming, ...review }: ReviewProps & {
+export function DecisionDialog({ close, returnFocusTo, incoming, continuation, ...review }: ReviewProps & {
+  continuation?: { remaining: number; pending: boolean; next: () => void }
   incoming?:string
   close: () => void
   returnFocusTo: () => HTMLElement | null
@@ -286,6 +287,25 @@ export function DecisionDialog({ close, returnFocusTo, incoming, ...review }: Re
   const title = useRef<HTMLHeadingElement>(null)
   const decisionId = useId()
   const { item } = review
+  useEffect(() => {
+    if (continuation) title.current?.focus({ preventScroll: true })
+  }, [!!continuation])
+  if (continuation) return <Dialog open onOpenChange={open => { if (!open) close() }}>
+    <DialogContent returnFocusTo={returnFocusTo}>
+      <DialogHeader>
+        <DialogTitle ref={title} tabIndex={-1}>已处理这条待办</DialogTitle>
+        <DialogDescription role="status">
+          {continuation.remaining ? '还有 ' + continuation.remaining + ' 条待决策事项。' : '当前没有其他待决策提醒。'}
+        </DialogDescription>
+      </DialogHeader>
+      <DialogFooter>
+        <Button type="button" variant="outline" disabled={continuation.pending} onClick={close}>返回工作区</Button>
+        {continuation.remaining > 0 && <Button type="button" disabled={continuation.pending} onClick={continuation.next}>
+          下一条<ChevronRight data-icon="inline-end" aria-hidden />
+        </Button>}
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
   return <Dialog open onOpenChange={open => { if (!open) close() }}>
     <DialogContent data-review-id={item.id} className="flex min-w-0 flex-col overflow-hidden sm:max-w-2xl lg:max-w-4xl xl:max-w-5xl" returnFocusTo={returnFocusTo}
       onOpenAutoFocus={event => { event.preventDefault(); title.current?.focus() }}>
@@ -309,7 +329,7 @@ export function DecisionDialog({ close, returnFocusTo, incoming, ...review }: Re
           </DialogTitle>
         </div>
       </DialogHeader>
-      <p role="status" className={incoming ? 'wrap-anywhere text-sm' : 'sr-only'}>{incoming ? '新提醒 · ' + incoming : ''}</p>
+      <p role="status" className={incoming ? 'line-clamp-1 shrink-0 wrap-anywhere text-sm' : 'sr-only'}>{incoming ? '新提醒 · ' + incoming : ''}</p>
       <Separator />
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-1">
         <DecisionReview {...review} split decisionId={decisionId} />

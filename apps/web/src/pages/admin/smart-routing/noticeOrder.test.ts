@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { noticeOrder, waitLabel } from './noticeOrder'
+import { noticeOrder, noticeSummary, waitLabel } from './noticeOrder'
 import { ruleSamples, previewRule } from './smartRoutingFlow'
 import { eventQuery } from '../../../../../smbot/src/smart-routing/eventQuery'
 
@@ -8,6 +8,7 @@ it('首条立刻出现，同批可查全部标题，紧急优先，旧的已读�
     id: String(i),
     urgent: false,
     opened: false,
+    decision: true,
     title: '事项' + i,
     at: 1000000 + i,
     generation: null,
@@ -58,4 +59,18 @@ it('合并提醒列表按分钟、小时和天显示等待时长', () => {
   expect([0, 59, 60, 1439, 1748].map((m) => waitLabel(m * 60000))).toEqual([
     '刚刚', '59 分钟前', '1 小时前', '23 小时前', '1 天前',
   ])
+})
+
+it('紧急协助、待决策和已交稿分别计数，紧急不等于需要用户决定', () => {
+  const base = { opened: false, title: '材料', at: 1000, generation: null }
+  const rows = noticeOrder([
+    { ...base, id: 'a', urgent: true, decision: false },
+    { ...base, id: 'b', urgent: false, decision: true },
+  ], [{
+    op: 'c', title: '简报', due: 2000, created: 1000, urgent: 0, seen: null, version: 1,
+    agent: '助理', project: 'p', item: 'i', task: 't', snippet: '内容', finished: true, editable: false,
+  }], 2000)
+  expect(noticeSummary(rows)).toEqual({ label: '提醒 3 条', breakdown: '待决策 1 · 待办 1 · 成果 1' })
+  expect(noticeSummary(rows.filter(row => row.decision)).label).toBe('待决策 1 条')
+  expect(rows.map(row => row.key)).toEqual(['a', 'b', 'c'])
 })

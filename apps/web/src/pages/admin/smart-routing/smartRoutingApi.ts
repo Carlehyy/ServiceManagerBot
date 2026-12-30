@@ -62,7 +62,11 @@ export interface AssistantSettings {
   revision: string
 }
 
+export type NoticePreference = { autoOpen: boolean; revision: number }
+export const NOTICE_PREFERENCE_EVENT = 'smbot-notice-preference'
+
 export interface SmartRoutingView {
+  noticePreference?: NoticePreference
   memberId?: number
   projects?: { id: string; name: string }[]
   savedDraft?: { base: string; version: number; rules: SmartRoutingRule[] }

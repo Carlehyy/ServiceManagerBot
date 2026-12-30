@@ -6,6 +6,10 @@ import { statement } from "./statements.js"
 // The durable source of truth is still the pending question. A replacement id must
 // never inherit a dismissal, snooze or delivery acknowledgement for the old facts.
 export const NOTICE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS sr_notice_preferences (
+  owner INTEGER PRIMARY KEY, auto_open INTEGER NOT NULL CHECK(auto_open IN (0,1)),
+  revision INTEGER NOT NULL, through INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sr_deliveries(
   op TEXT PRIMARY KEY REFERENCES smart_routing_runs(id) ON DELETE CASCADE,owner INTEGER NOT NULL,item TEXT NOT NULL,task TEXT NOT NULL,project TEXT NOT NULL,
   created INTEGER NOT NULL,due INTEGER NOT NULL,seen INTEGER,received INTEGER,urgent INTEGER NOT NULL);
@@ -35,6 +39,24 @@ export const noticeAction = z.strictObject({
 })
 type Action = z.infer<typeof noticeAction>
 
+const account = z.strictObject({ memberId: z.number().int().positive(), revision: z.number().int().nonnegative() })
+export const noticeSettings = account.extend({ autoOpen: z.boolean() })
+export const noticeClaim = account.extend({ version: z.string().min(1).max(128) })
+
+export function noticePreference(db: DatabaseSync, owner: number) {
+  const row = statement(db, "SELECT * FROM sr_notice_preferences WHERE owner=?").get(owner)
+  return { autoOpen: row?.auto_open === 1, revision: Number(row?.revision ?? 0), through: Number(row?.through ?? 0) }
+}
+
+export function saveNoticePreference(db: DatabaseSync, owner: number, revision: number, autoOpen: boolean, now: number) {
+  if (noticePreference(db, owner).revision !== revision)
+    throw new RoutingError(409, "settings_changed", "提醒设置已在其他页面修改，请核对后重试")
+  db.prepare(`INSERT INTO sr_notice_preferences(owner,auto_open,revision,through) VALUES(?,?,?,?)
+    ON CONFLICT(owner) DO UPDATE SET auto_open=excluded.auto_open,revision=excluded.revision,through=excluded.through`)
+    .run(owner, Number(autoOpen), revision + 1, now)
+  return { autoOpen, revision: revision + 1 }
+}
+
 const pending = ` FROM smart_routing_attention a JOIN smart_routing_runs r ON r.id=a.run_id AND r.owner_id=a.owner_id
   LEFT JOIN sr_notices n ON n.id=a.id
   WHERE a.owner_id=? AND a.status='pending' AND r.attention IN ('needed','urgent','first') AND coalesce(n.dismissed,0)=0`
@@ -43,10 +65,14 @@ export function noticeState(db: DatabaseSync, owner: number, now: number) {
   const rows = statement(
     db,
     `SELECT a.id,n.due,a.updated_at at,a.title,EXISTS(SELECT 1 FROM sr_notice_views v WHERE v.id=a.id) opened,count(*) OVER () total,
+    COALESCE(n.due, a.updated_at+CASE WHEN r.attention='needed' AND coalesce(r.reason,'')<>'task_conflict' THEN 300000 ELSE 0 END) eligible,
+    (r.reason='task_conflict' OR EXISTS(
+      SELECT 1 FROM sr_items i WHERE i.id=r.item_id AND i.owner_id=a.owner_id AND i.current_run=r.id AND i.status='decision'
+    ) OR (r.item_id IS NULL AND a.options_json<>'[]')) IS TRUE decision,
     (r.attention='urgent' OR r.reason='task_conflict') IS TRUE urgent ` +
       pending +
       `
-    AND COALESCE(n.due, a.updated_at+CASE WHEN r.attention='needed' AND coalesce(r.reason,'')<>'task_conflict' THEN 300000 ELSE 0 END)<=?
+    AND eligible<=?
     ORDER BY urgent DESC,opened,a.updated_at DESC,a.rowid DESC`,
   ).all(owner, now)
   const ready = rows.map((row) => ({
@@ -54,6 +80,7 @@ export function noticeState(db: DatabaseSync, owner: number, now: number) {
     title: String(row.title),
     at: Number(row.at),
     opened: !!row.opened,
+    decision: !!row.decision,
     urgent: !!row.urgent,
     generation: row.due === null ? null : Number(row.due),
   }))
@@ -65,7 +92,21 @@ export function noticeState(db: DatabaseSync, owner: number, now: number) {
     WHERE d.owner=? AND d.received IS NULL AND d.due<=? AND i.status='completed'
     ORDER BY d.urgent DESC,d.seen IS NOT NULL,d.created DESC`,
   ).all(owner, now)
-  return { version: hashText(JSON.stringify({ ready, delivered })), total, ready, delivered }
+  const { through, ...preference } = noticePreference(db, owner)
+  const popup = preference.autoOpen
+    ? rows.find(row => row.decision && Number(row.eligible) > through && (!row.opened || row.due !== null))?.id ?? null
+    : null
+  const version = hashText(JSON.stringify({ ready, delivered, preference, popup }))
+  return { version, total, ready, delivered, preference, popup }
+}
+
+// Consume only the offer to interrupt. Even a busy foreground tab leaves the
+// questions, read receipts and snooze generations untouched. Called in a transaction.
+export function claimNotice(db: DatabaseSync, owner: number, revision: number, version: string, now: number) {
+  const state = noticeState(db, owner, now)
+  if (!state.popup || state.preference.revision !== revision || state.version !== version) return null
+  db.prepare("UPDATE sr_notice_preferences SET through=? WHERE owner=?").run(now, owner)
+  return state.popup
 }
 
 export function recordNotice(db: DatabaseSync, owner: number, id: string, input: Action, now: number) {

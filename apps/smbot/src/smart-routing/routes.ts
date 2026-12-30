@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises"
-import { noticeAction } from "./notices.js"
+import { noticeAction, noticeClaim, noticePreference, noticeSettings } from "./notices.js"
 import { proposeRequest, publishRequest, strategyPrompt, strategyDraft, discussionRequest, discussPrompt, parseDiscussion, validStrategyReply, validDiscussionReply } from "./strategy.js"
 import { events, trace } from "./ledger.js"
 import { routingTrace } from "./matcher.js"
@@ -105,6 +105,7 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     const settings = active.store.settings(userId)
     const assistant = active.store.assistant(userId)
     const transition = active.store.transition(userId)
+    const { autoOpen, revision } = noticePreference(active.store.db, userId)
     return {
       savedDraft: (() => {
         const row = active.store.db.prepare("SELECT * FROM sr_drafts WHERE owner=?").get(userId)
@@ -118,6 +119,7 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
         }
       })(),
       memberId: userId,
+      noticePreference: { autoOpen, revision },
       enabled: settings.enabled,
       revision: settings.revision,
       rules: settings.rules.filter(rule => !rule.semantic),
@@ -315,12 +317,32 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
       const focus=(req.query as {focus?:string}).focus
       const {delivered: _privateRows,ready,...snapshot}=state
       return {
-        ...snapshot, asOf: Date.now(), deliveries, queue:ready,
-        ready: ready.filter((n,i)=>i<3 || n.id===focus).map(n => ({ ...n, item: active.store.question(who.userId, n.id) })),
+        ...snapshot, memberId: who.userId, asOf: Date.now(), deliveries, queue:ready,
+        ready: ready.filter((n,i)=>i<3 || n.id===focus || n.id===snapshot.popup).map(n => ({ ...n, item: active.store.question(who.userId, n.id) })),
         username: who.username,
         canDiscuss: !!state.total && !!active.personal(who.userId)?.ready,
       }
     })
+  })
+
+  app.route({
+    url: `${ADMIN_PATH}/notices`,
+    method: ["PUT", "POST"],
+    handler: async (req, reply) => {
+      const who = operator(req, reply)
+      if (!who) return reply
+      if (req.authUser?.role !== "user" || !isSameOriginRequest(req))
+        return fail(reply, 403, "session_required", "请从本人工作台管理提醒")
+      const active = requireRuntime(reply)
+      if (!active) return reply
+      const input = (req.method === "PUT" ? noticeSettings : noticeClaim).safeParse(req.body)
+      if (!input.success) return fail(reply, 400, "invalid_notice", "请核对提醒设置")
+      const data = input.data
+      if (data.memberId !== who.userId) return fail(reply, 409, "account_changed", "登录账号已变化")
+      return guarded(reply, () => "autoOpen" in data
+        ? active.store.setNoticePreference(who.userId, data.revision, data.autoOpen)
+        : { popup: active.store.claimNotice(who.userId, data.revision, data.version) })
+    },
   })
 
   app.post<{ Params: { id: string } }>(`${ADMIN_PATH}/notices/:id`, async (req, reply) => {

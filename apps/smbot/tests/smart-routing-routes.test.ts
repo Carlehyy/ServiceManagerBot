@@ -869,6 +869,59 @@ describe("本人核对事件处理方案", () => {
     expect((await w.call("POST", path, owner, { ...body, description: "处理消息" })).statusCode).toBe(422)
   })
 
+  it("按账号开启弹窗，旧积压不补弹，同批多条跨窗口只领取一次，稍后到期能重新提醒", async () => {
+    const w = await start()
+    const owner = await w.login(OWNER), other = await w.login(OTHER)
+    const path = ADMIN_PATH + "/notices"
+    const read = async () => (await w.call("GET", path + "?username=" + OWNER.username, owner)).json()
+    const settings = { memberId: OWNER.id, revision: 0, autoOpen: true }
+    const key = await w.ready(owner, [rule({ attention: "urgent" })])
+    async function add(id: string) {
+      const run = (await w.send(key, event({ event_id: id, body: "排班 " + id }))).json().run
+      await w.settled(owner, run.id)
+    }
+    await add("old")
+    expect(await read()).toMatchObject({ preference: { autoOpen: false, revision: 0 }, popup: null, total: 1 })
+    expect((await w.call("PUT", path, {}, settings)).statusCode).toBe(401)
+    expect((await w.call("PUT", path, { authorization: "Bearer " + TOKEN }, settings)).statusCode).toBe(403)
+    expect((await w.call("PUT", path, { ...owner, origin: "https://wrong.invalid" }, settings)).statusCode).toBe(403)
+    expect((await w.call("PUT", path, other, settings)).statusCode).toBe(409)
+    expect((await w.call("PUT", path, owner, { ...settings, autoOpen: 1 })).statusCode).toBe(400)
+    expect((await w.call("PUT", path, owner, settings)).json()).toEqual({ autoOpen: true, revision: 1 })
+    expect((await w.call("PUT", path, owner, settings)).statusCode).toBe(409)
+    expect((await w.call("GET", ADMIN_PATH, other)).json().noticePreference.autoOpen).toBe(false)
+    expect((await read()).popup).toBeNull()
+    await add("blocked")
+    w.store.db.prepare("UPDATE sr_items SET status='blocked' WHERE current_run=(SELECT id FROM smart_routing_runs ORDER BY rowid DESC LIMIT 1)").run()
+    const blocked = await read()
+    expect(blocked.popup).toBeNull()
+    expect(blocked.queue[0]).toMatchObject({ urgent: true, decision: false })
+    await w.call("POST", path + "/" + blocked.queue[0].id, owner, { action: "dismiss", generation: null, surface: "workspace" })
+    await add("first")
+    const first = await read()
+    expect(first.popup).toBeTruthy()
+    await add("second")
+    const batch = await read()
+    const claim = { memberId: OWNER.id, revision: 1, version: batch.version }
+    expect((await w.call("POST", path, owner, { ...claim, version: first.version })).json().popup).toBeNull()
+    expect((await w.call("POST", path, other, claim)).statusCode).toBe(409)
+    const won = await Promise.all([1, 2].map(async () => (await w.call("POST", path, owner, claim)).json().popup))
+    expect(won.filter(Boolean)).toEqual([batch.popup])
+    expect(await read()).toMatchObject({ popup: null, total: 3 })
+    expect((await read()).queue.every((r: { opened: boolean }) => !r.opened)).toBe(true)
+    const action = path + "/" + batch.popup
+    for (const value of ["opened", "quarter"]) {
+      expect((await w.call("POST", action, owner, { action: value, surface: "workspace", generation: null })).statusCode).toBe(200)
+    }
+    expect(await read()).toMatchObject({ popup: null, total: 2 })
+    w.store.db.prepare("UPDATE sr_notices SET due=? WHERE id=?").run(Date.now(), batch.popup)
+    const due = await read()
+    expect(due.popup).toBe(batch.popup)
+    expect((await w.call("PUT", path, owner, { ...settings, revision: 1, autoOpen: false })).statusCode).toBe(200)
+    expect((await w.call("POST", path, owner, { ...claim, version: due.version })).json().popup).toBeNull()
+    expect(await read()).toMatchObject({ popup: null, total: 3 })
+  })
+
   it("仅本人收到提醒，显示回执幂等，稍后和收起都不代答", async () => {
     const w = await start()
     const owner = await w.login(OWNER),

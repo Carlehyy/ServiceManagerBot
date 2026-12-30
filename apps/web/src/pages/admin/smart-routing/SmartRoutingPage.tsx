@@ -1,3 +1,4 @@
+import { NoticeSettings } from './NoticeSettings'
 import { HubAccount } from './navigation'
 import { PAGE_ANCHOR_EVENT } from '@/lib/router'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -298,6 +299,9 @@ export function SmartRoutingPage() {
             aria-haspopup="dialog" onClick={event => window.dispatchEvent(new CustomEvent(OPEN_ASSISTANT_BRIEFS_EVENT, { detail: event.currentTarget }))}>
             <NotebookText data-icon="inline-start" aria-hidden />工作简报
           </Button>}
+          {view.memberId && view.noticePreference && (
+            <NoticeSettings key={view.memberId} memberId={view.memberId} preference={view.noticePreference} />
+          )}
           <div className="flex items-center gap-2">
             <Label htmlFor="smart-routing-enabled">自动处理</Label>
             <Tooltip>

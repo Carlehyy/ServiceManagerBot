@@ -481,10 +481,8 @@ export function App() {
                 </Suspense></div>
               </div>
             </div>
-            {/* Keep reminders outside the scrollport so grids and the calendar measure the remaining height. */}
-            {(route === '/todo' || route === '/smart-routing') && (
-              <div ref={setFooterNoticeSlot} role="region" aria-label={route === '/todo' ? '日程提醒' : '事件提醒'}
-                className="@container/schedule-notice no-scrollbar! mx-auto max-h-[27dvh] w-full max-w-[1560px] shrink-0 overflow-y-auto overscroll-contain px-4 pt-1 pb-3 empty:hidden sm:px-6 lg:px-8" />
+            {user.role === 'user' && (
+              <div ref={setFooterNoticeSlot} className="min-w-0 shrink-0 px-3 pb-2 empty:hidden md:px-6 md:has-[[data-slot=card]]:pb-0" />
             )}
             {user.role === 'user' && <MobileNavigation route={route} navigate={navigate} unread={chatUnread} />}
           </SidebarInset>

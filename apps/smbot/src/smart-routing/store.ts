@@ -1,4 +1,4 @@
-import { NOTICE_SCHEMA, noticeState, recordNotice } from "./notices.js"
+import { NOTICE_SCHEMA, claimNotice, noticeState, recordNotice, saveNoticePreference } from "./notices.js"
 import { DestinationConflict, type Destination } from "../admin/event-tasks.js"
 import { upgradeLedger } from "./ledger.js"
 /**
@@ -1427,6 +1427,14 @@ export class SmartRoutingStore {
 
   notices(owner: number) {
     return noticeState(this.db, owner, this.now())
+  }
+
+  setNoticePreference(owner: number, revision: number, autoOpen: boolean) {
+    return this.transaction(() => saveNoticePreference(this.db, owner, revision, autoOpen, this.now()))
+  }
+
+  claimNotice(owner: number, revision: number, version: string) {
+    return this.transaction(() => claimNotice(this.db, owner, revision, version, this.now()))
   }
 
   notice(owner: number, id: string, action: Parameters<typeof recordNotice>[3]) {
