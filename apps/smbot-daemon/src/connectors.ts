@@ -19,6 +19,7 @@ interface Context {
 // admission, authorization, cancellation, durable receipts and the one prompt.
 interface Connector {
   desktop: "writer" | "observer" | "none"
+  hostBackground?: true
   prepareMode?: () => NativeHarnessMode
   open(context: Context): Promise<string>
   validate?: (text: string) => void
@@ -30,12 +31,14 @@ function nativeSession({ connection, signal, native, bind }: Context) {
 
 export const connectors: Record<AcpPresetId, Connector> = {
   codeagent: { desktop: "none", open: nativeSession },
-  deepseek: { desktop: "observer", open: nativeSession, prepareMode: () => ({}) },
+  deepseek: { hostBackground: true, desktop: "observer", open: nativeSession, prepareMode: () => ({}) },
   codex: {
+    hostBackground: true,
     desktop: "writer",
     open: ctx => ctx.native ? loadCodexSession(ctx.connection, ctx.native, ctx.signal) : nativeSession(ctx),
   },
   zcode: {
+    hostBackground: true,
     desktop: "observer",
     open: ({ db, connection, signal, frame, native, bind, root }) =>
       openZcodeSession(db, connection, signal, frame.scope, frame.cwd, native, bind, frame.thought, root),

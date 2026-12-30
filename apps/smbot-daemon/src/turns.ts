@@ -1,6 +1,7 @@
-import { TurnJournal, type Evidence } from "./turn-journal.js"
+import { TurnHosts, staleHost, type HostInput } from "./turn-host.js"
+import { TurnJournal, recoveryUntil, type Evidence } from "./turn-journal.js"
 import { captureNative, readNative } from "./native-recovery.js"
-import { turnState } from "../../smbot/src/agent/acp/turn-protocol.js"
+import { turnCommand, turnRequestDigest, turnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import { TurnLease } from "./turn-lease.js"
 import { CommandReceipts } from "./command-receipts.js"
 import { monitorWorkers } from "./command-processes.js"
@@ -27,6 +28,8 @@ import { StreamManager, type StreamLauncher } from "./streams.js"
 import { ZcodePluginCache } from "./zcode-plugin-cache.js"
 
 interface RunnerOptions {
+  startHost?: (input: HostInput) => void
+  worker?: { paired: () => boolean; guardArgs?: string[] }
   serverNow?: () => number
   desktopOnline?: () => boolean
   desktopChanged?: (scope: string) => void
@@ -72,6 +75,10 @@ const MAX_WAITING = DAEMON_MAX_STREAMS
 
 /** The socket owns neither the ACP process nor its output. Never persist or replay a prompt. */
 export class TurnRunner {
+  private readonly hosts: TurnHosts
+  private readonly poller?: NodeJS.Timeout
+  private offset = 0
+  private workerDigest?: string
   private readonly journal: TurnJournal
   private readonly nextProbe = new Map<string,{ at:number; delay:number }>()
   private connectionEpoch = 0
@@ -132,7 +139,8 @@ export class TurnRunner {
   private async syncIdle<T>(params: unknown, run: () => Promise<T>) {
     const scope = (params as { scope?: unknown } | null)?.scope
     if (typeof scope !== "string" || this.closed) return { state: "unavailable" as const }
-    if (this.syncing.has(scope) || [...this.jobs.values()].some(job => job.state.scope === scope))
+    if (this.syncing.has(scope) || [...this.jobs.values()].some(job => job.state.scope === scope) ||
+        this.db.prepare("SELECT 1 FROM turn_execution WHERE scope=? AND phase!='ended'").get(scope))
       return { state: "pending" as const }
     try { this.control.read(scope) } catch { return { state: "unavailable" as const } }
     this.syncing.add(scope)
@@ -182,8 +190,9 @@ export class TurnRunner {
         id TEXT PRIMARY KEY, cwd_hash TEXT NOT NULL, digest TEXT NOT NULL, chain TEXT NOT NULL
       );
     `)
+    this.hosts = new TurnHosts(this.db, options.home, key)
     this.journal = new TurnJournal(this.db)
-    this.receipts = new CommandReceipts(this.db)
+    this.receipts = new CommandReceipts(this.db, !options.worker)
     this.control = new SessionControl(this.db)
     this.settings = new CodexSettings(this.db, {
       ...options, background: scope => this.background(scope),
@@ -205,37 +214,27 @@ export class TurnRunner {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") options.log.warn("turns", "桌面设置同步未启动")
       }
     }
-    this.cleanup()
-    for (const row of this.db.prepare("SELECT id FROM tasks WHERE snapshot IS NOT NULL").all()) {
-      const state = this.read(String(row.id))
-      if (state?.status === "running" && state.generation) {
-        const e = this.journal.read(state)
-        if (e?.phase === "ready") {
-          if (state.stop || e.deadline <= Date.now() || !this.journal.unchanged(e,state)) {
-            this.save({ ...state, recovery:undefined, queued:undefined, status:"interrupted", stop:"not_started", error:"queue_timeout" }, false)
-          } else this.save({ ...state, recovery:"ready", queued:true, ask:undefined }, false)
-          continue
-        }
-        if (e && (e.phase === "result" || (!state.stop && e.proof))) {
-          this.recovering.add(state.id)
-          this.save({ ...state, recovery:"reading", queued:undefined, stop:undefined, ask:undefined }, false)
-          continue
-        }
+    if (!options.worker) {
+      const stopped = this.hosts.adopt()
+      this.cleanup()
+      for (const row of this.db.prepare("SELECT id FROM tasks WHERE snapshot IS NOT NULL").all()) {
+        const id = String(row.id)
+        if (!this.hosts.has(id)) this.recoverLost(id, stopped.has(id))
       }
-      if (state?.status === "running" && state.generation && state.desktop && state.selection &&
-          !state.stop && this.db.prepare("SELECT 1 FROM turn_recovery WHERE id=?").get(state.id)) {
-        this.recovering.add(state.id)
-        continue
-      }
-      if (state?.status === "running")
-        this.save({ ...state, status: "interrupted", queued: undefined, ask: undefined,
-          ...(state.generation ? { stop: "unconfirmed" as const } : {}),
-          error: state.desktop ? "codex_desktop_pending" : "process_lost" }, false)
+      this.poller = setInterval(() => {
+        try {
+          this.hosts.poll(id => {
+            const state = this.read(id)
+            if (state && state.generation === options.pairingGeneration?.() && options.turnControl?.()) options.send(state)
+          }, (id, stopped) => this.recoverLost(id, stopped))
+        } catch { options.log.warn("turns", "任务进程状态暂时无法读取") }
+      }, 300).unref()
     }
     const plugins = new ZcodePluginCache(options.home, options.log)
-    void recoverAgentInputs(options.home, options.log).then(() => plugins.recover())
+    if (!options.worker) void recoverAgentInputs(options.home, options.log).then(() => plugins.recover())
     this.streams = new StreamManager({
       daemonHome: options.home,
+      guardArgs: options.worker?.guardArgs,
       onZcodeClosed: root => { void plugins.released(root) },
       log: options.log,
       launch: options.launch,
@@ -264,6 +263,7 @@ export class TurnRunner {
     this.timer = setInterval(() => {
       try {
         this.checkLeases()
+        if (options.worker) return
         this.cleanup()
         this.replay()
       } catch {
@@ -273,17 +273,45 @@ export class TurnRunner {
     this.timer.unref()
   }
 
+  private recoverLost(id: string, stopped: boolean) {
+    const state = this.read(id)
+    if (stopped && state?.status === "running") state.stop = "pending"
+    if (state?.status === "running" && state.generation) {
+      const e = this.journal.read(state)
+      if (e?.phase === "ready") {
+        if (state.stop || e.deadline <= Date.now() || !this.journal.unchanged(e,state)) {
+          this.save({ ...state, recovery:undefined, queued:undefined, status:"interrupted", stop:"not_started", error:"queue_timeout" }, false)
+        } else this.save({ ...state, recovery:"ready", queued:true, ask:undefined }, false)
+        return
+      }
+      if (e && (e.phase === "result" || (!state.stop && e.proof))) {
+        this.recovering.add(state.id)
+        this.save({ ...state, recovery:"reading", queued:undefined, stop:undefined, ask:undefined }, false)
+        return
+      }
+    }
+    if (state?.status === "running" && state.generation && state.desktop && state.selection &&
+        !state.stop && this.db.prepare("SELECT 1 FROM turn_recovery WHERE id=?").get(state.id)) {
+      this.recovering.add(state.id)
+      return
+    }
+    if (state?.status === "running")
+      this.save({ ...state, status: "interrupted", queued: undefined, ask: undefined,
+        ...(state.generation ? { stop: "unconfirmed" as const } : {}),
+        error: state.desktop ? "codex_desktop_pending" : "process_lost" }, false)
+  }
+
   get running() {
-    return this.jobs.size + this.recovering.size
+    return this.jobs.size + this.recovering.size + this.hosts.size
   }
   get size() {
     // Closing processes still count until the OS reports exit. Waiting jobs own no process.
-    return Math.max(this.streams.size, this.jobs.size - this.waiting.size + this.idle.size)
+    return this.hosts.size + Math.max(this.streams.size, this.jobs.size - this.waiting.size + this.idle.size)
   }
   get queued() {
     return this.waiting.size
   }
-  private now() { return this.options.serverNow?.() ?? Date.now() }
+  private now() { return this.options.serverNow?.() ?? Date.now() - this.offset }
 
   private checkLeases() {
     for (const job of this.jobs.values()) {
@@ -309,8 +337,13 @@ export class TurnRunner {
     }
   }
 
+  paired(generation: number) {
+    this.hosts.fence(generation)
+  }
+
   disconnected() {
     this.connectionEpoch++
+    this.hosts.offline()
     this.checkLeases()
     for (const job of this.jobs.values()) job.lease?.offline()
     for (const job of this.waiting) job.confirmedAt = undefined
@@ -348,7 +381,7 @@ export class TurnRunner {
   }
 
   private cleanup() {
-    this.db.prepare("DELETE FROM tasks WHERE expires < ?").run(Date.now())
+    this.db.prepare("DELETE FROM tasks WHERE expires < ? AND id NOT IN (SELECT id FROM turn_hosts)").run(Date.now())
     this.db.exec("DELETE FROM turn_execution WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id=turn_execution.id AND snapshot IS NOT NULL)")
     for (const id of this.recovering) if (!this.db.prepare("SELECT 1 FROM tasks WHERE id=?").get(id)) {
       this.recovering.delete(id)
@@ -407,12 +440,17 @@ export class TurnRunner {
     // including turns that run longer than the retention interval.
     const update = () => this.db.prepare("UPDATE tasks SET snapshot=?,bytes=?,expires=? WHERE id=?")
       .run(data, Buffer.byteLength(data), Date.now() + RETENTION, state.id)
-    if (state.status !== "running" && state.generation) {
+    if (state.generation) {
       // Also safe inside SessionControl.confirm's transaction on Node 22.13.
       this.db.exec("SAVEPOINT terminal")
       try {
         update()
-        this.journal.end(state)
+        if (state.status !== "running") this.journal.end(state)
+        else this.journal.recordWork(state,this.now())
+        if (this.options.worker && !this.db
+          .prepare("UPDATE turn_hosts SET seq=?,answer=CASE WHEN ? THEN answer END WHERE id=? AND digest=? AND seq<?")
+          .run(state.seq,state.ask ? 1 : 0,state.id,this.workerDigest!,state.seq).changes)
+          throw Error("task ownership lost")
         this.db.exec("RELEASE terminal")
       } catch (err) {
         this.db.exec("ROLLBACK TO terminal; RELEASE terminal")
@@ -424,7 +462,7 @@ export class TurnRunner {
 
   private retryRead(state: TurnState, evidence?: Evidence) {
     if (this.closed || !this.recovering.has(state.id)) return
-    if (evidence && Date.now() > evidence.deadline + TURN_RECOVERY_MS) throw changed()
+    if (evidence && Date.now() > recoveryUntil(state, evidence)) throw changed()
     const delay = Math.min(60_000,(this.nextProbe.get(state.id)?.delay ?? 1500) * 2)
     this.nextProbe.set(state.id,{at:performance.now()+delay,delay})
   }
@@ -505,7 +543,7 @@ export class TurnRunner {
     } catch {
       if (!valid()) return
       const evidence = this.journal.read(state)
-      if (evidence?.phase === "submitted" && evidence.proof && Date.now() <= evidence.deadline + TURN_RECOVERY_MS)
+      if (evidence?.phase === "submitted" && evidence.proof && Date.now() <= recoveryUntil(state, evidence))
         return this.retryRead(state,evidence)
       this.nextProbe.delete(id)
       this.save({ ...state, status: "interrupted", recovery:undefined, stop: "unconfirmed", text: "", error: state.desktop ? "codex_desktop_pending" : "process_lost" })
@@ -526,6 +564,11 @@ export class TurnRunner {
     const { generation } = frame
     if (generation !== undefined && (!this.options.turnControl?.() || generation !== this.options.pairingGeneration?.())) return
     if ((state && state.generation !== generation) || (job && job.state.generation !== generation)) return
+    if (state?.status === "running" && this.hosts.has(id)) {
+      this.hosts.forward(frame, state, this.now())
+      if (frame.t === "turn.start" || (frame.t === "turn.sync" && frame.seq < state.seq)) this.options.send(state)
+      return
+    }
     if (state?.recovery === "ready" && !job) {
       if (frame.t === "turn.cancel" || frame.t === "turn.sync" && Date.now() >= (this.journal.read(state)?.deadline ?? 0)) {
         this.save({ ...state, queued:undefined, recovery:undefined, status:"interrupted", stop:"not_started", error:"queue_timeout" })
@@ -623,7 +666,7 @@ export class TurnRunner {
       !!this.db.prepare("SELECT 1 FROM turn_execution WHERE scope=? AND phase!='ended' AND id<>?").get(scope,id) ||
       remaining > 11 * 60_000 ||
       Number(bytes.n) >= 256 ||
-      Number(bytes.bytes) + (this.jobs.size + 1) * DAEMON_MAX_FRAME_BYTES > 160 * 1024 * 1024 ||
+      Number(bytes.bytes) + (this.jobs.size + this.hosts.size + 1) * DAEMON_MAX_FRAME_BYTES > 160 * 1024 * 1024 ||
       [...this.jobs.values()].some((j) => j.state.scope === scope) ||
       (queueable ? this.waiting.size >= MAX_WAITING : this.size >= this.options.capacity() && !this.idle.has(scope))
     ) {
@@ -714,7 +757,7 @@ export class TurnRunner {
       // Output, cancellation or completion while the OS query was in flight wins.
       if (revision !== checking || signal.aborted || this.closed) return
       if (!running || !canRenew() || (!state.desktop && !job.connection?.executingCommand)) return expire()
-      state.quietCommandAt = this.options.serverNow?.() ?? Date.now()
+      state.quietCommandAt = this.now()
       try { this.save(state) } catch { controller.abort(); return }
       if (revision === checking && !signal.aborted && !this.closed)
         timeout = setTimeout(checkIdle, 60_000).unref()
@@ -724,6 +767,7 @@ export class TurnRunner {
     let history = ""
     let observer: ReturnType<DesktopSettings["observe"]> | undefined
     let collision: string | undefined
+    let delegated = false
     let submitted = false
     let linked = false
     let previous: SessionHead | undefined
@@ -738,7 +782,14 @@ export class TurnRunner {
       if (frame.recoverable) {
         const native = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
         if (!state.bound || typeof native !== "string") throw new AcpError("session_restore_failed")
-        this.journal.submit(frame,native,proof)
+        this.journal.transaction(() => {
+          if (this.options.worker) {
+            const row = this.hosts.row(id)
+            if (!row?.online || row.digest !== this.workerDigest || row.stop || !this.options.worker.paired() || Math.abs(Date.now() - row.pulse) > staleHost)
+              throw new AcpError(ACP_ERROR.ABORTED)
+          }
+          this.journal.submit(frame,native,proof)
+        })
       }
       if (linked) {
         if (!state.bound || !bound) throw new AcpError("session_restore_failed")
@@ -759,7 +810,7 @@ export class TurnRunner {
             clearTimeout(timeout)
             timeout = setTimeout(checkIdle, EMPLOYEE_IDLE_MS).unref()
           }
-          const now = this.options.serverNow?.() ?? Date.now()
+          const now = this.now()
           // Renew locally on each event. Send only a timestamp, at most once a minute.
           if (state.quietCommandAt !== undefined || state.activityAt === undefined || now - state.activityAt >= 60_000) {
             delete state.quietCommandAt
@@ -845,6 +896,14 @@ export class TurnRunner {
       if (guarded && native && !linked && !background) {
         state.error = "desktop_disabled"
         state.status = "failed"
+        return
+      }
+      if (this.options.worker && (linked || !connector.hostBackground || !autonomous || !frame.recoverable))
+        throw new AcpError("session_restore_failed")
+      if (autonomous && !linked && frame.recoverable && connector.hostBackground && this.options.startHost) {
+        if (!job.lease || job.lease.expired(this.now(),true)) throw new AcpError(ACP_ERROR.ABORTED)
+        this.hosts.launch(frame, state, job.lease.lastGrant, Date.now() - this.now(), this.options.startHost)
+        delegated = true
         return
       }
       if (linked && native) {
@@ -1018,6 +1077,8 @@ export class TurnRunner {
         this.idle.set(scope, { owner, connection, session: job.session, model: frame.model, expires: Date.now() + 30 * 60_000 })
     } catch (error) {
       const code = error instanceof AcpError ? error.code : "failed"
+      if (this.options.worker && !submitted && code === ACP_ERROR.ABORTED && !job.stopping)
+        job.stopping = this.hosts.row(id)?.stop ? "turn_cancelled" : "lease_expired"
       state.status = signal.aborted || code === ACP_ERROR.ABORTED ? "interrupted" : "failed"
       if (code === "desktop_history_changed" && bound && !this.closed) this.control.invalidate(scope)
       state.error = collision ?? (code.startsWith("desktop_") ? code : state.queued && (signal.aborted || code === ACP_ERROR.TIMEOUT)
@@ -1039,6 +1100,10 @@ export class TurnRunner {
       delete state.queued
       clearTimeout(timeout)
       clearTimeout(job.timer)
+      if (delegated) {
+        this.jobs.delete(id)
+        return
+      }
       if (frame.recoverable && state.status === "complete" && !this.closed && !signal.aborted) {
         try { this.journal.result(state,linked ? next : undefined) }
         catch {
@@ -1084,10 +1149,81 @@ export class TurnRunner {
     }
   }
 
-  close() {
+  // Only the task process owns the stream and terminal transaction. The
+  // network process can disappear, read snapshots and deliver controls only.
+  async runHosted(input: HostInput) {
+    const { frame } = input
+    const { id } = frame
+    const worker = this.options.worker
+    if (!worker || !worker.paired()) return
+    const lock = this.hosts.claim(input)
+    if (!lock) return
+    try {
+      const state = this.read(id)
+      const evidence = state && this.journal.read(state)
+      const row = this.hosts.row(id)
+      if (!row || !state || state.scope !== frame.scope || state.status !== "running" ||
+          state.generation !== frame.generation || state.seq !== row.seq || state.stop || state.recovery ||
+          evidence?.phase !== "ready" || evidence.request !== turnRequestDigest(frame) ||
+          !this.journal.unchanged(evidence,state)) return
+      const lease = new TurnLease()
+      this.workerDigest = row.digest
+      this.offset = row.offset
+      frame.deadline = Math.min(evidence.deadline,frame.deadline)
+      const remaining = frame.deadline - Date.now()
+      if (row.stop || !row.online || Math.abs(Date.now()-row.pulse) > staleHost ||
+          remaining <= 0 || remaining > 660_000 || !lease.renew(row.grant_at,this.now())) {
+        this.save({ ...state, status:"interrupted", stop:"not_started", error:row.stop ? "turn_cancelled" : "lease_expired" })
+        return
+      }
+      const job: Job = { state, lease, controller: new AbortController() }
+      this.jobs.set(id,job)
+      const stop = () => {
+        try { this.stopJob(job,"turn_cancelled") } catch { job.controller.abort() }
+      }
+      let nextCheck = 0
+      const timer = setInterval(() => {
+        if (job.stopping || state.status !== "running") return
+        try {
+          const command = this.hosts.row(id)
+          if (!command || command.digest !== row.digest || command.stop) return stop()
+          if (performance.now() >= nextCheck) {
+            nextCheck = performance.now() + 3000
+            if (!worker.paired()) return stop()
+          }
+          if (!command.online || Math.abs(Date.now()-command.pulse) > staleHost) lease.offline()
+          else if (command.grant_at > lease.lastGrant && lease.renew(command.grant_at, Date.now()-command.offset)) {
+            this.offset = command.offset
+            job.lastSync = Date.now()
+          }
+          if (lease.expired(this.now())) return this.stopJob(job,"lease_expired")
+          if (command.answer) {
+            const parsed = turnCommand.safeParse(JSON.parse(command.answer))
+            if (parsed.success && parsed.data.t === "turn.answer" && parsed.data.id === id) this.handle(parsed.data)
+            this.db.prepare("UPDATE turn_hosts SET answer=NULL WHERE id=? AND answer=?").run(id,command.answer)
+          }
+        } catch { stop() }
+      }, 250)
+      process.once("SIGTERM",stop)
+      process.once("SIGINT",stop)
+      try {
+        await this.run(job,frame,remaining,false)
+        if (job.exited) await Promise.race([job.exited,delay(4000,undefined,{ref:false})])
+      } finally {
+        clearInterval(timer)
+        process.off("SIGTERM",stop)
+        process.off("SIGINT",stop)
+      }
+    } finally { lock.close() }
+  }
+
+  close(stopHosted = false) {
     if (this.closed) return
     this.closed = true
     clearInterval(this.timer)
+    clearInterval(this.poller)
+    if (stopHosted) this.hosts.stop()
+    else if (!this.options.worker) this.hosts.offline()
     for (const job of this.jobs.values()) {
       clearTimeout(job.timer)
       clearTimeout(job.forceStop)

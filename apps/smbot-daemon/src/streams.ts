@@ -12,6 +12,7 @@
  * 单行上限与 ACP 一致（1 MiB）：超限说明对端没有按行分帧，继续转发只会把 WebSocket 撑断，
  * 所以直接回 `stream.failed frame_too_large` 并结束整棵进程树。
  */
+import { guardedChild } from "./turn-guard.js"
 import { ensureWorkspace } from "./background.js"
 import { DAEMON_RPC_ERROR } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { prepareLaunch, type NativeHarnessMode } from "./session-guards.js"
@@ -71,6 +72,7 @@ export interface StreamManagerOptions {
   launch: StreamLauncher
   sink: StreamSink
   log: Logger
+  guardArgs?: string[]
   maxStreams?: number
   daemonHome?: string
   onZcodeClosed?: (root: string) => void
@@ -87,12 +89,21 @@ export interface StreamManagerOptions {
  * 只结束直接子进程会留下失控的孤儿进程。
  */
 export function killProcessTree(pid: number, child: ChildProcess, platform: NodeJS.Platform = process.platform): void {
+  if (child.exitCode !== null || child.signalCode !== null || pid <= 1 || child.pid !== pid) return
   if (platform === "win32") {
     try {
       const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", shell: false })
-      killer.on("error", () => {
-        // taskkill 不存在或拒绝访问时，下面的兜底仍有最后一次机会。
+      // Do not kill the root before taskkill has enumerated its children.
+      const fallback = () => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+      }
+      const timer = setTimeout(fallback, 3000).unref()
+      killer.on("error", fallback)
+      killer.once("close", code => {
+        clearTimeout(timer)
+        if (code !== 0) fallback()
       })
+      return
     } catch {
       // 同上。
     }
@@ -180,9 +191,10 @@ class AcpStream {
     if (this.finished) return
     let child: ChildProcess
     try {
-      child = spawn(launch.file, [...launch.args], {
+      const env = isolated ? launch.env : { ...process.env, ...launch.env }
+      child = this.options.guardArgs ? guardedChild(this.options.guardArgs,launch,this.cwd,env) : spawn(launch.file, [...launch.args], {
         cwd: this.cwd,
-        env: isolated ? launch.env : { ...process.env, ...launch.env },
+        env,
         stdio: ["pipe", "pipe", "pipe"],
         shell: false,
         detached: process.platform !== "win32",

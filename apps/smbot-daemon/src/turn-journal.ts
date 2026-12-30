@@ -1,5 +1,11 @@
 import type { DatabaseSync } from "node:sqlite"
-import { turnRequestDigest, type TurnStart, type TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
+import {
+  EMPLOYEE_IDLE_MS,
+  TURN_RECOVERY_MS,
+  turnRequestDigest,
+  type TurnStart,
+  type TurnState,
+} from "../../smbot/src/agent/acp/turn-protocol.js"
 import { digestText, type SessionHead } from "./session-control.js"
 
 type Phase = "ready" | "submitted" | "result" | "ended"
@@ -8,9 +14,23 @@ export type Evidence = {
   preset: string
   request: string
   deadline: number
+  work_until: number | null
   native: string | null
   proof: string | null
   result: string | null
+}
+
+function activityTime(s: TurnState, now: number) {
+  const at = s.activityAt
+  if (at === undefined || at > now + 60_000) return
+  const q = s.quietCommandAt
+  return Math.min(now, !s.ask && q !== undefined && q >= at + EMPLOYEE_IDLE_MS - 1000 && q <= now + 60_000 ? q : at)
+}
+
+export function recoveryUntil(s: TurnState, e: Evidence) {
+  // Older snapshots have no local work deadline. Never substitute reboot time.
+  const work = e.work_until ?? (activityTime(s, Date.now()) ?? 0) + EMPLOYEE_IDLE_MS
+  return Math.max(e.deadline, work) + TURN_RECOVERY_MS
 }
 
 // No raw prompts, credentials, paths or native ids. A result exists only in
@@ -24,6 +44,26 @@ export class TurnJournal {
       phase TEXT NOT NULL CHECK(phase IN ('ready','submitted','result','ended')),
       native TEXT,proof TEXT,result TEXT,updated INTEGER NOT NULL
     )`)
+    if (
+      !db
+        .prepare("PRAGMA table_info(turn_execution)")
+        .all()
+        .some((row) => row.name === "work_until")
+    )
+      db.exec("ALTER TABLE turn_execution ADD COLUMN work_until INTEGER")
+  }
+
+  // Use the same activity evidence as EmployeeTurns. Convert to the local
+  // clock once, while the offset is known, never on replay or grant renewal.
+  recordWork(s: TurnState, now: number) {
+    if (s.activityAt === undefined || s.recovery || s.queued || s.stop) return
+    const at = activityTime(s, now)
+    if (at)
+      this.db
+        .prepare(
+          "UPDATE turn_execution SET work_until=max(coalesce(work_until,0),?) WHERE id=? AND phase='submitted'",
+        )
+        .run(at + Date.now() - now + EMPLOYEE_IDLE_MS, s.id)
   }
 
   transaction<T>(work: () => T) {
@@ -90,7 +130,8 @@ export class TurnJournal {
           `UPDATE turn_execution SET phase='submitted',native=?,proof=?,updated=?
       WHERE id=? AND scope=? AND generation=? AND phase='ready' AND request=?`,
         )
-        .run(digestText(native), proof ?? null, Date.now(), f.id, f.scope, f.generation!, turnRequestDigest(f)).changes
+        .run(digestText(native), proof ?? null, Date.now(), f.id, f.scope, f.generation!, turnRequestDigest(f))
+        .changes
     )
       throw Error("missing submission fence")
   }

@@ -23,12 +23,16 @@ export function supervised() {
 export function supervise(script: string) {
   const workers = new Set<ChildProcess>()
   let stopping = false
+  let failures = 0
+  let retry: NodeJS.Timeout | undefined
   for (const signal of ["SIGINT", "SIGHUP", "SIGTERM"] as const) process.on(signal, () => {
     if (stopping) return
     stopping = true
+    clearTimeout(retry)
     for (const child of workers) child.kill(signal)
   })
   function launch(previous?: ChildProcess) {
+    const started = performance.now()
     const child = fork(script, ["run"], {
       execArgv: [], env: { ...process.env, [WORKER]: "1", [DAEMON_TAKEOVER_ENV]: previous ? "1" : "0" },
     })
@@ -40,10 +44,20 @@ export function supervise(script: string) {
       else if (message === "replace" && child.connected) child.send("exited")
     })
     child.on("error", () => { /* close also fires on a failed spawn */ })
-    child.once("close", code => {
+    child.once("close", (code, signal) => {
       workers.delete(child)
       if (previous?.connected) previous.send("exited")
-      if (!workers.size) process.exitCode = code ?? 1
+      if (workers.size) return
+      // A clean stop, a rejected pairing and an upgrade are intentional.
+      // A killed worker after a fatal signal can be replaced in place.
+      if (!stopping && !next && (signal === "SIGKILL" || signal === "SIGABRT" || signal === "SIGSEGV")) {
+        if (performance.now() - started > 60_000) failures = 0
+        if (failures < 5) {
+          retry = setTimeout(() => launch(), 500 * 2 ** failures++)
+          return
+        }
+      }
+      process.exitCode = code ?? 1
     })
     return child
   }

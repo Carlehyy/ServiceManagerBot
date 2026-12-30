@@ -4,7 +4,7 @@ import { RECEIPT_RETENTION, type Outcome } from "../../smbot/src/agent/acp/comma
 // The database already belongs to one paired node. Keep the 0.35 ID table
 // usable on downgrade and store no arguments, results, file names or secrets.
 export class CommandReceipts {
-  constructor(private readonly db: DatabaseSync) {
+  constructor(private readonly db: DatabaseSync, recover = true) {
     db.exec(`
       CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY, until INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS command_expiry ON commands(until);
@@ -12,8 +12,8 @@ export class CommandReceipts {
         id TEXT PRIMARY KEY, generation INTEGER NOT NULL, state TEXT NOT NULL, expires INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS outcome_expiry ON rpc_outcomes(expires);
-      UPDATE rpc_outcomes SET state='unknown' WHERE state='running';
     `)
+    if (recover) db.exec("UPDATE rpc_outcomes SET state='unknown' WHERE state='running'")
   }
 
   claim(id: string, generation: number | undefined, now: number) {

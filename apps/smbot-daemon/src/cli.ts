@@ -30,6 +30,9 @@ import {
   logPath,
 } from "./paths.js"
 import { inspectEnvironment, spawnRunner, type CommandRunner } from "./rpc.js"
+import { readFileSync as readPairing } from "node:fs"
+import { TurnRunner } from "./turns.js"
+import { hostInput, startHost, daemonArgs } from "./turn-host.js"
 import { createRuntimeLauncher } from "./streams.js"
 import { macLoadProbe, macStreamLimit } from "./mac-load.js"
 import { PUBLIC_TLS, normalizePin, parseServerAddress, probePinnedCertificate, TransportError, type ServerEndpoint } from "./transport.js"
@@ -427,6 +430,31 @@ async function runInstall(command: InstallCommand, context: Resolved, options: C
   return EXIT.OK
 }
 
+export async function runTaskHost() {
+  const input = await hostInput()
+  const context = resolve({})
+  const { home, runner, log } = context
+  const file = configPath(home)
+  // Compare the protected envelope. Avoid periodic DPAPI subprocesses and
+  // stop if credentials are deleted, replaced or unreadable.
+  const original = readPairing(file)
+  const config = context.configStore.load()
+  if (!config) return
+  const turns = new TurnRunner({
+    home, nodeId: config.nodeId, log, capacity: () => 1,
+    worker: {
+      guardArgs: daemonArgs(),
+      paired: () => {
+        try { return readPairing(file).equals(original) } catch { return false }
+      },
+    },
+    pairingGeneration: () => input.frame.generation!, turnControl: () => true,
+    mode: () => "off", send: () => {},
+    launch: createRuntimeLauncher({ runner,home,log }),
+  })
+  try { await turns.runHosted(input) } finally { turns.close() }
+}
+
 async function runDaemon(context: Resolved): Promise<number> {
   const config = context.configStore.load()
   if (config === null) {
@@ -460,7 +488,7 @@ async function runDaemon(context: Resolved): Promise<number> {
   const client = new DaemonClient({
     endpoint,
     authorization: `Bearer ${config.token}`,
-    turns: { home: context.home, nodeId: config.nodeId },
+    turns: { home: context.home, nodeId: config.nodeId, startHost },
     ...(context.platform === "darwin" ? { maxStreams: macStreamLimit(), loadLimit: macLoadProbe() } : {}),
     pin: config.pin,
     version: DAEMON_VERSION,

@@ -54,7 +54,7 @@ export { INSTALLABLE_PRESETS } from "./methods.js"
 export type StopReason = "stopped" | "replaced" | "unauthorized" | "protocol_mismatch" | "fatal"
 
 export interface DaemonClientOptions {
-  turns?: { home:string; nodeId:string }
+  turns?: { home:string; nodeId:string; startHost?: typeof import("./turn-host.js").startHost }
   /** Tests may emulate the Windows runtime on a POSIX host. */
   platform?: NodeJS.Platform
   endpoint: ServerEndpoint
@@ -262,7 +262,7 @@ export class DaemonClient {
     while (!this.stopped) {
       const result = await this.attempt()
       if (result !== "retry") {
-        this.turns?.close()
+        this.turns?.close(result !== "replaced")
         this.stopped = true
         return result
       }
@@ -287,7 +287,7 @@ export class DaemonClient {
     this.clearTimers()
     this.pull?.abort()
     this.update?.dispose()
-    this.turns?.close()
+    this.turns?.close(reason !== "replaced")
     this.streams.closeAll(`本地停止 reason=${reason}`)
     this.settle?.(reason)
     this.settle = null
@@ -678,6 +678,7 @@ export class DaemonClient {
     this.negotiated = frame.turns === true
     this.online = true
     this.telemetry = frame.telemetry === true
+    if (this.turnControl) this.turns?.paired(generation)
     this.reportLoad()
     if (this.negotiated) this.turns?.replay()
     this.attempts = 0

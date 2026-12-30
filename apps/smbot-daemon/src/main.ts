@@ -5,14 +5,18 @@
  * 用退出码表达结果。`process.exitCode` 而不是 `process.exit()`：常驻命令要等所有句柄关闭，
  * 直接退出会丢掉尚未落盘的日志。
  */
+import { guardTask } from "./turn-guard.js"
+import { killProcessTree } from "./streams.js"
 import { managedScript, supervise, supervised } from "./posix-supervisor.js"
 import { daemonHome } from "./paths.js"
 import { harnessOptions, reconcileHarness } from "./live/install.js"
 import { prepareLive } from "./live/prepare.js"
 import { bridgeDesktop } from "./codex-bridge.js"
-import { runCli } from "./cli.js"
+import { runCli, runTaskHost } from "./cli.js"
 
 async function main(): Promise<void> {
+  if (process.argv[2] === "task-guard" && process.argv.length === 3) return guardTask(killProcessTree)
+  if (process.argv[2] === "task-host" && process.argv.length === 3) return runTaskHost()
   if (process.platform === "darwin" && process.argv[2] === "desktop-sync") {
     const action = process.argv[3]
     if (action === "prepare") return prepareLive()

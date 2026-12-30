@@ -18,6 +18,8 @@ export class TurnLease {
     return true
   }
 
+  get lastGrant() { return this.grant }
+
   offline() { this.disconnected = true }
 
   // Grace covers work already submitted. Never launch a new prompt on grace.
