@@ -366,6 +366,7 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
           }}
           collapsed={!wide || collapsed || !!deliveries?.preview}
           onRestore={() => { if (selectedConversationId) void preference(selectedConversationId, { archived: false }) }}
+          quickInputsFor={username}
           onAttach={path => {
             refreshFiles(value => value + 1)
             updateDrafts(current => {

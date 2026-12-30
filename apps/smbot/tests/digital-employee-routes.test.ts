@@ -12,6 +12,7 @@ import { emptyAccessPolicy } from "../src/acl/access-policy.js"
 import { AuthService, hashPassword, SESSION_COOKIE, USERS_FILE, type AuthUser } from "../src/admin/auth.js"
 import { createDigitalEmployeeRuntime, registerDigitalEmployeeRoutes, continuationPrefix, type DigitalEmployeeRuntime, type DigitalEmployeeRuntimeOptions } from "../src/admin/digital-employee.js"
 import { DigitalEmployeeStore, type EmployeeMessage } from "../src/admin/digital-employee-store.js"
+import { EMPLOYEE_QUICK_INPUTS_PATH, type EmployeeQuickInputDraft, type EmployeeQuickInputsSnapshot } from "../src/admin/employee-quick-input-contract.js"
 import { readAdminAudit } from "../src/admin/audit.js"
 import { registerAdminRoutes, type AdminDeps } from "../src/admin/routes.js"
 import { ConfigLoader } from "../src/config/loader.js"
@@ -94,7 +95,7 @@ function makeAgent(ownerId: number, patch: Partial<ManagedAgent> = {}): ManagedA
  */
 async function start(options: {
   acpDaemon?: Pick<NonNullable<AdminDeps["acpDaemon"]>, "generation" | "openbot">
-  user?: AuthUser; agent?: ManagedAgent; agents?: ManagedAgent[]; agentMap?: Map<string, ManagedAgent>
+  user?: AuthUser | null; agent?: ManagedAgent; agents?: ManagedAgent[]; agentMap?: Map<string, ManagedAgent>
   connection?: FakeConnection; connections?: FakeConnection[]
   store?: DigitalEmployeeStore; runtime?: DigitalEmployeeRuntime; runtimeOptions?: DigitalEmployeeRuntimeOptions; baseDir?: string
 } = {}) {
@@ -110,7 +111,7 @@ async function start(options: {
     open: () => (connections.length ? connections.shift()! : connection) as unknown as AcpConnection,
   }
   const app = Fastify({ logger: false })
-  const user = options.user ?? OWNER
+  const user = options.user === undefined ? OWNER : options.user
   app.addHook("onRequest", async req => { req.authUser = user })
   registerDigitalEmployeeRoutes(app, { loader: { acpRegistry: registry }, acpDaemon: options.acpDaemon, baseDir: options.baseDir } as unknown as AdminDeps, runtime)
 
@@ -141,6 +142,69 @@ type RosterAgent = { id: string; shared: boolean; enabled: boolean; online: bool
 function corruptEvent(store: DigitalEmployeeStore, id: number): void {
   store.db.prepare("UPDATE digital_employee_events SET payload_json=? WHERE id=?").run("{broken", id)
 }
+
+describe("数字员工快捷内容", () => {
+  const listUrl = EMPLOYEE_QUICK_INPUTS_PATH + "?username=" + OWNER.username
+  const firstInput = { title: "验收摘要", content: "第一行\n第二行" }
+
+  function save(app: Awaited<ReturnType<typeof start>>["app"], revision: number, items: EmployeeQuickInputDraft[], username = OWNER.username) {
+    return app.inject({ method: "PUT", url: EMPLOYEE_QUICK_INPUTS_PATH, payload: { username, revision, items } })
+  }
+
+  it("创建、重排、编辑和移除条目后，新开的平台实例读取同一份有序清单", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "employee-quick-inputs-"))
+    dirs.push(dir)
+    const file = path.join(dir, "employee.db")
+    const initial = await start({ store: new DigitalEmployeeStore(file) })
+    let saved: EmployeeQuickInputsSnapshot
+    try {
+      expect((await initial.get(listUrl)).json()).toEqual({ revision: 0, items: [] })
+      const created = await save(initial.app, 0, [firstInput, { title: "提问", content: "请核对结果" }])
+      expect(created.statusCode).toBe(200)
+      const [first, second] = created.json<EmployeeQuickInputsSnapshot>().items
+      const edited = await save(initial.app, 1, [second!, { ...first!, title: "更新的摘要" }])
+      expect(edited.statusCode).toBe(200)
+      expect(edited.json().items.map((item: { title: string }) => item.title)).toEqual(["提问", "更新的摘要"])
+      const removed = await save(initial.app, 2, [edited.json<EmployeeQuickInputsSnapshot>().items[1]!])
+      expect(removed.statusCode).toBe(200)
+      saved = removed.json<EmployeeQuickInputsSnapshot>()
+      expect(saved).toEqual({ revision: 3, items: [{ id: first!.id, title: "更新的摘要", content: firstInput.content }] })
+      expect(initial.connection.prompts).toEqual([])
+    } finally { await initial.close() }
+
+    const reopened = await start({ store: new DigitalEmployeeStore(file) })
+    try { expect((await reopened.get(listUrl)).json()).toEqual(saved) }
+    finally { await reopened.close() }
+  })
+
+  it("按登录账号隔离清单，拒绝未登录、跨账号请求和过期版本", async () => {
+    const owner = await start()
+    const other = await start({ user: OTHER, store: owner.store })
+    const guest = await start({ user: null, store: owner.store })
+    try {
+      const created = await save(owner.app, 0, [firstInput])
+      expect(created.statusCode).toBe(200)
+      expect((await guest.get(listUrl)).statusCode).toBe(403)
+      expect((await other.get(listUrl)).statusCode).toBe(403)
+      expect((await save(other.app, 1, [])).statusCode).toBe(403)
+      expect((await other.get(EMPLOYEE_QUICK_INPUTS_PATH + "?username=" + OTHER.username)).json()).toEqual({ revision: 0, items: [] })
+
+      expect((await save(owner.app, 1, [{ title: " ", content: "正文" }])).statusCode).toBe(400)
+      expect((await save(owner.app, 1, [{ title: "超限", content: "文".repeat(2001) }])).statusCode).toBe(400)
+      const [left, right] = await Promise.all([
+        save(owner.app, 1, [{ title: "窗口一", content: "草稿一" }]),
+        save(owner.app, 1, [{ title: "窗口二", content: "草稿二" }]),
+      ])
+      expect([left.statusCode, right.statusCode].sort()).toEqual([200, 409])
+      const winner = left.statusCode === 200 ? left : right
+      expect((await owner.get(listUrl)).json()).toEqual(winner.json())
+    } finally {
+      await guest.close()
+      await other.close()
+      await owner.close()
+    }
+  })
+})
 
 describe("数字员工路由：身份与归属", () => {
   it("个人用量按北京时间和可见范围汇总，排除分支副本、重复发送与其他人的会话", async () => {

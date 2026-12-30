@@ -533,14 +533,14 @@ describe('对话区', () => {
     }
   })
 
-  it('OpenBot 可直接新建会话，不显示 ACP 模型和工作目录附件控件', () => {
+  it('OpenBot 可以新建会话，ACP 工具栏和快捷内容入口只出现在自有 ACP 会话', () => {
     const renderAgent = (description: string) => renderToStaticMarkup(createElement(ConversationView, {
       ...base, conversation: conversations[0], messages: [], asks: [], notice: null, askHistory: [], draft: '',
-      agent: { ...agents[0], description }, onModel: async () => {}, onAttach: noop, onCreate: noop,
+      agent: { ...agents[0], description }, onModel: async () => {}, onAttach: noop, onCreate: noop, quickInputsFor: 'member',
     }))
     const openbot = renderAgent('OpenBot')
     expect(openbot).toContain('新建会话')
-    for (const control of ['切换模型', '添加文件']) {
+    for (const control of ['切换模型', '添加文件', '快捷内容']) {
       expect(renderAgent('zcode')).toContain(control)
       expect(openbot).not.toContain(control)
     }
@@ -629,17 +629,17 @@ describe('对话区', () => {
     expect(noticeOnly.slice(noticeOnly.indexOf('data-message-id="a1"'))).not.toContain('data-slot="bubble-content"')
   })
 
-  it('添加文件菜单随助手压缩能力变化，切换到共享助手后移除文件操作', () => {
+  it('本人的快捷内容紧随添加文件菜单，共享助手仍隐藏这两个入口', () => {
     const render = (compact: boolean, shared: boolean) => renderToStaticMarkup(createElement(EmployeeCatalogContext.Provider, {
       value: { state: { key: 'writer', started: 0, compact }, refresh: noop },
     }, createElement(ConversationView, {
       ...base, agent: { ...agents[0], shared }, conversation: conversations[0], messages: [user, reply],
-      asks: [], notice: null, askHistory: [], draft: '', onAttach: noop,
+      asks: [], notice: null, askHistory: [], draft: '', onAttach: noop, quickInputsFor: 'member',
     })))
     expect(render(false, false)).toContain('aria-label="添加文件"')
     expect(render(false, false)).not.toContain('压缩上下文')
-    expect(render(true, false)).toContain('aria-label="添加文件和压缩上下文"')
-    expect(render(true, true)).not.toMatch(/添加文件|选择附件|压缩上下文/)
+    expect(render(true, false)).toMatch(/aria-label="添加文件和压缩上下文".*aria-label="快捷内容"/s)
+    expect(render(true, true)).not.toMatch(/添加文件|选择附件|压缩上下文|快捷内容/)
   })
 
   it('新会话显示助手介绍和起始建议入口', () => {
