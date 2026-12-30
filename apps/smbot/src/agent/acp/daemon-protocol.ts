@@ -1,3 +1,4 @@
+import type { Command, Receipt, Telemetry } from "./daemon-telemetry.js"
 /**
  * 平台与目标机 Daemon 之间的帧协议（v1）。
  *
@@ -277,8 +278,9 @@ export interface DesktopSettingsRequest {
   thought?: string
 }
 
-export type DaemonRpcMethod = "desktopSettings" | "codexSettings" | "openbot" | "workspace" | "inspect" | "install" | "listDirs" | "agentConfig"
+export type DaemonRpcMethod = "refreshTelemetry" | "desktopSettings" | "codexSettings" | "openbot" | "workspace" | "inspect" | "install" | "listDirs" | "agentConfig"
 export type DaemonRpcParams = {
+  refreshTelemetry: Record<string, never>
   desktopSettings: DesktopSettingsRequest
   codexSettings: CodexSettingsRequest
   openbot: OpenBotRequest
@@ -289,6 +291,7 @@ export type DaemonRpcParams = {
   agentConfig: DaemonAgentConfigParams
 }
 export type DaemonRpcResults = {
+  refreshTelemetry: Telemetry
   desktopSettings: CodexSettingsResult
   codexSettings: CodexSettingsResult
   openbot: OpenBotResult
@@ -314,6 +317,7 @@ export type DaemonStreamErrorCode = (typeof DAEMON_STREAM_ERROR)[keyof typeof DA
 // ---------------------------------------------------------------------------
 
 export interface DaemonHelloFrame {
+  controlV1?: true
   telemetry?: true
   modelChanges?: true
   /** 目标机的本地并发上限，缺省使用协议上限。 */
@@ -346,6 +350,7 @@ export interface DaemonHelloFrame {
 }
 
 export interface DaemonRpcResultFrame {
+  receipt?: Receipt
   t: "rpc.result"
   id: string
   ok: boolean
@@ -354,6 +359,8 @@ export interface DaemonRpcResultFrame {
 }
 
 export type DaemonFrame =
+  | Telemetry
+  | { t: "rpc.accepted"; id: string; receipt: Receipt }
   | import("./turn-protocol.js").SessionState
   | { t: "turn.load"; running: number; queued: number }
   | { t: "models.changed"; preset: "codex" | "zcode" | "deepseek" }
@@ -392,6 +399,7 @@ export interface DaemonPairedFrame {
 }
 
 export interface DaemonWelcomeFrame {
+  controlV1?: string
   telemetry?: true
   modelChanges?: true
   sessionOwnership?: true
@@ -414,7 +422,7 @@ export type PlatformFrame =
   | import("./turn-protocol.js").TurnCommand
   | DaemonPairedFrame
   | DaemonWelcomeFrame
-  | { t: "rpc"; id: string; method: DaemonRpcMethod; params: unknown }
+  | { t: "rpc"; command?: Command; id: string; method: DaemonRpcMethod; params: unknown }
   | { t: "stream.open"; streamId: string; preset: string; cwd: string; probe?: true }
   /**
    * 写入 agent stdin 的原文（含行尾）。平台在发出 stream.open 后紧接着就会送出首批请求，

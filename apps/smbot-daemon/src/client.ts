@@ -1,3 +1,5 @@
+import { CommandChannel } from "./command-channel.js"
+import { sessionKey } from "../../smbot/src/agent/acp/daemon-telemetry.js"
 import { PollClient } from "./poll-client.js"
 import { HttpUpdate } from "./http-update.js"
 import { managedScript, supervised, replaceWorker } from "./posix-supervisor.js"
@@ -24,7 +26,7 @@ import {
   DAEMON_MAX_STREAMS,
   DAEMON_PROTOCOL_VERSION,
   DAEMON_RPC_ERROR,
-  type DaemonFrame,
+  type DaemonFrame, type DaemonRpcResultFrame, type DaemonRpcErrorCode,
 } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import type { Logger } from "./log.js"
 import { createRpcDispatch, type DaemonRpcDispatch } from "./methods.js"
@@ -136,6 +138,10 @@ export class DaemonClient {
   private attempts = 0
   private online = false
   private telemetry = false
+  private channel?: CommandChannel
+  private sampleTimer?: NodeJS.Timeout
+  private connectedOnce = false
+  private counters = { completed: 0, failed: 0, rejected: 0, reconnects: 0, suppressed: 0 }
   /** 认证/协议类硬失败的原文，交回给 CLI 打印。 */
   failure: string | null = null
   private get posixUpdate() {
@@ -187,6 +193,7 @@ export class DaemonClient {
 
   constructor(private readonly options: DaemonClientOptions) {
     this.rpc = createRpcDispatch({
+      refreshTelemetry: () => this.sample(true),
       connected: async preset => this.turns?.connected(preset) ?? false,
       desktopSettings: async params => this.desktopEnabled && this.online && this.turns
         ? this.turns.syncDesktop(params) : { state: "unavailable" },
@@ -239,6 +246,7 @@ export class DaemonClient {
       capacity: () => (options.maxStreams ?? DAEMON_MAX_STREAMS) -
         (options.loadLimit ? this.streams.tasks - this.streams.unmarkedCodex : this.streams.size),
       send: state => {
+        this.scheduleSample()
         if (this.online && this.negotiated && this.socket && this.socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES) this.send(state)
       },
     })
@@ -350,7 +358,7 @@ export class DaemonClient {
           ...(this.turns?.desktopAvailable ? { desktopSettings: true } : {}),
           ...(this.turns && desktopMode("codex") !== "off" ? { codexSettings: true, personalSettings: true } : {}),
           ...(this.posixUpdate ? { posixUpdate: true } : {}),
-          t: "hello", modelChanges: true, ...(this.turns ? { turns: true, telemetry: true, ownerTurns: true, employeeTurns: true, employeeChecks: true, sessionGuards: true, sessionControls: true, isolatedSelection: true } : {}),
+          t: "hello", modelChanges: true, ...(this.turns ? { turns: true, telemetry: true, controlV1: true, ownerTurns: true, employeeTurns: true, employeeChecks: true, sessionGuards: true, sessionControls: true, isolatedSelection: true } : {}),
           ...(this.options.loadLimit ? { taskPriority: true } : {}),
           ...(this.options.maxStreams ? { maxStreams: this.options.maxStreams } : {}),
           protocol: DAEMON_PROTOCOL_VERSION,
@@ -458,13 +466,17 @@ export class DaemonClient {
     }
   }
 
-  private send(frame: DaemonFrame): void {
+  private send(frame: DaemonFrame): void { this.trySend(frame) }
+
+  private trySend(frame: DaemonFrame): boolean {
     const socket = this.socket
-    if (socket === null || socket.readyState !== WebSocket.OPEN) return
+    if (socket === null || socket.readyState !== WebSocket.OPEN) return false
     try {
       socket.send(JSON.stringify(frame))
-    } catch (error) {
-      this.options.log.warn("client", `发送失败：${error instanceof Error ? error.message : String(error)}`)
+      return socket.readyState === WebSocket.OPEN
+    } catch {
+      this.options.log.warn("client", "发送失败")
+      return false
     }
   }
 
@@ -619,6 +631,15 @@ export class DaemonClient {
       frame.turns === true && frame.codexSettings === true
     this.generation = generation
     this.clockOffset = Date.now() - serverTime
+    this.channel = undefined
+    if (frame.controlV1 !== undefined) {
+      const key = sessionKey.safeParse(frame.controlV1)
+      if (!key.success || frame.telemetry !== true || !this.turns || frame.turns !== true ||
+          !Number.isSafeInteger(serverTime) || serverTime < 0) return this.dropConnection()
+      this.channel = new CommandChannel(key.data, serverTime)
+    }
+    if (this.connectedOnce) this.counters.reconnects++
+    this.connectedOnce = true
     this.negotiated = frame.turns === true
     this.online = true
     this.telemetry = frame.telemetry === true
@@ -659,7 +680,7 @@ export class DaemonClient {
         })
         : this.options.createUpdateManager(
           (out) => this.send(out),
-          () => this.streams.size > 0 || !!this.turns?.running,
+          () => this.streams.size > 0 || !!this.turns?.running || !!this.pendingRpc.size,
           () => this.stop("replaced"),
         )
       this.update = update
@@ -791,47 +812,84 @@ export class DaemonClient {
   }
 
   private async onRpc(frame: Record<string, unknown>): Promise<void> {
-    const id = frame.id
-    if (typeof id !== "string" || id.length === 0 || id.length > 200) {
-      this.options.log.warn("client", "rpc 帧缺少有效 id，已忽略")
-      return
-    }
-    if (this.pendingRpc.has(id) || this.recentRpc.has(id)) {
-      this.send({ t: "rpc.result", id, ok: false, error: { code: DAEMON_RPC_ERROR.FAILED, message: "重复的请求 id" } })
-      return
-    }
-    if (this.pendingRpc.size) {
-      this.send({ t: "rpc.result", id, ok: false, error: { code: DAEMON_RPC_ERROR.HOST_BUSY, message: "电脑正忙，请稍后重试" } })
-      return
-    }
+    const { id, method } = frame
+    if (typeof id !== "string" || !id || id.length > 200) return
+    const channel = this.channel
+    const request = channel?.admit(id, frame.command)
+    if (request === "resync") return this.dropConnection()
+    if (channel ? !request : frame.command !== undefined) return
+    const receipt = request?.receipt
     const socket = this.socket
-    const respond = (frame: DaemonFrame) => {
-      if (this.online && socket === this.socket) this.send(frame)
+    const respond = (out: DaemonRpcResultFrame) => {
+      if (this.online && socket === this.socket) this.send({ ...out, receipt })
+    }
+    const refuse = (code: DaemonRpcErrorCode, message: string) => {
+      this.counters.rejected++
+      respond({ t: "rpc.result", id, ok: false, error: { code, message } })
+    }
+    if (request?.expired) return refuse(DAEMON_RPC_ERROR.TIMEOUT, "指令已过期")
+    if (!this.rpc.has(method) || (method === "refreshTelemetry" && !channel))
+      return refuse(DAEMON_RPC_ERROR.NOT_SUPPORTED, "不支持的方法")
+    if (this.pendingRpc.has(id) || this.recentRpc.has(id))
+      return refuse(DAEMON_RPC_ERROR.FAILED, "重复的请求 id")
+    if (this.pendingRpc.size) return refuse(DAEMON_RPC_ERROR.HOST_BUSY, "电脑正忙，请稍后重试")
+    if (request && channel) {
+      if (!socket || socket.bufferedAmount >= DAEMON_MAX_FRAME_BYTES) return this.dropConnection()
+      try {
+        if (!this.turns?.claimCommand(id, request.now)) return refuse(DAEMON_RPC_ERROR.NOT_ALLOWED, "无法登记指令")
+      } catch {
+        return refuse(DAEMON_RPC_ERROR.FAILED, "无法登记指令")
+      }
+      if (request.expiresAt <= channel.now()) return refuse(DAEMON_RPC_ERROR.TIMEOUT, "指令已过期")
+      if (!this.trySend({ t: "rpc.accepted", id, receipt: request.receipt })) return this.dropConnection()
     }
     this.pendingRpc.add(id)
+    this.scheduleSample()
     try {
-      const method = frame.method
-      if (!this.rpc.has(method)) {
-        respond({ t: "rpc.result", id, ok: false, error: { code: DAEMON_RPC_ERROR.NOT_SUPPORTED, message: "不支持的方法" } })
-        return
-      }
-      const result = await this.rpc.run(method, frame.params)
+      const result = await this.rpc.run(method, frame.params, () => {
+        this.pendingRpc.delete(id)
+        this.recentRpc.add(id)
+        if (this.recentRpc.size > 512) this.recentRpc.delete(this.recentRpc.values().next().value!)
+        this.scheduleSample()
+      })
+      this.counters.completed++
       respond({ t: "rpc.result", id, ok: true, result })
     } catch (error) {
+      this.counters.failed++
       const code = error instanceof RpcError ? error.code : DAEMON_RPC_ERROR.FAILED
       const message = error instanceof RpcError ? error.message : "目标电脑操作失败"
       this.options.log.warn("client", `rpc 失败 code=${code}`)
       respond({ t: "rpc.result", id, ok: false, error: { code, message } })
-    } finally {
-      this.pendingRpc.delete(id)
-      this.recentRpc.add(id)
-      if (this.recentRpc.size > 512) this.recentRpc.delete(this.recentRpc.values().next().value!)
     }
   }
 
+  private sample(manual = false) {
+    if (!this.turns || !this.channel) throw new RpcError(DAEMON_RPC_ERROR.NOT_SUPPORTED, "未协商遥测")
+    return this.channel.sample({
+      running: this.turns.running - this.turns.queued, queued: this.turns.queued,
+      streams: this.streams.size, maxStreams: this.options.maxStreams ?? DAEMON_MAX_STREAMS,
+      // Exclude the instantaneous sample request itself.
+      rpcBusy: !manual && !!this.pendingRpc.size,
+    }, this.counters)
+  }
+
+  private scheduleSample() {
+    if (!this.channel || !this.online || this.sampleTimer) return
+    this.sampleTimer = setTimeout(() => {
+      this.sampleTimer = undefined
+      this.reportLoad()
+    }, 1000)
+    this.sampleTimer.unref()
+  }
+
   private reportLoad() {
-    if (this.online && this.telemetry && this.turns && this.socket && this.socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES)
-      this.send({ t: "turn.load", running: this.turns.running - this.turns.queued, queued: this.turns.queued })
+    if (!this.online || !this.telemetry || !this.turns || !this.socket) return
+    if (this.socket.bufferedAmount >= DAEMON_MAX_FRAME_BYTES) {
+      this.counters.suppressed++
+      return
+    }
+    this.send(this.channel ? this.sample()
+      : { t: "turn.load", running: this.turns.running - this.turns.queued, queued: this.turns.queued })
   }
 
   private startHeartbeat(): void {
@@ -875,6 +933,8 @@ export class DaemonClient {
 
   private clearTimers(): void {
     this.clearHeartbeat()
+    clearTimeout(this.sampleTimer)
+    this.sampleTimer = undefined
     if (this.sleepTimer !== null) clearTimeout(this.sleepTimer)
     this.sleepTimer = null
   }

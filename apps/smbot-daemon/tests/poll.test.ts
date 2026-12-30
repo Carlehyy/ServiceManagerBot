@@ -74,6 +74,11 @@ it("封锁 Upgrade 后经固定证书配对、收发 RPC 和有序流，撤销�
     expect(hub.nodeStatus(nodeId)).toMatchObject({ online: true, transport: "http" })
     expect(phases.slice(2,4)).toEqual(["ws", "open"])
     expect(await hub.rpc(nodeId, "inspect", {}, 3000)).toHaveProperty("installed")
+    expect(await hub.rpc(nodeId, "refreshTelemetry", {}, 3000)).toMatchObject({ t: "telemetry", completed: 1 })
+    expect(hub.overview(nodeId, 1)).toMatchObject({ state: "fresh", commands: [
+      { method: "refreshTelemetry", state: "succeeded", acceptedMs: expect.any(Number) },
+      { method: "inspect", state: "succeeded", acceptedMs: expect.any(Number) },
+    ] })
     const lines: string[] = []
     const stream = hub.openStream(nodeId, { preset: "codeagent", cwd: dir }, {
       data: line => lines.push(line), end: vi.fn(), writeFailed: vi.fn(), exit: vi.fn(), spawnFailed: vi.fn(), frameTooLarge: vi.fn(),
@@ -93,6 +98,9 @@ it("封锁 Upgrade 后经固定证书配对、收发 RPC 和有序流，撤销�
     hub.disconnect(nodeId, 4003, "restart")
     await vi.waitFor(() => expect(hub.nodeStatus(nodeId)).toMatchObject({ online:true, transport:"websocket" }), { timeout:3500 })
     expect(hub.sendTurn(nodeId, start)).toBe(true)
+    await vi.waitFor(() => expect(hub.overview(nodeId, 1)).toMatchObject({
+      state: "fresh", sample: { reconnects: 1, running: 1 }, commands: expect.arrayContaining([expect.objectContaining({ method: "inspect" })]),
+    }))
     writeFileSync(join(dir,"release"),"")
     await vi.waitFor(() => expect(finished).toHaveBeenCalledWith(expect.objectContaining({
       id: start.id, status: "complete", text:"done",

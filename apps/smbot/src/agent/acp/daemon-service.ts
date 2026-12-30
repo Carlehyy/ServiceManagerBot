@@ -584,6 +584,29 @@ export class AcpDaemonService implements AcpDaemonChannel {
     return record
   }
 
+  telemetry(hostId: string) {
+    const record = this.nodes.byHost(hostId)
+    if (!record || record.revoked || !this.hub) return { state: "offline" as const, commands: [], gaps: 0 }
+    return this.hub.overview(record.nodeId, record.generation)
+  }
+
+  async refreshTelemetry(hostId: string) {
+    const { nodeId, generation } = this.nodeFor(hostId)
+    try {
+      await this.hub!.rpc(nodeId, "refreshTelemetry", {}, 8000)
+    } catch (error) {
+      const code = error instanceof DaemonHubError ? error.code : ""
+      if (code === DAEMON_RPC_ERROR.BUSY || code === DAEMON_RPC_ERROR.HOST_BUSY)
+        throw new AcpDaemonError(429, "daemon_busy", "电脑正忙或采样过于频繁，请稍后重试")
+      if (code === DAEMON_RPC_ERROR.NOT_SUPPORTED)
+        throw new AcpDaemonError(409, "daemon_not_supported", "请先升级电脑上的 Daemon")
+      throw new AcpDaemonError(503, "daemon_failed", "未取得新的采样，请检查电脑连接后重试")
+    }
+    const current = this.nodeFor(hostId)
+    if (nodeId !== current.nodeId || generation !== current.generation)
+      throw new AcpDaemonError(409, "daemon_changed", "电脑已重新配对，请刷新后重试")
+  }
+
   async openbot(hostId: string, params: OpenBotRequest): Promise<OpenBotResult> {
     const { nodeId, generation } = this.nodeFor(hostId)
     // 每台电脑仅允许一条在途 RPC。多会话只在通道忙且尚未发帧时等待，绝不重发写请求。

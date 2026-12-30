@@ -1,3 +1,7 @@
+import {
+  CLOCK_TOLERANCE_MS, MAX_COMMAND_MS, SAMPLE_TTL_MS, CommandHistory, DeviceSession, finishCommand, receipt,
+  type Command, type CommandSummary, type DeviceOverview,
+} from "./daemon-telemetry.js"
 import { sessionState, type SessionCheck, type SessionState, turnState, type TurnCommand, type TurnState } from "./turn-protocol.js"
 /**
  * Daemon 接入层：平台一侧的 WebSocket 和长轮询会话。
@@ -130,12 +134,14 @@ interface Session {
   nodeId: string | null
   hello: DaemonHelloFrame | null
   load?: { running: number; queued: number; at: number }
+  device?: DeviceSession
+  generation: number
   controls?: Map<string, { id?: string; requested: number; received?: number; state?: SessionState["state"] }>
   modelChanges?: Record<string, number>
   connectedAt: number
   lastSeenAt: number
   streams: Map<string, DaemonStreamTransport>
-  rpc: ({ id: string; reading: boolean } & Waiter<unknown>) | null
+  rpc: ({ id: string; reading: boolean; row: CommandSummary; command?: Command } & Waiter<unknown>) | null
   /** 已超时、已被放弃的 RPC id：迟到的应答直接忽略，不能按坏帧把整条连接断开。 */
   abandoned: Set<string>
   update: UpdateState | null
@@ -176,6 +182,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
   return {
     hello: {
       ...(limit === undefined ? {} : { maxStreams: limit }),
+      ...(frame.turns === true && frame.telemetry === true && frame.controlV1 === true ? { controlV1: true } : {}),
       ...(frame.turns === true && frame.telemetry === true ? { telemetry: true } : {}),
       ...(frame.modelChanges === true ? { modelChanges: true } : {}),
       ...(frame.taskPriority === true ? { taskPriority: true } : {}),
@@ -338,6 +345,7 @@ export interface DaemonNodeStatus {
 export { newerRelease } from "./daemon-protocol.js"
 
 export class DaemonHub {
+  private readonly history = new CommandHistory()
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: DAEMON_MAX_FRAME_BYTES, perMessageDeflate: false })
   private readonly sessions = new Map<string, Session>()
   // Replacement can fall between two polls. Remember only the close signal,
@@ -424,11 +432,21 @@ export class DaemonHub {
     return session?.modelChanges?.[preset] ?? session?.connectedAt
   }
 
+  overview(nodeId: string, generation: number): DeviceOverview {
+    const current = this.sessions.get(nodeId)
+    const now = this.now()
+    const commands = this.history.list(nodeId, generation, now).map(row => ({ ...row }))
+    if (!current || current.generation !== generation) return { state: "offline", commands, gaps: 0 }
+    const view: DeviceOverview = current.device?.view(now, commands) ?? { state: "unsupported", commands, gaps: 0 }
+    view.connection = { transport: current.ws instanceof PollSession ? "http" : "websocket", lastSeenAt: current.lastSeenAt }
+    return view
+  }
+
   nodeStatus(nodeId: string): DaemonNodeStatus {
     const session = this.sessions.get(nodeId)
     if (!session) return { online: false, hello: null, connectedAt: null, lastSeenAt: null, update: null }
     return {
-      ...(session.load && this.now() - session.load.at <= 60_000
+      ...(session.load && session.load.at <= this.now() + CLOCK_TOLERANCE_MS && this.now() - session.load.at <= SAMPLE_TTL_MS
         ? { load: { running: session.load.running, queued: session.load.queued } } : {}),
       transport: session.ws instanceof PollSession ? "http" : "websocket",
       online: true, hello: session.hello, connectedAt: session.connectedAt, lastSeenAt: session.lastSeenAt,
@@ -449,6 +467,7 @@ export class DaemonHub {
   /** 主动断开某节点（撤销、删除主机）：Daemon 收到 UNAUTHORIZED 后不再重连。 */
   disconnect(nodeId: string, code: number, reason: string): void {
     const session = this.sessions.get(nodeId)
+    if (code === DAEMON_CLOSE.UNAUTHORIZED) this.history.forget(nodeId)
     if (session) this.closeSession(session, code, reason)
   }
 
@@ -493,12 +512,25 @@ export class DaemonHub {
   async rpc<K extends DaemonRpcMethod>(nodeId: string, method: K, params: DaemonRpcParams[K], timeoutMs: number): Promise<DaemonRpcResults[K]> {
     const session = this.sessions.get(nodeId)
     if (!session) throw new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE)
-    if (session.update?.state === "applying" || session.rpc !== null) throw new DaemonHubError(DAEMON_RPC_ERROR.BUSY)
+    if (session.update?.state === "applying" || session.rpc !== null || session.ws.bufferedAmount >= DAEMON_MAX_FRAME_BYTES) throw new DaemonHubError(DAEMON_RPC_ERROR.BUSY)
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_COMMAND_MS)
+      throw new DaemonHubError(DAEMON_RPC_ERROR.TIMEOUT)
+    const now = this.now()
+    if (method === "refreshTelemetry") {
+      if (!session.device) throw new DaemonHubError(DAEMON_RPC_ERROR.NOT_SUPPORTED)
+      if (this.history.cooling(nodeId, session.generation, now))
+        throw new DaemonHubError(DAEMON_RPC_ERROR.BUSY)
+    }
     const id = randomUUID()
+    const command = session.device?.issue(now, timeoutMs)
+    const backgroundRead = method === "openbot" && "op" in params &&
+      (params.op === "probe" || params.op === "list" || params.op === "poll")
+    const row = this.history.begin(nodeId, session.generation, method, now, backgroundRead)
     return new Promise<DaemonRpcResults[K]>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (session.rpc?.id === id) {
           session.rpc = null
+          finishCommand(row, "unknown", this.now())
           // 记下已放弃的 id：Daemon 稍后送回的应答不能把整条连接按坏帧断开。
           this.abandon(session, id)
         }
@@ -506,8 +538,9 @@ export class DaemonHub {
       }, timeoutMs)
       timer.unref()
       const reading = method === "workspace" && "action" in params && (params.action === "read" || params.action === "list")
-      session.rpc = { id, reading, timer, resolve: value => resolve(value as DaemonRpcResults[K]), reject }
-      if (!sendFrame(session, { t: "rpc", id, method, params })) {
+      session.rpc = { id, command, row, reading, timer, resolve: value => resolve(value as DaemonRpcResults[K]), reject }
+      if (!sendFrame(session, { t: "rpc", id, command, method, params })) {
+        finishCommand(row, "unknown", this.now())
         clearTimeout(timer)
         session.rpc = null
         reject(new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE))
@@ -804,7 +837,7 @@ export class DaemonHub {
   private accept(ws: WebSocket | PollSession, req: IncomingMessage, remote: string) {
     const auth = parseAuth(req.headers.authorization)
     const session: Session = {
-      ws, remote, nodeId: null, hello: null, connectedAt: this.now(), lastSeenAt: this.now(),
+      ws, remote, nodeId: null, generation: 0, hello: null, connectedAt: this.now(), lastSeenAt: this.now(),
       streams: new Map(), rpc: null, abandoned: new Set(), update: null, helloTimer: null, online: false,
     }
     this.pending.add(session)
@@ -830,7 +863,12 @@ export class DaemonHub {
     if (!DAEMON_PAIRING_CODE_RE.test(code)) return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
     const paired = this.options.pair(code, os)
     if (paired === null) return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
+    // Credential rotation takes effect before the new peer sends hello.
+    // A disconnected installer may never complete the handshake.
+    this.disconnect(paired.nodeId, DAEMON_CLOSE.REPLACED, "repaired")
+    this.history.forget(paired.nodeId)
     session.nodeId = paired.nodeId
+    session.generation = paired.generation
     if (!sendFrame(session, { t: "paired", nodeId: paired.nodeId, token: paired.token, generation: paired.generation, protocol: DAEMON_PROTOCOL_VERSION })) {
       return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "send failed")
     }
@@ -842,6 +880,7 @@ export class DaemonHub {
     const node = this.options.nodes.byToken(token)
     if (node === null) return this.refuse(session, DAEMON_CLOSE.UNAUTHORIZED)
     session.nodeId = node.nodeId
+    session.generation = node.generation
     this.expectHello(session)
   }
 
@@ -857,7 +896,7 @@ export class DaemonHub {
     if (nodeId === null) return this.closeSession(session, DAEMON_CLOSE.UNAUTHORIZED, "no node")
     // 握手期间节点可能已被撤销或删除：以当前登记为准。
     const node = this.options.nodes.byId(nodeId)
-    if (node === null || node.revoked) return this.closeSession(session, DAEMON_CLOSE.UNAUTHORIZED, "node revoked")
+    if (node === null || node.revoked || node.generation !== session.generation) return this.closeSession(session, DAEMON_CLOSE.UNAUTHORIZED, "node revoked")
     if (this.options.matchesOs?.(node.hostId, parsed.hello.os.name) === false) return this.closeSession(session, DAEMON_CLOSE.UNAUTHORIZED, "host mismatch")
     let updateKey: string
     try {
@@ -869,6 +908,7 @@ export class DaemonHub {
     if (session.helloTimer) clearTimeout(session.helloTimer)
     session.helloTimer = null
     session.hello = parsed.hello
+    if (parsed.hello.controlV1) session.device = new DeviceSession(randomUUID())
     session.online = true
     this.pending.delete(session)
     const release = this.packageFor(session.hello)
@@ -879,6 +919,7 @@ export class DaemonHub {
       ...(parsed.hello.desktopSettings ? { desktopSettings: true } : {}),
       ...(parsed.hello.codexSettings ? { codexSettings: true } : {}),
       ...(parsed.hello.turns ? { turns: true } : {}),
+      ...(session.device ? { controlV1: session.device.session } : {}),
       ...(parsed.hello.telemetry ? { telemetry: true } : {}),
       ...(parsed.hello.modelChanges ? { modelChanges: true } : {}),
       t: "welcome", protocol: DAEMON_PROTOCOL_VERSION, nodeId, generation: node.generation, serverTime: this.now(),
@@ -939,6 +980,7 @@ export class DaemonHub {
     session.rpc = null
     if (rpc) {
       clearTimeout(rpc.timer)
+      finishCommand(rpc.row, "unknown", this.now())
       rpc.reject(new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE))
     }
     const update = session.update
@@ -972,6 +1014,7 @@ export class DaemonHub {
   private sweep(): void {
     const now = this.now()
     this.failures.sweep(now)
+    this.history.sweep(now)
     for (const [sid, old] of this.replaced) if (old.until <= now) this.replaced.delete(sid)
     for (const session of [...this.sessions.values(), ...this.pending]) {
       if (now - session.lastSeenAt > PING_TIMEOUT_MS) {
@@ -1002,7 +1045,13 @@ export class DaemonHub {
       if (frame.t !== "hello") return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "expected hello")
       return this.onHello(session, frame)
     }
+    if (frame.t === "telemetry") {
+      if (Buffer.isBuffer(raw) && raw.length > 2048) return
+      this.ingest(session, frame)
+      return
+    }
     if (frame.t === "turn.load") {
+      if (session.device) return
       const { running, queued } = frame
       const valid = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= DAEMON_MAX_STREAMS
       if (session.hello.telemetry && valid(running) && valid(queued)) session.load = { running, queued, at: this.now() }
@@ -1048,6 +1097,7 @@ export class DaemonHub {
     if (frame.t.startsWith("stream.")) return this.onStreamFrame(session, frame)
     switch (frame.t) {
       case "hello": return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "duplicate hello")
+      case "rpc.accepted":
       case "rpc.result": return this.onRpcResult(session, frame)
       case "update.accept": case "update.decline": case "update.applied": case "update.failed": case "update.progress": case "update.ready": case "update.resume":
         return this.onUpdateFrame(session, frame)
@@ -1100,21 +1150,52 @@ export class DaemonHub {
     }
   }
 
+  private ingest(session: Session, input: unknown) {
+    const sample = session.device?.ingest(input, this.now())
+    if (sample) session.load = { running: sample.running, queued: sample.queued, at: sample.sampledAt }
+    return sample
+  }
+
   private onRpcResult(session: Session, frame: Frame): void {
-    const id = frame.id
-    if (typeof id !== "string") return
-    // 已超时（已放弃）的请求：迟到的应答直接忽略，不能按坏帧断开连接。
-    if (session.abandoned.delete(id)) return
+    const { id } = frame
     const rpc = session.rpc
-    // 没有在途请求时的应答（未知 id）按向前兼容忽略。
-    if (rpc === null) return
-    if (rpc.id !== id) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
+    if (typeof id !== "string" || !rpc || session.abandoned.has(id)) return
+    const now = this.now()
+    if (rpc.command) {
+      const proof = receipt.safeParse(frame.receipt)
+      if (id !== rpc.id || !proof.success || proof.data.session !== rpc.command.session ||
+          proof.data.seq !== rpc.command.seq || now >= rpc.command.expiresAt) return
+      if (frame.t === "rpc.accepted") {
+        if (rpc.row.state === "sent") {
+          rpc.row.state = "accepted"
+          rpc.row.acceptedMs = Math.max(0, now - rpc.row.sentAt)
+        }
+        return
+      }
+      // A negative result can precede acceptance (e.g. busy). Success never can.
+      if (frame.ok === true && rpc.row.state !== "accepted") return
+    } else if (frame.t === "rpc.accepted") return
+    else if (rpc.id !== id) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
     session.rpc = null
     clearTimeout(rpc.timer)
-    if (frame.ok === true) return rpc.resolve(frame.result)
+    this.abandon(session, id)
+    if (frame.ok === true) {
+      if (rpc.row.method === "refreshTelemetry" && (!isRecord(frame.result) ||
+          typeof frame.result.sampledAt !== "number" || frame.result.sampledAt < rpc.row.sentAt - CLOCK_TOLERANCE_MS ||
+          !this.ingest(session, frame.result))) {
+        finishCommand(rpc.row, "failed", now)
+        return rpc.reject(new DaemonHubError(DAEMON_RPC_ERROR.FAILED))
+      }
+      finishCommand(rpc.row, "succeeded", now)
+      return rpc.resolve(frame.result)
+    }
     if (frame.ok === false && isRecord(frame.error) && clean(frame.error.code, 64)) {
+      const beforeStart = rpc.command && rpc.row.state === "sent"
+      finishCommand(rpc.row, frame.error.code === DAEMON_RPC_ERROR.TIMEOUT
+        ? (beforeStart ? "expired" : "unknown") : beforeStart ? "rejected" : "failed", now)
       return rpc.reject(new DaemonHubError(frame.error.code))
     }
+    finishCommand(rpc.row, "unknown", now)
     this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "bad frame")
     rpc.reject(new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE))
   }

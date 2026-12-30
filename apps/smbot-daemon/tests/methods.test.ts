@@ -32,6 +32,7 @@ function pendingReaddir(): {
 describe("createRpcDispatch", () => {
   it("协议里的每个方法都登记在表内，其它名字一律不认", () => {
     const dispatch = createRpcDispatch({ runner, log: silentLogger })
+    expect(dispatch.has("refreshTelemetry")).toBe(true)
     expect(dispatch.has("inspect")).toBe(true)
     expect(dispatch.has("install")).toBe(true)
     expect(dispatch.has("listDirs")).toBe(true)
@@ -95,10 +96,14 @@ describe("createRpcDispatch", () => {
       dirs: { posix: false, readdir: gate.readdir },
       timeouts: { listDirs: 20 },
     })
-    await expect(dispatch.run("listDirs", { path: "C:\\work" })).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.TIMEOUT })
+    let released = 0
+    await expect(dispatch.run("listDirs", { path: "C:\\work" }, () => { released++ }))
+      .rejects.toMatchObject({ code: DAEMON_RPC_ERROR.TIMEOUT })
+    expect(released).toBe(0)
     // 迟到的结果：不能抛、不能再产生任何副作用。
     gate.resolve([])
     await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(released).toBe(1)
   })
 
   it("超时后迟到的失败也不会变成未处理异常", async () => {

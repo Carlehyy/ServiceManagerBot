@@ -1,3 +1,4 @@
+import { DaemonTelemetry, useDaemonTelemetry } from './DaemonTelemetry'
 import { AssistantLink, RefreshButton } from './WorkspaceOverview'
 import { useContext, useRef, useState } from 'react'
 import { Alert, AlertAction, AlertTitle, AlertDescription } from '@/components/reui/alert'
@@ -92,7 +93,7 @@ function ComputerAssistants({ members, online, linked = false }: Pick<Computer, 
   </ul>
 }
 
-export function ComputerDetails({ host, node, members, affected, disabled, inspect, repair, operations, diagnose, refresh }: Computer & {
+export function ComputerDetails({ host, node: listed, members, disabled, inspect, repair, operations, diagnose, refresh }: Computer & {
   disabled: boolean
   inspect: () => void
   repair: () => void
@@ -105,9 +106,18 @@ export function ComputerDetails({ host, node, members, affected, disabled, inspe
   const title = useRef<HTMLHeadingElement>(null)
   const diagnosticTrigger = useRef<HTMLButtonElement>(null)
   const handoff = useRef<(() => void) | null>(null)
+  const revoked = listed?.state === 'revoked'
+  const telemetry = useDaemonTelemetry(host.id, open && !revoked)
+  const live = telemetry.error ? undefined : telemetry.data
+  // The list polls more slowly. Keep the sheet's header, actions and metrics on the same snapshot.
+  const node = !listed || !live ? listed : {
+    ...listed, state: live.state === 'offline' ? 'offline' as const : 'online' as const,
+    transport: live.connection?.transport, lastSeenAt: live.connection?.lastSeenAt ?? listed.lastSeenAt,
+    load: live.state === 'unsupported' ? listed.load : undefined,
+  }
+  const affected = members.filter(member => member.enabled).length
   const status = acpNodeStatus(node)
   const week = operations?.weeks?.get(host.id)
-  const revoked = node?.state === 'revoked'
   const online = node?.state === 'online'
   const associationTrigger = <SheetTrigger asChild>
     <Button size="sm" type="button" variant="ghost" data-host-association aria-label={`查看 ${host.name} 的关联助手，${hostUsageText(members.length)}`}>
@@ -168,6 +178,7 @@ export function ComputerDetails({ host, node, members, affected, disabled, inspe
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
           <span>最近通信</span><span className="tabular-nums">{formatLastSeenAt(node?.lastSeenAt)}</span>
         </div>
+        {open && !revoked && <DaemonTelemetry {...telemetry} />}
         <Frame spacing="sm">
           <FrameHeader><FrameTitle>关联助手 · {members.length}</FrameTitle></FrameHeader>
           <FramePanel>

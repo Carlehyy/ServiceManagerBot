@@ -709,3 +709,45 @@ it("单名额旧式 ACP 流也让探测先退出，若等待时整机过载则�
   context.client.stop("stopped")
   await running
 })
+
+it("指令按连接、时限和序号准入；执行中重放不会抢先报错，重启后也不会重复执行", async () => {
+  const home = makeDir()
+  let calls = 0
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const id = randomUUID()
+  const connect = async () => {
+    const context = await setup({ turns: { home, nodeId: "node-1" },
+      runner: async () => { calls++; await gate; throw new Error("private") } })
+    const running = context.run()
+    const peer = await context.platform.nextPeer()
+    expect(await peer.waitFor("hello")).toMatchObject({ controlV1: true })
+    const session = randomUUID()
+    const issuedAt = Date.now() + 86_400_000
+    peer.send({ t: "welcome", protocol: DAEMON_PROTOCOL_VERSION, generation: 1, nodeId: "node-1",
+      updateKey: "", serverTime: issuedAt, turns: true, telemetry: true, controlV1: session })
+    expect(await peer.waitFor("telemetry")).toMatchObject({ session, seq: 1, running: 0, queued: 0 })
+    const command = { session, seq: 1, issuedAt, expiresAt: issuedAt + 5000 }
+    return { peer, context, running, command }
+  }
+  const { peer, context, running, command } = await connect()
+  const frame = { t: "rpc", id, method: "inspect", params: {}, command }
+  for (const invalid of [null, { ...command, session: randomUUID() }, { ...command, seq: 1.5 },
+    { ...command, expiresAt: command.issuedAt - 1 }, { ...command, expiresAt: command.issuedAt + 900000 }])
+    peer.send({ ...frame, id: randomUUID(), command: invalid })
+  peer.send(frame)
+  peer.send(frame)
+  expect(await peer.waitFor("rpc.accepted")).toMatchObject({ id, receipt: { session: command.session, seq: 1 } })
+  await waitForCondition(() => calls > 0)
+  peer.send({ ...frame, id: randomUUID(), command: { ...command, seq: 2 } })
+  expect(await peer.waitFor("rpc.result")).toMatchObject({ ok: false, error: { code: "daemon_host_busy" } })
+  release()
+  expect(await peer.waitFor("rpc.result")).toMatchObject({ id, ok: false, receipt: { seq: 1 } })
+  context.client.stop("stopped")
+  await running
+  const second = await connect()
+  second.peer.send(frame)
+  second.peer.send({ ...frame, command: second.command })
+  expect(await second.peer.waitFor("rpc.result")).toMatchObject({ id, ok: false, error: { code: "daemon_task_not_allowed" } })
+  expect(calls).toBe(1)
+})

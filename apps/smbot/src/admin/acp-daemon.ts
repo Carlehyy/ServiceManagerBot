@@ -121,6 +121,37 @@ export function registerAcpDaemonRoutes(app: FastifyInstance, deps: AdminDeps): 
     return { ok: true, revision: result.revision, hosts: visibleHosts(access.operator, result.hosts) }
   })
 
+  // Reading the cache never sends a frame. POST is exclusively a bounded
+  // snapshot request. No browser-supplied method, node ID or parameters.
+  app.route({
+    method: ["GET", "POST"], url: "/api/admin/acp/hosts/:hostId/telemetry", bodyLimit: 1024,
+    async handler(req, reply) {
+      reply.header("Cache-Control", "no-store")
+      const access = acpAccess(req)
+      const sample = req.method === "POST"
+      const reject = (status: number, error: string) => {
+        if (sample && access.ok) audit(access.operator.label, "acp-host-telemetry", false, `采样失败 ${status}`)
+        return reply.code(status).send({ ok: false, error })
+      }
+      if (!access.ok) return reject(access.status, access.error)
+      if (!service) return reject(503, DISABLED)
+      const target = host(access.operator, (req.params as { hostId?: unknown }).hostId)
+      if (!target) return reject(404, NO_HOST)
+      if (sample) {
+        if (!bodyOf(req, [])) return reject(400, "采样不接受参数")
+        try {
+          await service.refreshTelemetry(target.id)
+        } catch (error) {
+          if (error instanceof AcpDaemonError) return reject(error.status, error.message)
+          throw error
+        }
+        if (host(access.operator, target.id)?.ownerId !== target.ownerId) return reject(404, NO_HOST)
+        audit(access.operator.label, "acp-host-telemetry", true, `电脑 ${target.id}`)
+      }
+      return { ok: true, overview: service.telemetry(target.id) }
+    },
+  })
+
   /** 让在线电脑升级到平台当前的安装包版本；推送在后台进行，进度经工作区接口的 nodes 反映。 */
   app.post("/api/admin/acp/hosts/:hostId/upgrade", { bodyLimit: 1024 }, async (req, reply) => {
     const access = acpAccess(req)

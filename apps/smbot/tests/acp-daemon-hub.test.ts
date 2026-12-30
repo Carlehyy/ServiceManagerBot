@@ -566,6 +566,7 @@ describe("RPC", () => {
     void pending.catch(() => { /* 失败在下面断言；先挂处理器避免未处理拒绝 */ })
     const second = await waitFrame(client, (frame) => frame.t === "rpc" && frame.id !== first.id)
     send(client.ws, { t: "rpc.result", id: first.id, ok: true, result: { late: true } })
+    send(client.ws, { t: "rpc.result", id: first.id, ok: true, result: { late: true } })
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(client.ws.readyState).toBe(WebSocket.OPEN)
     send(client.ws, { t: "rpc.result", id: second.id, ok: true, result: { tail: "ok" } })
@@ -1286,5 +1287,111 @@ it("isolates ownership probes across scopes, deadlines and socket generations", 
     send(other.ws, { ...reply, id: current.id, state: "desktop" })
     await waitUntil(() => read() === "desktop")
     other.close()
+  } finally { await h.close() }
+})
+
+it("遥测按连接递增，拒绝越界、时钟异常、计数器倒退和额外字段，旧读数不能续期", async () => {
+  let now = Date.now()
+  const h = await startHub({ now: () => now })
+  try {
+    const { token, nodeId } = await pairDaemon(h)
+    const c = raw(h.url, `Bearer ${token}`)
+    await c.opened
+    send(c.ws, { ...fakeHello(), turns: true, telemetry: true, controlV1: true })
+    const { controlV1: session, generation } = await waitFrame(c, f => f.t === "welcome")
+    const read = () => h.hub.overview(nodeId, generation)
+    const sample = { t: "telemetry", session, seq: 1, sampledAt: now, running: 1, queued: 0, streams: 0,
+      maxStreams: 3, rpcBusy: false, rssMiB: 87, uptimeSec: 100, completed: 2, failed: 0, rejected: 0, reconnects: 1, suppressed: 0 }
+    expect(read().state).toBe("waiting")
+    send(c.ws, sample)
+    for (const fault of [{ session: randomUUID() }, { seq: 1 }, { seq: Number.MAX_SAFE_INTEGER },
+      { running: -1 }, { queued: 1.5 }, { streams: 33 }, { secret: "never" }, { rpcBusy: 0 },
+      { completed: 1 }, { sampledAt: now + 6000 }, { sampledAt: now - 61000 }])
+      send(c.ws, { ...sample, seq: 2, ...fault })
+    send(c.ws, { ...sample, seq: 3, queued: 2 })
+    await waitUntil(() => read().sample?.seq === 3)
+    expect(read()).toMatchObject({ state: "fresh", gaps: 1 })
+    expect(JSON.stringify(read())).not.toContain(session)
+    expect(h.hub.nodeStatus(nodeId).load).toEqual({ running: 1, queued: 2 })
+    now += 61_000
+    send(c.ws, { ...sample, seq: 4 })
+    send(c.ws, { t: "turn.load", running: 2, queued: 0 })
+    const check = h.hub.rpc(nodeId, "inspect", {}, 2000)
+    const rpc = await waitFrame(c, f => f.t === "rpc")
+    send(c.ws, { t: "rpc.result", id: rpc.id, ok: false, error: { code: "daemon_host_busy" },
+      receipt: { session, seq: 1 } })
+    await expect(check).rejects.toMatchObject({ code: "daemon_host_busy" })
+    expect(read()).toMatchObject({ state: "stale", sample: { seq: 3 }, commands: [{ state: "rejected" }] })
+    expect(h.hub.nodeStatus(nodeId).load).toBeUndefined()
+    expect(h.hub.overview(nodeId, generation + 1)).toEqual({ state: "offline", gaps: 0, commands: [] })
+    c.close()
+  } finally { await h.close() }
+})
+
+it("指令结果必须关联当前连接、序号及接收回执；断线后未知结果不自动重发", async () => {
+  const h = await startHub()
+  try {
+    const { token, nodeId } = await pairDaemon(h)
+    const connect = async () => {
+      const c = raw(h.url, `Bearer ${token}`)
+      await c.opened
+      send(c.ws, { ...fakeHello(), turns: true, telemetry: true, controlV1: true })
+      const welcome = await waitFrame(c, f => f.t === "welcome")
+      return { c, session: welcome.controlV1, generation: welcome.generation }
+    }
+    const { c, session, generation } = await connect()
+    const view = () => h.hub.overview(nodeId, generation)
+    const result = h.hub.rpc(nodeId, "install", { preset: "zcode" }, 5000)
+    const { id } = await waitFrame(c, f => f.t === "rpc")
+    const ack = { t: "rpc.accepted", id, receipt: { session, seq: 1 } }
+    const reply = { ...ack, t: "rpc.result", ok: true, result: "wrong" }
+    send(c.ws, reply)
+    send(c.ws, { ...ack, id: randomUUID() })
+    send(c.ws, ack)
+    send(c.ws, ack)
+    for (const receipt of [null, { session, seq: 2 }, { session: randomUUID(), seq: 1 }]) send(c.ws, { ...reply, receipt })
+    await waitUntil(() => view().commands[0]?.state === "accepted")
+    send(c.ws, { ...reply, result: "private" })
+    await expect(result).resolves.toBe("private")
+    expect(view().commands[0]).toMatchObject({ state: "succeeded", acceptedMs: expect.any(Number), elapsedMs: expect.any(Number) })
+    expect(JSON.stringify(view())).not.toMatch(/private|zcode/)
+    const next = h.hub.rpc(nodeId, "refreshTelemetry", {}, 1000)
+    const current = await waitFrame(c, f => f.t === "rpc" && f.id !== id)
+    send(c.ws, reply)
+    send(c.ws, { ...ack, id: current.id, receipt: { session, seq: 2 } })
+    send(c.ws, { ...reply, id: current.id, receipt: { session, seq: 2 } })
+    await expect(next).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.FAILED })
+    await expect(h.hub.rpc(nodeId, "refreshTelemetry", {}, 1000)).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.BUSY })
+    const lost = expect(h.hub.rpc(nodeId, "inspect", {}, 2000)).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.OFFLINE })
+    const checking = await waitFrame(c, f => f.method === "inspect")
+    send(c.ws, { ...ack, id: checking.id, receipt: { session, seq: 3 } })
+    await waitUntil(() => view().commands[0]?.state === "accepted")
+    const replacement = await connect()
+    await lost
+    expect(view()).toMatchObject({ state: "waiting", commands: [{ state: "unknown" }, { state: "failed" }, { state: "succeeded" }] })
+    expect(replacement.c.frames.some(f => f.t === "rpc")).toBe(false)
+    replacement.c.close()
+  } finally { await h.close() }
+})
+
+it("重新配对凭据生效时立即停止给上一代下发，未握手的旧连接也不能恢复", async () => {
+  const h = await startHub()
+  try {
+    const { pairing, token, nodeId } = await pairDaemon(h)
+    const pending = raw(h.url, `Bearer ${token}`)
+    await pending.opened
+    const code = h.pairings.create(101, { hostId: pairing.hostId }).code
+    const fresh = raw(h.url, `Pair ${code}`)
+    await fresh.opened
+    const paired = await waitFrame(fresh, f => f.t === "paired")
+    expect(paired.nodeId).toBe(nodeId)
+    expect(h.hub.isOnline(nodeId)).toBe(false)
+    await expect(h.hub.rpc(nodeId, "inspect", {}, 500)).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.OFFLINE })
+    send(fresh.ws, fakeHello())
+    await waitFrame(fresh, f => f.t === "welcome")
+    send(pending.ws, { ...fakeHello(), turns: true, telemetry: true, controlV1: true })
+    expect((await pending.closed).code).toBe(DAEMON_CLOSE.UNAUTHORIZED)
+    expect(h.hub.nodeStatus(nodeId).hello?.controlV1).toBeUndefined()
+    fresh.close()
   } finally { await h.close() }
 })

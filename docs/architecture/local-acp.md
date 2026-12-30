@@ -217,7 +217,7 @@ Windows 安装位置检测分两层：先查 PATH、`CLI_INSTALL_DIR`、`NVM_SYM
   │ 平台每 20 秒 ping；60 秒没有任何心跳或帧判定断线 │
 ```
 
-三类流量共用一条连接：连接级（`hello` / `welcome` / 升级协商）、RPC（`inspect` / `install` / `listDirs`）、流（每个 ACP 进程一条双向流）。RPC 方法登记在协议的封闭清单里：平台下发的只有方法名与参数，不是命令或脚本，未登记的方法一律回 `daemon_not_supported`。ACP 帧按行原样搬运，平台不解析、不改写。
+同一条 WebSocket 或同源 HTTP 长轮询连接承载握手、升级、遥测、固定 RPC、ACP 流及原生任务。方法登记在 `methods.ts`，未登记的方法一律拒绝。Daemon 0.35.0 双方协商 `controlV1` 后，指令有独立的接收回执和截止时间。电脑详情的 `GET /api/admin/acp/hosts/:hostId/telemetry` 仅读缓存，`POST` 仅接受空对象并执行一次即时采样。两者沿用电脑归属规则。详见[遥测与指令回执](daemon-connectors.md#遥测与指令回执)。
 
 ## 5. 证书、TLS 与接入监听
 

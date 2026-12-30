@@ -39,6 +39,7 @@ export interface DaemonRpcEntry<M extends DaemonRpcMethod> {
 export type DaemonRpcMethodTable = { readonly [M in DaemonRpcMethod]: DaemonRpcEntry<M> }
 
 export interface RpcDispatchOptions {
+  refreshTelemetry?: () => DaemonRpcResults["refreshTelemetry"]
   connected?: (preset: string) => Promise<boolean>
   desktopSettings?: DaemonRpcEntry<"desktopSettings">["handle"]
   codexSettings?: DaemonRpcEntry<"codexSettings">["handle"]
@@ -58,7 +59,7 @@ export interface DaemonRpcDispatch {
   /** 方法名是否已登记；未登记的一律回 daemon_not_supported。 */
   has(method: unknown): method is DaemonRpcMethod
   /** 执行并套上该方法的处理超时。 */
-  run(method: DaemonRpcMethod, params: unknown): Promise<unknown>
+  run(method: DaemonRpcMethod, params: unknown, onSettled?: () => void): Promise<unknown>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -94,6 +95,14 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
 
 export function createRpcDispatch(options: RpcDispatchOptions): DaemonRpcDispatch {
   const table: DaemonRpcMethodTable = {
+    refreshTelemetry: {
+      timeoutMs: 2000,
+      handle: async params => {
+        if (!options.refreshTelemetry || !isRecord(params) || Object.keys(params).length)
+          throw new RpcError(DAEMON_RPC_ERROR.NOT_ALLOWED, "采样请求无效")
+        return options.refreshTelemetry()
+      },
+    },
     desktopSettings: {
       timeoutMs: 5000,
       handle: options.desktopSettings ?? (async () => ({ state: "unavailable" })),
@@ -141,6 +150,11 @@ export function createRpcDispatch(options: RpcDispatchOptions): DaemonRpcDispatc
   return {
     // 只认表自己的键：`constructor`、`toString` 这类原型链上的名字不是方法。
     has: (method): method is DaemonRpcMethod => typeof method === "string" && Object.prototype.hasOwnProperty.call(table, method),
-    run: (method, params) => withTimeout<unknown>(table[method].handle(params), timeouts[method] ?? table[method].timeoutMs),
+    run(method, params, onSettled) {
+      // Timing out a response cannot cancel arbitrary filesystem work. Keep the
+      // worker slot until the handler itself settles, even across a reconnect.
+      const work = (async (): Promise<unknown> => table[method].handle(params))()
+      return withTimeout(work.finally(onSettled), timeouts[method] ?? table[method].timeoutMs)
+    },
   }
 }

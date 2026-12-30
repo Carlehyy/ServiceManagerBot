@@ -519,6 +519,7 @@ describe("授权分类与成员可用路由", () => {
       "/api/admin/acp/hosts/:hostId/default",
       "/api/admin/acp/hosts/:hostId/autoUpgrade",
       "/api/admin/acp/hosts/:hostId/upgrade",
+      "/api/admin/acp/hosts/:hostId/telemetry",
       "/api/admin/acp/directories",
     ]
     for (const template of added) {
@@ -610,4 +611,24 @@ it("同域 HTTPS 升级只接受可信反代转发的节点令牌，不接受浏
   expect(check.json().offer).toMatchObject({ version: "0.30.0", size: bytes.length })
   const response = await call({ "x-smbot-phase": "download", "x-smbot-transfer": check.json().transferId })
   expect(response.rawPayload.equals(bytes)).toBe(true)
+})
+
+it("电脑遥测只接受本人或管理员读取，刷新拒绝自选方法，旧版或离线不下发指令", async () => {
+  const w = await setup()
+  const url = "/api/admin/acp/hosts/pc-a/telemetry"
+  expect((await w.get("", url)).statusCode).toBe(401)
+  for (const host of ["pc-b", "not-found"]) {
+    const other = url.replace("pc-a", host)
+    expect((await w.get(w.member, other)).json()).toEqual({ ok: false, error: NO_HOST })
+    expect((await w.post(w.member, other, {})).statusCode).toBe(404)
+  }
+  expect((await w.get(w.member, url)).json().overview).toEqual({ state: "offline", gaps: 0, commands: [] })
+  expect((await w.post(w.member, url, {})).statusCode).toBe(409)
+  const pairing = await w.post(w.member, pairingUrl, { hostId: "pc-a" })
+  await w.connect(pairing.json().pairingCode)
+  expect((await w.post(w.member, url, { method: "install", params: {} })).statusCode).toBe(400)
+  expect((await w.post(w.member, url, {})).statusCode).toBe(409)
+  const response = await w.get(w.admin, url)
+  expect(response.headers["cache-control"]).toBe("no-store")
+  expect(response.json().overview).toMatchObject({ state: "unsupported", connection: { transport: "websocket" }, gaps: 0, commands: [] })
 })

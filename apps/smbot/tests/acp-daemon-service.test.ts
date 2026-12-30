@@ -292,7 +292,7 @@ describe("配对完成、重新配对与撤销", () => {
 
     const paired = await rePair(h, 1, hostId, { computerName: "WORK-PC-2" })
     second = paired.daemon
-    // 重新配对的握手就是新连接完成握手：旧连接以 4002 关闭，同一节点只保留新连接。
+    // 重新配对生效时旧连接以 4002 关闭，同一节点只保留新连接。
     expect((await first.waitClosed()).code).toBe(4002)
     expect(h.service.hub!.nodeStatus(h.service.nodes.byHost(hostId)!.nodeId))
       .toMatchObject({ online: true, hello: { computerName: "WORK-PC-2" } })

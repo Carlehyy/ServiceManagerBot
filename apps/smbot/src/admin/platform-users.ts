@@ -59,6 +59,7 @@ export const MEMBER_ROUTE_TEMPLATES: readonly string[] = [
   "/api/admin/acp/hosts/:hostId/default",
   "/api/admin/acp/hosts/:hostId/autoUpgrade",
   "/api/admin/acp/hosts/:hostId/upgrade",
+  "/api/admin/acp/hosts/:hostId/telemetry",
   "/api/admin/acp/assistants/:id/welink-identity",
   "/api/admin/digital-employee/agents",
   "/api/admin/digital-employee/agents/:id/models",
