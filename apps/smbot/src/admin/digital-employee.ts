@@ -1013,7 +1013,13 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     auditSharedRun(username, agent, conversation.ownerId)
     let done: Promise<void>
     const selected = !agent.openbot && conversation.ownerId === agent.ownerId && conversation.model
-    const catalog = selected && !agent.openbot && hasDirectory(agent) ? directory.selection(agent, selected) : undefined
+    // The isolated probe can omit private providers loaded by the bound writer.
+    // Send the exact selection to that writer, which must verify it before prompt.
+    // New sessions and preference changes still require catalog membership.
+    const nativeSelection = target && binding === target.scope && selected === target.model &&
+      deps.acpDaemon?.hub?.nodeStatus(target.nodeId).hello?.sessionOwnership
+    const catalog = selected && !nativeSelection && !agent.openbot && hasDirectory(agent)
+      ? directory.selection(agent, selected) : undefined
     if (selected && catalog && !resolveModelId(agent.profile.preset, catalog.ids, selected)) {
       store.finishRun(conversation.id, active.replyId, "所选模型已不可用，请重新选择模型", "failed")
       done = Promise.resolve()

@@ -2954,3 +2954,42 @@ it.each(["codex","zcode","deepseek"] as const)("%s 旧会话按原生设置续�
     expect(s.store.get(only,ownerId)?.model).toBe("later")
   } finally {await s.close()}
 })
+
+it.each(["codex", "zcode", "deepseek"] as const)("%s 本人已绑定的原生模型不被隔离探测目录误判为已删除", async preset => {
+  const ownerId = OWNER.id, id = "bound-directory", hostId = "mac"
+  const agent = makeAgent(ownerId, {
+    id, nodeGeneration: 1, host: { id: hostId, name: hostId, ownerId, kind: "daemon", os: "macos" },
+    profile: { id, name: id, ownerId, hostId, cwd: "/project", preset },
+  })
+  type Command = import("../src/agent/acp/turn-protocol.js").TurnCommand
+  type State = import("../src/agent/acp/turn-protocol.js").TurnState
+  const starts: Command[] = []
+  const hub = {
+    onTurn: undefined as ((node: string, state: State) => void) | undefined,
+    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, employeeChecks: true, ownerTurns: true,
+      sessionControls: true, sessionGuards: true, isolatedSelection: true, sessionOwnership: true } }),
+    sendTurn: (_: string, cmd: Command) => { if (cmd.t === "turn.start") starts.push(cmd); return true },
+  }
+  const daemon = { hub, generation: () => 1, nodes: { byHost: () => ({ nodeId: hostId, generation: 1, ownerId }) } }
+  const s = await start({ agent, acpDaemon: daemon as never })
+  try {
+    const c = s.store.create(ownerId, id, "桌面模型")
+    const url = CONVERSATIONS + "/" + c.id + "/messages"
+    await s.post(url, { clientMessageId: "initial-probe", text: "hello" })
+    const first = starts[0]!
+    const selection = { model: "native-only", thought: "low" }
+    hub.onTurn!(hostId, { t: "turn.state", id: first.id, scope: first.scope, seq: 2, status: "complete", text: "ok", bound: true, selection })
+    await s.waitForRun(c.id)
+    expect(s.store.get(c.id, ownerId)).toMatchObject(selection)
+    const list = await s.get(AGENTS + "/" + id + "/models?directory=1&refresh=1")
+    expect(list.json().ids).toEqual(["demo/test", "demo/fast"])
+    await s.post(url, { clientMessageId: "followup-probe", text: "continue" })
+    expect(starts).toHaveLength(2)
+    const next = starts[1]!
+    expect(next).toMatchObject({ ...selection, scope: first.scope, required: true })
+    hub.onTurn!(hostId, { t: "turn.state", id: next.id, scope: next.scope, seq: 2, status: "failed", text: "", bound: true, error: "acp_model_unavailable" })
+    await s.waitForRun(c.id)
+    expect(s.store.messages(c.id).at(-1)?.status).toBe("failed")
+    expect(starts).toHaveLength(2)
+  } finally { await s.close() }
+})
