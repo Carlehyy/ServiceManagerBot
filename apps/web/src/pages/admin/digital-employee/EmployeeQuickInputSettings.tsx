@@ -102,7 +102,7 @@ export function EmployeeQuickInputSettings({ open, onClose, snapshot, onSave, re
       setError('')
       onClose()
     }}>
-      <DialogContent className="sm:max-w-lg" aria-describedby={undefined} showCloseButton={!saving} returnFocusTo={returnFocusTo}
+      <DialogContent className="grid-cols-1 sm:max-w-lg" aria-describedby={undefined} showCloseButton={!saving} returnFocusTo={returnFocusTo}
         onEscapeKeyDown={event => {
           if (event.isComposing || lock.current) event.preventDefault()
           else if (editor) { event.preventDefault(); showList() }

@@ -20,6 +20,7 @@ export function EmployeeQuickInputs({ username, disabled, onInsert }: {
   onInsert: (content: string) => boolean
 }) {
   const [state, setState] = useState<QuickInputsState>({ status: 'loading' })
+  const [open, setOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const request = useRef(0)
@@ -42,6 +43,11 @@ export function EmployeeQuickInputs({ username, disabled, onInsert }: {
     setState({ status: 'ready', snapshot })
   }
 
+  function changeMenu(nextOpen: boolean) {
+    setOpen(nextOpen)
+    if (nextOpen) void load()
+  }
+
   function closeMenu(event: Event) {
     const action = menuExit.current
     menuExit.current = null
@@ -51,8 +57,13 @@ export function EmployeeQuickInputs({ username, disabled, onInsert }: {
 
   const snapshot = state.status === 'ready' ? state.snapshot : null
   return <>
-    <DropdownMenu modal={false} onOpenChange={open => { if (open) void load() }}>
-      <DropdownMenuTrigger asChild>
+    <DropdownMenu modal={false} open={open} onOpenChange={changeMenu}>
+      <DropdownMenuTrigger asChild
+        onPointerDown={event => {
+          // Finish the trigger click before exposing items to the pointer release.
+          if (event.button === 0 && !event.ctrlKey) event.preventDefault()
+        }}
+        onClick={event => { if (!event.ctrlKey) changeMenu(!open) }}>
         <Button ref={trigger} type="button" variant={island ? 'ghost' : 'outline'} size="icon-sm" disabled={disabled}
           aria-label="快捷内容" title="快捷内容"><Zap aria-hidden /></Button>
       </DropdownMenuTrigger>
