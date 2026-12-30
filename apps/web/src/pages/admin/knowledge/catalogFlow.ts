@@ -25,9 +25,8 @@ export function catalogRows(data: KnowledgeLibrariesResult | null, view: Catalog
   const matches = (l: KnowledgeLibrary) =>
     (view.category === '全部类型' || (l.category ?? defaultCategory) === view.category) &&
     [l.name, l.description].some(value => value?.toLowerCase().includes(query))
-  const inTrash = view.scope === '回收站'
-  const items = (inTrash ? data?.trash ?? [] : accessibleLibraries(data)).filter(l =>
-    matches(l) && (inTrash || view.access === '全部权限' || accessOf(l) === view.access)
+  const items = accessibleLibraries(data).filter(l =>
+    matches(l) && (view.access === '全部权限' || accessOf(l) === view.access)
       && (view.scope !== '星标' || view.starred.includes(l.id)),
   )
   items.sort((a, b) => {

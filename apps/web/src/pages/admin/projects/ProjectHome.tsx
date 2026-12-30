@@ -34,21 +34,21 @@ function Deliveries({ rows, edit }: { rows: Row[]; edit: (editor: Editor) => voi
         {rows.length ? (
           <ul className="divide-y">
             {rows.map((task, index) => (
-              <li key={task.id} className="flex min-w-0 items-center gap-2 py-1.5">
+              <li key={task.id} className="flex min-w-0 items-center gap-2 py-px">
                 {index < rankVariants.length && <Badge variant={rankVariants[index]} className="shrink-0">Top{index + 1}</Badge>}
                 <div className="flex min-w-0 flex-1 flex-col items-start">
-                  <Button type="button" size="sm" variant="ghost" className="max-w-full" title={task.title}
+                  <Button type="button" size="xs" variant="ghost" className="max-w-full" title={task.title}
                     onClick={() => edit({ type: 'detail', task })}>
                     <span className="truncate">{task.title}</span>
                     {task.milestone && <Badge variant="info-light">里程碑</Badge>}
                   </Button>
-                  <span className="max-w-full truncate ps-2 text-xs text-muted-foreground">{task.project.name}</span>
+                  <span className="max-w-full truncate ps-2 text-xs leading-none text-muted-foreground">{task.project.name}</span>
                 </div>
                 <time dateTime={task.due} className="shrink-0 text-xs text-muted-foreground tabular-nums">{task.due}</time>
               </li>
             ))}
           </ul>
-        ) : <p className="py-8 text-center text-sm text-muted-foreground">未来 7 天暂无待交付任务</p>}
+        ) : <p className="grid min-h-full place-items-center text-center text-sm text-muted-foreground">未来 7 天暂无待交付任务</p>}
       </CardContent>
     </Card>
   )
@@ -69,7 +69,7 @@ export function Home({ data, selected, edit, go }: {
   return (
     <>
       <div className="@container">
-        <div className="grid min-w-0 grid-rows-[auto_repeat(2,20rem)] gap-3 @min-[36rem]:grid-cols-2 @min-[36rem]:grid-rows-[auto_20rem] @min-[54rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1fr)] @min-[54rem]:grid-rows-[20rem]">
+        <div className="grid min-w-0 grid-rows-[auto_repeat(2,11rem)] gap-3 @min-[36rem]:grid-cols-2 @min-[36rem]:grid-rows-[auto_11rem] @min-[54rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1fr)] @min-[54rem]:grid-rows-[11rem]">
           <Card size="sm" className="min-w-0 @min-[36rem]:col-span-2 @min-[54rem]:col-span-1">
             <CardContent className="grid flex-1 auto-rows-fr grid-cols-2 gap-1 @min-[36rem]:grid-cols-4 @min-[54rem]:grid-cols-2">
               {metrics.map(({ key, Icon }) => {
@@ -77,16 +77,16 @@ export function Home({ data, selected, edit, go }: {
                 const total = key === 'all' ? data.projects.length : groups[key].length
                 return (
                   <Button key={key} type="button" variant="ghost"
-                    className="h-auto min-h-16 min-w-0 cursor-pointer flex-col items-stretch gap-1 whitespace-normal aria-pressed:bg-accent aria-pressed:text-accent-foreground"
+                    className="h-auto min-h-16 min-w-0 cursor-pointer flex-col items-stretch gap-0.5 whitespace-normal aria-pressed:bg-accent aria-pressed:text-accent-foreground"
                     aria-pressed={active} onClick={() => select(active ? 'all' : key)}>
-                    <span className="flex items-center gap-1.5"><Icon aria-hidden />{overviewLabels[key]}</span>
+                    <span className="flex items-center gap-1.5 leading-4"><Icon aria-hidden />{overviewLabels[key]}</span>
                     <span className="flex items-center gap-1 text-xs tabular-nums">
-                      <span className="text-2xl font-semibold tracking-tight">{total}</span>
+                      <span className="text-xl font-semibold leading-none tracking-tight">{total}</span>
                       <span className="me-auto text-muted-foreground">{key === 'all' ? '个项目' : key === 'milestones' ? '项总计' : '项任务'}</span>
                       {active && <Check aria-hidden />}
                     </span>
                     {key === 'milestones' && (
-                      <span className="text-start text-xs text-muted-foreground tabular-nums">
+                      <span className="text-start text-xs leading-tight text-muted-foreground tabular-nums">
                         已完成 {completedMilestones} · 剩余 {total - completedMilestones}
                       </span>
                     )}

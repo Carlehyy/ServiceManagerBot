@@ -94,14 +94,14 @@ const results: KnowledgeSearchResult[] = [
 describe('知识治理首屏', () => {
   const html = renderToStaticMarkup(createElement(KnowledgePage))
 
-  it('目录搜索在左侧，显示方式、回收站与排序在右侧', () => {
+  it('目录搜索在左侧，回收站以文字按钮打开抽屉', () => {
     expect(html).toMatch(/<h1[^>]*id="knowledge-library-heading"[^>]*class="sr-only"[^>]*>知识库<\/h1>/)
     expect(html).toContain('搜索知识库')
     expect(html).toMatch(/aria-label="搜索知识库".*aria-label="按权限筛选".*aria-label="按知识库类型筛选"/s)
     expect(html).not.toContain('aria-label="知识库范围"')
-    expect(html).toMatch(/aria-label="列表展示".*aria-label="卡片展示".*aria-label="回收站".*aria-label="知识库排序，最近更新"/s)
+    expect(html).toMatch(/aria-label="列表展示".*aria-label="卡片展示".*data-slot="sheet-trigger"[^>]*>回收站<.*新建知识库/s)
     expect(html).toContain('正在加载知识库')
-    expect(html).toMatch(/aria-label="搜索知识库".*aria-label="知识库排序，最近更新".*新建知识库/s)
+    expect(html).not.toContain('aria-label="知识库排序')
     expect(html).not.toContain('aria-label="刷新"')
     expect(html).not.toContain('aria-label="最近知识库"')
   })
@@ -565,20 +565,17 @@ describe('成员目录与详情', () => {
     expect(markup).not.toMatch(/aria-label="共享 (产品手册|网点服务规范)"/)
     expect(markup).toMatch(/共享 我的知识库.*添加星标 我的知识库.*更多操作 我的知识库.*打开 我的知识库/s)
   })
-  it('回收站与全部、星标隔离，只提供恢复操作，保留搜索和类型筛选', () => {
+  it('已删除知识库只进入回收站，目录搜索和星标均不显示', () => {
     const item = { ...privateLibrary, id: 'trash', name: '交接手册', sharedCount: 2, category: '操作流程' as const,
       remainingDays: 12, expiresAt: '2027-01-01T00:00:00Z', trashRevision: 'b'.repeat(64) }
     const source = { ...data, trash: [item] }
-    const view = { ...initialCatalog, scope: '回收站', starred: ['trash'], query: '交接', access: '共享给我 · 仅查看' }
-    for (const scope of ['全部', '星标']) expect(catalogRows(source, { ...view, scope }).items).not.toContain(item)
-    expect(catalogRows(source, { ...view, category: '专业知识' }).items).toEqual([])
+    const view = { ...initialCatalog, starred: ['trash'], query: '交接', sort: '名称升序' }
+    for (const scope of ['全部', '星标']) expect(catalogRows(source, { ...view, scope }).items).toEqual([])
     const markup = renderToStaticMarkup(createElement(Catalog, {
       data: source, error: '', refresh: async () => {}, open: noop, view, update: noop, refreshing: false,
     }))
-    expect(markup).toContain('剩余 12 天')
-    expect(markup).toContain('恢复后共享给 2 人')
-    expect(markup).toContain('恢复知识库 交接手册')
-    expect(markup).not.toMatch(/打开 交接手册|共享 交接手册|更多操作|添加星标|新建知识库|按权限筛选/)
+    expect(markup).toMatch(/data-slot="sheet-trigger"[^>]*>回收站</)
+    expect(markup).not.toMatch(/交接手册|剩余 12 天|恢复知识库|data-slot="sheet-content"/)
   })
   it('个人库才有共享入口，逐行显示协作权限，缺失的统计不显示为零', () => {
     const markup = renderToStaticMarkup(createElement(Catalog, {

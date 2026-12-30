@@ -48,8 +48,8 @@ export function Overview({ rows, today }: { rows: Row[]; today: string }) {
           <ChartContainer className="aspect-auto min-h-0 w-full flex-1" config={series} aria-label="近 7 天任务总体进度">
             <LineChart data={points} margin={{ left: 4, right: 8, top: 5, bottom: 0 }}>
               <CartesianGrid vertical={false} strokeDasharray="3 3" />
-              <XAxis tick={axisTick} dataKey="label" axisLine={false} tickLine={false} minTickGap={8} interval="preserveStartEnd" />
-              <YAxis tick={axisTick} allowDecimals={false} axisLine={false} tickLine={false} width="auto" />
+              <XAxis tick={axisTick} dataKey="label" axisLine={false} tickLine={false} height={22} minTickGap={8} interval="preserveStartEnd" />
+              <YAxis tick={axisTick} tickCount={3} allowDecimals={false} axisLine={false} tickLine={false} width="auto" />
               <ChartTooltip content={<ChartTooltipContent />} />
               {keys.filter((key) => visible.includes(key)).map((key) => (
                 <Line key={key} dataKey={key} type="linear" stroke={series[key].color} strokeWidth={2}
@@ -57,7 +57,7 @@ export function Overview({ rows, today }: { rows: Row[]; today: string }) {
               ))}
             </LineChart>
           </ChartContainer>
-        ) : <p className="py-8 text-center text-sm text-muted-foreground">暂无任务</p>}
+        ) : <p className="grid flex-1 place-items-center text-center text-sm text-muted-foreground">暂无任务</p>}
       </CardContent>
     </Card>
   )
