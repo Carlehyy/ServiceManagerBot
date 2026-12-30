@@ -1,17 +1,17 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { AssistantLauncher, assistantState, heatLevel } from './assistant-launcher'
+import { AssistantLauncher, assistantState, heatLevel, type Activity } from './assistant-launcher'
 import { TooltipProvider } from './ui/tooltip'
 
 describe('超级助理常驻入口', () => {
   const delegated = { run: { state: 'running' as const, text: '私人问题' }, executor: { name: '执行者姓名' } }
-  function render(compact: boolean, name = '团团') {
+  const activity: Activity = { today: '2026-12-24', counts: [...Array(27).fill(0), 9] }
+  function render(compact: boolean, name = '团团', status: Parameters<typeof assistantState>[0] = delegated, sending = true) {
     return renderToStaticMarkup(createElement(TooltipProvider, null, createElement(AssistantLauncher, {
-      name, compact, retry: () => {}, activity: { today: '2026-12-24', counts: [...Array(27).fill(0), 9] }, state: assistantState(delegated, true), mode: 'minimized', trigger: { current: null }, toggle: () => {},
+      name, compact, retry: () => {}, activity, state: assistantState(status, sending), mode: 'minimized', trigger: { current: null }, toggle: () => {},
     })))
   }
-
   it('发送请求先显示处理中，服务端排队和连接异常优先，结束后恢复待命', () => {
     expect(assistantState({}, true)).toBe('running')
     expect(assistantState({ run: { state: 'queued' } }, true)).toBe('queued')
@@ -22,7 +22,7 @@ describe('超级助理常驻入口', () => {
     const html = render(compact)
     expect(html).toContain('团团')
     expect(html).not.toContain('小满')
-    expect(html).toContain('兴奋')
+    expect(html).toContain('叼去了')
     expect(html).toContain('继续对话')
     expect(html).not.toContain(delegated.run.text)
     expect(html).not.toContain(delegated.executor.name)
@@ -38,5 +38,22 @@ describe('超级助理常驻入口', () => {
     expect(html).toContain('今天 · 9 轮')
     expect(render(true)).not.toContain('data-level')
     expect([0, 1, 2, 3, 4, 7, 8, 29].map(heatLevel)).toEqual([0, 1, 2, 2, 3, 3, 4, 4])
+  })
+  it.each([
+    ['排队时伏低盯着', { run: { state: 'queued' as const } }, true, 'stalk', '盯着呢'],
+    ['处理时蓄势待发', {}, true, 'hunt', '追着呢'],
+    ['委派时叼着走开', delegated, true, 'carry', '叼去了'],
+    ['连不上时躲进纸箱', null, true, 'box', '躲起来了'],
+    ['空闲时端坐', {}, false, 'idle', '惬意'],
+  ] as const)('%s', (_, status, sending, pose, mood) => {
+    for (const compact of [true, false]) {
+      const html = render(compact, '团团', status, sending)
+      expect(html).toContain(`data-pose="${pose}"`)
+      expect(html).toContain(mood)
+    }
+  })
+  it('不再用人的情绪词给猫贴心情', () => {
+    const html = [render(false, '团团', delegated, true), render(false, '团团', {}, true), render(false, '团团', null, true), render(false, '团团', { run: { state: 'queued' } }, true)].join()
+    for (const word of ['干劲十足', '兴奋', '有点慌', '期待']) expect(html).not.toContain(word)
   })
 })

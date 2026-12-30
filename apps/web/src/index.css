@@ -890,21 +890,24 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   --cat-iris: #77b693;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .assistant-cat:not([data-mood="rest"]) .cat-eyes {
+  .assistant-cat .cat-eyes {
     transform-origin: 40px 36px;
     animation: cat-blink 6s linear infinite;
   }
-  .assistant-cat:not([data-mood="rest"]) .assistant-tail {
+  .assistant-cat .assistant-tail {
     transform-origin: 88px 72px;
     animation: cat-swish 4s ease infinite;
   }
-  .assistant-cat .cat-head {
-    transform-origin: 40px 56px;
+  .assistant-cat .cat-head, .assistant-cat .cat-torso, .assistant-cat .cat-collar {
     transition: transform 200ms cubic-bezier(0.22,1,0.36,1);
   }
+  .assistant-cat .cat-head { transform-origin: 40px 56px; }
+  .assistant-cat .cat-collar { transform-origin: 40px 60px; }
   .assistant-pet:is(:hover, :focus-visible) .cat-head { transform: translateY(-2px) rotate(6deg); }
-  .assistant-cat[data-mood="work"] .cat-head { animation: cat-nod 1s ease infinite; }
-  .assistant-cat[data-mood="work"] .assistant-tail { animation-duration: 2s; }
+  .assistant-cat[data-pose="hunt"] .assistant-tail { animation-duration: 2s; }
+  .assistant-cat[data-pose="stalk"] .assistant-tail { animation-duration: 3s; }
+  /* 踩奶和看鸟时尾巴不动，同一画面最多保留三个循环动画。 */
+  .assistant-cat[data-pose="knead"] .assistant-tail, .assistant-cat[data-pose="watch"] .assistant-tail { animation: none; }
 }
 @keyframes cat-blink {
   0%, 48%, 52%, 92%, 96%, 100% { transform: scaleY(1); }
@@ -914,10 +917,6 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   0%, 60%, 100% { transform: rotate(0deg); }
   28% { transform: rotate(-14deg); }
   74% { transform: rotate(-7deg); }
-}
-@keyframes cat-nod {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(3px) rotate(-4deg); }
 }
 /* The header opens chat. Keep the cat and activity calendar independent. */
 .assistant-chat::after {
@@ -1037,6 +1036,72 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   50.1%, 90.1% { transform: translate(17px,0) scale(.66,.61); }
   63% { transform: translate(0,-26px) scale(.72) rotate(5deg); }
 }
+
+/* 新姿势的形体不依赖动效：减少动效时仍保持母鸡蹲、伏低、纸箱等姿势，只是不动。 */
+.assistant-cat[data-pose="loaf"] .cat-torso { transform-origin: 62px 85px; transform: scale(1.06,.8); }
+.assistant-cat[data-pose="loaf"] .cat-head, .assistant-cat[data-pose="loaf"] .cat-collar { transform: translate(-2px,8px); }
+.assistant-cat[data-pose="stretch"] .cat-torso { transform-origin: 96px 85px; transform: rotate(-13deg) scale(1.06,.84); }
+.assistant-cat[data-pose="stretch"] .cat-head { transform: translate(-5px,-7px) rotate(9deg); }
+.assistant-cat[data-pose="stretch"] .cat-collar { transform: translate(-5px,-4px) rotate(7deg); }
+.assistant-cat[data-pose="knead"] .cat-torso { transform-origin: 60px 85px; transform: scale(1.07,.77); }
+.assistant-cat[data-pose="knead"] .cat-head { transform: translateY(9px) rotate(-4deg); }
+.assistant-cat[data-pose="knead"] .cat-collar { transform: translateY(6px); }
+.assistant-cat[data-pose="watch"] .cat-head { transform: rotate(8deg) translateY(-5px); }
+.assistant-cat[data-pose="stalk"] .cat-torso, .assistant-cat[data-pose="hunt"] .cat-torso { transform-origin: 60px 85px; transform: scale(1.04,.8); }
+.assistant-cat[data-pose="stalk"] .cat-head, .assistant-cat[data-pose="hunt"] .cat-head { transform: translate(-6px,10px) rotate(-4deg); }
+.assistant-cat[data-pose="stalk"] .cat-collar, .assistant-cat[data-pose="hunt"] .cat-collar { transform: translate(-5px,8px); }
+.assistant-cat[data-pose="stalk"] .assistant-tail { rotate: 20deg; }
+.assistant-cat[data-pose="hunt"] .assistant-tail { rotate: 14deg; }
+.assistant-cat[data-pose="gift"] .cat-head { transform: rotate(-4deg) translateY(-2px); }
+.assistant-cat[data-pose="carry"] .cat-head { transform: translate(-2px,3px); }
+.assistant-cat[data-pose="greet"] .cat-head { transform: translateY(-2px); }
+.assistant-cat[data-pose="purr"] .cat-head { transform: rotate(-7deg) translateY(-3px); }
+.cat-purr path { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .cat-wrap { transform-origin: 100px 80px; animation: cat-curl 4.8s ease-in-out infinite; }
+  .assistant-cat[data-pose="loaf"] .cat-torso { animation: cat-breathe-loop 3.2s ease-in-out infinite alternate; }
+  .assistant-cat[data-pose="stretch"] .cat-torso { animation: cat-arch 2.4s ease-in-out both; }
+  .assistant-cat[data-pose="stretch"] .cat-head { animation: cat-lift 2.4s ease-in-out both; }
+  .cat-yawn { transform-origin: 40px 48px; animation: cat-yawn 2.4s ease-in-out both; }
+  .cat-tail-up { transform-origin: 94px 70px; animation: cat-quiver 2.4s ease-in-out infinite; }
+  .cat-knead { animation: cat-press 1.6s ease-in-out infinite alternate; }
+  .cat-knead.cat-near { animation-direction: alternate-reverse; }
+  .assistant-cat[data-pose="knead"] .cat-head { animation: cat-nod-soft 3.2s ease-in-out infinite alternate; }
+  .assistant-cat[data-pose="watch"] .cat-pupil { animation: cat-roam 5.2s ease-in-out infinite alternate; }
+  .cat-bird { animation: cat-fly 5.2s ease-in-out both; }
+  .assistant-cat[data-pose="hunt"] .cat-actor { transform-origin: 34px 78px; animation: cat-wiggle 2.2s ease-in-out infinite; }
+  .cat-purr path { animation: cat-purr 1.8s ease-out infinite; }
+  .cat-purr path:nth-child(2) { animation-delay: -600ms; }
+  .cat-purr path:nth-child(3) { animation-delay: -1200ms; }
+  .assistant-cat[data-pose="purr"] .cat-head { animation: cat-purr-head 1.8s ease-in-out infinite; }
+  .assistant-cat[data-pose="greet"] .cat-head { animation: cat-bunt 1.5s ease-in-out 2; }
+  .assistant-cat[data-pose="greet"] .cat-eyes { animation: cat-slow-blink 3s ease-in-out both; }
+  .assistant-cat[data-pose="box"] .cat-head { animation: cat-peek 4.8s ease-in-out infinite; }
+}
+@keyframes cat-curl { 0%, 70%, 100% { transform: rotate(0); } 85% { transform: rotate(-4deg); } }
+@keyframes cat-breathe-loop { from { transform: scale(1.06,.8); } to { transform: scale(1.06,.84); } }
+@keyframes cat-arch { 0% { transform: rotate(0) scale(1.06,.8); } 40%, 100% { transform: rotate(-13deg) scale(1.06,.84); } }
+@keyframes cat-lift { 0% { transform: translate(-2px,8px); } 40%, 100% { transform: translate(-5px,-7px) rotate(9deg); } }
+@keyframes cat-yawn { 0%, 100% { transform: scaleY(.2); } 30%, 70% { transform: scaleY(1); } }
+@keyframes cat-quiver { 0%, 100% { transform: rotate(0); } 50% { transform: rotate(3deg); } }
+@keyframes cat-press { from { transform: translateY(0); } to { transform: translateY(-4px); } }
+@keyframes cat-nod-soft { from { transform: translateY(9px) rotate(-4deg); } to { transform: translateY(11px) rotate(-6deg); } }
+@keyframes cat-roam { from { transform: translate(-2px,-1px); } to { transform: translate(2px,-3px); } }
+@keyframes cat-fly {
+  0% { opacity: 0; transform: translate(-20px,12px); }
+  15%, 85% { opacity: 1; }
+  100% { opacity: 0; transform: translate(110px,4px); }
+}
+@keyframes cat-wiggle { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(1.6deg); } 75% { transform: rotate(-1.6deg); } }
+@keyframes cat-purr {
+  0% { opacity: 0; transform: translateY(4px); }
+  30% { opacity: .9; }
+  100% { opacity: 0; transform: translateY(-5px); }
+}
+@keyframes cat-purr-head { 0%, 100% { transform: rotate(-7deg) translateY(-3px); } 50% { transform: rotate(-9deg) translateY(-2px); } }
+@keyframes cat-bunt { 0%, 100% { transform: translateY(-2px); } 40% { transform: translate(-4px,2px) rotate(-8deg); } }
+@keyframes cat-slow-blink { 0%, 20%, 100% { transform: scaleY(1); } 32%, 70% { transform: scaleY(.08); } 84% { transform: scaleY(1); } }
+@keyframes cat-peek { 0%, 100% { transform: rotate(0); } 40% { transform: rotate(-4deg); } 70% { transform: rotate(3deg); } }
 
 /* 公开主页与登录页共用合光标志和深色品牌背景。 */
 #top {
