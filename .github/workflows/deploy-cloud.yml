@@ -87,6 +87,11 @@ jobs:
           digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/smbot-image.json")
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
 
+      - name: Verify the isolated release image
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: bash deploy/cloud/check-image.sh
+
       - name: Deploy and check container health
         env:
           GH_TOKEN: ${{ github.token }}
@@ -96,19 +101,37 @@ jobs:
           HOST_KEY: ${{ secrets.SMBOT_DEPLOY_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
-          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
-          if [ "$head" != "$GITHUB_SHA" ]; then
-            echo "A newer commit is on main. Skipping deployment of $GITHUB_SHA."
-            exit 0
-          fi
           : "${DEPLOY_HOST:?Missing deployment host}" "${DEPLOY_KEY:?Missing deployment key}" "${HOST_KEY:?Missing SSH host key}"
           umask 077
           ssh_dir=$(mktemp -d)
           trap 'rm -rf -- "$ssh_dir"' EXIT
           printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key"
           printf '%s\n' "$HOST_KEY" > "$ssh_dir/known_hosts"
-          printf '%s\n' "$IMAGE_DIGEST" "$GITHUB_ACTOR" "$GH_TOKEN" |
-            ssh -F none -T -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
-              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
-              -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
-              -l smbot-deploy -- "$DEPLOY_HOST"
+          deploy() {
+            printf '%s\n' "$IMAGE_DIGEST" "$GITHUB_ACTOR" "$GH_TOKEN" |
+              ssh -F none -T -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+                -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+                -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+                -l smbot-deploy -- "$DEPLOY_HOST"
+          }
+          for attempt in 1 2; do
+            head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+            if [ "$head" != "$GITHUB_SHA" ]; then
+              echo "A newer commit is on main. Skipping deployment of $GITHUB_SHA."
+              exit 0
+            fi
+            if deploy 2>&1 | tee "$ssh_dir/status"; then
+              exit 0
+            fi
+            # A cold start can outlast Compose's dependency deadline. Reuse
+            # precisely this digest, once, only after a confirmed rollback.
+            [[ "$attempt" == 1 ]] || exit 1
+            grep -Fq 'timeout waiting for dependencies' "$ssh_dir/status" || exit 1
+            if grep -Fq 'Rollback failed' "$ssh_dir/status"; then exit 1; fi
+            awk '/Checking rollback to / { rollback=1; next }
+                 rollback && /Container smbot-cloud-smbot-1 Healthy/ { healthy=1 }
+                 rollback && /Container smbot-cloud-daemon-1 Healthy/ { daemon=1 }
+                 END {exit !(healthy && daemon)}' "$ssh_dir/status" || exit 1
+            echo 'Verified rollback after dependency timeout. Retrying the same digest once.'
+            sleep 30
+          done
