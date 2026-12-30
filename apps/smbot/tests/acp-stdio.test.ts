@@ -329,6 +329,31 @@ describe("ACP stdio：elicitation 表单往返", () => {
     expect((await turn).text).toBe("第一段\n第二段")
   })
 
+  it.each([
+    ["write", "completed", "文件已写入"],
+    ["other", "completed", ""],
+    ["write", "pending", ""],
+    ["write", "failed", ""],
+  ])("ZCode 终稿后重放工具 %s %s 时区分旧回执和新操作", async (id, status, expected) => {
+    const { conn, written, deliver } = memoryAgent("zcode")
+    await conn.initialize(NEVER)
+    const sessionId = await conn.newSession(NEVER)
+    const ask = async (replay: boolean) => {
+      const turn = conn.prompt(sessionId, "report", NEVER, { finalOnly: true })
+      const update = (update: Entry) => deliver({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } })
+      if (replay) {
+        update({ sessionUpdate: "tool_call", toolCallId: "write", status: "pending" })
+        update({ sessionUpdate: "tool_call_update", toolCallId: "write", status: "completed" })
+      }
+      update({ sessionUpdate: "agent_message_chunk", messageId: "last", content: { type: "text", text: "文件已写入" } })
+      update({ sessionUpdate: "tool_call", toolCallId: id, status })
+      deliver({ jsonrpc: "2.0", id: written.at(-1)?.id, result: { stopReason: "end_turn" } })
+      return (await turn).text
+    }
+    expect(await ask(true)).toBe(expected)
+    expect(await ask(false)).toBe("")
+  })
+
   it("无消息编号也不把工具前的说明当最终回复", async () => {
     const { conn, written, deliver } = memoryAgent()
     await conn.initialize(NEVER)

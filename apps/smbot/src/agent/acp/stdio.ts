@@ -286,7 +286,7 @@ function proposedPlan(preset: string | undefined, params: Record<string, unknown
 
 interface ActivePrompt {
   plan?: string
-  final?: { messageId?: string; received: number; explicit: boolean }
+  final?: { messageId?: string; received: number; explicit: boolean; completed?: Set<string> }
   autonomous?: boolean
   ownerPermissions?: boolean
   onTool?: (update: Record<string, unknown>) => void
@@ -1806,7 +1806,19 @@ export class AcpConnection {
     const active = this.active
     if (!active || params.sessionId !== active.sessionId) return
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-      if (active.final && !active.final.explicit && update.sessionUpdate === "tool_call") this.resetAnswer(active)
+      // ZCode repeats completed calls when it reconciles session/messages
+      // after the final answer. An unseen call still starts a new boundary.
+      const final = active.final
+      let replay = false
+      const id = update.toolCallId
+      if (final && this.preset === "zcode" && typeof id === "string" && id.length > 0 && id.length <= 256) {
+        if (update.status === "completed") {
+          const completed = final.completed ??= new Set<string>()
+          replay = completed.has(id)
+          if (completed.size < 512) completed.add(id)
+        } else if (update.sessionUpdate === "tool_call" || update.status !== undefined) final.completed?.delete(id)
+      }
+      if (final && !final.explicit && !replay && update.sessionUpdate === "tool_call") this.resetAnswer(active)
       try { active.onTool?.(update) } catch { /* Optional progress cannot interrupt the prompt. */ }
       return
     }

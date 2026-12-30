@@ -686,6 +686,7 @@ export class TurnRunner {
         : restoring && ![ACP_ERROR.HOST_BUSY, ACP_ERROR.SELECTION_MISMATCH, ACP_ERROR.MODEL_UNAVAILABLE, ACP_ERROR.SESSION_BUSY, "codex_session_busy", "zcode_binding_invalid"].includes(code)
           ? "session_restore_failed"
           : code)
+      if (linked && submitted && !collision && code === "incomplete") state.error = "desktop_unconfirmed"
       if (collision) {
         state.status = submitted ? "interrupted" : "failed"
         state.text = ""
