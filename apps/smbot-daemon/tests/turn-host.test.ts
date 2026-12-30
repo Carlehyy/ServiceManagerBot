@@ -254,3 +254,157 @@ it("A modified request with a real launch ticket cannot submit or unlock a diffe
     await t.cleanup(runner)
   }
 }, 15000)
+
+it.skipIf(process.platform === "win32")(
+  "冻结执行者后隔离旧代，恢复调度且不补投，迟到回写无效",
+  async () => {
+    const t = setup()
+    let time = performance.now()
+    let runner = t.boot()
+    const worker = () => t.children[0]!
+    try {
+      runner.handle(t.frame)
+      await t.submitted()
+      worker().kill("SIGSTOP")
+      runner.close()
+      runner = t.boot()
+      runner.handle({ t: "turn.cancel", ...t.key })
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => time)
+      try {
+        for (let i = 0; i < 30; i++) {
+          time += 3000
+          await new Promise((resolve) => setTimeout(resolve, 330))
+          if (!runner.size) break
+        }
+        expect(runner.size).toBe(0)
+        expect(t.states.at(-1)).toMatchObject({ status: "interrupted", stop: "unconfirmed" })
+        const seq = t.states.at(-1)?.seq
+        worker().kill("SIGCONT")
+        clock.mockRestore()
+        await vi.waitFor(() => expect(worker().exitCode !== null || worker().signalCode !== null).toBe(true), {
+          timeout: 9000,
+        })
+        runner.replay()
+        expect(t.states.at(-1)).toMatchObject({ seq, stop: "unconfirmed" })
+        expect(t.prompt()).toBe("x")
+      } finally {
+        clock.mockRestore()
+      }
+    } finally {
+      if (worker()?.exitCode === null) worker().kill("SIGCONT")
+      await t.cleanup(runner)
+    }
+  },
+  32000,
+)
+
+it.skipIf(process.platform === "win32")(
+  "独立看门狗跨重启终止冻结的子进程，释放执行锁和 Agent 进程组",
+  async () => {
+    const { supervisedHost } = await import("../src/watchdog.js")
+    const t = setup()
+    let runner = t.boot((input) => {
+      t.children.push(
+        supervisedHost(input, ["--import", "tsx", "apps/smbot-daemon/tests/fixtures/task-worker.ts"], 300, 10),
+      )
+    })
+    try {
+      runner.handle(t.frame)
+      await t.submitted()
+      const pid = Number(readFileSync(t.file("pid"), "utf8"))
+      t.children[0]!.kill("SIGSTOP")
+      runner.close()
+      runner = t.boot()
+      runner.handle({ t: "turn.cancel", ...t.key })
+      await vi.waitFor(() => expect(runner.size).toBe(0), { timeout: 9500 })
+      expect(t.children[0]?.signalCode).toBe("SIGKILL")
+      await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 4500 })
+      expect(t.states.at(-1)?.stop).toBe("unconfirmed")
+      expect(t.prompt()).toBe("x")
+    } finally {
+      await t.cleanup(runner)
+    }
+  },
+  30000,
+)
+
+it("执行进程突然退出时，同时回收 ACP 另建会话的命令，保留无关进程", async () => {
+  const t = setup()
+  const other = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { detached: true, stdio: "ignore" })
+  const runner = t.boot()
+  let pid = 0
+  try {
+    writeFileSync(t.file("nest"), "yes")
+    runner.handle(t.frame)
+    await t.submitted()
+    pid = Number(readFileSync(t.file("nested"), "utf8"))
+    expect(pid).toBeGreaterThan(1)
+    expect(() => process.kill(pid, 0)).not.toThrow()
+    t.children[0]!.kill("SIGKILL")
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5500 })
+    expect(other.exitCode).toBe(null)
+    expect(other.signalCode).toBe(null)
+  } finally {
+    if (pid > 1)
+      try {
+        process.kill(pid, "SIGKILL")
+      } catch {}
+    other.kill("SIGKILL")
+    await t.cleanup(runner)
+  }
+}, 25000)
+
+it("冻结写事务期间断线无异常，重启等到写锁释放，原请求不会被重投", async () => {
+  const t = setup()
+  const runner = t.boot(() => {})
+  const db = new DatabaseSync(t.path)
+  try {
+    runner.handle(t.frame)
+    db.exec("BEGIN IMMEDIATE")
+    expect(() => runner.disconnected()).not.toThrow()
+    expect(runner.health({ pressure: "ok", effectiveSlots: 1 })).toMatchObject({
+      pressure: "storage",
+      effectiveSlots: 0,
+    })
+    let ready = false
+    const pending = TurnRunner.awaitJournal(t.frame.cwd, "fake", () => false).then(() => {
+      ready = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 320))
+    expect(ready).toBe(false)
+    db.exec("ROLLBACK")
+    await pending
+    expect(ready).toBe(true)
+    runner.handle(t.frame)
+    expect(t.launch).not.toHaveBeenCalled()
+    expect(t.children).toHaveLength(0)
+  } finally {
+    db.close()
+    await t.cleanup(runner)
+  }
+}, 9000)
+
+it("故障助手无法再次启动，冷却到期只允许一次真实试运行，成功解除", async () => {
+  const t = setup()
+  const runner = t.boot()
+  const db = new DatabaseSync(t.path)
+  try {
+    const { agentKey, TurnHealth } = await import("../src/turn-health.js")
+    const health = new TurnHealth(db)
+    const key = agentKey(t.frame)
+    for (let i = 0; i < 3; i++) health.finish(key, randomUUID(), "fault")
+    runner.handle(t.frame)
+    await vi.waitFor(() => expect(t.states.at(-1)).toMatchObject({ status: "failed", error: "agent_cooling" }))
+    expect(t.children).toHaveLength(0)
+    db.prepare("UPDATE turn_circuits SET retry_at=? WHERE key=?").run(Date.now() - 1, key)
+    writeFileSync(t.file("finish"), "")
+    runner.handle({ ...t.frame, id: randomUUID(), grantAt: Date.now() })
+    await t.submitted()
+    await vi.waitFor(() => expect(health.summary().open).toBe(0), { timeout: 8000 })
+    expect(t.prompt()).toBe("x")
+    expect(t.states.at(-1)).toMatchObject({ status: "complete" })
+  } finally {
+    db.close()
+    await t.cleanup(runner)
+  }
+}, 25000)

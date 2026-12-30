@@ -14,9 +14,16 @@ export const command = proof.extend({ issuedAt: counter, expiresAt: counter })
 export type Command = z.infer<typeof command>
 export type Receipt = z.infer<typeof proof>
 
-// Each sample is self-contained. Only the fixed numeric/boolean fields cross into the admin view.
+// Snapshot only. No process identifiers, user text, paths or diagnostic logs.
+const memory = counter.max(16_777_216)
+export const executionHealth = z.strictObject({
+  effectiveSlots: slots, pressure: z.enum(["ok","cpu","memory","disk","storage","unknown"]),
+  cpuPct: counter.max(100).optional(), diskMiB: counter.max(2147483647).optional(), availableMiB: memory.optional(),
+  peakTaskMiB: memory.optional(), suspect: slots, isolated: slots, recovering: counter.max(256),
+  open: counter, faults: counter.max(2111), rejoined: counter.max(2111),
+})
 export const telemetry = receipt.extend({
-  t: z.literal("telemetry"), sampledAt: counter,
+  t: z.literal("telemetry"), sampledAt: counter, health: executionHealth.optional(),
   running: slots, queued: slots, streams: slots, maxStreams: slots.positive(), rpcBusy: z.boolean(),
   rssMiB: counter.max(16_777_216), uptimeSec: counter,
   completed: counter, failed: counter, rejected: counter, reconnects: counter, suppressed: counter,
@@ -56,7 +63,7 @@ export class DeviceSession {
     if (!parsed.success) return
     const { session, t: _, ...sample } = parsed.data
     const prev = this.latest
-    if (session !== this.session || sample.sampledAt > now + CLOCK_TOLERANCE_MS ||
+    if ((sample.health && sample.health.effectiveSlots>sample.maxStreams) || session !== this.session || sample.sampledAt > now + CLOCK_TOLERANCE_MS ||
         sample.sampledAt < now - SAMPLE_TTL_MS || (prev && (sample.seq <= prev.seq ||
         sample.sampledAt < prev.sampledAt || sample.uptimeSec < prev.uptimeSec || sample.completed < prev.completed ||
         sample.failed < prev.failed || sample.rejected < prev.rejected || sample.reconnects < prev.reconnects ||

@@ -1,3 +1,4 @@
+import { replyProbe } from "../../src/watchdog.js"
 import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { silentLogger } from "../../src/log.js"
@@ -25,6 +26,10 @@ rl.on("line", line => {
  if (method==="session/prompt") {
    global.promptId=id
    fs.appendFileSync("prompt","x")
+   if(fs.existsSync("nest")){
+     const nested=require("node:child_process").spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore",detached:process.platform!=="win32"})
+     fs.writeFileSync("nested",String(nested.pid))
+   }
    fs.writeFileSync("pid",String(process.pid))
    const tick=setInterval(()=>{
      if(!fs.existsSync("finish")) return
@@ -35,6 +40,7 @@ rl.on("line", line => {
  }
 })`
 
+if(process.connected) { process.on("message",replyProbe);process.channel?.unref() }
 const input = await hostInput()
 const home = input.frame.cwd
 const runner = new TurnRunner({

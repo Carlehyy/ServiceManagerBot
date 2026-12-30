@@ -5,6 +5,7 @@
  * 用退出码表达结果。`process.exitCode` 而不是 `process.exit()`：常驻命令要等所有句柄关闭，
  * 直接退出会丢掉尚未落盘的日志。
  */
+import { replyProbe, watchTask } from "./watchdog.js"
 import { guardTask } from "./turn-guard.js"
 import { killProcessTree } from "./streams.js"
 import { managedScript, supervise, supervised } from "./posix-supervisor.js"
@@ -16,7 +17,12 @@ import { runCli, runTaskHost } from "./cli.js"
 
 async function main(): Promise<void> {
   if (process.argv[2] === "task-guard" && process.argv.length === 3) return guardTask(killProcessTree)
-  if (process.argv[2] === "task-host" && process.argv.length === 3) return runTaskHost()
+  if (process.argv[2] === "task-watch" && process.argv.length === 3) return watchTask()
+  if (process.argv[2] === "task-host" && process.argv.length === 3) {
+    process.on("message", replyProbe)
+    try { return await runTaskHost() } finally { process.off("message",replyProbe) }
+  }
+  if (supervised()) { process.on("message", replyProbe); process.channel?.unref() }
   if (process.platform === "darwin" && process.argv[2] === "desktop-sync") {
     const action = process.argv[3]
     if (action === "prepare") return prepareLive()

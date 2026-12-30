@@ -587,6 +587,10 @@ export class EmployeeTurns {
         return "无法确认 ZCode 会话归属，请检查目标电脑上的会话映射与工作目录，本轮未发送提问"
       case "session_restore_failed":
         return "原生会话恢复失败，请检查目标电脑上的会话和助手版本。未新建会话"
+      case "agent_cooling":
+        return "此助手近期连续执行异常或额度受限，已暂停接单。请稍后重试。"
+      case "worker_stalled":
+        return "执行进程持续无响应，已隔离。请先检查原会话中的执行结果，避免重复操作。"
       case "process_lost":
         return "电脑上的执行进程已停止，未收到完整回复"
       case "quota":

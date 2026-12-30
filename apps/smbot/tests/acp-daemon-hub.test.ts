@@ -1305,6 +1305,7 @@ it("遥测按连接递增，拒绝越界、时钟异常、计数器倒退和额�
     expect(read().state).toBe("waiting")
     send(c.ws, sample)
     for (const fault of [{ session: randomUUID() }, { seq: 1 }, { seq: Number.MAX_SAFE_INTEGER },
+      { health: {effectiveSlots:2, pressure:"ok", recovering:0, open:0, rejoined:0, faults:0, suspect:0, isolated:0} },
       { running: -1 }, { queued: 1.5 }, { streams: 33 }, { secret: "never" }, { rpcBusy: 0 },
       { completed: 1 }, { sampledAt: now + 6000 }, { sampledAt: now - 61000 }])
       send(c.ws, { ...sample, seq: 2, ...fault })
@@ -1402,9 +1403,10 @@ it("V2 安装期间可以查询状态，回执按 ID 匹配，旧代次和错序
     const { token, nodeId } = await pairDaemon(h)
     const c = raw(h.url, `Bearer ${token}`)
     await c.opened
-    send(c.ws, { ...fakeHello(), turns: true, telemetry: true, controlV1: true, controlV2: true })
+    send(c.ws, { ...fakeHello(), turns: true, telemetry: true, controlV1: true, controlV2: true, healthV1: true })
     const welcome = await waitFrame(c, f => f.t === "welcome")
     expect(welcome.controlV2).toBe(true)
+    expect(welcome.healthV1).toBe(true)
     const session = welcome.controlV1, generation = welcome.generation
     const install = h.hub.rpc(nodeId, "install", { preset: "zcode" }, 5000)
     void install.catch(() => {})
@@ -1422,9 +1424,10 @@ it("V2 安装期间可以查询状态，回执按 ID 匹配，旧代次和错序
     send(c.ws, { ...ack, t: "rpc.result", ok: true, receipt })
     send(c.ws, { t: "rpc.result", id: next.id, receipt, ok: true, result: {
       t: "telemetry", session, seq: 1, sampledAt: Date.now(), running: 0, queued: 0, streams: 0, maxStreams: 3,
+      health: {effectiveSlots:0,pressure:"disk",recovering:1,open:2,rejoined:0, faults:3,suspect:1,isolated:0},
       rpcBusy: true, rssMiB: 85, uptimeSec: 42, completed: 0, failed: 0, rejected: 0, reconnects: 0, suppressed: 0,
     } })
-    expect(await sample).toMatchObject({ rpcBusy: true })
+    expect(await sample).toMatchObject({ rpcBusy: true, health: {effectiveSlots:0,pressure:"disk",open:2} })
     expect(h.hub.overview(nodeId, generation).commands.find(x => x.method === "install")?.state).toBe("accepted")
     send(c.ws, { ...ack, t: "rpc.result", ok: true, result: "done" })
     expect(await install).toBe("done")

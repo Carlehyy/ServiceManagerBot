@@ -82,3 +82,44 @@ export async function monitorWorkers(root: number, signal: AbortSignal) {
     return false
   }
 }
+
+// Informational RSS only. Count the owned guard and descendants, never a
+// desktop session. Process lists and command lines are not logged or stored.
+export function treeMiB(root:number,rows:string){
+  const children=new Map<number,number[]>(),sizes=new Map<number,number>()
+  for(const line of rows.split("\n")){
+    const [pid,parent,kib]=line.trim().split(/\s+/).map(Number)
+    if(!pid || !parent || kib===undefined || !Number.isSafeInteger(kib) || kib<0)continue
+    const ids=children.get(parent)??[]
+    ids.push(pid)
+    children.set(parent,ids)
+    sizes.set(pid,kib)
+  }
+  if(!sizes.has(root))return
+  const found=new Set([root])
+  let sum=0
+  for(const id of found){
+    sum+=sizes.get(id)??0
+    for(const child of children.get(id)??[])found.add(child)
+  }
+  return Math.min(16_777_216,Math.ceil(sum/1024))
+}
+
+export async function taskMiB(root:number,signal:AbortSignal){
+  const opts={signal,windowsHide:true,timeout:3000,maxBuffer:2**20}
+  if(process.platform==="linux"){
+    const ids=await linuxWorkers(root,signal)
+    ids.add(root)
+    let sum=0
+    for(const pid of ids){
+      const text=await readFile("/proc/"+pid+"/status",{encoding:"utf8",signal})
+      sum+=Number(/^VmRSS:\s+(\d+)/m.exec(text)?.[1]??0)
+    }
+    return Math.min(16_777_216,Math.ceil(sum/1024))
+  }
+  if(process.platform==="darwin")return treeMiB(root,(await exec("/bin/ps",["-A","-o","pid=,ppid=,rss="],opts)).stdout)
+  if(process.platform!=="win32" || !process.env.SystemRoot)return
+  const shell=join(process.env.SystemRoot,"System32","WindowsPowerShell","v1.0","powershell.exe")
+  const script='Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,WorkingSetSize -ErrorAction Stop | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $([long]($_.WorkingSetSize / 1024))" }'
+  return treeMiB(root,(await exec(shell,["-NoProfile","-NonInteractive","-Command",script],opts)).stdout)
+}

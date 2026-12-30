@@ -34,7 +34,7 @@ import { readFileSync as readPairing } from "node:fs"
 import { TurnRunner } from "./turns.js"
 import { hostInput, startHost, daemonArgs } from "./turn-host.js"
 import { createRuntimeLauncher } from "./streams.js"
-import { macLoadProbe, macStreamLimit } from "./mac-load.js"
+import { monitorResources } from "./resource-health.js"
 import { PUBLIC_TLS, normalizePin, parseServerAddress, probePinnedCertificate, TransportError, type ServerEndpoint } from "./transport.js"
 import { DAEMON_TAKEOVER_ENV } from "./update.js"
 import { DAEMON_VERSION } from "./version.js"
@@ -485,11 +485,12 @@ async function runDaemon(context: Resolved): Promise<number> {
     onStop: () => stopClient?.(),
   })
   const endpoint = parseServerAddress(config.server)
+  const monitor = monitorResources(context.home,context.platform==="darwin")
   const client = new DaemonClient({
     endpoint,
     authorization: `Bearer ${config.token}`,
     turns: { home: context.home, nodeId: config.nodeId, startHost },
-    ...(context.platform === "darwin" ? { maxStreams: macStreamLimit(), loadLimit: macLoadProbe() } : {}),
+    maxStreams:monitor.maxStreams, loadLimit:monitor.loadLimit, resources:monitor.resources,
     pin: config.pin,
     version: DAEMON_VERSION,
     computerName: config.computerName,
@@ -535,6 +536,7 @@ async function runDaemon(context: Resolved): Promise<number> {
     out: context.out,
     err: context.err,
   }).finally(() => {
+    monitor.close()
     stopHarness?.()
     for (const signal of signals) process.off(signal, stopClient!)
   })

@@ -78,6 +78,7 @@ export interface DaemonClientOptions {
   heartbeatTimeoutMs?: number
   reconnect?: BackoffOptions
   maxStreams?: number
+  resources?: () => import("./resource-health.js").Resources
   loadLimit?: () => Promise<number>
   probeTimeoutMs?: number
   isDirectory?: (dir: string) => boolean
@@ -140,6 +141,7 @@ export class DaemonClient {
   private lastActivityAt = 0
   private attempts = 0
   private online = false
+  private healthEnabled = false
   private telemetry = false
   private channel?: CommandChannel
   private sampleTimer?: NodeJS.Timeout
@@ -230,6 +232,8 @@ export class DaemonClient {
   async run(): Promise<StopReason> {
     // Only inspect abandoned tasks once runDaemonCore has acquired the single-instance lock.
     const options = this.options
+    if (options.turns) await TurnRunner.awaitJournal(options.turns.home,options.turns.nodeId,()=>this.stopped)
+    if (this.stopped) return this.stopReason ?? "stopped"
     if (options.turns) this.turns = new TurnRunner({
       ...options.turns, log:options.log,
       available: signal => this.turnAvailable(signal),
@@ -369,7 +373,7 @@ export class DaemonClient {
           ...(this.posixUpdate ? { posixUpdate: true } : {}),
           t: "hello", modelChanges: true,
           ...(this.turns ? {
-            turns: true, telemetry: true, controlV1: true, controlV2: true, turnControl: true, turnRecovery: true,
+            turns: true, telemetry: true, ...(this.options.resources ? {healthV1:true} : {}), controlV1: true, controlV2: true, turnControl: true, turnRecovery: true,
             ownerTurns: true, employeeTurns: true, employeeChecks: true, activityTurns: true, commandMonitoring: true,
             sessionGuards: true, sessionControls: true, isolatedSelection: true,
           } : {}),
@@ -677,6 +681,7 @@ export class DaemonClient {
     this.connectedOnce = true
     this.negotiated = frame.turns === true
     this.online = true
+    this.healthEnabled = frame.healthV1 === true && frame.controlV2 === true
     this.telemetry = frame.telemetry === true
     if (this.turnControl) this.turns?.paired(generation)
     this.reportLoad()
@@ -923,8 +928,10 @@ export class DaemonClient {
 
   private sample(manual = false) {
     if (!this.turns || !this.channel) throw new RpcError(DAEMON_RPC_ERROR.NOT_SUPPORTED, "未协商遥测")
+    const resources = this.healthEnabled && this.options.resources?.()
     return this.channel.sample({
-      running: this.turns.running - this.turns.queued, queued: this.turns.queued,
+      ...(resources ? {health:this.turns.health(resources)} : {}),
+      running: this.turns.executing, queued: this.turns.queued,
       streams: this.streams.size, maxStreams: this.options.maxStreams ?? DAEMON_MAX_STREAMS,
       // Exclude the instantaneous sample request itself.
       rpcBusy: this.pendingRpc.size > (manual ? 1 : 0),
@@ -947,7 +954,7 @@ export class DaemonClient {
       return
     }
     this.send(this.channel ? this.sample()
-      : { t: "turn.load", running: this.turns.running - this.turns.queued, queued: this.turns.queued })
+      : { t: "turn.load", running: this.turns.executing, queued: this.turns.queued })
   }
 
   private startHeartbeat(): void {

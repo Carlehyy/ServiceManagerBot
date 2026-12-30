@@ -1,3 +1,4 @@
+import {reapNestedGroups} from "./task-groups.js"
 /**
  * ACP 流：一个流对应一个 ACP Agent 进程，Daemon 只做字节/行级搬运，绝不解析或改写帧内容。
  *
@@ -437,6 +438,7 @@ class AcpStream {
       killer(pid, true, child)
       return
     }
+    if (this.options.guardArgs && child.exitCode===null && child.signalCode===null) reapNestedGroups(pid)
     killProcessTree(pid, child)
   }
 

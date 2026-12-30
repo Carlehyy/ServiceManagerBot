@@ -1,6 +1,6 @@
 import { CLOCK_TOLERANCE_MS, command, sessionKey, type Telemetry } from "../../smbot/src/agent/acp/daemon-telemetry.js"
 
-type Load = Pick<Telemetry, "running" | "queued" | "streams" | "maxStreams" | "rpcBusy">
+type Load = Pick<Telemetry, "running" | "queued" | "streams" | "maxStreams" | "rpcBusy" | "health">
 
 // Sequence numbers belong to one connection. Counters are cumulative for the
 // lifetime of the daemon client and may reset after a process replacement.

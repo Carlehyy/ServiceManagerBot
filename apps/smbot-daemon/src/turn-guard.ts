@@ -1,3 +1,6 @@
+import { reapNestedGroups } from "./task-groups.js"
+import { windowsJob } from "./windows-job.js"
+import { replyProbe, watchChild } from "./watchdog.js"
 import { spawn, type ChildProcess } from "node:child_process"
 import type { StreamLaunch } from "./streams.js"
 
@@ -19,22 +22,31 @@ export function guardedChild(args: string[], launch: StreamLaunch, cwd: string, 
       })
   }
   send({ file: launch.file, args: launch.args, env })
-  const timer = setInterval(() => send("alive"), 5000).unref()
-  child.once("close", () => clearInterval(timer))
+  watchChild(child, () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      if (child.pid) reapNestedGroups(child.pid)
+      child.kill("SIGKILL")
+    }
+  })
   return child
 }
 
 export function guardTask(killProcessTree: (pid: number, agent: ChildProcess) => void) {
   if (!process.send || !process.connected || process.pid <= 1) throw Error("missing task channel")
+  let starting = false
+  let releaseJob: (() => void) | undefined
   let agent: ChildProcess | undefined
   let stopping = false
   const stop = () => {
     if (stopping) return
     stopping = true
+    clearInterval(timer)
     if (process.connected) process.disconnect?.()
+    if (releaseJob) return releaseJob()
     if (agent?.pid && agent.exitCode === null && agent.signalCode === null) {
       if (process.platform === "win32") killProcessTree(agent.pid, agent)
       else {
+        reapNestedGroups(process.pid)
         // Only kill the group whose leader is this process. Never accept
         // a target PID from IPC, an old journal entry, or the network.
         try {
@@ -45,16 +57,39 @@ export function guardTask(killProcessTree: (pid: number, agent: ChildProcess) =>
       }
     }
   }
-  const timer = setTimeout(stop, 45_000).unref()
+  let previous = performance.now()
+  let silence = 0
+  const timer = setInterval(() => {
+    const now = performance.now()
+    const elapsed = now - previous
+    previous = now
+    silence = elapsed < 0 || elapsed > 6000 ? 0 : silence + elapsed
+    if (silence >= 45_000) stop()
+  }, 3000).unref()
   process.once("disconnect", stop)
   process.once("SIGTERM", stop)
   process.on("message", (message) => {
     if (stopping) return
-    if (message === "alive") {
-      timer.refresh()
+    if (replyProbe(message)) {
+      silence = 0
       return
     }
-    if (agent) return stop()
+    if (starting) return stop()
+    starting = true
+    if (process.platform === "win32") {
+      void windowsJob()
+        .then((release) => {
+          if (stopping || !process.connected) return release()
+          releaseJob = release
+          launch(message)
+        })
+        .catch(() => {
+          process.exitCode = 1
+          stop()
+        })
+    } else launch(message)
+  })
+  function launch(message: unknown) {
     const { file, args, env } = message as { file: string; args: string[]; env: NodeJS.ProcessEnv }
     agent = spawn(file, args, { env, stdio: [0, 1, 2], windowsHide: true, shell: false })
     agent.once("error", () => {
@@ -73,5 +108,5 @@ export function guardTask(killProcessTree: (pid: number, agent: ChildProcess) =>
         }
       }
     })
-  })
+  }
 }

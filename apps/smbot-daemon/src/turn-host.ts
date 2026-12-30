@@ -1,3 +1,4 @@
+import { TurnHealth } from "./turn-health.js"
 import { spawn } from "node:child_process"
 import { randomUUID, createHash } from "node:crypto"
 import { lstatSync } from "node:fs"
@@ -26,9 +27,16 @@ type Row = {
   pulse: number
   online: number
   answer: string | null
+  beat: number
+  isolated: number
+  agent_key: string
+  outcome: string | null
 }
 const digest = (token: string) => createHash("sha256").update(token).digest("hex")
-type Slot = Pick<Row, "id" | "slot" | "digest" | "seq" | "stop" | "started">
+type Slot = Pick<
+  Row,
+  "id" | "slot" | "digest" | "seq" | "stop" | "started" | "beat" | "isolated" | "agent_key" | "outcome"
+>
 const startup = 15_000
 export const staleHost = 15_000
 
@@ -42,7 +50,7 @@ export function startHost(input: HostInput) {
   const env = { ...process.env }
   for (const key of ["NODE_OPTIONS", "NODE_CHANNEL_FD", "SMBOT_DAEMON_WORKER", "SMBOT_DAEMON_TAKEOVER"])
     delete env[key]
-  const child = spawn(process.execPath, [...daemonArgs(), "task-host"], {
+  const child = spawn(process.execPath, [...daemonArgs(), "task-watch"], {
     detached: true,
     windowsHide: true,
     stdio: ["pipe", "ignore", "ignore"],
@@ -79,7 +87,21 @@ export async function hostInput(): Promise<HostInput> {
 // hold a transaction open on the actual journal while executing an agent.
 // A slot is a bounded local resource, never a PID or a path from the network.
 export class TurnHosts {
-  private readonly watching = new Map<string, { seq: number; check: number; born: number }>()
+  private readonly watching = new Map<
+    string,
+    { seq: number; check: number; born: number; beat: number; silent: number; seen: number; isolated: boolean }
+  >()
+  private attach(id: string, isolated = false) {
+    const now = performance.now()
+    this.watching.set(id, { seq: 0, check: 0, born: now, beat: -1, silent: 0, seen: now, isolated })
+  }
+  get suspect() {
+    return [...this.watching.values()].filter((w) => !w.isolated && w.silent >= 15000).length
+  }
+  get isolated() {
+    return [...this.watching.values()].filter((w) => w.isolated).length
+  }
+  readonly health: TurnHealth
   private pulseAt = 0
   constructor(
     private db: DatabaseSync,
@@ -93,13 +115,24 @@ export class TurnHosts {
       grant_at INTEGER NOT NULL, offset INTEGER NOT NULL, pulse INTEGER NOT NULL,
       online INTEGER NOT NULL DEFAULT 1, answer TEXT, seq INTEGER NOT NULL
     )`)
+    this.health = new TurnHealth(db)
+    const columns = db.prepare("PRAGMA table_info(turn_hosts)").all()
+    for (const [name, definition] of [
+      ["beat", "INTEGER NOT NULL DEFAULT -1"],
+      ["isolated", "INTEGER NOT NULL DEFAULT 0"],
+      ["agent_key", "TEXT NOT NULL DEFAULT ''"],
+      ["outcome", "TEXT"],
+      ["peak_mib", "INTEGER"],
+    ] as const)
+      if (!columns.some((r) => r.name === name))
+        db.exec("ALTER TABLE turn_hosts ADD COLUMN " + name + " " + definition)
   }
 
   get size() {
-    return this.watching.size
+    return this.watching.size - this.isolated
   }
   has(id: string) {
-    return this.watching.has(id)
+    return this.watching.get(id)?.isolated === false
   }
   row(id: string) {
     return this.db.prepare("SELECT * FROM turn_hosts WHERE id=?").get(id) as Row | undefined
@@ -121,7 +154,14 @@ export class TurnHosts {
     }
   }
 
-  launch(frame: TurnStart, state: TurnState, grant: number, offset: number, start: (input: HostInput) => void) {
+  launch(
+    frame: TurnStart,
+    state: TurnState,
+    grant: number,
+    offset: number,
+    start: (input: HostInput) => void,
+    agentKey = "",
+  ) {
     const used = new Set(
       this.db
         .prepare("SELECT slot FROM turn_hosts")
@@ -132,15 +172,30 @@ export class TurnHosts {
     while (used.has(slot)) slot++
     if (slot >= DAEMON_MAX_STREAMS) throw Error("no task slots")
     const token = randomUUID()
-    this.db
-      .prepare("INSERT INTO turn_hosts(id,slot,digest,grant_at,offset,pulse,seq) VALUES(?,?,?,?,?,?,?)")
-      .run(frame.id, slot, digest(token), grant, offset, Date.now(), state.seq)
-    this.watching.set(frame.id, { seq: 0, check: 0, born: performance.now() })
+    this.db.exec("BEGIN IMMEDIATE")
+    try {
+      if (!this.health.admit(agentKey, frame.id)) {
+        this.db.exec("COMMIT")
+        return false
+      }
+      this.db
+        .prepare(
+          "INSERT INTO turn_hosts(id,slot,digest,grant_at,offset,pulse,seq,agent_key,beat) VALUES(?,?,?,?,?,?,?,?,0)",
+        )
+        .run(frame.id, slot, digest(token), grant, offset, Date.now(), state.seq, agentKey)
+      this.health.note(frame.id, "admitted")
+      this.db.exec("COMMIT")
+    } catch (error) {
+      this.db.exec("ROLLBACK")
+      throw error
+    }
+    this.attach(frame.id)
     try {
       start({ token, frame })
     } catch {
       /* retain claim until reconciliation */
     }
+    return true
   }
 
   claim({ token, frame }: HostInput) {
@@ -153,8 +208,10 @@ export class TurnHosts {
         this.db
           .prepare("UPDATE turn_hosts SET started=1 WHERE id=? AND digest=? AND started=0")
           .run(row.id, row.digest).changes
-      )
+      ) {
+        this.health.note(row.id, "claimed")
         return lock
+      }
     } catch (err) {
       lock.close()
       throw err
@@ -164,7 +221,7 @@ export class TurnHosts {
 
   // Keep the slot locked until the claim is retired. A slow starting worker
   // cannot race recovery and launch a second prompt.
-  private retired(row: Slot) {
+  private retired(row: Slot, lost?: (row: Slot) => void) {
     let lock
     try {
       lock = this.lock(row.slot)
@@ -173,28 +230,92 @@ export class TurnHosts {
     }
     if (!lock) return false
     try {
-      return this.db.prepare("DELETE FROM turn_hosts WHERE id=? AND digest=?").run(row.id, row.digest).changes === 1
+      this.db.exec("SAVEPOINT reap")
+      try {
+        const removed = this.db
+          .prepare("DELETE FROM turn_hosts WHERE id=? AND digest=? RETURNING *")
+          .get(row.id, row.digest) as Slot | undefined
+        if (removed && !removed.isolated) {
+          this.health.finish(
+            removed.agent_key,
+            removed.id,
+            removed.outcome === "done" || removed.outcome === "quota"
+              ? removed.outcome
+              : removed.stop || removed.outcome === "neutral"
+                ? "neutral"
+                : "fault",
+          )
+          lost?.(removed)
+        }
+        this.db.exec("RELEASE reap")
+        return !!removed
+      } catch (err) {
+        this.db.exec("ROLLBACK TO reap; RELEASE reap")
+        throw err
+      }
     } finally {
       lock.close()
     }
   }
 
   private slots() {
-    return this.db.prepare("SELECT id,slot,digest,seq,started,stop FROM turn_hosts").all() as Slot[]
+    return this.db
+      .prepare("SELECT id,slot,digest,seq,started,stop,beat,isolated,agent_key,outcome FROM turn_hosts")
+      .all() as Slot[]
+  }
+
+  memory(id: string, epoch: string, mib: number) {
+    this.db
+      .prepare("UPDATE turn_hosts SET peak_mib=max(coalesce(peak_mib,0),?) WHERE id=? AND digest=? AND isolated=0")
+      .run(mib, id, epoch)
+  }
+  beat(id: string, epoch: string) {
+    if (
+      !this.db.prepare("UPDATE turn_hosts SET beat=beat+1 WHERE id=? AND digest=? AND isolated=0").run(id, epoch)
+        .changes
+    )
+      throw Error("stale task epoch")
+  }
+  owns(id: string, epoch: string) {
+    if (!this.db.prepare("SELECT 1 FROM turn_hosts WHERE id=? AND digest=? AND isolated=0").get(id, epoch))
+      throw Error("stale task epoch")
+  }
+  // Rotate the execution capability under the same write barrier as the
+  // terminal snapshot. Keep the physical slot reserved until the lock drops.
+  private isolate(row: Slot, lost: (id: string, stopped: boolean, isolated: boolean) => void) {
+    this.db.exec("SAVEPOINT isolate")
+    try {
+      const changed = this.db
+        .prepare(
+          "UPDATE turn_hosts SET stop=1,digest=?,answer=NULL,isolated=1 WHERE id=? AND digest=? AND beat=? AND isolated=0",
+        )
+        .run(digest(randomUUID()), row.id, row.digest, row.beat).changes
+      if (changed) {
+        this.health.finish(row.agent_key, row.id, row.stop ? "neutral" : "stalled")
+        lost(row.id, true, true)
+      }
+      this.db.exec("RELEASE isolate")
+      return !!changed
+    } catch (err) {
+      this.db.exec("ROLLBACK TO isolate; RELEASE isolate")
+      throw err
+    }
   }
 
   adopt() {
     const stopped = new Set<string>()
     this.offline()
     for (const row of this.slots()) {
-      if (!this.retired(row)) this.watching.set(row.id, { seq: 0, check: 0, born: performance.now() })
-      else if (row.stop) stopped.add(row.id)
+      if (!this.retired(row)) {
+        this.attach(row.id, !!row.isolated)
+        this.health.note(row.id, "rejoined")
+      } else if (row.stop) stopped.add(row.id)
     }
     return stopped
   }
 
-  poll(publish: (id: string) => void, lost: (id: string, stopped: boolean) => void) {
-    if (!this.size) return
+  poll(publish: (id: string) => void, lost: (id: string, stopped: boolean, isolated: boolean) => void) {
+    if (!this.watching.size) return
     const now = performance.now()
     if (now >= this.pulseAt) {
       this.db.prepare("UPDATE turn_hosts SET pulse=? WHERE online=1").run(Date.now())
@@ -205,12 +326,24 @@ export class TurnHosts {
       if (!watch) continue
       if (now >= watch.check && (row.started || now - watch.born > startup)) {
         watch.check = now + 2000
-        if (this.retired(row)) {
+        if (this.retired(row, (r) => lost(r.id, !!r.stop || !r.started, false))) {
           this.watching.delete(row.id)
-          lost(row.id, !!row.stop || !row.started)
           publish(row.id)
           continue
         }
+      }
+      if (row.isolated) continue
+      const elapsed = now - watch.seen
+      watch.seen = now
+      // Old (0.39) workers have no reverse heartbeat. A long scheduling
+      // gap, including suspend/resume, requires a new observation window.
+      watch.silent =
+        row.beat < 0 || row.beat !== watch.beat || elapsed > 5000 || elapsed < 0 ? 0 : watch.silent + elapsed
+      watch.beat = row.beat
+      if (watch.silent >= 60000 && this.isolate(row, lost)) {
+        watch.isolated = true
+        publish(row.id)
+        continue
       }
       if (row.seq > watch.seq) {
         publish(row.id)
@@ -235,7 +368,8 @@ export class TurnHosts {
 
   forward(f: TurnCommand, state: TurnState, now: number) {
     if (f.t === "turn.cancel") {
-      this.db.prepare("UPDATE turn_hosts SET stop=1,answer=NULL WHERE id=?").run(f.id)
+      if (this.db.prepare("UPDATE turn_hosts SET stop=1,answer=NULL WHERE id=? AND stop=0").run(f.id).changes)
+        this.health.note(f.id, "stop")
     } else if (f.t === "turn.sync" && f.seq <= state.seq && new TurnLease().renew(f.grantAt, now)) {
       this.db
         .prepare(

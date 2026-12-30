@@ -1,4 +1,5 @@
-import { execFileSync, spawn } from "node:child_process"
+import { reapNestedGroups } from "./task-groups.js"
+import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { chmodSync } from "node:fs"
 import { createServer, type Socket } from "node:net"
@@ -31,27 +32,6 @@ function killGroup(pid: number) {
   if (pid > 1) try { process.kill(-pid, "SIGKILL") } catch { /* already gone */ }
 }
 
-// The PTY owns a second session. On cancellation, find its actual child
-// groups before killing script(1). Never accept process IDs from the peer.
-function killTerminalChildren(root: number) {
-  try {
-    const rows = execFileSync("/bin/ps", ["-A", "-o", "pid=,ppid=,pgid="], {
-      encoding: "utf8", timeout: 800, maxBuffer: 2 ** 20,
-    }).trim().split("\n").map(line => line.trim().split(/\s+/).map(Number))
-    const descendants = new Set([root])
-    const groups = new Set<number>()
-    let size = 0
-    while (descendants.size !== size) {
-      size = descendants.size
-      for (const [pid, parent, group] of rows) if (parent && pid && descendants.has(parent)) {
-        descendants.add(pid)
-        if (group === pid) groups.add(pid)
-      }
-    }
-    for (const group of [...groups].reverse()) killGroup(group)
-  } catch { /* closing the PTY also hangs up its foreground job */ }
-}
-
 function run(socket: Socket, { cwd, argv, profile, tty, quiet, active }: MacCommand) {
   if (socket.destroyed || (active && !active())) { socket.destroy(); return }
   const child = spawn(profile.file, [...profile.args, "--", ...argv], {
@@ -75,7 +55,7 @@ function run(socket: Socket, { cwd, argv, profile, tty, quiet, active }: MacComm
     stopped = true
     clearInterval(check)
     if (!child.pid) return
-    if (tty && child.exitCode === null && child.signalCode === null) killTerminalChildren(child.pid)
+    if (tty && child.exitCode === null && child.signalCode === null) reapNestedGroups(child.pid)
     killGroup(child.pid)
   }
   if (tty) socket.once("end", stop)

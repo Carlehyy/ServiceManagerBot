@@ -1,5 +1,6 @@
 // launchd, systemd and foreground shells track the original PID. Keep one
 // supervisor across releases, so retiring a worker never orphans its successor.
+import { watchChild } from "./watchdog.js"
 import { fork, type ChildProcess } from "node:child_process"
 import { lstatSync } from "node:fs"
 import path from "node:path"
@@ -37,6 +38,9 @@ export function supervise(script: string) {
       execArgv: [], env: { ...process.env, [WORKER]: "1", [DAEMON_TAKEOVER_ENV]: previous ? "1" : "0" },
     })
     workers.add(child)
+    watchChild(child, () => {
+      if (!stopping && workers.has(child)) child.kill("SIGKILL")
+    }, 3000, 15)
     let next: ChildProcess | undefined
     child.on("message", message => {
       if (message === "replace" && !stopping && workers.size === 1) next = launch(child)
@@ -70,7 +74,12 @@ export function replaceWorker(): Replacement | null {
     exitCode: null as number | null, signalCode: null,
     kill: () => { if (process.connected) process.send?.("abort"); return true },
   }
-  process.once("message", () => { worker.exitCode = 1 })
+  const exited = (message: unknown) => {
+    if (message !== "exited") return
+    process.off("message",exited)
+    worker.exitCode = 1
+  }
+  process.on("message",exited)
   process.channel?.unref()
   process.send?.("replace")
   return worker

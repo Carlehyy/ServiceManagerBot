@@ -91,6 +91,7 @@ function createClient(
     launch?: StreamLauncher
     turns?: DaemonClientOptions["turns"]
     maxStreams?: number
+    resources?: DaemonClientOptions["resources"]
     loadLimit?: () => Promise<number>
     onPaired?: (frame: { nodeId: string; token: string; generation: number; protocol: number }) => void
     log?: Logger
@@ -110,6 +111,7 @@ function createClient(
     launch: options.launch ?? launcher,
     turns: options.turns,
     maxStreams: options.maxStreams,
+    resources: options.resources,
     loadLimit: options.loadLimit,
     singleShot: options.singleShot ?? false,
     reconnect: { initialDelayMs: 5, maxDelayMs: 20, jitter: 0 },
@@ -718,6 +720,7 @@ it("指令按连接、时限和序号准入；执行中重放不会抢先报错�
   const id = randomUUID()
   const connect = async () => {
     const context = await setup({ turns: { home, nodeId: "node-1" },
+      resources: () => ({pressure:"disk",effectiveSlots:0}),
       runner: async () => { calls++; await gate; throw new Error("private") } })
     const running = context.run()
     const peer = await context.platform.nextPeer()
@@ -726,7 +729,9 @@ it("指令按连接、时限和序号准入；执行中重放不会抢先报错�
     const issuedAt = Date.now() + 86_400_000
     peer.send({ t: "welcome", protocol: DAEMON_PROTOCOL_VERSION, generation: 1, nodeId: "node-1",
       updateKey: "", serverTime: issuedAt, turns: true, telemetry: true, controlV1: session })
-    expect(await peer.waitFor("telemetry")).toMatchObject({ session, seq: 1, running: 0, queued: 0 })
+    const data=await peer.waitFor("telemetry")
+    expect(data).toMatchObject({ session, seq: 1, running: 0, queued: 0 })
+    expect(data).not.toHaveProperty("health")
     const command = { session, seq: 1, issuedAt, expiresAt: issuedAt + 5000 }
     return { peer, context, running, command }
   }
@@ -757,18 +762,18 @@ it("V2 在万次重复投递和超额并发下保持采样可用，恶意查询�
   let calls = 0
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
-  const context = await setup({ turns: { home, nodeId: "node-1" }, runner: async () => {
+  const context = await setup({ turns: { home, nodeId: "node-1" }, resources:()=>({pressure:"disk",effectiveSlots:0}), runner: async () => {
     calls++
     await gate
     return { code: 0, stdout: "private", timedOut: false, stderrBytes: 0, overflowed: false }
   } })
   const running = context.run()
   const peer = await context.platform.nextPeer()
-  expect(await peer.waitFor("hello")).toMatchObject({ controlV2: true })
+  expect(await peer.waitFor("hello")).toMatchObject({ controlV2: true,healthV1:true })
   const session = randomUUID(), issuedAt = Date.now(), generation = 3
   peer.send({ t: "welcome", protocol: DAEMON_PROTOCOL_VERSION, generation, nodeId: "node-1", updateKey: "",
-    serverTime: issuedAt, turns: true, telemetry: true, controlV1: session, controlV2: true })
-  await peer.waitFor("telemetry")
+    serverTime: issuedAt, turns: true, telemetry: true, controlV1: session, controlV2: true,healthV1:true })
+  expect(await peer.waitFor("telemetry")).toMatchObject({health:{effectiveSlots:0,pressure:"disk",open:0}})
   const command = { session, generation, seq: 1, issuedAt, expiresAt: issuedAt + 30000 }
   const id = randomUUID()
   const frame = { t: "rpc", id, method: "install", params: { preset: "deepseek" }, command }

@@ -26,7 +26,7 @@ jobs:
       - name: Check web UI conventions
         run: npx vitest run apps/web/src/ui-conventions.test.ts
       - name: Verify task recovery and child cleanup on Windows
-        run: npx vitest run apps/smbot-daemon/tests/turn-host.test.ts
+        run: npx vitest run apps/smbot-daemon/tests/turn-host.test.ts apps/smbot-daemon/tests/runtime-health.test.ts
       - run: npm run build:daemon
       - name: Check Windows executable
         shell: pwsh

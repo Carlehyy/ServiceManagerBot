@@ -191,7 +191,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
           frame.telemetry === true && frame.activityTurns === true && frame.employeeChecks === true &&
           frame.ownerTurns === true && frame.employeeTurns === true ? { turnControl: true, ...(frame.turnRecovery === true ? { turnRecovery: true } : {}) } : {}),
       ...(frame.turns === true && frame.telemetry === true && frame.controlV1 === true
-        ? { controlV1: true, ...(frame.controlV2 === true ? { controlV2: true } : {}) } : {}),
+        ? { controlV1: true, ...(frame.controlV2 === true ? { controlV2: true, ...(frame.healthV1 === true ? { healthV1: true } : {}) } : {}) } : {}),
       ...(frame.turns === true && frame.telemetry === true ? { telemetry: true } : {}),
       ...(frame.modelChanges === true ? { modelChanges: true } : {}),
       ...(frame.taskPriority === true ? { taskPriority: true } : {}),
@@ -981,6 +981,7 @@ export class DaemonHub {
       ...(session.hello.turnControl ? { turnControl: true } : {}),
       ...(session.hello.turnRecovery ? { turnRecovery: true } : {}),
       ...(session.device ? { controlV1: session.device.session } : {}),
+      ...(parsed.hello.healthV1 ? { healthV1: true } : {}),
       ...(parsed.hello.telemetry ? { telemetry: true } : {}),
       ...(parsed.hello.modelChanges ? { modelChanges: true } : {}),
       protocol: DAEMON_PROTOCOL_VERSION, nodeId, generation: node.generation, serverTime: this.now(),
@@ -1220,6 +1221,7 @@ export class DaemonHub {
   }
 
   private ingest(session: Session, input: unknown) {
+    if (!session.hello?.healthV1 && input && typeof input === "object" && "health" in input) return
     const sample = session.device?.ingest(input, this.now())
     if (sample) session.load = { running: sample.running, queued: sample.queued, at: sample.sampledAt }
     return sample

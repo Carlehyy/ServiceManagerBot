@@ -15,6 +15,9 @@ const states = {
   sent: '已下发', accepted: '已接收', succeeded: '已完成', rejected: '已拒绝',
   expired: '已过期', unknown: '结果未知', failed: '失败',
 }
+const pressure = {
+  ok: '正常', cpu: 'CPU 忙碌', memory: '内存紧张', disk: '磁盘紧张', storage: '任务存储异常', unknown: '采样受限',
+}
 const freshness = {
   offline: '电脑离线', unsupported: '升级 Daemon 后可查看运行数据', waiting: '等待首次上报',
   fresh: '已上报', stale: '数据已过期',
@@ -112,6 +115,7 @@ export function useDaemonTelemetry(hostId: string, enabled: boolean) {
 
 export function DaemonTelemetry({ data, error, sampling, read }: ReturnType<typeof useDaemonTelemetry>) {
   const sample = data?.sample
+  const health = sample?.health
   const supported = data && data.state !== 'offline' && data.state !== 'unsupported'
   return <>
     <Frame spacing="sm">
@@ -136,6 +140,18 @@ export function DaemonTelemetry({ data, error, sampling, read }: ReturnType<type
             ['运行时间', uptime(sample.uptimeSec)],
             ['重连次数', sample.reconnects],
             ['指令通道', sample.rpcBusy ? '忙碌' : '空闲'],
+            ...(health ? [
+              ['当前并发上限', health.effectiveSlots + ' · ' + pressure[health.pressure]],
+              ['执行健康', '疑似无响应 ' + health.suspect + ' · 隔离 ' + health.isolated],
+              ['助手保护', '冷却或待试运行 ' + health.open],
+              ['任务恢复', '核对中 ' + health.recovering],
+              ['近一小时执行故障', health.faults],
+              ['近一小时重新接管', health.rejoined],
+              ['电脑 CPU', health.cpuPct == null ? '暂无数据' : health.cpuPct + '%'],
+              ['可用内存', health.availableMiB == null ? '暂无数据' : health.availableMiB + ' MiB'],
+              ['数据盘可用空间', health.diskMiB == null ? '暂无数据' : health.diskMiB + ' MiB'],
+              ...(health.peakTaskMiB == null ? [] : [['任务内存峰值（采样）', health.peakTaskMiB + ' MiB']]),
+            ] : []),
           ].map(([name, value]) => <div key={name} className="flex min-w-0 flex-col gap-0.5 wrap-anywhere">
             <dt className="text-xs text-muted-foreground">{name}</dt>
             <dd>{value}</dd>
