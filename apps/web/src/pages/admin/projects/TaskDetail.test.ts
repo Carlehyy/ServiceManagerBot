@@ -44,7 +44,8 @@ it('负责人和项目创建人分别取得执行和编辑入口，暂停项目�
   const paused = render({}, { phase: 'paused' })
   expect(paused.actions).toBe('')
   expect(paused.body).not.toContain('保存进展')
-  expect(render({ group: true, mine: false }).actions).toBe('')
+  expect(render({ group: true, mine: false }).actions).toContain('子任务操作')
+  expect(render({ group: true, mine: false }, { owned: false }).actions).toBe('')
 })
 
 it('完成后只保留可用的恢复操作，不再显示进展输入和完成入口', () => {

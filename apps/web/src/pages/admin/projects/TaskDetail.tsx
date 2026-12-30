@@ -5,6 +5,7 @@ import { TaskEvents } from '../smart-routing/EventsPanel'
 import { Person } from './MemberPicker'
 import { differenceInCalendarDays, parseISO } from 'date-fns'
 import { ProgressEditor, TaskFooter, useTaskProgress } from './TaskProgress'
+import { TaskStructureActions } from './TaskMenu'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet'
 import { Button } from '@/components/ui/button'
@@ -137,9 +138,9 @@ export function TaskDetail({
               </>
             )}
           </SheetDescription>
-          <SheetTitle ref={title} tabIndex={-1} className="max-h-[25dvh] overflow-y-auto wrap-anywhere outline-none">{task.title}</SheetTitle>
+          <SheetTitle ref={title} tabIndex={-1} className="no-scrollbar! max-h-[25dvh] overflow-y-auto wrap-anywhere outline-none">{task.title}</SheetTitle>
         </SheetHeader>
-        <div ref={body} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-4 py-1 pb-4">
+        <div ref={body} className="no-scrollbar! flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-4 py-1 pb-4">
           {task.description && (
             <p className="whitespace-pre-wrap wrap-anywhere leading-relaxed text-muted-foreground">{task.description}</p>
           )}
@@ -271,7 +272,8 @@ export function TaskDetail({
           <Separator />
           <History project={project} task={task} change={change} />
         </div>
-        <TaskFooter task={task} editor={editor} edit={() => edit({ type: 'task', task, project })} />
+        <TaskFooter task={task} editor={editor} edit={() => edit({ type: 'task', task, project })}
+          structure={project.owned && canEdit && <TaskStructureActions row={task} refresh={refresh} onCancel={close} />} />
       </SheetContent>
     </Sheet>
   )

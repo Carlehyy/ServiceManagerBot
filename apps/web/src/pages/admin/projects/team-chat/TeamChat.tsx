@@ -18,12 +18,6 @@ import { ChatError, Contacts } from './Contacts'
 import { SaveFile } from './SaveFile'
 import { Thread } from './Thread'
 
-const shortcuts = [
-  { panel: 'search', icon: Search, label: '搜索记录', title: '搜索聊天记录' },
-  { panel: 'files', icon: FileSearch, label: '文件', title: '查找文件' },
-  { panel: 'profile', icon: UserRound, label: '成员资料', title: '成员资料' },
-] as const
-
 type Props = {
   noticeSlot?: (node: HTMLDivElement | null) => void
   viewer: string
@@ -130,9 +124,7 @@ function Conversation({ viewer, peer, drafts, data, failedProjects, edit, refres
       <Button type="button" variant="ghost" size="icon-sm" aria-label="返回会话列表" className="@min-[42rem]/chat:hidden" onClick={back}>
         <ArrowLeft />
       </Button>
-      <Button type="button" variant="ghost" size="icon" aria-label="查看成员资料" title="查看成员资料" onClick={() => show('profile')}>
-        <AccountAvatar name={contact.name} avatarRef={contact.avatarRef} size="lg" />
-      </Button>
+      <AccountAvatar name={contact.name} avatarRef={contact.avatarRef} size="lg" />
       <div className="flex min-h-10 min-w-0 flex-1 flex-col justify-center gap-0.5">
         <div className="flex items-center gap-2">
           <FrameTitle className="truncate" title={contact.name}>{contact.name}</FrameTitle>
@@ -140,15 +132,9 @@ function Conversation({ viewer, peer, drafts, data, failedProjects, edit, refres
         </div>
         {contact.name !== contact.username && <span className="truncate text-xs text-muted-foreground">{contact.username}</span>}
       </div>
-      <div className="hidden items-center gap-1 md:@min-[22rem]/thread:flex" role="group" aria-label="会话工具">
-        {shortcuts.map(({ panel, icon: Icon, label, title }) => (
-          <Button key={panel} type="button" size="sm" variant="ghost" title={title} aria-label={title} onClick={() => show(panel)}>
-            <Icon /><span className="hidden @min-[34rem]/thread:inline">{label}</span>
-          </Button>
-        ))}
-      </div>
-      <Button type="button" size="icon-sm" variant="ghost" aria-label="搜索聊天记录" title="搜索聊天记录"
-        className="md:@min-[22rem]/thread:hidden" onClick={() => show('search')}><Search /></Button>
+      <Button type="button" size="sm" variant="ghost" aria-label="搜索聊天记录" title="搜索聊天记录" onClick={() => show('search')}>
+        <Search data-icon="inline-start" aria-hidden /><span className="hidden @min-[34rem]/thread:inline">搜索记录</span>
+      </Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button type="button" variant="ghost" size="icon-sm" aria-label="会话操作" title="会话操作"><Ellipsis /></Button>

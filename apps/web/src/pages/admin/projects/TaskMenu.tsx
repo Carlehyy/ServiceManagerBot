@@ -1,6 +1,6 @@
 import { dateWarning, milestoneDelay } from './coordination'
 import { useState } from 'react'
-import { Ellipsis, Eye, MessageSquareReply, SquarePen } from 'lucide-react'
+import { Ellipsis, Eye, Flag, FlagOff, SquarePen } from 'lucide-react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
 import { Badge } from '@/components/reui/badge'
@@ -22,75 +22,48 @@ import {
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
 import { editable, root, type Editor, type Row } from './model'
 import { ActionHint } from './ActionHint'
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
-import { ProgressEditor, useTaskProgress } from './TaskProgress'
 import { projectRequest } from './request'
 
 type Props = {
   row: Row
   edit: (e: Editor) => void
   refresh: () => Promise<void>
-  emptyParent?: boolean
 }
 
-function ProgressAction({ row, refresh }: Pick<Props, 'row' | 'refresh'>) {
-  const [open, setOpen] = useState(false)
-  const editor = useTaskProgress(row, refresh, () => setOpen(false))
-  const action = row.blockedAt ? '跟进' : '记录进展'
-  const Icon = row.blockedAt ? MessageSquareReply : SquarePen
+export function TaskActions({ row, edit, refresh }: Props) {
+  const manage = editable(row.project) && row.project.owned
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        if (!editor.busy) setOpen(next)
-      }}
-    >
-      <ActionHint label={action}>
-        <PopoverTrigger asChild>
-          <Button type="button" variant="ghost" size="icon-sm" aria-label={action + ' ' + row.title}>
-            <Icon aria-hidden />
-          </Button>
-        </PopoverTrigger>
+    <div className="flex items-center justify-center gap-1">
+      <ActionHint label="查看详情">
+        <Button type="button" variant="ghost" size="icon-sm" aria-label={'查看详情 ' + row.title}
+          onClick={() => edit({ type: 'detail', task: row })}>
+          <Eye aria-hidden />
+        </Button>
       </ActionHint>
-      <PopoverContent
-        align="end"
-        collisionPadding={12}
-        aria-label={action + ' ' + row.title}
-        className="w-80 max-w-[calc(100vw-2rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
-      >
-        <PopoverTitle className="wrap-anywhere">{row.title}</PopoverTitle>
-        <ProgressEditor task={row} editor={editor} inline />
-      </PopoverContent>
-    </Popover>
-  )
-}
-
-export function TaskActions(props: Props) {
-  const { row, edit } = props
-  const active = editable(row.project)
-  return (
-    <div className="flex items-center justify-end gap-1">
-      {active && row.mine && !row.group && row.progress < 100 ? (
-        <ProgressAction row={row} refresh={props.refresh} />
-      ) : (
-        <ActionHint label="查看详情">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={'查看详情 ' + row.title}
-            onClick={() => edit({ type: 'detail', task: row })}
-          >
-            <Eye aria-hidden />
+      {manage && !row.group && (
+        <ActionHint label="编辑任务">
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={'编辑任务 ' + row.title}
+            onClick={() => edit({ type: 'task', task: row, project: row.project })}>
+            <SquarePen aria-hidden />
           </Button>
         </ActionHint>
       )}
-      {active && row.project.owned && <TaskMenu {...props} />}
+      {manage && (!row.parent || row.milestone) && <TaskMenu row={row} refresh={refresh} mode="milestone" />}
     </div>
   )
 }
 
-function TaskMenu({ row, edit, refresh, emptyParent }: Props) {
+export function TaskStructureActions({ row, refresh, onCancel }: Pick<Props, 'row' | 'refresh'> & { onCancel: () => void }) {
+  if (!editable(row.project) || !row.project.owned || row.parent || (!row.group && (row.ongoing || row.blockedAt))) return null
+  const emptyParent = row.group && !row.project.tasks.some((task) => task.parent === row.id && !task.cancelled)
+  return <TaskMenu row={row} refresh={refresh} mode="structure" emptyParent={emptyParent} onCancel={onCancel} />
+}
+
+function TaskMenu({ row, refresh, mode, emptyParent, onCancel }: Pick<Props, 'row' | 'refresh'> & {
+  mode: 'milestone' | 'structure'
+  emptyParent?: boolean
+  onCancel?: () => void
+}) {
   const p = row.project
   const [decision, setDecision] = useState<{ row: Row; action: 'cancel' | 'restore' }>()
   const [busy, setBusy] = useState(false)
@@ -120,6 +93,7 @@ function TaskMenu({ row, edit, refresh, emptyParent }: Props) {
       })
       setDialog(undefined)
       setDecision(undefined)
+      if (body.action === 'cancel') onCancel?.()
       toast.success(
         body.action === 'mark'
           ? body.marked
@@ -143,53 +117,43 @@ function TaskMenu({ row, edit, refresh, emptyParent }: Props) {
     setDates([])
     setDialog({ row, action: 'split' })
   }
+  const milestoneAction = row.milestone ? '取消里程碑' : '设为里程碑'
+  function mark() {
+    if (row.milestone || (!row.group && row.due)) {
+      void taskAction(row, { action: 'mark', marked: !row.milestone })
+    } else {
+      setError('')
+      setValue(p.tasks.find((task) => task.id === row.id)?.due ?? row.due)
+      setDialog({ row, action: 'mark' })
+    }
+  }
   return (
     <>
-      <DropdownMenu>
-        <ActionHint label="更多操作">
+      {mode === 'milestone' ? (
+        <ActionHint label={milestoneAction}>
+          <Button type="button" variant="ghost" size="icon-sm" disabled={busy}
+            aria-label={milestoneAction + ' ' + row.title} onClick={mark}>
+            {row.milestone ? <FlagOff aria-hidden /> : <Flag aria-hidden />}
+          </Button>
+        </ActionHint>
+      ) : (
+        <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" variant="ghost" size="icon-sm" aria-label={row.title + ' 操作'} disabled={busy}>
-              <Ellipsis aria-hidden />
+            <Button type="button" variant="ghost" size="sm" disabled={busy}>
+              <Ellipsis data-icon="inline-start" aria-hidden />子任务操作
             </Button>
           </DropdownMenuTrigger>
-        </ActionHint>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem onSelect={() => edit({ type: 'detail', task: row })}>
-            {row.mine && row.progress < 100 ? '查看详情与记录进展' : '查看详情'}
-          </DropdownMenuItem>
-          {!row.group && (
-            <DropdownMenuItem onSelect={() => edit({ type: 'task', task: row, project: p })}>编辑任务</DropdownMenuItem>
-          )}
-          {(!row.parent || row.milestone) && (
-            <DropdownMenuItem
-              onSelect={() => {
-                if (row.milestone || (!row.group && row.due)) {
-                  void taskAction(row, { action: 'mark', marked: !row.milestone })
-                } else {
-                  setError('')
-                  setValue(row.due)
-                  setDialog({ row, action: 'mark' })
-                }
-              }}
-            >
-              {row.milestone ? '取消里程碑' : '设为里程碑'}
-            </DropdownMenuItem>
-          )}
-          {!row.parent && (row.group || (!row.ongoing && !row.blockedAt)) && (
+          <DropdownMenuContent align="end" side="top">
             <DropdownMenuItem onSelect={split}>{row.group ? '添加子任务' : '拆分子任务'}</DropdownMenuItem>
-          )}
-          {emptyParent && (
-            <>
-              <DropdownMenuItem onSelect={() => setDecision({ row, action: 'restore' })}>
-                恢复为普通任务
-              </DropdownMenuItem>
-              <DropdownMenuItem variant="destructive" onSelect={() => setDecision({ row, action: 'cancel' })}>
-                取消父任务
-              </DropdownMenuItem>
-            </>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
+            {emptyParent && (
+              <>
+                <DropdownMenuItem onSelect={() => setDecision({ row, action: 'restore' })}>恢复为普通任务</DropdownMenuItem>
+                <DropdownMenuItem variant="destructive" onSelect={() => setDecision({ row, action: 'cancel' })}>取消父任务</DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
       {decision && (
         <AlertDialog
           open

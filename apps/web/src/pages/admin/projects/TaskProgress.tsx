@@ -2,7 +2,7 @@ import { Check, CircleAlert, CircleCheck, Ellipsis, Pencil, Percent, Play } from
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { SheetFooter } from '@/components/ui/sheet'
 import { useDraft } from './drafts'
-import { useId, useState } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { ApiError } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -53,7 +53,7 @@ export function useTaskProgress(task: Row, refresh: () => Promise<void>, saved?:
             ? '任务已完成，里程碑已达成'
             : '任务已完成'
           : action === 'block'
-            ? '已标为受阻，创建人可在总览中查看'
+            ? '已标为受阻，创建人可在任务清单中查看'
             : action === 'undo'
               ? '已恢复完成前的状态'
               : '已记录到项目动态',
@@ -221,14 +221,15 @@ export function ProgressEditor({
   )
 }
 
-export function TaskFooter({ task, editor, edit }: {
+export function TaskFooter({ task, editor, edit, structure }: {
   task: Row
   editor: ReturnType<typeof useTaskProgress>
   edit: () => void
+  structure?: ReactNode
 }) {
-  if (task.group || !editable(task.project) || (!task.mine && !task.project.owned)) return null
+  if (!editable(task.project) || (!task.mine && !task.project.owned)) return null
   const { busy, conflict, progress, invalidProgress, completing, update, error } = editor
-  const active = task.mine && task.progress < 100
+  const active = !task.group && task.mine && task.progress < 100
   const disabled = busy || !!conflict || invalidProgress
   const IssueIcon = task.blockedAt ? CircleCheck : CircleAlert
   return (
@@ -254,7 +255,8 @@ export function TaskFooter({ task, editor, edit }: {
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        {task.project.owned && (
+        {structure}
+        {task.project.owned && !task.group && (
           <Button type="button" size="sm" variant="outline" disabled={busy} onClick={edit}>
             <Pencil data-icon="inline-start" aria-hidden />编辑任务
           </Button>
@@ -264,7 +266,7 @@ export function TaskFooter({ task, editor, edit }: {
             <Check data-icon="inline-start" aria-hidden />完成任务
           </Button>
         )}
-        {task.mine && task.progress === 100 && (
+        {!task.group && task.mine && task.progress === 100 && (
           <>
             {task.undoable && (
               <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => update('undo')}>

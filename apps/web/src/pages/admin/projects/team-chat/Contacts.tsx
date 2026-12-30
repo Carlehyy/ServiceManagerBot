@@ -156,7 +156,7 @@ export function Contacts({ input, viewer, peer, recent, select, failed, refresh,
       <Tabs className="shrink-0" value={term ? 'all' : mode} onValueChange={next => change('', next)}>
         <TabsList aria-label="联系人范围" className="w-full">
           <TabsTrigger value="recent">最近会话</TabsTrigger>
-          <TabsTrigger value="projects">项目联系人</TabsTrigger>
+          <TabsTrigger value="projects">项目成员</TabsTrigger>
           <TabsTrigger value="all" onClick={() => { if (term) change('', 'all') }}>全部成员</TabsTrigger>
         </TabsList>
       </Tabs>
@@ -174,7 +174,7 @@ export function Contacts({ input, viewer, peer, recent, select, failed, refresh,
                 : <Button type="button" variant="outline" size="sm" disabled={offset >= matches.members.length}
                   onClick={() => setOffset(matches.members.length)}>更多成员</Button>)}
             </>}
-        </> : mode === 'projects' ? retryProjects ? <ChatError title="项目联系人加载失败" retry={retryProjects} /> : teams.length ? teams.map(({ project, people }) => (
+        </> : mode === 'projects' ? retryProjects ? <ChatError title="项目成员加载失败" retry={retryProjects} /> : teams.length ? teams.map(({ project, people }) => (
           <section key={project.id} className="flex min-w-0 shrink-0 flex-col gap-1">
             <h3 className="flex items-center justify-between gap-2 rounded-lg bg-muted px-2 py-1.5 text-xs font-medium">
               <span className="truncate" title={project.name}>{project.name}</span>

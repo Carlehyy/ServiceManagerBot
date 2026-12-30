@@ -19,7 +19,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { AlertDialogContent } from '@/components/dialog-content'
-import { Catalog, Loading, Retry, TemplateDialog } from './Catalog'
+import { type CatalogView, Catalog, Loading, Retry, TemplateDialog } from './Catalog'
 import { documentSeed, noteKinds, templates, type TemplateId } from './templates'
 import { NoteSave, type Note, type Saved } from './save'
 import type { PostDoc } from '../community/best-practices/postDoc'
@@ -322,6 +322,16 @@ function Detail({ hash, username }: { hash: string; username: string }) {
 
 export default function NotesPage({ username }: { username: string }) {
   const [hash, setHash] = useState(() => location.hash)
+  const preference = 'notes.catalog-view.' + username
+  const [view, setView] = useState<CatalogView>(() => {
+    try { return localStorage.getItem(preference) === 'cards' ? 'cards' : 'list' }
+    catch { return 'list' }
+  })
+  function changeView(next: CatalogView) {
+    setView(next)
+    try { localStorage.setItem(preference, next) }
+    catch { /* The current view still works without browser storage. */ }
+  }
   useEffect(() => {
     const read = () => setHash(location.hash)
     window.addEventListener('hashchange', read)
@@ -336,15 +346,17 @@ export default function NotesPage({ username }: { username: string }) {
   const detail = hash.startsWith('#note/') || hash.startsWith('#new/')
   const picker = hash === '#templates'
   return (
-    <>
+    <div className="mx-auto h-full w-full min-w-0 max-w-6xl">
       <Catalog
         key={hash === '#archive' ? 'archive' : 'active'}
         username={username}
         archived={hash === '#archive'}
         hidden={detail}
+        view={view}
+        setView={changeView}
       />
       <TemplateDialog open={picker} />
       {detail && <Detail key={hash} hash={hash} username={username} />}
-    </>
+    </div>
   )
 }

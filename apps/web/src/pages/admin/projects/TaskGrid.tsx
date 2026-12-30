@@ -68,7 +68,7 @@ function TaskItem({ row, go, edit, complete, pending, refresh, view, today }: { 
     <li className="min-w-0">
       <div
         className={
-          'grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 @min-[38rem]:grid-cols-[auto_minmax(0,1fr)_minmax(14rem,34%)_4rem] ' +
+          'grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 @min-[38rem]:grid-cols-[auto_minmax(0,1fr)_minmax(14rem,34%)_6rem] ' +
           (view.dense ? 'py-2' : 'py-4')
         }
       >

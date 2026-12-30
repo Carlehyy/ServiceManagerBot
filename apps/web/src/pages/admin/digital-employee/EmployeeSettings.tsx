@@ -47,7 +47,7 @@ export function EmployeeSettings({ agent, settings, archiveCount, onArchives }: 
       event.preventDefault()
       void save()
     }}>
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain no-scrollbar! p-4">
       <div className="flex min-w-0 items-center gap-2">
         <Button type="button" variant="ghost" size="icon-lg" title="编辑头像" aria-label="编辑头像" onClick={editDetails}>
           <EmployeeAvatar size="sm" agent={avatar ? { ...agent, avatar: { ...avatar, revision: avatar.revision ?? '', image: avatar.image === undefined && agent.avatar?.image } } : agent}

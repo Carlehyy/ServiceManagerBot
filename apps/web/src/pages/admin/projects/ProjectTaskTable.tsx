@@ -60,7 +60,7 @@ const widths = {
   state: 68,
   progress: 78,
   createdAt: 100,
-  actions: 78,
+  actions: 104,
 }
 
 function TaskState({ task, today }: { task: TaskNode; today: string }) {
@@ -90,7 +90,7 @@ function TaskRate({ task }: { task: TaskNode }) {
   const rate = task.totals?.total === 0 ? null : task.progress
   if (rate === null) return '—'
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_4.5ch] items-center gap-1 text-end text-xs tabular-nums">
+    <div className="mx-auto grid max-w-24 grid-cols-[minmax(0,1fr)_4.5ch] items-center gap-1 text-end text-xs tabular-nums">
       <Progress value={rate} aria-label={task.title + ' 进度'} />
       <span>{rate}%</span>
     </div>
@@ -281,7 +281,7 @@ export function ProjectTaskTable({
           id: 'progress',
           header: '进度',
           size: widths.progress,
-          meta: { headerClassName: 'text-end', cellClassName: 'text-end' },
+          meta: center,
           cell: ({ row }) => <TaskRate task={row.original} />,
         })
       if (show('createdAt'))
@@ -301,9 +301,9 @@ export function ProjectTaskTable({
       id: 'actions',
       header: '操作',
       size: widths.actions,
-      meta: { headerClassName: 'text-center', cellClassName: compact ? 'align-top' : undefined },
+      meta: { headerClassName: 'text-center', cellClassName: compact ? 'text-center align-top' : 'text-center' },
       cell: ({ row: { original: t } }) => (
-        <TaskActions row={t} edit={edit} refresh={refresh} emptyParent={t.totals?.total === 0} />
+        <TaskActions row={t} edit={edit} refresh={refresh} />
       ),
     })
     return result

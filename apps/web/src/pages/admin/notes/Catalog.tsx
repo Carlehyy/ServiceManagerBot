@@ -6,6 +6,7 @@ import {
   Goal,
   LayoutGrid,
   Lightbulb,
+  List,
   NotebookPen,
   Plus,
   RefreshCw,
@@ -20,6 +21,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '
 import { Empty, EmptyHeader, EmptyTitle, EmptyMedia, EmptyDescription } from '@/components/ui/empty'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Dialog, DialogClose, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
@@ -87,10 +89,12 @@ const Entry = memo(function Entry({
   note,
   manage,
   search,
+  card,
 }: {
   note: NoteRow
   manage: (note: NoteRow) => void
   search: string
+  card: boolean
 }) {
   const id = note.template
   const showExcerpt =
@@ -110,8 +114,8 @@ const Entry = memo(function Entry({
       size="sm"
       className="relative min-w-0 transition-colors hover:bg-muted/40 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
     >
-      <CardContent className="flex min-w-0 items-center gap-3">
-        <Preview id={id} doc={doc} preview={note.preview} excerpt={note.excerpt} />
+      <CardContent className={card ? 'flex min-w-0 flex-col gap-3' : 'flex min-w-0 items-center gap-3'}>
+        <Preview id={id} doc={doc} preview={note.preview} excerpt={note.excerpt} large={card} />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <CardTitle className="line-clamp-2 min-w-0 wrap-anywhere">
             <a href={'#note/' + note.id} className="after:absolute after:inset-0" title={title}>
@@ -261,7 +265,15 @@ export function TemplateDialog({ open }: { open: boolean }) {
   )
 }
 
-export function Catalog({ hidden, username, archived }: { hidden: boolean; username: string; archived: boolean }) {
+export type CatalogView = 'list' | 'cards'
+
+export function Catalog({ hidden, username, archived, view, setView }: {
+  hidden: boolean
+  username: string
+  archived: boolean
+  view: CatalogView
+  setView: (view: CatalogView) => void
+}) {
   const [selected, setSelected] = useState<NoteRow>()
   const [keyword, setKeyword] = useState('')
   const [kind, setKind] = useState('all')
@@ -342,8 +354,11 @@ export function Catalog({ hidden, username, archived }: { hidden: boolean; usern
   else
     content = (
       <>
-        {(offset > 0 || state === 'end' || state === 'more') &&
-          notes.map((note) => <Entry key={note.id} note={note} manage={setSelected} search={search} />)}
+        {notes.length > 0 && (offset > 0 || state === 'end' || state === 'more') && (
+          <div className={view === 'cards' ? 'grid min-w-0 grid-cols-1 gap-3 @min-[32rem]:grid-cols-2 @min-[50rem]:grid-cols-3' : 'flex min-w-0 flex-col gap-2'}>
+            {notes.map((note) => <Entry key={note.id} note={note} manage={setSelected} search={search} card={view === 'cards'} />)}
+          </div>
+        )}
         {state === 'loading' ? (
           <Loading />
         ) : typeof state === 'object' ? (
@@ -360,12 +375,12 @@ export function Catalog({ hidden, username, archived }: { hidden: boolean; usern
       </>
     )
   return (
-    <div className="mx-auto flex h-full w-full max-w-6xl min-w-0 flex-col lg:flex-row">
+    <div className="flex h-full min-w-0 flex-col">
       <section
         aria-label={archived ? '归档库' : '全部笔记'}
-        className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 p-4 sm:p-6 lg:px-8"
+        className="@container flex min-h-0 min-w-0 flex-1 flex-col gap-4 px-4 py-6 sm:px-6 lg:px-8 lg:py-7"
       >
-        <div className="flex flex-col gap-2 px-0.5 sm:flex-row sm:items-center">
+        <div className="flex flex-wrap items-center gap-2 px-0.5">
           {archived && (
             <div className="flex items-center gap-2 sm:mr-auto">
               <Button variant="ghost" size="icon" asChild>
@@ -376,7 +391,7 @@ export function Catalog({ hidden, username, archived }: { hidden: boolean; usern
               <h2 className="text-base font-medium">归档库</h2>
             </div>
           )}
-          <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div className="flex min-w-0 flex-1 basis-full items-center gap-2 @min-[38rem]:basis-auto">
             <SearchBox value={keyword} change={(v) => filter(v)} label="搜索标题和内容" />
 
             <Select value={kind} onValueChange={(v) => filter(keyword, v)}>
@@ -393,8 +408,15 @@ export function Catalog({ hidden, username, archived }: { hidden: boolean; usern
               </SelectContent>
             </Select>
           </div>
-          {!archived && (
-            <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
+            <ToggleGroup type="single" value={view} variant="outline" spacing={0} aria-label="笔记显示方式"
+              onValueChange={(value) => {
+                if (value === 'list' || value === 'cards') setView(value)
+              }}>
+              <ToggleGroupItem type="button" value="list" aria-label="列表展示" title="列表展示"><List aria-hidden /></ToggleGroupItem>
+              <ToggleGroupItem type="button" value="cards" aria-label="卡片展示" title="卡片展示"><LayoutGrid aria-hidden /></ToggleGroupItem>
+            </ToggleGroup>
+            {!archived && <>
               <Button variant="outline" asChild>
                 <a id="notes-library" href="#archive">
                   <Archive />
@@ -407,8 +429,8 @@ export function Catalog({ hidden, username, archived }: { hidden: boolean; usern
                   新建笔记
                 </a>
               </Button>
-            </div>
-          )}
+            </>}
+          </div>
         </div>
         {selected && (
           <NoteActions
