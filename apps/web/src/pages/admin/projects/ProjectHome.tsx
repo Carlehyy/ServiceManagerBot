@@ -1,4 +1,4 @@
-import { lazy, Suspense, useId, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useMemo, useRef } from 'react'
 import { CalendarDays, Check, Flag, FolderKanban, TriangleAlert } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
@@ -23,20 +23,20 @@ function select(filter: OverviewFilter) {
   window.location.hash = filter === 'all' ? 'overview' : 'overview/' + filter
 }
 
-const deliveryPreviewSize = 4
+const rankVariants = ['warning-light', 'info-light', 'success-light'] as const
 
 function Deliveries({ rows, edit }: { rows: Row[]; edit: (editor: Editor) => void }) {
-  const [expanded, setExpanded] = useState(false)
-  const id = useId()
   return (
     <Card size="sm" className="min-w-0">
       <CardHeader><CardTitle>近期交付任务</CardTitle></CardHeader>
-      <CardContent className="flex min-w-0 flex-col gap-1">
+      <CardContent className="no-scrollbar! min-w-0 flex-1 overflow-y-auto focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        role="region" aria-label="近期交付清单" tabIndex={rows.length ? 0 : undefined}>
         {rows.length ? (
-          <ul id={id} className="divide-y">
-            {(expanded ? rows : rows.slice(0, deliveryPreviewSize)).map((task) => (
-              <li key={task.id} className="flex min-w-0 items-center justify-between gap-2 py-1.5">
-                <div className="flex min-w-0 flex-col items-start">
+          <ul className="divide-y">
+            {rows.map((task, index) => (
+              <li key={task.id} className="flex min-w-0 items-center gap-2 py-1.5">
+                {index < rankVariants.length && <Badge variant={rankVariants[index]} className="shrink-0">Top{index + 1}</Badge>}
+                <div className="flex min-w-0 flex-1 flex-col items-start">
                   <Button type="button" size="sm" variant="ghost" className="max-w-full" title={task.title}
                     onClick={() => edit({ type: 'detail', task })}>
                     <span className="truncate">{task.title}</span>
@@ -49,12 +49,6 @@ function Deliveries({ rows, edit }: { rows: Row[]; edit: (editor: Editor) => voi
             ))}
           </ul>
         ) : <p className="py-8 text-center text-sm text-muted-foreground">未来 7 天暂无待交付任务</p>}
-        {rows.length > deliveryPreviewSize && (
-          <Button type="button" variant="ghost" size="sm" className="self-start" aria-controls={id} aria-expanded={expanded}
-            onClick={() => setExpanded((value) => !value)}>
-            {expanded ? '收起交付任务' : '查看全部 ' + rows.length + ' 项'}
-          </Button>
-        )}
       </CardContent>
     </Card>
   )
@@ -75,9 +69,9 @@ export function Home({ data, selected, edit, go }: {
   return (
     <>
       <div className="@container">
-        <div className="grid min-w-0 items-start gap-3 @min-[36rem]:grid-cols-2 @min-[54rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1fr)]">
+        <div className="grid min-w-0 grid-rows-[auto_repeat(2,20rem)] gap-3 @min-[36rem]:grid-cols-2 @min-[36rem]:grid-rows-[auto_20rem] @min-[54rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1fr)] @min-[54rem]:grid-rows-[20rem]">
           <Card size="sm" className="min-w-0 @min-[36rem]:col-span-2 @min-[54rem]:col-span-1">
-            <CardContent className="grid grid-cols-2 gap-1 @min-[36rem]:grid-cols-4 @min-[54rem]:grid-cols-2">
+            <CardContent className="grid flex-1 auto-rows-fr grid-cols-2 gap-1 @min-[36rem]:grid-cols-4 @min-[54rem]:grid-cols-2">
               {metrics.map(({ key, Icon }) => {
                 const active = filter === key
                 const total = key === 'all' ? data.projects.length : groups[key].length
@@ -101,7 +95,7 @@ export function Home({ data, selected, edit, go }: {
               })}
             </CardContent>
           </Card>
-          <Suspense fallback={<Skeleton role="status" aria-label="正在加载任务总体进度" className="h-48" />}>
+          <Suspense fallback={<Skeleton role="status" aria-label="正在加载任务总体进度" />}>
             <TaskTrend rows={tasks} today={today} />
           </Suspense>
           <Deliveries rows={deliveries} edit={edit} />

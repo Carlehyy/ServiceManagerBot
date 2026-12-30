@@ -401,7 +401,7 @@ export function Catalog({ hidden, username, archived, view, setView }: {
                   <SelectValue />
                 </span>
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent position="popper" align="end">
                 <SelectItem value="all">全部类型</SelectItem>
                 <SelectItem value="doc">文档</SelectItem>
                 <SelectItem value="board">白板</SelectItem>

@@ -253,6 +253,9 @@ it('总览展示任务进展列，切换筛选只限制表格，交付仍按截�
   const tasks = [
     { ...open, title: '第七天交付', id: 'seventh', due: next },
     { ...open, title: '当天交付', milestone: true },
+    ...[1, 2, 3].map((offset) => ({
+      ...open, id: 'delivery-' + offset, title: '后续交付 ' + offset, due: dateKey(addDays(parseISO(today), offset)),
+    })),
     { ...open, title: '窗口外任务', id: 'outside', due: excluded },
     { ...open, title: '已过期任务', id: 'late', due: dateKey(addDays(parseISO(today), -1)) },
   ]
@@ -265,7 +268,7 @@ it('总览展示任务进展列，切换筛选只限制表格，交付仍按截�
   }
   const all = await home('')
   expect(all).toContain('任务总体进度')
-  expect(all).toContain('任务进展 · 4')
+  expect(all).toContain('任务进展 · 7')
   for (const column of ['项目名称', '任务名称', '负责人', '任务进度', '子任务状态', '下一里程碑', '预计完成时间', '项目进度'])
     expect(all).toContain(column)
   const late = await home('late')
@@ -276,6 +279,9 @@ it('总览展示任务进展列，切换筛选只限制表格，交付仍按截�
   expect(delivery).toContain('当天交付')
   expect(delivery).toContain('第七天交付')
   expect(delivery.indexOf('当天交付')).toBeLessThan(delivery.indexOf('第七天交付'))
+  expect(delivery.match(/Top[1-3]/g)).toEqual(['Top1', 'Top2', 'Top3'])
+  expect(delivery).not.toContain('查看全部')
+  expect(all.match(/aria-sort="none"/g)).toHaveLength(2)
 })
 
 it('单日、并列和没有排期时不提示最集中日期', async () => {
