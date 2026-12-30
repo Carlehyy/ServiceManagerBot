@@ -45,7 +45,7 @@ jobs:
     needs: windows-daemon
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -72,7 +72,7 @@ jobs:
           # Reuse the last healthy image layers only for this exact runtime input set.
           inputs=$(git ls-files -s -- Dockerfile package.json package-lock.json deploy/cloud/daemon-entrypoint.sh deploy/cloud/app-health.mjs templates prompts eabot_config/smbot.config.example.json | sha256sum | cut -d' ' -f1)
           target=runtime
-          if [[ "$inputs" == "6ceb1f472d0ac1c517629149342f53169ef70fcc8bf37d25ed737298ed340469" ]]; then
+          if [[ "$inputs" == "6c0f803fcf615a95d04768e771685b48e69297eb5c3a154a19b6b54d86e460f1" ]]; then
             target=cloud-patch
           fi
           : "${ISLAND_KEY:?Missing desktop signing key}"

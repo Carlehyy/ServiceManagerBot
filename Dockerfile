@@ -25,9 +25,9 @@ COPY tsconfig*.json vite.config.ts components.json ./
 COPY apps ./apps
 RUN npm run typecheck && npm run build
 
-# Low-space deployment for the verified 71f91d3 runtime. The web dependencies
+# Low-space deployment for the verified 10268da3 runtime. The web dependencies
 # are bundled by Vite. Server dependencies match the pinned image.
-FROM ghcr.io/carlehyy/servicemanagerbot@sha256:f4f83ce2c95f272e51589f7241aa2711102947e18ad07eb9e7e83c6bce7f1ba4 AS cloud-patch
+FROM ghcr.io/carlehyy/servicemanagerbot@sha256:6f62051c60471797515187832664fd315aa33a17226a4520cb4a5f3c7046dada AS cloud-patch
 USER root
 RUN rm -r /app/dist/smbot /app/dist/web
 COPY --from=build /build/dist ./dist
