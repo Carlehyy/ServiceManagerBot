@@ -20,6 +20,16 @@ export const personalIdentity = z.strictObject({
   ownerId: z.int().positive(), agentId: z.string().min(1).max(512), hostId: z.string().min(1).max(512),
 })
 const key = { id: z.uuid(), scope: z.string().regex(/^[a-f0-9]{64}$/) }
+export const sessionCheck = z.strictObject({
+  t: z.literal("session.check"), ...key, ...personalIdentity.shape,
+  preset: z.enum(["codex", "deepseek", "zcode"]), conversationId: z.uuid(), cwd: z.string().min(1).max(4096),
+})
+export type SessionCheck = z.infer<typeof sessionCheck>
+export const sessionState = z.strictObject({
+  t: z.literal("session.state"), ...key,
+  state: z.enum(["background", "ready", "desktop", "offline", "changed", "uncertain", "platform", "checking"]),
+})
+export type SessionState = z.infer<typeof sessionState>
 const seq = z.int().nonnegative()
 const requestId = z.union([z.string().max(1024), z.int()])
 const scalar = z.union([z.string(), z.boolean(), z.number(), z.array(z.string())])

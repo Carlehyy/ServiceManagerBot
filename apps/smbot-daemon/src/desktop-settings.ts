@@ -27,6 +27,7 @@ type Options = {
   allowed?: (preset: string, scope: string) => boolean
   desktopOnline?: () => boolean
   desktopChanged?: (scope: string) => void
+  beforeUpdate?: (scope: string) => void
   desktopWritten?: (scope: string) => void
   pairingGeneration?: () => number
   serverNow?: () => number
@@ -259,6 +260,7 @@ export class DesktopSettings {
         else at = Math.max(at, q.at)
       } else if (q.at > at || (q.at === at && q.at > 0 && prior && !same(prior, current))) {
         if (!same(current, target)) {
+          this.options.beforeUpdate?.(scope)
           const result = await this.query(peer, id, q.cwd, current, target)
           verify()
           if (!result || !same(result, target)) throw Error()

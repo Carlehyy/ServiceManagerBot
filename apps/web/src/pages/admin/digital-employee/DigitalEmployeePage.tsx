@@ -96,8 +96,10 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
   const watchId = selectedAgent && ['codex', 'zcode', 'deepseek'].includes(selectedAgent.description ?? '') && selectedAgent.shared === false &&
     selectedAgent.enabled !== false && selectedAgent.online !== false && !selectedConversation?.archived
     ? selectedConversationId : undefined
+  const [session, setSession] = useState<{ id: string; state?: string }>()
   const { conversationsRef, saveConversation } = workspace
   useEffect(() => {
+    setSession(undefined)
     if (!watchId) return
     const controller = new AbortController()
     let timer: number | undefined
@@ -108,15 +110,19 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
       running = true
       let delay = 5000
       try {
-        const result = await api<Pick<DigitalEmployeeConversation, 'settingsAt' | 'model' | 'thought'> & { watching: boolean }>(
-          'GET', DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(watchId!) + '/settings', undefined, { signal: controller.signal })
+        const result = await api<Pick<DigitalEmployeeConversation, 'settingsAt' | 'model' | 'thought'> & { watching: boolean; control?: string }>(
+          'GET', DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(watchId!) + '/settings', undefined, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6500)]) })
         if (controller.signal.aborted) return
+        setSession({ id: watchId!, state: result.control })
         const current = conversationsRef.current.find(item => item.id === watchId)
         if (current && (result.settingsAt ?? 0) > (current.settingsAt ?? 0)) {
           saveConversation({ ...current, settingsAt: result.settingsAt, model: result.model, thought: result.thought, usage: undefined })
         }
         delay = result.watching ? 850 : 8000
-      } catch { /* Recheck on reconnect without interrupting the draft. */ }
+      } catch {
+        if (!controller.signal.aborted) setSession(old => old?.state && old.state !== 'background'
+          ? { ...old, state: 'checking' } : old)
+      }
       finally {
         running = false
         if (!controller.signal.aborted) timer = window.setTimeout(refresh, delay)
@@ -319,6 +325,7 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
       }>
       <div className={cn(mobileChatOpen ? 'flex' : 'hidden', 'min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background lg:flex')}>
         <ConversationView
+          control={session && session.id === watchId ? session.state : undefined}
           noticeSlot={noticeSlot}
           jump={jump?.conversationId === selectedConversationId ? jump : undefined}
           onBranch={branch}

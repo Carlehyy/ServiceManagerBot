@@ -139,6 +139,43 @@ it("DeepSeek 桌面适配器仅导入模型，探测和正式会话都用桌面�
       expect(proof.verify?.("other")).toBe(false)
       expect(proof.verify?.("demo")).toBe(true)
     } finally { task.release() }
+    const evidence: { cursor?: (id: string) => string } = {}
+    const linked = await prepareLaunch("deepseek", launch, signal, false, "desktop", undefined, true, evidence)
+    try {
+      const folder = join(linked.launch.env.DSH_HOME!, "profiles", "acp")
+      const module = await import(/* @vite-ignore */ (await import("node:url")).pathToFileURL(join(folder, "startup.mjs")).href)
+      const entries = JSON.parse(readFileSync(join(folder, "cordis.patch.yml"), "utf8"))
+      const config = entries.flatMap((e: { insert?: unknown[] }) => e.insert ?? []).find((e: { id: string }) => e.id === "smbot-startup").config
+      let created!: (event: unknown) => Promise<void>
+      let emit!: (session: unknown, event: unknown) => void
+      module.apply({ provide() {}, on(name: string, fn: typeof created) {
+        if (name === "agent/created") created = fn
+        if (name === "session/event") emit = fn
+      } }, config)
+      const message = { type: "user/message", seq: 0, data: { text: "synthetic message" } }
+      const events = [message, ...Array.from({ length: 300 }, (_, i) => ({ type: "model/selection", seq: i + 1 }))]
+      const session = { id: "demo", header: {}, seq: events.length, readEvents: async (a: number, b: number) => events.slice(a, b) }
+      const resume = () => created({ agent: { session }, source: "resume" })
+      expect(() => evidence.cursor!("demo")).toThrow()
+      await resume()
+      const old = evidence.cursor!("demo")
+      expect(() => evidence.cursor!("another")).toThrow()
+      emit({ ...session }, { ...message, seq: 301 })
+      emit(session, { type: "model/selection", seq: 301 })
+      expect(evidence.cursor!("demo")).toBe(old)
+      const repeat = { ...message, seq: session.seq++ }
+      events.push(repeat)
+      emit(session, repeat)
+      const after = evidence.cursor!("demo")
+      expect(after).not.toBe(old)
+      await resume()
+      expect(evidence.cursor!("demo")).toBe(after)
+      expect(readFileSync(config.cursor, "utf8")).not.toContain(message.data.text)
+      session.seq++
+      await expect(resume()).rejects.toThrow("missing_events")
+      writeFileSync(config.cursor, "invalid")
+      expect(() => evidence.cursor!("demo")).toThrow()
+    } finally { linked.release() }
     expect(readFileSync(source, "utf8")).toBe(patch)
     expect(readFileSync(join(home, filename), "utf8")).toBe("{}")
     writeFileSync(source, "- id: llm-pi-ai\n  config: [")

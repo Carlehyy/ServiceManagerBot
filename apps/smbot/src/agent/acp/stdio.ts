@@ -741,6 +741,11 @@ function validateElicitationAnswer(fields: AcpElicitationField[], answer: unknow
   return bytes <= ACP_ELICITATION_MAX_CONTENT_BYTES ? { action: "accept", content } : null
 }
 
+// Length-independent rolling commitment. The empty string denotes zero users.
+export function appendUserDigest(prefix: string, digest: string) {
+  return createHash("sha256").update(prefix + ":" + digest).digest("hex")
+}
+
 export class AcpConnection {
   private readonly sessionCwd: string
   private readonly model?: string
@@ -829,6 +834,12 @@ export class AcpConnection {
   private loadingSession?: string
   private replayUser?: ReturnType<typeof createHash>
   private replayEnded = false
+  private replayPrefix = ""
+  private replayMessage?: string
+  get replayedHistory() {
+    const last = this.replayedPromptDigest
+    return last ? appendUserDigest(this.replayPrefix, last) : this.replayPrefix
+  }
   get replayedPromptDigest() { return this.replayUser?.copy().digest("hex") }
   private earlySkills?: { sessionId: string; names: string[]; compact: boolean }
   initialThought?: ReturnType<typeof thoughtOption>
@@ -1038,6 +1049,8 @@ export class AcpConnection {
     this.commandSession = undefined
     this.loadingSession = resume
     this.replayUser = undefined
+    this.replayPrefix = ""
+    this.replayMessage = undefined
     this.replayEnded = false
     this.earlySkills = undefined
     this.reportedSkills = undefined
@@ -1741,14 +1754,19 @@ export class AcpConnection {
     if (!isRecord(params) || !isRecord(params.update)) return
     const { update } = params
     // ACP load replays history before its response. Keep only a rolling
-    // fingerprint of the last user turn, never the desktop conversation.
+    // fingerprint of the ordered user turns, never the desktop conversation.
     if (this.loadingSession && params.sessionId === this.loadingSession) {
       if (update.sessionUpdate === "user_message_chunk") {
-        if (!this.replayUser || this.replayEnded) this.replayUser = createHash("sha256")
+        const id = typeof update.messageId === "string" ? update.messageId : undefined
+        if (!this.replayUser || this.replayEnded || (id && this.replayMessage && id !== this.replayMessage)) {
+          this.replayPrefix = this.replayedHistory
+          this.replayUser = createHash("sha256")
+          this.replayMessage = id
+        } else this.replayMessage ??= id
         this.replayEnded = false
         const content = update.content
         this.replayUser.update(isRecord(content) && content.type === "text" && typeof content.text === "string" ? content.text : "\0")
-      } else if (update.sessionUpdate === AGENT_MESSAGE_CHUNK || update.sessionUpdate === "tool_call") this.replayEnded = true
+      } else if (update.sessionUpdate === AGENT_MESSAGE_CHUNK || update.sessionUpdate === "tool_call" || update.sessionUpdate === "agent_thought_chunk") this.replayEnded = true
     }
     if (this.commandSession && params.sessionId === this.commandSession) {
       if (update.sessionUpdate === "config_option_update" || update.sessionUpdate === "current_mode_update") {

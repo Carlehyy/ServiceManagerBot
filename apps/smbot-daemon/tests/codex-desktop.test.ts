@@ -322,3 +322,15 @@ it("人工在文件扫描期间完成一轮后即使恢复 idle 也不能投递"
     .rejects.toMatchObject({ code: "desktop_history_changed" })
   expect(s.call.mock.calls.some(([m]) => m === "thread/queue/add")).toBe(false)
 })
+
+it("does not enqueue over a local message arriving during the last history scan", async () => {
+  const s = fixture()
+  let scans = 0
+  const call = async (method: string, params: Record<string, unknown>) => {
+    if (method === "thread/turns/list" && ++scans === 2) s.options.queue.push({ id: randomUUID(), clientUserMessageId: randomUUID() })
+    return s.call(method, params)
+  }
+  await expect(desktopTurn(async () => ({ call, close: s.close }), s.threadId, s.frame,
+    s.controller.signal, s.authorize)).rejects.toMatchObject({ code: "codex_session_busy" })
+  expect(s.call.mock.calls.map(([method]) => method)).not.toContain("thread/queue/add")
+})

@@ -418,7 +418,17 @@ function UnreadObserver({ conversationId, messages, readPositionId, unreadMessag
   return null
 }
 
+const sessionNotices = new Map([
+  ['desktop', ['桌面端正在使用此会话', '释放会话后将自动检查，草稿会保留。']],
+  ['offline', ['桌面助手未连接', '请在目标电脑打开客户端，连接后可继续发送。']],
+  ['changed', ['桌面记录与平台不一致', '已暂停发送。请核对桌面记录，或从已确认的回复创建分支。']],
+  ['uncertain', ['上次提交结果待确认', '请先核对桌面记录，避免重复执行。可从已确认的回复创建分支。']],
+  ['checking', ['正在检查会话', '确认会话可用后即可发送，草稿会保留。']],
+  ['platform', ['平台正在处理此会话', '等待本轮结果同步后即可继续。']],
+])
+
 interface ConversationViewProps {
+  control?: string
   noticeSlot?: NoticeTarget
   jump?: { id: string }
   onBranches?: () => void
@@ -480,7 +490,7 @@ interface ConversationViewProps {
   continuations?: Record<string, string>
 }
 
-export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
+export function ConversationView({ control, noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -509,8 +519,10 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
   const required = agent?.requiredDaemon || ((conversation?.model || conversation?.thought) && agent?.selectionDaemon)
     || ((conversation?.thought || draft.trim() === '/compact') && agent?.controlsDaemon)
   const composerLocked = creating || uploading || Boolean(readOnly) || !agent || agentBlock !== null || loading || Boolean(error)
-  const canSend = !required && !composerLocked && !sending && !active && hasInput
-  const canQueue = !required && !composerLocked && !sending && active && hasInput
+  const notice = control && !agentBlock && !required && !(control === 'platform' && active)
+    ? sessionNotices.get(control) : undefined
+  const canSend = !notice && !required && !composerLocked && !sending && !active && hasInput
+  const canQueue = !notice && !required && !composerLocked && !sending && active && hasInput
   const readPositionId = conversation ? positions?.[conversation.id] ?? '' : ''
   const anchorMessageId = windowed.browsing || windowed.hit ? undefined : selectVisibleReadCandidate(messages, unreadMessageId ? [unreadMessageId] : [], readPositionId, consumedAnchorId)
   const positioningVisibility = anchorMessageId ? '[content-visibility:visible]' : undefined
@@ -619,7 +631,7 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
   }
   const canPick = agent && !agent.shared && agent.description !== 'OpenBot' && onModel
   const session = !!conversation && ['codex', 'zcode', 'deepseek'].includes(agent?.description ?? '')
-  const modelDisabled = composerLocked || sending || active || creating || !!conversation?.archived
+  const modelDisabled = !!notice || composerLocked || sending || active || creating || !!conversation?.archived
   const createDisabled = !agent || agentBlock !== null || creating || uploading
   const actions = conversation && (onCopyConversation || onSearch || onBranches || onRename || onDelete)
   const contextEnabled = !island && !!actions && !managing
@@ -675,7 +687,7 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
   const previousPrompt = [...liveMessages].reverse().find(m => m.role === 'user')?.text
   const compacting = active && previousPrompt === '/compact'
   const compact = useContext(EmployeeCatalogContext)?.state?.compact
-  const compactDisabled = composerLocked || sending || !conversation || !liveMessages.length || active || !!queue.length
+  const compactDisabled = !!notice || composerLocked || sending || !conversation || !liveMessages.length || active || !!queue.length
   const onCompact = () => { if (!compactDisabled) onSuggestion('/compact') }
   return <section data-welcome={welcome}
     onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault() }}
@@ -761,7 +773,7 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
               <MessageScrollerContent className="w-full gap-4 px-3 py-4 sm:px-5 sm:py-5">
                 {pollingError && <MessageScrollerItem messageId={`polling-error-${conversation?.id ?? agent?.id ?? ''}`} className={positioningVisibility}><RetryAlert title="实时更新中断" error={pollingError} onRetry={onRetryPolling} /></MessageScrollerItem>}
                 {!welcome && messages.length === 0 && asks.length === 0 && <MessageScrollerItem messageId="conversation-empty" className={cn('flex flex-1 items-stretch', positioningVisibility)}>
-                  <ConversationIntro agent={agent} block={agentBlock} showStarters={showStarters} disabled={!!required || composerLocked || sending || active} onSuggestion={onSuggestion} />
+                  <ConversationIntro agent={agent} block={agentBlock} showStarters={showStarters} disabled={!!notice || !!required || composerLocked || sending || active} onSuggestion={onSuggestion} />
                 </MessageScrollerItem>}
                 {messages.map((message, index) => {
                   const last = !windowed.hasNewer && index === messages.length - 1
@@ -774,7 +786,7 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
                         quote={!readOnly && !composerLocked && message.text && message.status === 'complete' ? () => quote(message) : undefined}
                         branch={onBranch && agentBlock === null && message.status === 'complete' && !sending && !creating && !uploading ? () => onBranch(message.id) : undefined}
                         regenerate={last && message.status === 'complete' && previousPrompt && previousPrompt !== '/compact' && onRetryReply && !readOnly ? () => onRetryReply(previousPrompt) : undefined}
-                        ownerAgent={agent && !agent.shared && agent.description !== 'OpenBot' && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} latest={last} runtimeError={last ? runtimeError : null} onRetry={last ? retry : undefined} retryDisabled={!!required || composerLocked || active || sending} />
+                        ownerAgent={agent && !agent.shared && agent.description !== 'OpenBot' && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} latest={last} runtimeError={last ? runtimeError : null} onRetry={last ? retry : undefined} retryDisabled={!!notice || !!required || composerLocked || active || sending} />
                     </MessageScrollerItem>
                   </Fragment>
                 })}
@@ -825,6 +837,11 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
           <a href={agent.hostId ? '/assistants#computers/' + encodeURIComponent(agent.hostId) : '/assistants#computers'}>查看电脑连接</a>
         </Button></AlertAction>}
       </Alert>}
+      {notice && <Alert variant="warning" role="status">
+        <Lock aria-hidden />
+        <AlertTitle>{notice[0]}</AlertTitle>
+        <AlertDescription>{notice[1]}</AlertDescription>
+      </Alert>}
       {sending && <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
         <Spinner />{active ? '正在提交消息…' : '正在发送…'}
       </span>}
@@ -846,7 +863,7 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
           <div className="flex items-center gap-2">
             <Clock aria-hidden className="size-4 text-muted-foreground" />
             <span>{active ? '本轮结束后自动发送' : '等待发送'} · {queue.length}</span>
-            {!active && queue[0]?.clientMessageId && <Button type="button" size="sm" disabled={!!required || sending || composerLocked} onClick={onResumeQueue}>继续发送</Button>}
+            {!active && queue[0]?.clientMessageId && <Button type="button" size="sm" disabled={!!notice || !!required || sending || composerLocked} onClick={onResumeQueue}>继续发送</Button>}
           </div>
           {queue.map((item, index) => <div key={item.clientMessageId} className="flex items-center gap-2">
             <span className="text-xs text-muted-foreground">{index + 1}</span>
@@ -904,13 +921,13 @@ export function ConversationView({ noticeSlot, jump, onBranch, onBranches, onLoc
           {active ? <Button className="rounded-full" type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling} onClick={onCancel}>
             {cancelling ? <Spinner /> : <Square aria-hidden />}
           </Button> : <Button className="rounded-full" type="submit" size="icon" aria-label="发送" title="发送"
-            variant={canSend ? 'default' : 'secondary'} aria-disabled={!canSend} disabled={!!required || composerLocked || sending}>
+            variant={canSend ? 'default' : 'secondary'} aria-disabled={!canSend} disabled={!!notice || !!required || composerLocked || sending}>
             {sending ? <Spinner /> : <ArrowUp aria-hidden />}
           </Button>}
         </InputGroupAddon>
       </InputGroup>
       {welcome && <div className="flex flex-wrap justify-center gap-2" aria-label="可以这样开始">
-        <StarterButtons disabled={!!required || composerLocked || sending} onSuggestion={onSuggestion} />
+        <StarterButtons disabled={!!notice || !!required || composerLocked || sending} onSuggestion={onSuggestion} />
       </div>}
     </form>}
   </section>

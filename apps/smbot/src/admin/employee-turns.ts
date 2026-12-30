@@ -110,7 +110,15 @@ export class EmployeeTurns {
   private readonly syncing = new Map<string, Promise<"ready" | "pending" | "unavailable">>()
   private closed = false
 
-  settingsTarget(c: EmployeeConversation, node?: string) {
+  sessionOwnership(c: EmployeeConversation) {
+    const target = this.settingsTarget(c, undefined, true)
+    if (!target?.personal || !this.hub.nodeStatus(target.nodeId).hello?.sessionOwnership) return
+    return this.hub.sessionOwnership(target.nodeId, {
+      scope: target.scope, preset: target.preset, conversationId: c.id, cwd: target.cwd, ...target.personal,
+    })
+  }
+
+  settingsTarget(c: EmployeeConversation, node?: string, includeNew = false) {
     if (this.closed || c.archived) return
     const agent = this.deps.loader.acpRegistry.catalog().agents.get(c.agentId)
     if (!agent || agent.ownerId !== c.ownerId) return
@@ -119,11 +127,11 @@ export class EmployeeTurns {
     const target = this.target(c, agent)
     const hello = target && this.hub.nodeStatus(target.nodeId).hello
     if (!target || (node && target.nodeId !== node) || !(preset === "codex" ? hello?.codexSettings : hello?.desktopSettings) ||
-        this.store.binding(c.id) !== target.scope ||
+        (!(includeNew && !this.store.binding(c.id)) && this.store.binding(c.id) !== target.scope) ||
         !this.current({ ...target, conversationId: c.id, ownerId: c.ownerId })) return
     const personal = preset !== "codex" || hello?.personalSettings
       ? { ownerId: c.ownerId, agentId: agent.id, hostId: agent.host.id } : undefined
-    return { ...target, preset, agentName: agent.name, personal }
+    return { ...target, preset: preset as "codex" | "deepseek" | "zcode", agentName: agent.name, personal }
   }
 
   async syncSettings(c: EmployeeConversation, node?: string): Promise<"ready" | "pending" | "unavailable" | undefined> {
@@ -395,6 +403,8 @@ export class EmployeeTurns {
         return "等待目标电脑空闲超时，本次提问未发送给助手。"
       case "desktop_offline":
         return "电脑已连接，桌面助手未连接。本次未发送，请在目标电脑打开已联动的客户端后重试。"
+      case "desktop_unconfirmed":
+        return "上次提交的结果尚未确认，已暂停续聊。请先核对桌面记录，再从已确认的回复创建分支。"
       case "desktop_history_changed":
         return "原会话已有其他消息，本次未发送。请核对桌面记录，或从平台上次回复创建分支继续。"
       case "desktop_interrupted":

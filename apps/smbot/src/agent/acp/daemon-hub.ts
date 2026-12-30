@@ -1,4 +1,4 @@
-import { turnState, type TurnCommand, type TurnState } from "./turn-protocol.js"
+import { sessionState, type SessionCheck, type SessionState, turnState, type TurnCommand, type TurnState } from "./turn-protocol.js"
 /**
  * Daemon 接入层：平台一侧的 WebSocket 和长轮询会话。
  *
@@ -130,6 +130,7 @@ interface Session {
   nodeId: string | null
   hello: DaemonHelloFrame | null
   load?: { running: number; queued: number; at: number }
+  controls?: Map<string, { id?: string; requested: number; received?: number; state?: SessionState["state"] }>
   modelChanges?: Record<string, number>
   connectedAt: number
   lastSeenAt: number
@@ -178,6 +179,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
       ...(frame.turns === true && frame.telemetry === true ? { telemetry: true } : {}),
       ...(frame.modelChanges === true ? { modelChanges: true } : {}),
       ...(frame.taskPriority === true ? { taskPriority: true } : {}),
+      ...(frame.turns === true && frame.sessionOwnership === true ? { sessionOwnership: true } : {}),
       ...(frame.turns === true && frame.codexSettings === true && frame.personalSettings === true ? { personalSettings: true } : {}),
       ...(frame.turns === true && frame.codexSettings === true ? { codexSettings: true } : {}),
       ...(frame.sessionGuards === true && frame.isolatedZcodeProbe === true ? { isolatedZcodeProbe: true } : {}),
@@ -397,6 +399,24 @@ export class DaemonHub {
     const s = this.sessions.get(nodeId)
     if (frame.t === "turn.start" && s?.update?.state === "applying") return false
     return !!s?.hello?.turns && s.ws.bufferedAmount < DAEMON_MAX_FRAME_BYTES && sendFrame(s, frame)
+  }
+
+  // Advisory, scoped to this authenticated transport. Never block settings RPC
+  // or message delivery waiting for a desktop inspection.
+  sessionOwnership(nodeId: string, query: Omit<SessionCheck, "t" | "id">): SessionState["state"] | undefined {
+    const session = this.sessions.get(nodeId)
+    if (!session?.online || !session.hello?.sessionOwnership) return
+    const controls: NonNullable<Session["controls"]> = session.controls ??= new Map()
+    const now = this.now()
+    for (const [scope, item] of controls) if (now - item.requested > 12000) controls.delete(scope)
+    const old = controls.get(query.scope)
+    if ((!old || now - old.requested >= (old.id ? 5000 : 1500)) && (old || controls.size < 64) &&
+        session.ws.bufferedAmount < DAEMON_MAX_FRAME_BYTES) {
+      const id = randomUUID()
+      controls.set(query.scope, { ...old, id, requested: now })
+      sendFrame(session, { ...query, id, t: "session.check" })
+    }
+    return old?.received !== undefined && now - old.received < 6000 ? old.state : "checking"
   }
 
   modelRevision(nodeId: string, preset: string) {
@@ -855,6 +875,7 @@ export class DaemonHub {
     const previous = this.sessions.get(nodeId)
     this.sessions.set(nodeId, session)
     if (!sendFrame(session, {
+      ...(parsed.hello.sessionOwnership ? { sessionOwnership: true } : {}),
       ...(parsed.hello.desktopSettings ? { desktopSettings: true } : {}),
       ...(parsed.hello.codexSettings ? { codexSettings: true } : {}),
       ...(parsed.hello.turns ? { turns: true } : {}),
@@ -993,6 +1014,19 @@ export class DaemonHub {
           (preset === "codex" || preset === "zcode" || preset === "deepseek")) {
         const revisions = session.modelChanges ??= {}
         revisions[preset] = Math.max(this.now(), (revisions[preset] ?? session.connectedAt) + 1)
+      }
+      return
+    }
+    if (frame.t === "session.state") {
+      if (!session.hello.sessionOwnership || !session.nodeId || this.sessions.get(session.nodeId) !== session) return
+      const result = sessionState.safeParse(frame)
+      if (!result.success) return
+      const item = session.controls?.get(result.data.scope)
+      const now = this.now()
+      if (item && item.id === result.data.id && now - item.requested < 5000) {
+        item.id = undefined
+        item.state = result.data.state
+        item.received = now
       }
       return
     }

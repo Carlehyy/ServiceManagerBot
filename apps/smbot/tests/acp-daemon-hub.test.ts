@@ -4,7 +4,7 @@
  *
  * 与 service 层分开测试：这里直接构造 DaemonHub，以便注入握手/升级超时并观察 onOffline。
  */
-import { createHash, createPublicKey, randomBytes, verify } from "node:crypto"
+import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto"
 import http from "node:http"
 import { mkdtempSync, rmSync } from "node:fs"
 import type { AddressInfo } from "node:net"
@@ -1241,4 +1241,50 @@ it("HTTPS 失败后沿用同一轮 WebSocket 前缀，后续分块无重复或�
   } finally {
     await h.close()
   }
+})
+
+it("isolates ownership probes across scopes, deadlines and socket generations", async () => {
+  let now = Date.now()
+  const h = await startHub({ now: () => now })
+  try {
+    const { daemon, nodeId, token } = await pairDaemon(h)
+    const q = { conversationId: randomUUID(), ownerId: 101, agentId: "test", hostId: "demo",
+      preset: "zcode" as const, cwd: "/fixture", scope: "a".repeat(64) }
+    const read = () => h.hub.sessionOwnership(nodeId, q)
+    expect(read()).toBeUndefined()
+    const connect = async () => {
+      const client = raw(h.url, `Bearer ${token}`)
+      await client.opened
+      send(client.ws, { ...fakeHello(), turns: true, sessionOwnership: true })
+      expect(await waitFrame(client, f => f.t === "welcome")).toMatchObject({ sessionOwnership: true })
+      return client
+    }
+    const c = await connect()
+    await daemon.waitClosed()
+    for (let i = 0; i < 100; i++) expect(read()).toBe("checking")
+    const probe = await waitFrame(c, f => f.t === "session.check")
+    const reply = { t: "session.state", id: probe.id, scope: q.scope, state: "changed" }
+    send(c.ws, { ...reply, scope: "b".repeat(64), state: "ready" })
+    send(c.ws, { ...reply, state: "ready", text: "invalid" })
+    send(c.ws, reply)
+    send(c.ws, { ...reply, state: "ready" })
+    await waitUntil(() => read() === "changed")
+    expect(c.frames.filter(f => f.t === "session.check")).toHaveLength(1)
+    now += 7000
+    expect(read()).toBe("checking")
+    const late = await waitFrame(c, f => f.t === "session.check" && f.id !== probe.id)
+    now += 5100
+    send(c.ws, { ...reply, id: late.id, state: "ready" })
+    expect(read()).toBe("checking")
+    const fresh = await waitFrame(c, f => f.t === "session.check" && f.id !== probe.id && f.id !== late.id)
+    send(c.ws, { ...reply, id: fresh.id })
+    await waitUntil(() => read() === "changed")
+    const other = await connect()
+    expect(read()).toBe("checking")
+    send(other.ws, { ...reply, id: fresh.id, state: "ready" })
+    const current = await waitFrame(other, f => f.t === "session.check")
+    send(other.ws, { ...reply, id: current.id, state: "desktop" })
+    await waitUntil(() => read() === "desktop")
+    other.close()
+  } finally { await h.close() }
 })

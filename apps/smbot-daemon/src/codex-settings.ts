@@ -28,6 +28,7 @@ type Watch = {
 }
 type Options = Parameters<typeof checkCodexOwner>[1] & {
   desktop?: (id: string) => Promise<DesktopClient>
+  beforeUpdate?: (scope: string, client: DesktopClient, threadId: string) => Promise<void>
   serverNow?: () => number
   background?: (scope: string) => boolean
   watching?: () => boolean
@@ -176,6 +177,7 @@ export class CodexSettings {
         const { data } = models.parse(await w.client.call("model/list", { limit: 100, includeHidden: true }))
         if (!data.some(m => m.model === target.model && m.supportedReasoningEfforts.some(e => e.reasoningEffort === target.thought)))
           return { state: "pending" }
+        await this.options.beforeUpdate?.(scope, w.client, threadId)
         queue.parse(await w.client.call("thread/queue/list", { threadId, limit: 1 }))
         const before = await this.observe(w)
         if (!before.idle || !same(before.current, current) || Date.now() >= deadline) return { state: "pending" }

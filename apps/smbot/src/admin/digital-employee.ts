@@ -918,7 +918,9 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const { conversation: c, agent, who } = scope
     if (!scope.usable || agent.ownerId !== who.userId || !["codex", "zcode", "deepseek"].includes(agent.profile?.preset ?? ""))
       return reply.code(404).send({ error: NO_CONVERSATION })
-    return { model: c.model, thought: c.thought, settingsAt: c.settingsAt, watching: !!runtime.turns?.settingsTarget(c) }
+    const control = runtime.turns?.sessionOwnership(c)
+    return { model: c.model, thought: c.thought, settingsAt: c.settingsAt, control,
+      watching: !!control && control !== "background" || !!runtime.turns?.settingsTarget(c) }
   })
 
   app.post<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/messages", async (req, reply) => {
@@ -969,6 +971,16 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         active.connection?.close()
       }
       return { queue: store.queue(id), conversation: scope.conversation }
+    }
+    const control = runtime.turns?.sessionOwnership(scope.conversation)
+    if (control === "desktop" || control === "offline" || control === "changed" || control === "uncertain") {
+      const messages = {
+        desktop: "桌面端正在使用此会话，请稍后再试。",
+        offline: "桌面助手未连接，请在目标电脑打开客户端。",
+        changed: "原会话已有其他消息，请核对桌面记录，或从已确认的回复创建分支。",
+        uncertain: "上次提交结果尚未确认，请核对桌面记录，避免重复发送。",
+      }
+      return reply.code(409).send({ error: messages[control] })
     }
     if (head && body.resume === undefined && mode === "tail") {
       if (store.enqueue(id, clientMessageId, text, mode) === "full") return reply.code(429).send({ error: "排队消息已达 20 条" })

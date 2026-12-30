@@ -6,14 +6,15 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { DatabaseSync } from "node:sqlite"
 import { AcpConnection, AcpError, ACP_ERROR, type AcpTransportSink } from "../../smbot/src/agent/acp/stdio.js"
 import { DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS } from "../../smbot/src/agent/acp/daemon-protocol.js"
-import { nativeTurnScope, turnSelection, type TurnCommand, type TurnStart, type TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
+import { nativeTurnScope, turnSelection, type SessionCheck, type SessionState, type TurnCommand, type TurnStart, type TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import type { Logger } from "./log.js"
 import { employeeMode, isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
 import { desktopMode, recoverAgentInputs, sessionRoot, type DesktopMode } from "./background.js"
-import { codexDesktopConnected, desktopTurn, openSharedDesktop, withEmployeeWriter, type inspectWriter, type DesktopClient } from "./codex-desktop.js"
+import { codexDesktopConnected, desktopTurn, desktopHistory, threadInfo, queue, openSharedDesktop, withEmployeeWriter, inspectWriter, type DesktopClient } from "./codex-desktop.js"
 import { DesktopSettings } from "./desktop-settings.js"
 import { CodexSettings } from "./codex-settings.js"
 import { hasCodexGrant, checkCodexOwner, loadCodexSession, personalBinding } from "./codex-session.js"
+import { SessionControl, changed, nextHead, digestText, type SessionHead } from "./session-control.js"
 import { connectors } from "./connectors.js"
 import type { NativeHarnessMode } from "./session-guards.js"
 import { StreamManager, type StreamLauncher } from "./streams.js"
@@ -55,6 +56,8 @@ const MAX_WAITING = DAEMON_MAX_STREAMS
 
 /** The socket owns neither the ACP process nor its output. Never persist or replay a prompt. */
 export class TurnRunner {
+  private readonly control: SessionControl
+  private readonly syncing = new Set<string>()
   private readonly live?: DesktopSettings
   private readonly mode: (preset: string) => DesktopMode
   private background(scope: string) {
@@ -68,11 +71,59 @@ export class TurnRunner {
       ? this.writerConnected()
       : !!this.live?.connected(preset)
   }
-  async syncDesktop(params: unknown) { return this.live?.sync(params) ?? { state: "unavailable" as const } }
+  private readonly inspecting = new Set<string>()
+  async inspectSession(q: SessionCheck): Promise<SessionState["state"] | undefined> {
+    const { scope, ownerId, agentId, hostId, conversationId, preset, cwd } = q
+    const generation = this.options.pairingGeneration?.()
+    if (this.closed || !generation || nativeTurnScope(conversationId, ownerId, ownerId, agentId, hostId,
+        generation, preset, cwd) !== scope) return
+    if (this.background(scope)) return "background"
+    if ([...this.jobs.values()].some(job => job.state.scope === scope)) return "platform"
+    const native = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
+    if (this.mode(preset) === "off") return native ? "offline" : "background"
+    if (this.inspecting.has(scope) || this.inspecting.size >= 4) return "checking"
+    this.inspecting.add(scope)
+    let client: DesktopClient | undefined
+    try {
+      const head = this.control.read(scope)
+      if (!await this.connected(preset)) return "offline"
+      if (preset !== "codex") return this.live?.inUse(scope) ? "desktop" : "ready"
+      if (typeof native !== "string") return "ready"
+      const writer = await (this.options.inspectWriter ?? inspectWriter)(native)
+      if (writer === "free") return "ready"
+      if (writer === "other") return "desktop"
+      client = await (this.options.desktop ?? openSharedDesktop)(native)
+      const { thread } = threadInfo.parse(await client.call("thread/read", { threadId: native }))
+      if (thread.id !== native || thread.cwd !== cwd || thread.status?.type !== "idle") return "desktop"
+      if (!queue.safeParse(await client.call("thread/queue/list", { threadId: native, limit: 1 })).success) return "desktop"
+      if (head) await desktopHistory(client, native, head, AbortSignal.timeout(3000))
+      return "ready"
+    } catch (error) {
+      if (error instanceof AcpError && error.code === "desktop_history_changed") return "changed"
+      if (error instanceof AcpError && error.code === "desktop_unconfirmed") return "uncertain"
+      return "checking"
+    } finally {
+      this.inspecting.delete(scope)
+      client?.close()
+    }
+  }
+
+  private async syncIdle<T>(params: unknown, run: () => Promise<T>) {
+    const scope = (params as { scope?: unknown } | null)?.scope
+    if (typeof scope !== "string" || this.closed) return { state: "unavailable" as const }
+    if (this.syncing.has(scope) || [...this.jobs.values()].some(job => job.state.scope === scope))
+      return { state: "pending" as const }
+    try { this.control.read(scope) } catch { return { state: "unavailable" as const } }
+    this.syncing.add(scope)
+    try { return await run() } finally { this.syncing.delete(scope) }
+  }
+  async syncDesktop(params: unknown) {
+    return this.live ? this.syncIdle(params, () => this.live!.sync(params)) : { state: "unavailable" as const }
+  }
   private readonly settings: CodexSettings
   async syncSettings(params: unknown) {
     if (this.mode("codex") === "off") return { state: "unavailable" as const }
-    return this.settings.sync(params)
+    return this.syncIdle(params, () => this.settings.sync(params))
   }
   private readonly db: DatabaseSync
   private readonly jobs = new Map<string, Job>()
@@ -104,15 +155,22 @@ export class TurnRunner {
       CREATE INDEX IF NOT EXISTS pending ON tasks(id) WHERE snapshot IS NOT NULL;
       CREATE INDEX IF NOT EXISTS expiry ON tasks(expires);
     `)
+    this.control = new SessionControl(this.db)
     this.settings = new CodexSettings(this.db, {
       ...options, background: scope => this.background(scope),
+      beforeUpdate: async (scope, client, thread) => {
+        const head = this.control.read(scope)
+        if (!head) throw changed()
+        await desktopHistory(client, thread, head, AbortSignal.timeout(3000))
+      },
       watching: this.mode("codex") === "off" ? undefined : options.watching,
     })
     if (process.platform === "darwin" && options.desktopOnline && (this.mode("zcode") !== "off" || this.mode("deepseek") !== "off")) {
       try {
         this.live = new DesktopSettings(this.db, join(options.home, "live"),
           { ...options, allowed: (preset, scope) => this.mode(preset) !== "off" && !this.background(scope),
-            desktopWritten: scope => this.invalidateHead(scope) },
+            beforeUpdate: scope => { this.control.read(scope) },
+            desktopWritten: scope => this.control.invalidate(scope) },
           scope => [...this.jobs.values()].some(job => job.state.scope === scope))
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") options.log.warn("turns", "桌面设置同步未启动")
@@ -163,9 +221,6 @@ export class TurnRunner {
 
   get running() {
     return this.jobs.size
-  }
-  private invalidateHead(scope: string) {
-    this.db.prepare("INSERT OR REPLACE INTO desktop_heads VALUES(?,'external',NULL)").run(scope)
   }
   get size() {
     // Closing processes still count until the OS reports exit. Waiting jobs own no process.
@@ -300,7 +355,7 @@ export class TurnRunner {
     // Reserve room for each live task to grow to a full frame. Avoid scanning stored reply bodies.
     const bytes = this.db.prepare("SELECT sum(bytes) AS bytes,count(*) AS n FROM tasks WHERE snapshot IS NOT NULL").get()!
     if (
-      remaining <= 0 ||
+      this.syncing.has(scope) || remaining <= 0 ||
       remaining > 11 * 60_000 ||
       Number(bytes.n) >= 256 ||
       Number(bytes.bytes) + (this.jobs.size + 1) * DAEMON_MAX_FRAME_BYTES > 160 * 1024 * 1024 ||
@@ -379,10 +434,16 @@ export class TurnRunner {
     let collision: string | undefined
     let submitted = false
     let linked = false
-    const head = () => this.db.prepare("SELECT digest,client FROM desktop_heads WHERE scope=?").get(scope)
-    const recordHead = (text: string, client?: string) => {
-      const digest = createHash("sha256").update(text).digest("hex")
-      this.db.prepare("INSERT OR REPLACE INTO desktop_heads VALUES(?,?,?)").run(scope, digest, client ?? null)
+    let previous: SessionHead | undefined
+    let next: SessionHead | undefined
+    let bound = ""
+    let event: string | undefined
+    const submit = () => {
+      if (linked) {
+        if (!state.bound || !bound) throw new AcpError("session_restore_failed")
+        this.control.submit(scope, bound, id, previous)
+      }
+      submitted = true
     }
     let restoring = false
     const progress = () => {
@@ -412,13 +473,14 @@ export class TurnRunner {
       restoring = false
       authorize()
       state.bound = true
-      state.text = await desktopTurn(open, thread, frame, signal, authorize, (model, thought) => {
+      state.text = await desktopTurn(open, thread, frame, signal, authorize, (model, thought, prefix) => {
+        next = nextHead(frame.text, prefix, id)
+        submit()
         if (frame.employee) state.selection = turnSelection.safeParse({ model, thought: thought ?? undefined }).data
         state.desktop = true
         this.save(state)
-      }, prepareDelivery, head())
+      }, prepareDelivery, previous)
       signal.throwIfAborted()
-      recordHead(frame.text, frame.id)
       state.status = "complete"
     }
     try {
@@ -455,7 +517,10 @@ export class TurnRunner {
         state.status = "failed"
         return
       }
-      if (linked && native && head()?.digest === "external") throw new AcpError("desktop_history_changed")
+      if (linked && native) {
+        bound = String(native)
+        previous = this.control.read(scope)
+      }
       if (linked && connector.desktop === "observer") {
         if (!this.live?.available || !this.options.desktopOnline?.()) throw new AcpError("desktop_offline")
         if (this.live.inUse(scope)) throw new AcpError("desktop_in_use")
@@ -503,6 +568,7 @@ export class TurnRunner {
             this.db.exec("COMMIT")
           } catch (error) { this.db.exec("ROLLBACK"); throw error }
           state.bound = true
+          bound = session
         }
         const thread = native ? String(native) : undefined
         try {
@@ -527,8 +593,13 @@ export class TurnRunner {
           }
         }
         if (native) state.bound = true
-        if (linked && native && connection.replayedPromptDigest && head()?.digest &&
-            connection.replayedPromptDigest !== head()?.digest) throw new AcpError("desktop_history_changed")
+        if (linked) {
+          event = nativeMode?.cursor?.(job.session)
+          if (event !== undefined) {
+            if (native && previous?.event !== event) throw changed()
+          } else if (previous?.event || previous?.digest !== connection.replayedPromptDigest ||
+              previous?.chain && previous.chain !== connection.replayedHistory) throw changed()
+        }
         if (!native) history = frame.history
         restoring = false
       }
@@ -560,7 +631,8 @@ export class TurnRunner {
       signal.throwIfAborted()
       if (linked && !personal() && !hasCodexGrant(this.options, frame)) throw new AcpError("desktop_disabled")
       if (pinned) checkCodexOwner(this.db, this.options, frame)
-      submitted = true
+      if (linked && nativeMode?.cursor && event !== nativeMode.cursor(job.session)) throw changed()
+      submit()
       const result = await connection.prompt(job.session, history + frame.text, signal, {
         autonomous, finalOnly: autonomous,
         ownerPermissions: owner && !autonomous,
@@ -589,7 +661,14 @@ export class TurnRunner {
       connector.validate?.(result.text)
       observer?.check()
       signal.throwIfAborted()
-      if (linked && state.bound) recordHead(history + frame.text)
+      if (linked) {
+        if (connector.desktop === "writer" && !(await this.writerConnected())) throw new AcpError("desktop_interrupted")
+        signal.throwIfAborted()
+        const after = nativeMode?.cursor?.(job.session)
+        if (event !== undefined && (!after || event === after)) throw new AcpError("desktop_unconfirmed")
+        next = after ? { digest: digestText(history + frame.text), client: null, event: after }
+          : nextHead(history + frame.text, connection.replayedHistory)
+      }
       state.text = result.text + (result.stopReason === "max_tokens" ? "\n\n（已达到回复长度上限，可发送“继续”）" : "")
       state.status = "complete"
       if (state.bound && !native && frame.preset === "deepseek" && linked && personal() && this.live)
@@ -599,7 +678,8 @@ export class TurnRunner {
     } catch (error) {
       const code = error instanceof AcpError ? error.code : "failed"
       state.status = signal.aborted || code === ACP_ERROR.ABORTED ? "interrupted" : "failed"
-      state.error = collision ?? (code === "desktop_history_changed" ? code : state.queued && (signal.aborted || code === ACP_ERROR.TIMEOUT)
+      if (code === "desktop_history_changed" && bound && !this.closed) this.control.invalidate(scope)
+      state.error = collision ?? (code.startsWith("desktop_") ? code : state.queued && (signal.aborted || code === ACP_ERROR.TIMEOUT)
         ? "queue_timeout"
         : signal.aborted
         ? state.desktop ? "codex_desktop_pending" : ACP_ERROR.TIMEOUT
@@ -607,22 +687,36 @@ export class TurnRunner {
           ? "session_restore_failed"
           : code)
       if (collision) {
-        if (submitted && state.bound && !this.closed) this.invalidateHead(scope)
         state.status = submitted ? "interrupted" : "failed"
         state.text = ""
       }
     } finally {
-      observer?.release()
       delete state.queued
       clearTimeout(job.timer)
       if (collect) {
-        const files = await collect(state.status === "complete" ? state.text : undefined, deliverySteps ?? state.steps)
-        if (files.length) state.outputs = files
+        try {
+          const files = await collect(state.status === "complete" ? state.text : undefined, deliverySteps ?? state.steps)
+          if (files.length) state.outputs = files
+        } catch { this.options.log.warn("turns", "本轮交付文件收集失败") }
       }
+      observer?.release()
       this.jobs.delete(id)
       if (this.idle.get(scope)?.connection !== job.connection) job.connection?.close()
       state.ask = undefined
-      if (!this.closed && !job.cancelled) this.save(state)
+      if (this.closed || job.cancelled) return
+      if (linked && submitted && state.status === "complete") {
+        try {
+          if (signal.aborted || !next) throw new AcpError("desktop_unconfirmed")
+          this.control.confirm(scope, bound, id, next, () => {
+            this.save(state, false)
+            return state.status === "complete"
+          })
+        } catch {
+          Object.assign(state, { text: "", outputs: undefined, status: "interrupted", error: collision ?? "desktop_unconfirmed" })
+          this.save(state, false)
+        }
+        this.options.send({ ...state })
+      } else this.save(state)
     }
   }
 

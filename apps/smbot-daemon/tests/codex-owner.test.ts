@@ -40,6 +40,10 @@ if(method==="session/set_title")return result({title:p.title})
 if(method==="session/load"){
  if(exists("archived"))return send({id,error:{code:-32600,message:"unavailable",
   data:{reason:index&&!exists("missing")?"archived":"not_found",sessionId:exists("wrong-id")?"other":p.sessionId}}})
+ const replay=text=>{for(const [sessionUpdate,chunk] of [["user_message_chunk",text.slice(0,1)],["user_message_chunk",text.slice(1)],["agent_message_chunk","ok"]])
+ send({method:"session/update",params:{sessionId:p.sessionId,update:{sessionUpdate,content:{type:"text",text:chunk}}}})}
+ if(exists(p.sessionId)&&!exists("silent"))for(const text of JSON.parse(fs.readFileSync(p.sessionId)))replay(text)
+ if(exists("repeat"))replay("hi")
  if(exists("manual"))send({method:"session/update",params:{sessionId:p.sessionId,update:{sessionUpdate:"user_message_chunk",content:{type:"text",text:"local"}}}})
  if(exists("busy")||exists("once")&&loads++===0)return error()
  return result({configOptions:[mode("agent"),depth]})
@@ -48,6 +52,9 @@ if(method==="session/set_config_option"&&p.configId==="effort")
  return result({configOptions:[{...depth,currentValue:exists("wrong-depth")?"max":p.value}]})
 if(method==="session/set_config_option")return result({configOptions:[mode(exists("wrong")?"agent":p.value),depth]})
 if(method==="session/prompt"){
+ const history=exists(p.sessionId)?JSON.parse(fs.readFileSync(p.sessionId)):[]
+ fs.writeFileSync(p.sessionId,JSON.stringify([...history,p.prompt[0].text]))
+ if(exists("dropped"))return process.exit(1)
  if(exists("rejectPrompt"))return error()
  send({method:"session/update",params:{sessionId:p.sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"ok"}}}})
  return result({stopReason:"end_turn"})
@@ -68,7 +75,7 @@ function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"],
   const file = join(home, "codex-owner.json")
   writeFileSync(file, JSON.stringify(policy), { mode: 0o600 })
   const out: TurnState[] = []
-  const runner = new TurnRunner({
+  const create = () => new TurnRunner({
     desktop, mode, codexConnected: async () => connected(),
     inspectWriter: async () => free ? "free" : ({ socket: "synthetic" }),
     home,
@@ -79,6 +86,7 @@ function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"],
     launch: async () => ({ file: process.execPath, args: ["-e", child], env: {} }),
     send: (s) => out.push(s),
   })
+  let runner = create()
   function start(owner = 41, agent = "pm", generation = 2): TurnStart {
     const cid = randomUUID()
     const scope = createHash("sha256")
@@ -111,7 +119,8 @@ function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"],
   return {
     start,
     run,
-    runner,
+    get runner() { return runner },
+    restart() { runner.close(); runner = create() },
     home,
     file,
     calls,
@@ -230,8 +239,8 @@ it("lets the desktop execute a busy pinned owner's turn once, even during replay
   } finally { await t.done() }
 }, 12500)
 
-function desktopFixture(getThread: (id: string) => { cwd: string; reasoningEffort: string }, events: string[] = []) {
-  const messages: Record<string, unknown>[] = [{ input: [{type:"text",text:"hi"}] }]
+function desktopFixture(getThread: (id: string) => { cwd: string; reasoningEffort: string }, events: string[] = [], prior = 1) {
+  const messages: Record<string, unknown>[] = Array.from({ length: prior }, () => ({ input: [{type:"text",text:"hi"}] }))
   return vi.fn(async (id: string) => {
     return {
       close() {},
@@ -243,8 +252,8 @@ function desktopFixture(getThread: (id: string) => { cwd: string; reasoningEffor
           messages.unshift(p)
           return { queuedSubmission: { ...p, id: randomUUID() } }
         }
-        if (method === "thread/turns/list") return { data: messages.map(message =>
-          ({ id: message.clientUserMessageId ?? "prior", status: "completed", items: [
+        if (method === "thread/turns/list") return { data: messages.map((message, i) =>
+          ({ id: message.clientUserMessageId ?? "prior" + (messages.length - i), status: "completed", items: [
             { type: "userMessage", clientId: message.clientUserMessageId, content: message.input },
             { type: "agentMessage", phase: "final_answer", text: "desktop" },
           ] })) }
@@ -312,7 +321,7 @@ it("已绑定的桌面会话切换深度时恢复原生会话，授权撤销后�
 
 it("平台换档后打开原会话，深度一致时由桌面端接续一次，换成不同档位时不发送", async () => {
   const events: string[] = []
-  const open = desktopFixture(() => ({ cwd: t.home, reasoningEffort: "low" }), events)
+  const open = desktopFixture(() => ({ cwd: t.home, reasoningEffort: "low" }), events, 2)
   const t = setup(open)
   try {
     const cmd = { ...t.start(), platformControls: true as const }
@@ -339,6 +348,8 @@ it("syncs only a pinned owner's idle thread, preserves later local edits and rej
       if (method === "thread/read") return { thread: { id, cwd: t.home, model, reasoningEffort: effort, status: { type: active ? "active" : "idle" } } }
       if (method === "model/list") return { data: ["one","two"].map(model => ({ model, supportedReasoningEfforts: ["low","high"].map(reasoningEffort => ({ reasoningEffort })) })) }
       if (method === "thread/queue/list") return { data: [], nextCursor: null }
+      if (method === "thread/turns/list") return { data: [{ id: "first", status: "completed",
+        items: [{ type: "userMessage", content: [{ type: "text", text: "hi" }] }] }] }
       if (method !== "thread/settings/update") throw Error("unexpected")
       writes++
       model = String(params.model)
@@ -518,5 +529,69 @@ it("原桌面离线时不启动，恢复后人工改写历史不会发出第二�
     writeFileSync(join(t.home,"manual"), "")
     expect((await t.run({ ...mine, required: true })).error).toBe("desktop_history_changed")
     expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(1)
+  } finally { await t.done() }
+})
+
+it.each(["repeat", "silent"])("rejects %s replay permanently even after reconnect", async kind => {
+  const t = setup(undefined, () => "sync")
+  try {
+    const first = t.start()
+    expect((await t.run(first)).text).toBe("ok")
+    writeFileSync(join(t.home, kind), "")
+    const next = { ...first, required: true }
+    expect((await t.run(next)).error).toBe("desktop_history_changed")
+    rmSync(join(t.home, kind))
+    t.restart()
+    expect((await t.run(next)).error).toBe("desktop_history_changed")
+    expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(1)
+  } finally { await t.done() }
+})
+
+it("persists the send barrier across a lost reply and daemon restart", async () => {
+  const t = setup(undefined, () => "sync")
+  try {
+    const first = t.start()
+    writeFileSync(join(t.home, "dropped"), "")
+    expect((await t.run(first)).status).not.toBe("complete")
+    t.restart()
+    rmSync(join(t.home, "dropped"))
+    expect((await t.run({ ...first, required: true })).error).toBe("desktop_unconfirmed")
+    expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(1)
+  } finally { await t.done() }
+})
+
+it("checks identity and native queue without launching ACP or resuming the thread", async () => {
+  let connected = true, busy = true, duplicate = false
+  const calls: string[] = []
+  const t = setup(async id => ({
+    close() {},
+    async call(method) {
+      calls.push(method)
+      if (method === "thread/read") return { thread: { id, cwd: t.home, model: "m", reasoningEffort: "low", status: { type: "idle" } } }
+      if (method === "thread/queue/list") return { data: busy ? [{}] : [], nextCursor: null }
+      if (method === "thread/turns/list") return { data: Array.from({ length: duplicate ? 2 : 1 }, (_, i) => ({
+        id: "turn-" + i, status: "completed", items: [{ type: "userMessage", content: [{ type: "text", text: "hi" }] }],
+      })) }
+      throw Error(method)
+    },
+  }), () => "sync", false, () => connected)
+  try {
+    const first = t.start()
+    const q = { t: "session.check" as const, id: randomUUID(), scope: first.scope, ownerId: 41, agentId: "pm", hostId: "mac",
+      conversationId: first.codexOwner!.conversationId, preset: "codex" as const, cwd: t.home }
+    const check = () => t.runner.inspectSession(q)
+    expect(await check()).toBe("ready")
+    expect((await t.run(first)).status).toBe("complete")
+    expect(await t.runner.inspectSession({ ...q, ownerId: 42 })).toBeUndefined()
+    expect(calls).toEqual([])
+    expect(await check()).toBe("desktop")
+    busy = false
+    expect(await check()).toBe("ready")
+    duplicate = true
+    expect(await check()).toBe("changed")
+    connected = false
+    expect(await check()).toBe("offline")
+    expect(calls.every(name => ["thread/read", "thread/turns/list", "thread/queue/list"].includes(name))).toBe(true)
+    expect(t.calls().filter(c => c.method === "session/load")).toHaveLength(0)
   } finally { await t.done() }
 })

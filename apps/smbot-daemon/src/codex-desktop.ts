@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { changed, digestText, type SessionHead } from "./session-control.js"
 import { execFile } from "node:child_process"
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { z } from "zod"
-import { AcpError, ACP_MAX_REPLY_CHARS } from "../../smbot/src/agent/acp/stdio.js"
+import { AcpError, ACP_MAX_REPLY_CHARS, appendUserDigest } from "../../smbot/src/agent/acp/stdio.js"
 import type { TurnStart } from "../../smbot/src/agent/acp/turn-protocol.js"
 import { bundledCli as cli } from "./codex-bridge.js"
 import { sharedCodexClient } from "./codex-shared.js"
@@ -148,11 +148,46 @@ const page = z.object({ nextCursor: z.string().nullish(), data: z.array(z.object
 })) })
 const input = z.tuple([z.object({ type: z.literal("text"), text: z.string() })])
 
+// The app-server pages newest first. Never infer ownership from the text of
+// the last message alone, and never accept a truncated or looping cursor.
+export async function desktopHistory(client: DesktopClient, threadId: string, previous: SessionHead, signal?: AbortSignal, requestId?: string) {
+  const seen = new Set<string>()
+  const digests: string[] = []
+  let cursor: string | undefined
+  let latest: string | undefined
+  for (let i = 0; i < 64; i++) {
+    signal?.throwIfAborted()
+    const { data, nextCursor } = page.parse(await client.call("thread/turns/list", {
+      threadId, limit: 64, itemsView: "summary", deferImages: true, ...(cursor ? { cursor } : {}),
+    }))
+    if (!data.length || data.length > 64) throw changed()
+    for (const turn of data) {
+      if (!turn.id || seen.has(turn.id)) throw changed()
+      seen.add(turn.id)
+      const users = turn.items.filter(item => item.type === "userMessage")
+      if (requestId && users.some(user => user.clientId === requestId)) throw uncertain()
+      const text = input.safeParse(users[0]?.content).data?.[0].text
+      if (users.length !== 1 || !text || turn.status !== "completed" || turn.error != null) throw changed()
+      const digest = digestText(text)
+      if (!latest && (previous.digest !== digest || previous.client && users[0]?.clientId !== previous.client)) throw changed()
+      latest ??= turn.id
+      digests.push(digest)
+    }
+    if (!nextCursor) {
+      const chain = digests.reverse().reduce(appendUserDigest, "")
+      if (previous.event || previous.chain && chain !== previous.chain) throw changed()
+      return { latest, chain }
+    }
+    cursor = nextCursor
+  }
+  throw changed()
+}
+
 export async function desktopTurn(
   open: (thread: string) => Promise<DesktopClient>, threadId: string, frame: TurnStart, signal: AbortSignal, authorize: () => void,
-  onSubmitting?: (model: string | null, thought: string | null) => void,
+  onSubmitting?: (model: string | null, thought: string | null, prefix: string) => void,
   prepareDelivery?: () => Promise<void>,
-  previous?: { digest?: unknown; client?: unknown },
+  previous?: SessionHead,
 ) {
   let client: DesktopClient | undefined
   let submitted = false, queuedId: string | undefined
@@ -193,7 +228,16 @@ export async function desktopTurn(
     await emptyQueue()
     let baseline: string | undefined
     let sampled = false
+    let prefix = ""
     const recent = async () => {
+      if (!submitted && previous) {
+        const history = await desktopHistory(client!, threadId, previous, signal, frame.id)
+        if (sampled && (baseline !== history.latest || prefix !== history.chain)) throw changed()
+        baseline = history.latest
+        prefix = history.chain
+        sampled = true
+        return []
+      }
       let cursor: string | undefined
       // Once submitted, stop at the last pre-existing turn, even if the owner
       // has since sent several unrelated messages. Never match on text alone.
@@ -203,14 +247,6 @@ export async function desktopTurn(
         }))
         if (!submitted) {
           if (sampled && baseline !== data[0]?.id) throw new AcpError("desktop_history_changed")
-          const users = data[0]?.items.filter(item => item.type === "userMessage")
-          if (previous?.client && (users?.length !== 1 || users[0]?.clientId !== previous.client))
-            throw new AcpError("desktop_history_changed")
-          if (previous) {
-            const text = input.safeParse(users?.[0]?.content).data?.[0].text
-            if (!text || users?.length !== 1 || createHash("sha256").update(text).digest("hex") !== previous.digest)
-              throw new AcpError("desktop_history_changed")
-          }
           baseline = data[0]?.id
           sampled = true
         }
@@ -261,12 +297,12 @@ export async function desktopTurn(
     const latest = await verify()
     if (latest.model !== thread.model || latest.reasoningEffort !== (effort || thread.reasoningEffort))
       throw new AcpError("codex_desktop_settings")
-    await emptyQueue()
     await verifyEmployee(latest)
     // "idle" can become true again after an entire local turn during the scan.
     if ((await recent()).length) throw uncertain()
+    await emptyQueue()
     preflight()
-    onSubmitting?.(latest.model, latest.reasoningEffort)
+    onSubmitting?.(latest.model, latest.reasoningEffort, prefix)
     signal.throwIfAborted()
     submitted = true
     let reconnects = 0

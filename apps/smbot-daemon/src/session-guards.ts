@@ -210,15 +210,43 @@ function harnessModels(path: string) {
 // Filled only by the native launcher in a single verified employee turn.
 export interface NativeHarnessMode {
   verify?: (sessionId: string) => boolean
+  cursor?: (sessionId: string) => string
 }
 
 // The disposable ACP profile owns this plugin. It never runs in the GUI.
 const harnessStartup = (autonomous: boolean) => `
 import { writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
 export const inject = ["credentials", "llm"${autonomous ? ', "permissionPresets"' : ""}]
-export function apply(ctx, { choice, employee }) {
+export function apply(ctx, { choice, employee, cursor }) {
+  // Resume does not replay past events on ACP. Read the durable log once and
+  // observe only this process's main session from then on.
+  let main
+  const relevant = event => event.type === "turn/start" || event.type === "user/message"
+  function checkpoint(session, event) {
+    const digest = createHash("sha256").update(JSON.stringify([session.id, event?.seq, event?.type, event?.data])).digest("hex")
+    writeFileSync(cursor, JSON.stringify([session.id, digest]), { mode: 0o600 })
+  }
+  if (cursor) ctx.on("session/event", (session, event) => {
+    if (session === main && relevant(event)) checkpoint(session, event)
+  }, { global: true })
   ctx.on("agent/created", async ({ agent, source }) => {
     if (agent.session.header.origin === "subagent") return
+    if (cursor) {
+      main = agent.session
+      let end = main.seq
+      if (!Number.isSafeInteger(end) || end < 0) throw Error("invalid_session")
+      let last
+      for (let i = 0; end && !last && i < 64; i++) {
+        const start = Math.max(0, end - 256)
+        const events = await main.readEvents(start, end)
+        if (events.length !== end - start) throw Error("missing_events")
+        last = events.findLast(relevant)
+        end = start
+      }
+      if (end && !last) throw Error("missing_events")
+      checkpoint(main, last)
+    }
     if (employee) {
       // Both new and resumed sessions arrive here. Never change user defaults.
       const presets = ctx.permissionPresets
@@ -440,6 +468,17 @@ function prepareHarness(launch: StreamLaunch, probe: boolean, linked: boolean, s
       writeFileSync(startup, harnessStartup(!!nativeMode), { mode: 0o600, flag: "wx" })
       const { choice } = profile
       const employee = nativeMode && { mode: employeeMode("deepseek"), receipt: join(folder, "verified-session") }
+      const cursor = linked && nativeMode ? join(folder, "cursor") : undefined
+      if (nativeMode && cursor) nativeMode.cursor = id => {
+        try {
+          const stat = lstatSync(cursor)
+          if (!stat.isFile() || stat.size > 2048) throw Error()
+          const [session, digest] = z.tuple([z.string(), z.string().regex(/^[0-9a-f]{64}$/)])
+            .parse(JSON.parse(readFileSync(cursor, "utf8")))
+          if (session === id) return digest
+        } catch { /* Never continue on missing evidence. */ }
+        throw new AcpError("desktop_unconfirmed")
+      }
       if (nativeMode && employee) {
         // Fresh, private and disposed with the process. No wire input controls this path.
         nativeMode.verify = id => {
@@ -450,7 +489,7 @@ function prepareHarness(launch: StreamLaunch, probe: boolean, linked: boolean, s
         }
       }
       patches.push(
-        { insert: [{ id: "smbot-startup", name: startup, config: { choice, employee } }] },
+        { insert: [{ id: "smbot-startup", name: startup, config: { choice, employee, cursor } }] },
         { id: "acp", inject: ["acpAppStartup", "smbotStartup"], config: { provider: choice.provider, model: choice.model } },
       )
       writeFileSync(join(folder, "cordis.patch.yml"), JSON.stringify(patches), { mode: 0o600, flag: "wx" })

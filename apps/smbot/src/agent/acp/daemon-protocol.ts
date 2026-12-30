@@ -329,6 +329,7 @@ export interface DaemonHelloFrame {
   employeeTurns?: true
   employeeChecks?: true
   sessionControls?: true
+  sessionOwnership?: true
   desktopSettings?: true
   codexSettings?: true
   turns?: true
@@ -353,6 +354,7 @@ export interface DaemonRpcResultFrame {
 }
 
 export type DaemonFrame =
+  | import("./turn-protocol.js").SessionState
   | { t: "turn.load"; running: number; queued: number }
   | { t: "models.changed"; preset: "codex" | "zcode" | "deepseek" }
   | { t: "desktop.changed"; scope: string }
@@ -392,6 +394,7 @@ export interface DaemonPairedFrame {
 export interface DaemonWelcomeFrame {
   telemetry?: true
   modelChanges?: true
+  sessionOwnership?: true
   desktopSettings?: true
   codexSettings?: true
   turns?: true
@@ -407,6 +410,7 @@ export interface DaemonWelcomeFrame {
 }
 
 export type PlatformFrame =
+  | import("./turn-protocol.js").SessionCheck
   | import("./turn-protocol.js").TurnCommand
   | DaemonPairedFrame
   | DaemonWelcomeFrame
