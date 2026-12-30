@@ -33,7 +33,7 @@ describe('开放社区标签页', () => {
     expect(out.match(/role="tab"/g)).toHaveLength(2)
     expect(out.match(/aria-selected="true"/g)).toHaveLength(1)
     expect(out.match(/aria-selected="false"/g)).toHaveLength(1)
-    const labels = [...out.matchAll(/<button[^>]*aria-label="(热点话题|优秀实践|意见反馈)"[^>]*>/g)]
+    const labels = [...out.matchAll(/<\/svg>(热点话题|优秀实践|意见反馈)<\/button>/g)]
     expect(labels.map(match => match[1])).toEqual(['热点话题', '优秀实践'])
   })
 
@@ -44,7 +44,7 @@ describe('开放社区标签页', () => {
       优秀实践: 'text-success-foreground dark:text-success',
     }
     for (const [label, tone] of Object.entries(tones)) {
-      const pattern = new RegExp(`<svg[^>]*class="[^"]*opacity-70 group-data-\\[state=active\\]/trigger:opacity-100 ${tone.replaceAll('.', '\\.')}[^"]*"[\\s\\S]*?</svg><span[^>]*>${label}`)
+      const pattern = new RegExp(`<svg[^>]*class="[^"]*opacity-70 group-data-\\[state=active\\]/trigger:opacity-100 ${tone.replaceAll('.', '\\.')}[^"]*"[^>]*>[\\s\\S]*?</svg>${label}</button>`)
       expect(out).toMatch(pattern)
     }
   })

@@ -105,9 +105,10 @@ describe('独立助手清单', () => {
 
   it('默认显示助手，电脑深链直接显示表格', () => {
     const page = renderToStaticMarkup(createElement(AssistantsPage))
-    expect(page).toMatch(/aria-selected="true"[^>]*aria-label="我的助手"/)
+    const triggers = page.match(/<button\b[^>]*role="tab"[^>]*>.*?<\/button>/gs) ?? []
+    expect(triggers.find(trigger => trigger.includes('aria-selected="true"'))).toMatch(/我的助手<\/button>$/)
     for (const [name, swatch] of [['我的助手', 'violet'], ['我的电脑', 'blue'], ['我的通道', 'teal']]) {
-      const trigger = page.match(new RegExp(`<button\\b[^>]*aria-label="${name}"[^>]*>.*?<\\/button>`, 's'))?.[0]
+      const trigger = triggers.find(item => item.endsWith(name + '</button>'))
       expect(trigger).toContain(`data-swatch="${swatch}"`)
       expect(trigger).toMatch(/<svg[^>]*aria-hidden="true"/)
     }
@@ -123,7 +124,8 @@ describe('独立助手清单', () => {
     vi.stubGlobal('window', { location: { hash: '#channels' } })
     try {
       const html = renderToStaticMarkup(createElement(AssistantsPage))
-      expect(html).toMatch(/aria-selected="true"[^>]*aria-label="我的通道"/)
+      const activeTab = html.match(/<button\b[^>]*role="tab"[^>]*aria-selected="true"[^>]*>.*?<\/button>/s)?.[0]
+      expect(activeTab).toMatch(/我的通道<\/button>$/)
       expect(html).toContain('aria-label="加载通道"')
       expect(html.match(/data-slot="skeleton"/g)).toHaveLength(6)
       expect(html).not.toMatch(/正在加载助手|助手概览|电脑概览|人员名单|保存权限策略/)

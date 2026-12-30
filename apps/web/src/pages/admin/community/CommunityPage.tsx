@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { BookCheck, Flame } from 'lucide-react'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ScrollableTabsList } from '@/components/scrollable-tabs-list'
+import { Tabs, TabsContent, TabsTrigger } from '@/components/ui/tabs'
 import { parseHashTab, useHashTabs } from '@/hooks/use-hash-tabs'
 import { cn } from '@/lib/utils'
 import { BestPracticesPanel, PracticeActions, useBestPracticesRoute } from './best-practices/BestPracticesPanel'
@@ -19,8 +20,8 @@ import { TeamNews } from './hot-topics/TeamNews'
  * 所以取主题里现成的语义色，并按约定写成深浅色成对（浅色用 -foreground，深色用裸色）。
  */
 const COMMUNITY_TABS = [
-  { id: 'hot-topics', label: '热点话题', compact: '热点', icon: Flame, tone: 'text-warning-foreground dark:text-warning' },
-  { id: 'best-practices', label: '优秀实践', compact: '实践', icon: BookCheck, tone: 'text-success-foreground dark:text-success' },
+  { id: 'hot-topics', label: '热点话题', icon: Flame, tone: 'text-warning-foreground dark:text-warning' },
+  { id: 'best-practices', label: '优秀实践', icon: BookCheck, tone: 'text-success-foreground dark:text-success' },
 ] as const
 
 type CommunityTabId = (typeof COMMUNITY_TABS)[number]['id']
@@ -67,15 +68,14 @@ export function CommunityPage() {
       onValueChange={value => selectTab(parseHashTab(`#${value}`, TAB_IDS, DEFAULT_TAB))}
       className="mx-auto w-full min-w-0 max-w-[74rem] gap-4 @container/community"
     >
-      <div className={cn('flex min-w-0 items-center gap-2', tab === 'hot-topics' ? 'flex-wrap' : 'justify-between')}>
-        <TabsList aria-label="开放社区模块" className="shrink-0">
-          {COMMUNITY_TABS.map(({ id, label, compact, icon: Icon, tone }) => <TabsTrigger key={id} value={id} aria-label={label} className="group/trigger">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <ScrollableTabsList value={tab} aria-label="开放社区模块">
+          {COMMUNITY_TABS.map(({ id, label, icon: Icon, tone }) => <TabsTrigger key={id} value={id} className="group/trigger">
             {/* 图标色按模块区分；未选中时略淡，选中后恢复。图标只是装饰，文字已经说明是哪个标签。 */}
-            <Icon data-icon="inline-start" aria-hidden="true" className={cn('hidden @min-[25rem]/community:block opacity-70 group-data-[state=active]/trigger:opacity-100', tone)} />
-            <span className="hidden @min-[21rem]/community:inline">{label}</span>
-            <span className="@min-[21rem]/community:hidden">{compact}</span>
+            <Icon data-icon="inline-start" aria-hidden="true" className={cn('opacity-70 group-data-[state=active]/trigger:opacity-100', tone)} />
+            {label}
           </TabsTrigger>)}
-        </TabsList>
+        </ScrollableTabsList>
         {tab === 'hot-topics' && <div ref={setNewsToolbar} className="contents" />}
         {tab === 'best-practices' && directory && <PracticeActions view={practice.view === 'savedFiles' ? 'saved' : practice.view} />}
         {tab === 'best-practices' && !directory && (
@@ -83,7 +83,7 @@ export function CommunityPage() {
             ref={setToolbarHost}
             role="group"
             aria-label={practice.view === 'post' ? '案例操作' : '编辑操作'}
-            className="flex min-w-0 justify-end"
+            className="ms-auto flex min-w-0 justify-end"
           />
         )}
       </div>

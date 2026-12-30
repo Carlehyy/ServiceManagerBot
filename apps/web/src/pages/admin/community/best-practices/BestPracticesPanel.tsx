@@ -46,7 +46,7 @@ export function PracticeActions({ view }: { view: BestPracticesRoute['view'] }) 
     { view: 'mine', href: MINE_HASH, label: '我的创作', icon: NotebookPen },
   ]
   return (
-    <nav aria-label="帖子范围" className="flex items-center gap-0 @min-[24rem]/community:gap-1 @min-[40rem]/community:gap-2">
+    <nav aria-label="帖子范围" className="ms-auto flex items-center gap-0 @min-[24rem]/community:gap-1 @min-[40rem]/community:gap-2">
       {destinations.map(({ view: target, href, label, icon: Icon }) => (
         <Button key={href} variant={target === view ? 'secondary' : 'ghost'} asChild>
           <a href={href} title={label} aria-label={label} aria-current={target === view ? 'page' : undefined}>

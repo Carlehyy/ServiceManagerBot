@@ -15,7 +15,8 @@ import { WorkspaceTabs } from '@/components/workspace-tabs'
 import { EmptyState } from '@/components/layout'
 import { Badge } from '@/components/reui/badge'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
-import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ScrollableTabsList } from '@/components/scrollable-tabs-list'
+import { TabsContent, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ProjectDialog } from './ProjectDialog'
@@ -55,20 +56,6 @@ export default function ProjectsPage(props: Props) {
 function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Props) {
   const [route, select] = useHashTabs(tabs, 'overview')
   const tab = route === 'mine' ? 'projects' : route
-  const tabStrip = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    // Reveal the selected tab after the browser has handled focus scrolling.
-    const frame = requestAnimationFrame(() => {
-      const strip = tabStrip.current
-      const selectedTab = strip?.querySelector('[role="tab"][aria-selected="true"]')
-      if (!strip || !selectedTab || strip.scrollWidth <= strip.clientWidth) return
-      const viewport = strip.getBoundingClientRect()
-      const selected = selectedTab.getBoundingClientRect()
-      if (selected.left < viewport.left) strip.scrollLeft += selected.left - viewport.left
-      else if (selected.right > viewport.right) strip.scrollLeft += selected.right - viewport.right
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [tab])
   const chatting = tab === 'members'
   const [address, setAddress] = useState(() => (typeof window === 'undefined' ? '' : location.hash))
   const lastChat = useRef('')
@@ -231,31 +218,29 @@ function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Pro
         className={tab === 'overview' ? 'min-w-0 gap-5' : 'h-full min-w-0 gap-5'}
       >
         <div className="@container flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <div ref={tabStrip} className="no-scrollbar! -m-1 flex min-w-0 max-w-full items-center overflow-x-auto overscroll-x-contain p-1">
-            <TabsList aria-label="日程视图" className="shrink-0">
-              {tabs
-                .filter((key) => key !== 'mine')
-                .map((key) => {
-                  const [title, Icon, swatch] = nav[key]
-                  return (
-                    <TabsTrigger value={key} key={key} className="group/trigger">
-                      <Icon data-icon="inline-start" data-swatch={swatch} aria-hidden
-                        className="opacity-70 group-data-[state=active]/trigger:opacity-100" />
-                      {title}
-                      {key === 'members' && unread > 0 && (
-                        <>
-                          <span className="sr-only">未读消息 {unread} 条</span>
-                          <Badge variant="outline" radius="full" aria-hidden className="hidden @min-[26rem]:inline-flex">
-                            {unread > 99 ? '99+' : unread}
-                          </Badge>
-                          <span aria-hidden className="text-xs tabular-nums @min-[26rem]:hidden">{unread > 99 ? '99+' : unread}</span>
-                        </>
-                      )}
-                    </TabsTrigger>
-                  )
-                })}
-            </TabsList>
-          </div>
+          <ScrollableTabsList value={tab} aria-label="日程视图">
+            {tabs
+              .filter((key) => key !== 'mine')
+              .map((key) => {
+                const [title, Icon, swatch] = nav[key]
+                return (
+                  <TabsTrigger value={key} key={key} className="group/trigger">
+                    <Icon data-icon="inline-start" data-swatch={swatch} aria-hidden
+                      className="opacity-70 group-data-[state=active]/trigger:opacity-100" />
+                    {title}
+                    {key === 'members' && unread > 0 && (
+                      <>
+                        <span className="sr-only">未读消息 {unread} 条</span>
+                        <Badge variant="outline" radius="full" aria-hidden className="hidden @min-[26rem]:inline-flex">
+                          {unread > 99 ? '99+' : unread}
+                        </Badge>
+                        <span aria-hidden className="text-xs tabular-nums @min-[26rem]:hidden">{unread > 99 ? '99+' : unread}</span>
+                      </>
+                    )}
+                  </TabsTrigger>
+                )
+              })}
+          </ScrollableTabsList>
           {tab === 'overview' && (
             <Button type="button" size="sm" title="新建项目" aria-label="新建项目" disabled={!data} onClick={() => edit({ type: 'project' })}>
               <Plus aria-hidden />

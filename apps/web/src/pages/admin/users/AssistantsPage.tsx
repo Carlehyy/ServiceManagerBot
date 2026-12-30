@@ -18,7 +18,8 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/in
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { AssistantLink, HostFocus, RefreshButton, RowActionTooltip, useResultList } from './WorkspaceOverview'
 import { WorkspaceTabs } from '@/components/workspace-tabs'
-import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ScrollableTabsList } from '@/components/scrollable-tabs-list'
+import { TabsContent, TabsTrigger } from '@/components/ui/tabs'
 import { Skeleton } from '@/components/ui/skeleton'
 import { PairFirstComputer, ComputersTab, AcpEnableControl, AcpShareControl, AcpWorkspaceActions, AcpWorkspaceProvider, AcpRowActions } from './AcpWorkspacePanels'
 import { assistantRows, type AcpWorkspaceView, type AssistantStatus } from './acpWorkspace'
@@ -34,9 +35,9 @@ import { assistantAvailability, connectionIssue, inSource, type ActivitySummary,
 
 const ASSISTANT_GRID_I18N = { labels: { loading: '正在加载助手', empty: '暂无助手' } }
 const ASSISTANT_TABS = [
-  { id: 'assistants', label: '我的助手', compact: '助手', icon: Bot, swatch: 'violet' },
-  { id: 'hosts', label: '我的电脑', compact: '电脑', icon: Monitor, swatch: 'blue' },
-  { id: 'channels', label: '我的通道', compact: '通道', icon: Radio, swatch: 'teal' },
+  { id: 'assistants', label: '我的助手', icon: Bot, swatch: 'violet' },
+  { id: 'hosts', label: '我的电脑', icon: Monitor, swatch: 'blue' },
+  { id: 'channels', label: '我的通道', icon: Radio, swatch: 'teal' },
 ] as const
 
 function AssistantsLoading() {
@@ -140,15 +141,14 @@ export function AssistantsPage() {
     <WorkspaceTabs value={tab} activationMode="manual" onValueChange={value => selectTab(value as AssistantTab)}
       className="mx-auto w-full min-w-0 max-w-[76rem] gap-4 @container/assistants">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <TabsList aria-label="助手管理" className="shrink-0">
-          {ASSISTANT_TABS.map(({ id, label, compact, icon: Icon, swatch }) =>
-            <TabsTrigger key={id} value={id} aria-label={label} className="group/trigger">
+        <ScrollableTabsList value={tab} aria-label="助手管理">
+          {ASSISTANT_TABS.map(({ id, label, icon: Icon, swatch }) =>
+            <TabsTrigger key={id} value={id} className="group/trigger">
               <Icon data-icon="inline-start" data-swatch={swatch} aria-hidden="true"
                 className="opacity-70 group-data-[state=active]/trigger:opacity-100" />
-              <span className="hidden @min-[24rem]/assistants:inline">{label}</span>
-              <span className="@min-[24rem]/assistants:hidden">{compact}</span>
+              {label}
             </TabsTrigger>)}
-        </TabsList>
+        </ScrollableTabsList>
         <div ref={setToolbarHost} className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-2 empty:hidden" />
       </div>
       {visited.has('channels') && <TabsContent value="channels" forceMount hidden={tab !== 'channels'} className="min-w-0">
