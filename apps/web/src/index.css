@@ -892,11 +892,11 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 @media (prefers-reduced-motion: no-preference) {
   .assistant-cat .cat-eyes {
     transform-origin: 40px 36px;
-    animation: cat-blink 6s linear infinite;
+    animation: cat-blink 13s linear infinite;
   }
   .assistant-cat .assistant-tail {
     transform-origin: 88px 72px;
-    animation: cat-swish 4s ease infinite;
+    animation: cat-swish 17s ease infinite;
   }
   .assistant-cat .cat-head, .assistant-cat .cat-torso, .assistant-cat .cat-collar {
     transition: transform 200ms cubic-bezier(0.22,1,0.36,1);
@@ -904,20 +904,25 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   .assistant-cat .cat-head { transform-origin: 40px 56px; }
   .assistant-cat .cat-collar { transform-origin: 40px 60px; }
   .assistant-pet:is(:hover, :focus-visible) .cat-head { transform: translateY(-2px) rotate(6deg); }
-  .assistant-cat[data-pose="hunt"] .assistant-tail { animation-duration: 2s; }
-  .assistant-cat[data-pose="stalk"] .assistant-tail { animation-duration: 3s; }
+  .assistant-cat[data-pose="hunt"] .assistant-tail { animation-duration: 2.6s; }
+  .assistant-cat[data-pose="stalk"] .assistant-tail { animation-duration: 5s; }
   /* 踩奶和看鸟时尾巴不动，同一画面最多保留三个循环动画。 */
   .assistant-cat[data-pose="knead"] .assistant-tail, .assistant-cat[data-pose="watch"] .assistant-tail { animation: none; }
+  /* 摸够了：转开头，尾尖连抽两下。 */
+  .assistant-cat[data-pose="enough"] .assistant-tail { animation: cat-twitch 320ms ease-in-out 2; }
 }
+/* 眨眼与甩尾都不是匀速节拍：一个周期里三次眨眼间隔不等，尾巴多数时间不动、偶尔甩一下。 */
 @keyframes cat-blink {
-  0%, 48%, 52%, 92%, 96%, 100% { transform: scaleY(1); }
-  50%, 94% { transform: scaleY(.08); }
+  0%, 14%, 46%, 50%, 83%, 87%, 100% { transform: scaleY(1); }
+  12%, 48%, 85% { transform: scaleY(.08); }
 }
 @keyframes cat-swish {
-  0%, 60%, 100% { transform: rotate(0deg); }
-  28% { transform: rotate(-14deg); }
-  74% { transform: rotate(-7deg); }
+  0%, 36%, 56%, 74%, 88%, 100% { transform: rotate(0deg); }
+  44% { transform: rotate(-13deg); }
+  50% { transform: rotate(-4deg); }
+  81% { transform: rotate(-9deg); }
 }
+@keyframes cat-twitch { 0%, 100% { transform: rotate(0); } 50% { transform: rotate(-16deg); } }
 /* The header opens chat. Keep the cat and activity calendar independent. */
 .assistant-chat::after {
   content: "";
@@ -1056,6 +1061,8 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 .assistant-cat[data-pose="carry"] .cat-head { transform: translate(-2px,3px); }
 .assistant-cat[data-pose="greet"] .cat-head { transform: translateY(-2px); }
 .assistant-cat[data-pose="purr"] .cat-head { transform: rotate(-7deg) translateY(-3px); }
+.assistant-cat[data-pose="enough"] .cat-head { transform: translate(3px, 1px) rotate(14deg); }
+.assistant-cat[data-pose="enough"] .cat-pupil { translate: 2.6px .6px; }
 .cat-purr path { opacity: 0; }
 @media (prefers-reduced-motion: no-preference) {
   .cat-wrap { transform-origin: 100px 80px; animation: cat-curl 4.8s ease-in-out infinite; }

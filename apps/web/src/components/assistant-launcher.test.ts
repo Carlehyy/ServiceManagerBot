@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { AssistantLauncher, assistantState, heatLevel, type Activity } from './assistant-launcher'
+import { AssistantCat } from './assistant-cat'
 import { TooltipProvider } from './ui/tooltip'
 
 describe('超级助理常驻入口', () => {
@@ -55,5 +56,17 @@ describe('超级助理常驻入口', () => {
   it('不再用人的情绪词给猫贴心情', () => {
     const html = [render(false, '团团', delegated, true), render(false, '团团', {}, true), render(false, '团团', null, true), render(false, '团团', { run: { state: 'queued' } }, true)].join()
     for (const word of ['干劲十足', '兴奋', '有点慌', '期待']) expect(html).not.toContain(word)
+  })
+  it('吃东西和摸够了都睁着眼，睡着了才闭眼', () => {
+    const cat = (pose: 'snack' | 'enough' | 'nap' | 'wash') =>
+      renderToStaticMarkup(createElement(AssistantCat, { pose }))
+    for (const pose of ['snack', 'enough'] as const) {
+      expect(cat(pose)).toContain(`data-pose="${pose}"`)
+      expect(cat(pose)).toContain('cat-eyes')
+      expect(cat(pose)).not.toContain('Q0 5 6 0')
+    }
+    expect(cat('nap')).not.toContain('cat-eyes')
+    expect(cat('nap')).toContain('Q0 5 6 0')
+    expect(cat('wash')).toContain('Q0 -6 6 1')
   })
 })

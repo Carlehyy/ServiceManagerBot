@@ -17,8 +17,10 @@ export function AssistantCat({ portrait = false, pose = 'idle', working = false,
   const wide = shown === 'stalk' || shown === 'hunt' || shown === 'box'
   const carrying = shown === 'gift' || shown === 'carry'
   const happy = shown === 'purr' || shown === 'knead' || shown === 'stretch' || shown === 'gift'
-  const closed = loafing || sleeping || happy || shown === 'wash' || shown === 'snack'
+  // 吃东西和摸够了都睁着眼；闭眼只留给睡觉、洗脸和高兴的时候。
+  const closed = loafing || sleeping || happy || shown === 'wash'
   const tailUp = shown === 'gift' || shown === 'greet'
+  const sulking = shown === 'enough'
   return <svg aria-hidden="true" viewBox={portrait ? '2 -5 76 76' : '-4 -7 128 104'}
     className={portrait ? 'assistant-cat size-7' : 'assistant-cat size-full'}
     data-pose={shown} data-mood={resting ? 'rest' : working ? 'work' : 'idle'}
@@ -64,7 +66,7 @@ export function AssistantCat({ portrait = false, pose = 'idle', working = false,
         {shown === 'watch' && <path className="cat-bird" fill="none" d="M0 0q6-7 12 0q6-7 12 0" />}
         {sleeping ? <g fill="none" strokeWidth="3.5" className="cat-snooze" stroke="var(--accent-foreground)">
           <path d="M71 24h9l-9 10h9M88 6h14L88 20h14" />
-        </g> : !sprinting && !happy && !loafing && !wide && !lying && !carrying && <path fill={gold} stroke="none" d="M90 5C91 12 93 14 99 15Q91 16 90 25Q89 16 81 15Q89 14 90 5M106 17Q107 22 112 23Q107 24 106 30Q105 24 100 23Q105 22 106 17" />}
+        </g> : !sprinting && !happy && !loafing && !wide && !lying && !carrying && !sulking && <path fill={gold} stroke="none" d="M90 5C91 12 93 14 99 15Q91 16 90 25Q89 16 81 15Q89 14 90 5M106 17Q107 22 112 23Q107 24 106 30Q105 24 100 23Q105 22 106 17" />}
       </>}
       <g className="cat-head">
         <path d="M10 31Q8 15 14 5Q17 1 31 13Q40 11 50 13Q63 2 67 6Q72 13 70 31C82 52 64 62 40 62S-1 51 10 31Z" />
