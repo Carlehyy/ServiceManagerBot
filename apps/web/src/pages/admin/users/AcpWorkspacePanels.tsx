@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useDraftExit } from './DraftExit'
 import { IconTile } from '@/components/reui/icon-tile'
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
@@ -94,15 +95,16 @@ export function PairFirstComputer() {
   </>
 }
 
-export function ComputersTab({ onCreated, active }: { onCreated: () => void; active: boolean }) {
+export function ComputersTab({ onCreated, active, toolbarHost }: { onCreated: () => void; active: boolean; toolbarHost?: HTMLElement | null }) {
   const ctx = useContext(Context)
-  return ctx && <AcpSetupDialog {...ctx} initialMode="hosts" inline active={active} onClose={onCreated} />
+  return ctx && <AcpSetupDialog {...ctx} initialMode="hosts" inline active={active} toolbarHost={toolbarHost} onClose={onCreated} />
 }
 
-export function AcpWorkspaceActions({ onCreated, initialMode, onInitialModeHandled }: {
+export function AcpWorkspaceActions({ onCreated, initialMode, onInitialModeHandled, toolbarHost }: {
   onCreated?: () => void
   initialMode?: 'create' | null
   onInitialModeHandled?: () => void
+  toolbarHost?: HTMLElement | null
 }) {
   const ctx = useContext(Context)
   const [mode, setMode] = useState<'create' | null>(null)
@@ -112,10 +114,13 @@ export function AcpWorkspaceActions({ onCreated, initialMode, onInitialModeHandl
     onInitialModeHandled?.()
   }, [initialMode, onInitialModeHandled])
   if (!ctx) return null
-  return <div className="flex flex-wrap items-center gap-2">
-    <Button type="button" disabled={ctx.locked} onClick={() => setMode('create')}><Plus data-icon="inline-start" />新增助手</Button>
+  const add = <Button type="button" disabled={ctx.locked} onClick={() => setMode('create')}>
+    <Plus data-icon="inline-start" aria-hidden />添加助手
+  </Button>
+  return <>
+    {toolbarHost ? createPortal(add, toolbarHost) : toolbarHost === undefined && add}
     {mode && <AcpSetupDialog {...ctx} initialMode={mode} onClose={() => setMode(null)} onCreated={onCreated} />}
-  </div>
+  </>
 }
 
 function AssistantModelSelect({ compact, offline, profile, workspace, changed, saving, value, onChange }: {

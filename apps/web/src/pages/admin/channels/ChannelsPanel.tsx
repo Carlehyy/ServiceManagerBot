@@ -1,4 +1,5 @@
 import { useContext, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { ChartSpline, ChevronRight, MonitorOff, Plug, Plus, Search, Settings2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertTitle, AlertDescription, AlertAction } from '@/components/reui/alert'
@@ -127,7 +128,7 @@ export function ConnectedSource({ item, volume, analyze, pending, edit, toggle, 
   </Card>
 }
 
-export function ChannelsPanel({ active = true }: { active?: boolean }) {
+export function ChannelsPanel({ active = true, toolbarHost }: { active?: boolean; toolbarHost: HTMLElement | null }) {
   const [filter, setFilter] = useState<keyof typeof filters>('configured')
   const [view, setView] = useState<View>()
   const [editing, setEditing] = useState<{ kind: Kind; recovery?: ChannelRecovery }>()
@@ -234,12 +235,18 @@ export function ChannelsPanel({ active = true }: { active?: boolean }) {
   const { groups, available } = channelOverview(view)
   const online = view.agents.filter(a => a.online).length
   const first = !groups.configured.length
-  const refreshControl = <RefreshButton label="刷新通道状态" run={reload} disabled={!!pending || !!editing} busy={refreshing} />
-  const addControl = available.length > 0 && <Button ref={add} type="button" size="sm" aria-haspopup="dialog"
-    disabled={!!pending} onClick={() => setPicking(true)}>
-    <Plus data-icon="inline-start" aria-hidden />添加通道
-  </Button>
   return <div className="flex min-w-0 flex-col gap-4">
+    {toolbarHost && createPortal(<>
+      {!first && <ToggleGroup aria-label="通道状态筛选" type="single" value={filter}
+        variant="outline" spacing={0} onValueChange={value => { if (Object.hasOwn(filters, value)) setFilter(value as keyof typeof filters) }}>
+        {(Object.keys(filters) as (keyof typeof filters)[]).map(key =>
+          <ToggleGroupItem key={key} value={key}>{filters[key]} {groups[key].length}</ToggleGroupItem>)}
+      </ToggleGroup>}
+      <RefreshButton size="icon" label="刷新通道状态" run={reload} disabled={!!pending || !!editing} busy={refreshing} />
+      {available.length > 0 && <Button ref={add} type="button" aria-haspopup="dialog" disabled={!!pending} onClick={() => setPicking(true)}>
+        <Plus data-icon="inline-start" aria-hidden />添加通道
+      </Button>}
+    </>, toolbarHost)}
     {refreshError}
     <h2 className="sr-only" ref={heading} tabIndex={-1}>通道列表</h2>
     {first && <Card size="sm">
@@ -250,32 +257,17 @@ export function ChannelsPanel({ active = true }: { active?: boolean }) {
             ? `有 ${online} 个在线助手可选。选择来源并绑定助手，回复会发回原通道。`
             : view.agents.length ? '助手所在的电脑均已离线，请先检查电脑连接。' : '请先启用自己的 ACP 助手，再选择消息来源。'}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {refreshControl}
-          {!online && <Button asChild size="sm" variant="outline"><a href={view.agents.length ? '/assistants#computers' : '/assistants'}>
-            {view.agents.length ? '查看电脑' : '前往我的助手'}<ChevronRight data-icon="inline-end" aria-hidden />
-          </a></Button>}
-          {addControl}
-        </div>
+        {!online && <Button asChild size="sm" variant="outline"><a href={view.agents.length ? '/assistants#computers' : '/assistants'}>
+          {view.agents.length ? '查看电脑' : '前往我的助手'}<ChevronRight data-icon="inline-end" aria-hidden />
+        </a></Button>}
       </CardContent>
     </Card>}
-    {!first && <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <ToggleGroup aria-label="筛选消息来源" type="single" value={filter}
-          size="sm" variant="outline" spacing={0} onValueChange={value => { if (Object.hasOwn(filters, value)) setFilter(value as keyof typeof filters) }}>
-          {(Object.keys(filters) as (keyof typeof filters)[]).map(key =>
-            <ToggleGroupItem key={key} value={key}>{filters[key]} {groups[key].length}</ToggleGroupItem>)}
-        </ToggleGroup>
-        {refreshControl}
-      </div>
-      {addControl}
-    </div>}
-    {!first && (groups[filter].length ? <section aria-label="已配置通道" className={sourceGrid(groups.configured.length)}>
+    {!first && (groups[filter].length ? <section aria-label="通道列表" className={sourceGrid(groups.configured.length)}>
       {groups[filter].map(item => <ConnectedSource key={item.kind} item={item} analyze={operations.analyze}
         volume={item.row && operations.weeks?.get(item.row.id)?.totals.volume} pending={pending} edit={edit} test={testSaved}
         toggle={row => row.enabled ? setDisableTarget(row) : void changeEnabled(row, true)} />)}
     </section> : <EmptyState icon={<Search />} title="暂无通道异常"
-      action={<Button type="button" size="sm" variant="outline" onClick={() => setFilter('configured')}>查看已配置</Button>} />)}
+      action={<Button type="button" size="sm" variant="outline" onClick={() => setFilter('configured')}>查看已添加通道</Button>} />)}
     {!first && <OperationsTrend operations={operations} />}
     <ChannelSourcePicker open={picking} kinds={available.map(({ kind }) => kind)} onOpenChange={setPicking}
       select={kind => { picked.current = kind; setPicking(false) }} afterClose={() => {

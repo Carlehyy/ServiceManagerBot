@@ -77,7 +77,7 @@ function renderHostRow(host: AcpHost = HOSTS[0]!, node: AcpNodeState | undefined
   }))
 }
 
-describe('新增助手的固定 Agent 选择', () => {
+describe('添加助手的固定 Agent 选择', () => {
   const available = { id: 'zcode', name: 'ZCode', command: 'zcode-acp', installed: true, installPackages: [], instructions: '' }
   const missing = { ...available, id: 'codeagent', name: 'CodeAgent3.x', command: 'codeagent', installed: false }
 
@@ -106,14 +106,14 @@ describe('新增助手的固定 Agent 选择', () => {
     expect(html.match(/text-xs leading-5 text-muted-foreground/g)).toHaveLength(1)
   })
 
-  it('已检测到的环境同时给出「新增助手」与「查看配置」，未检测到的环境不给查看配置', () => {
+  it('已检测到的环境同时给出「添加助手」与「查看配置」，未检测到的环境不给查看配置', () => {
     const html = renderToStaticMarkup(createElement(EnvironmentList, {
       entries: [available, missing, { ...available, id: 'codex', name: 'Codex' }],
       locked: false, installing: '', onUse: vi.fn(), onViewConfig: vi.fn(), onInstall: vi.fn(),
     }))
-    expect(html).toContain('aria-label="用 Codex 新增助手"')
+    expect(html).toContain('aria-label="用 Codex 添加助手"')
     expect(html).not.toContain('aria-label="查看 Codex 的配置"')
-    expect(html).toContain('aria-label="用 ZCode 新增助手"')
+    expect(html).toContain('aria-label="用 ZCode 添加助手"')
     expect(html).toContain('aria-label="查看 ZCode 的配置"')
     // 未检测到的环境只有安装入口：没有可读的配置，不给「查看配置」。
     expect(html).not.toContain('aria-label="查看 CodeAgent3.x 的配置"')
@@ -130,8 +130,8 @@ describe('新增助手的固定 Agent 选择', () => {
 describe('助手与电脑操作', () => {
   it('电脑数不再包含内置本机，空清单也可直接新增', () => {
     expect(render()).not.toContain('我的电脑')
-    expect(render(undefined, { hosts: [] })).toContain('新增助手')
-    expect(render()).toContain('新增助手')
+    expect(render(undefined, { hosts: [] })).toContain('添加助手')
+    expect(render()).toContain('添加助手')
     expect(render()).not.toMatch(/本机|WSL|SSH/)
   })
 

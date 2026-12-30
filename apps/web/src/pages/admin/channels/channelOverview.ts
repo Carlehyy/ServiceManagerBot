@@ -1,7 +1,7 @@
 import { sources, type Agent, type Channel, type Kind, type View } from './channelApi'
 
 export const kinds = Object.keys(sources) as Kind[]
-export const filters = { configured: '已配置', attention: '待关注' }
+export const filters = { configured: '已添加通道', attention: '异常通道' }
 
 export type ChannelRecovery = 'key' | 'wechat' | 'credentials' | 'assistant'
 

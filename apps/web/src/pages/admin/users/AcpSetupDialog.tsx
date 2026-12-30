@@ -8,6 +8,7 @@ import { DataGridScrollArea } from '@/components/reui/data-grid/data-grid-scroll
 import { DataGridTable } from '@/components/reui/data-grid/data-grid-table'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { useContext, useEffect, useId, useRef, useState, type Ref } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Bot, ArrowUpCircle, CircleCheck, CircleDashed, Download, Ellipsis, Monitor, MonitorOff, Pencil, ScanLine, Plus, RefreshCw, RotateCcw, Search, Server, ShieldOff, Star, StarOff, Trash2,
 } from 'lucide-react'
@@ -63,6 +64,7 @@ const UPGRADE_NOTICE_CLASS: Record<AcpUpgradeNotice['tone'], string> = {
 interface SetupProps {
   inline?: boolean
   active?: boolean
+  toolbarHost?: HTMLElement | null
   initialMode: 'hosts' | 'create'
   workspace: AcpWorkspaceView
   locked: boolean
@@ -155,7 +157,7 @@ export function EnvironmentList({ entries, locked, installing, onUse, onViewConf
       {/* 窄屏时右侧操作纵向排列，左侧保留命令和状态。 */}
       <div className="col-start-2 row-span-2 row-start-1 flex flex-col items-end justify-end gap-1 sm:col-start-auto sm:row-span-1 sm:row-start-auto sm:flex-row sm:items-center">
         {item.installed ? <>
-          <Button type="button" size="sm" variant="outline" disabled={locked} onClick={() => onUse(item.id)} aria-label={`用 ${item.name} 新增助手`}>新增助手</Button>
+          <Button type="button" size="sm" variant="outline" disabled={locked} onClick={() => onUse(item.id)} aria-label={`用 ${item.name} 添加助手`}>添加助手</Button>
           {supportsLocalConfig(item.id) && <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onViewConfig(item)} aria-label={`查看 ${item.name} 的配置`}>查看配置</Button>}
         </> : <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onInstall(item)} aria-label={`${item.installPackages.length ? '安装' : '查看安装说明'} ${item.name}`}>
             {item.installPackages.length ? <>
@@ -286,7 +288,7 @@ const compactHostColumns: ColumnDef<DataGridFeatures, ComputerRow>[] = [
     </div> },
 ]
 
-export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds = [], refresh, active = true, disabled, pending, upgradeWait, searchRef, onAdd, onInspect, onEdit, onSetDefault, onAutoUpgrade, onUpgrade, onRepair, onRevoke, onDelete }: {
+export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds = [], refresh, active = true, disabled, pending, upgradeWait, searchRef, toolbarHost, onAdd, onInspect, onEdit, onSetDefault, onAutoUpgrade, onUpgrade, onRepair, onRevoke, onDelete }: {
   hosts: AcpHost[]
   nodes: Record<string, AcpNodeState>
   daemon: AcpDaemonInfo
@@ -299,6 +301,7 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds =
   /** 点击升级后的等待状态；面板只把它交给对应电脑的行。 */
   upgradeWait?: AcpUpgradeWait | null
   searchRef?: Ref<HTMLInputElement>
+  toolbarHost?: HTMLElement | null
   onAdd: () => void
   onInspect: (host: AcpHost) => void
   onEdit: (host: AcpHost) => void
@@ -356,7 +359,11 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds =
   const table = useTable({ features: dataGridFeatures, data: rows, columns: compact ? compactHostColumns : hostColumns, getRowId: row => row.id,
     enableSorting: false, manualPagination: true, autoResetPageIndex: false, rowCount: rows.length })
   if (!active) return null
+  const add = <Button type="button" className="ms-auto" disabled={disabled} onClick={onAdd}>
+    <Plus data-icon="inline-start" aria-hidden />添加电脑
+  </Button>
   return <div className="flex min-w-0 flex-col gap-4" ref={container}>
+    {toolbarHost && createPortal(add, toolbarHost)}
     {refresh && !target && <ComputerAttention inventory={searched} selected={status === 'affected'}
       onFilter={() => { setStatus(status === 'affected' ? 'all' : 'affected'); list.reveal() }} />}
     <Frame spacing="sm" dense ref={list.target} tabIndex={-1} aria-label={`电脑列表，显示 ${rows.length} 台电脑`}>
@@ -381,7 +388,7 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds =
               </SelectGroup></SelectContent>
             </Select>
           </div>
-          <Button type="button" className="ml-auto" disabled={disabled} onClick={onAdd}><Plus data-icon="inline-start" />添加电脑</Button>
+          {toolbarHost === undefined && add}
         </div>
       </div>
       <FramePanel className="p-0">
@@ -449,7 +456,7 @@ export function AcpRevokeDialog({ name, count, error, pending, onCancel, onConfi
   </AlertDialog>
 }
 
-export function AcpSetupDialog({ inline, active = true, initialMode, workspace, locked, saving, save, reload, onCreated, onClose }: SetupProps) {
+export function AcpSetupDialog({ inline, active = true, toolbarHost, initialMode, workspace, locked, saving, save, reload, onCreated, onClose }: SetupProps) {
   const [mode, setMode] = useState<SetupProps['initialMode'] | 'inspect'>(initialMode)
   const [avatar,setAvatar] = useState<AvatarDraft>()
   const managing = mode !== 'create'
@@ -749,7 +756,7 @@ export function AcpSetupDialog({ inline, active = true, initialMode, workspace, 
 
   const content = <>
       {managing ? <AcpHostPanel hosts={hosts} nodes={nodes} daemon={daemon} profiles={profiles} disabled={disabled} pending={pending} active={active}
-        upgradeWait={upgradeWait} offlineAgentIds={workspace.offlineAgentIds} refresh={embedded ? reload : undefined} searchRef={hostSearch}
+        upgradeWait={upgradeWait} offlineAgentIds={workspace.offlineAgentIds} refresh={embedded ? reload : undefined} searchRef={hostSearch} toolbarHost={toolbarHost}
         onAdd={addComputer} onInspect={inspect} onEdit={setEditing} onSetDefault={host => void toggleDefault(host)}
         onAutoUpgrade={host => void toggleDefault(host, 'autoUpgrade')} onUpgrade={host => void upgrade(host)} onRepair={host => { setMessage(''); setPairing(host) }}
         onRevoke={host => { setMessage(''); setRevoking(host) }} onDelete={setDeleting} /> : hosts.length ? <Field>
@@ -872,7 +879,7 @@ export function AcpSetupDialog({ inline, active = true, initialMode, workspace, 
         <div className="flex items-center gap-3 pe-7 text-start">
           <IconTile variant="frame" size="sm">{managing ? <Monitor /> : <Bot />}</IconTile>
           <div>
-            <DialogTitle>{managing ? '我的电脑' : '新增助手'}</DialogTitle>
+            <DialogTitle>{managing ? '我的电脑' : '添加助手'}</DialogTitle>
             <DialogDescription>{managing ? '管理电脑并准备 Agent 运行环境。' : '新助手默认停用，测试连接后即可启用。'}</DialogDescription>
           </div>
         </div>
@@ -881,7 +888,7 @@ export function AcpSetupDialog({ inline, active = true, initialMode, workspace, 
       {exit.confirmation}
       {!managing && message && <FieldError>{message}</FieldError>}
       <DialogFooter className="shrink-0">
-        {managing ? <Button type="button" variant="outline" disabled={busy} onClick={() => { if (initialMode === 'create') { setMode('create'); setMessage('') } else onClose() }}>{initialMode === 'create' ? '返回新增助手' : '完成'}</Button> : <>
+        {managing ? <Button type="button" variant="outline" disabled={busy} onClick={() => { if (initialMode === 'create') { setMode('create'); setMessage('') } else onClose() }}>{initialMode === 'create' ? '返回添加助手' : '完成'}</Button> : <>
           <Button type="button" variant="ghost" disabled={busy} onClick={exit.requestClose}>取消</Button>
           <Button type="button" disabled={disabled || !valid || !selected || detecting || !!detectionError || !!cwdError || !name.trim()} onClick={() => void create()}>
             {saving && <Spinner data-icon="inline-start" />}{saving ? '创建中…' : '创建助手'}

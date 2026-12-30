@@ -24,11 +24,11 @@ const workspace: AcpWorkspaceView = {
   sharingEnabled: true,
 }
 
-function render(workspace: AcpWorkspaceView, action: 'hosts' | null = null) {
+function render(workspace: AcpWorkspaceView, action: 'hosts' | null = null, toolbarHost?: HTMLElement | null) {
   return renderToStaticMarkup(createElement(WorkspaceTabs, { value: action ?? 'assistants' },
     createElement(AcpWorkspaceProvider, {
       workspace, disabled: false, onChange: async () => {},
-      children: createElement(TooltipProvider, { children: createElement(AssistantsBody, { workspace, action, selectTab: vi.fn() }) }),
+      children: createElement(TooltipProvider, { children: createElement(AssistantsBody, { workspace, action, toolbarHost, selectTab: vi.fn() }) }),
     })))
 }
 
@@ -41,6 +41,9 @@ describe('独立助手清单', () => {
     expect(html).toContain('ZCode')
     expect(html).toContain('DeepSeek Harness')
     expect(html).toContain('待读取，查看 写作助手 的模型列表')
+    const modelButton = html.match(/<button\b[^>]*id="assistant-model-list-writer"[^>]*>.*?<\/button>/s)?.[0]
+    expect(modelButton).toMatch(/>待读取<\/span><\/button>$/)
+    expect(modelButton).not.toContain('<svg')
     expect(html).not.toContain('demo/model')
   })
 
@@ -102,8 +105,12 @@ describe('独立助手清单', () => {
 
   it('默认显示助手，电脑深链直接显示表格', () => {
     const page = renderToStaticMarkup(createElement(AssistantsPage))
-    expect(page).toMatch(/aria-selected="true"[^>]*>我的助手</)
-    expect(page).toMatch(/我的助手.*我的电脑.*我的通道/s)
+    expect(page).toMatch(/aria-selected="true"[^>]*aria-label="我的助手"/)
+    for (const [name, swatch] of [['我的助手', 'violet'], ['我的电脑', 'blue'], ['我的通道', 'teal']]) {
+      const trigger = page.match(new RegExp(`<button\\b[^>]*aria-label="${name}"[^>]*>.*?<\\/button>`, 's'))?.[0]
+      expect(trigger).toContain(`data-swatch="${swatch}"`)
+      expect(trigger).toMatch(/<svg[^>]*aria-hidden="true"/)
+    }
     expect(page).not.toContain('加载通道')
     const html = render(workspace, 'hosts')
     expect(html).toContain('开发机')
@@ -116,7 +123,7 @@ describe('独立助手清单', () => {
     vi.stubGlobal('window', { location: { hash: '#channels' } })
     try {
       const html = renderToStaticMarkup(createElement(AssistantsPage))
-      expect(html).toMatch(/aria-selected="true"[^>]*>我的通道</)
+      expect(html).toMatch(/aria-selected="true"[^>]*aria-label="我的通道"/)
       expect(html).toContain('aria-label="加载通道"')
       expect(html.match(/data-slot="skeleton"/g)).toHaveLength(6)
       expect(html).not.toMatch(/正在加载助手|助手概览|电脑概览|人员名单|保存权限策略/)
@@ -125,13 +132,18 @@ describe('独立助手清单', () => {
 
   it('检索和新增入口位于表格上方，不出现本机、WSL、SSH 或策略内容', () => {
     const html = render(workspace)
-    for (const text of ['搜索助手', '启用状态', '新增助手']) {
+    for (const text of ['搜索助手', '启用状态', '添加助手']) {
       expect(html).toContain(text)
       expect(html.indexOf(text)).toBeLessThan(html.indexOf('<table '))
     }
     expect(html).toContain('data-slot="data-grid-table"')
     expect(html).toContain('data-slot="data-grid-scroll-area"')
     expect(html).not.toMatch(/本机|WSL|SSH|策略|角色|白名单|分配/)
+  })
+
+  it('页面已提供顶部工具栏时，清单内不再显示重复的添加按钮', () => {
+    expect(render(workspace, null, null)).not.toContain('添加助手</button>')
+    expect(render(workspace, 'hosts', null)).not.toContain('添加电脑</button>')
   })
 
   it('清单先显示操作，统计和周期放在清单下方', () => {
@@ -198,7 +210,7 @@ describe('独立助手清单', () => {
     const html = render({ ...workspace, agents: [], profiles: [], offlineAgentIds: [], status: 'missing', agentRegistryStatus: 'missing' })
     expect(html).toContain('还没有助手')
     expect(html).not.toContain('左右滑动查看电脑与操作')
-    expect(html).toContain('新增助手')
+    expect(html).toContain('添加助手')
     expect(html).toContain('检测 Agent 环境')
     expect(html).not.toContain('助手概览')
     const disconnected = render({ ...workspace, nodes: {}, agents: [], profiles: [], offlineAgentIds: [] })

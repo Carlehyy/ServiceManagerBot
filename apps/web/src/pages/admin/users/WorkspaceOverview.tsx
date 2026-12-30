@@ -45,12 +45,12 @@ export function Stripe({ id, color }: { id: string; color: string }) {
 export const AssistantLink = createContext<((id: string, name: string) => ReactNode) | null>(null)
 export const HostFocus = createContext<{ id: string; clear: () => void; back?: () => void } | null>(null)
 
-export function RefreshButton({ label, run, busy, disabled }: {
-  label: string; run: () => void | Promise<void>; busy?: boolean; disabled?: boolean
+export function RefreshButton({ label, run, busy, disabled, size = 'icon-sm' }: {
+  label: string; run: () => void | Promise<void>; busy?: boolean; disabled?: boolean; size?: 'icon' | 'icon-sm'
 }) {
   const [waiting, setWaiting] = useState(false)
   const pending = waiting || busy
-  return <Button type="button" variant="ghost" size="icon-sm" aria-label={label} aria-busy={pending}
+  return <Button type="button" variant="ghost" size={size} aria-label={label} aria-busy={pending}
     disabled={disabled || pending} onClick={async () => {
       setWaiting(true)
       try { await run() } finally { setWaiting(false) }

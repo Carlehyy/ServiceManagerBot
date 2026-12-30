@@ -1,7 +1,7 @@
 import { OpenBotActions, OpenBotContext, OpenBotFailure, OpenBotToggle, useOpenBot } from './OpenBotControls'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTable, type ColumnDef } from '@tanstack/react-table'
-import { Bot, Search, X, MessageCircle, ChevronRight } from 'lucide-react'
+import { Bot, Search, X, MessageCircle, Monitor, Radio } from 'lucide-react'
 import { ApiError } from '@/lib/api'
 import { botApi } from '@/lib/botApi'
 import { EmptyState } from '@/components/layout'
@@ -33,6 +33,11 @@ import { AssistantEngine } from './AssistantEngine'
 import { assistantAvailability, connectionIssue, inSource, type ActivitySummary, type AgentActivity, type AssistantRow, type Source } from './assistantActivity'
 
 const ASSISTANT_GRID_I18N = { labels: { loading: '正在加载助手', empty: '暂无助手' } }
+const ASSISTANT_TABS = [
+  { id: 'assistants', label: '我的助手', compact: '助手', icon: Bot, swatch: 'violet' },
+  { id: 'hosts', label: '我的电脑', compact: '电脑', icon: Monitor, swatch: 'blue' },
+  { id: 'channels', label: '我的通道', compact: '通道', icon: Radio, swatch: 'teal' },
+] as const
 
 function AssistantsLoading() {
   return <Frame spacing="sm" aria-busy="true">
@@ -63,6 +68,7 @@ export function AssistantsPage() {
   const [hostId, setHostId] = useState(() => assistantDeepLinkHost(currentHash()))
   const tab = assistantTab(action)
   const [visited, setVisited] = useState(() => new Set([tab]))
+  const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null)
   const [origin, setOrigin] = useState<{ tab: AssistantTab; assistantId: string; hostId: string }>()
   const previousTab = useRef(tab)
   const renderedTab = useRef<AssistantTab>(tab)
@@ -132,24 +138,31 @@ export function AssistantsPage() {
   return <div className="@container w-full min-w-0">
     <h1 className="sr-only">助手管理</h1>
     <WorkspaceTabs value={tab} activationMode="manual" onValueChange={value => selectTab(value as AssistantTab)}
-      className="mx-auto w-full min-w-0 max-w-[76rem] gap-4">
-      <TabsList aria-label="助手管理">
-        <TabsTrigger value="assistants">我的助手</TabsTrigger>
-        <TabsTrigger value="hosts">我的电脑</TabsTrigger>
-        <TabsTrigger value="channels">我的通道</TabsTrigger>
-      </TabsList>
+      className="mx-auto w-full min-w-0 max-w-[76rem] gap-4 @container/assistants">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <TabsList aria-label="助手管理" className="shrink-0">
+          {ASSISTANT_TABS.map(({ id, label, compact, icon: Icon, swatch }) =>
+            <TabsTrigger key={id} value={id} aria-label={label} className="group/trigger">
+              <Icon data-icon="inline-start" data-swatch={swatch} aria-hidden="true"
+                className="opacity-70 group-data-[state=active]/trigger:opacity-100" />
+              <span className="hidden @min-[24rem]/assistants:inline">{label}</span>
+              <span className="@min-[24rem]/assistants:hidden">{compact}</span>
+            </TabsTrigger>)}
+        </TabsList>
+        <div ref={setToolbarHost} className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-2 empty:hidden" />
+      </div>
       {visited.has('channels') && <TabsContent value="channels" forceMount hidden={tab !== 'channels'} className="min-w-0">
         <AssistantLink.Provider value={(id, name) => <RelatedAssistant name={name}>
           {close => <AssistantResources action={null} selectTab={selectTab}>
             {workspace => <RelatedDetails id={id} workspace={workspace} selectTab={(...args) => { close(); selectTab(...args) }} />}
           </AssistantResources>}
         </RelatedAssistant>}>
-          <ChannelsPanel active={tab === 'channels'} />
+          <ChannelsPanel active={tab === 'channels'} toolbarHost={toolbarHost} />
         </AssistantLink.Provider>
       </TabsContent>}
       <HostFocus.Provider value={hostId ? { id: hostId, clear: clearHostFocus, back: origin?.hostId === hostId ? backToAssistant : undefined } : null}>
         {(visited.has('assistants') || visited.has('hosts')) && <div className={tab === 'channels' ? 'hidden' : 'contents'}>
-          <AssistantResources action={action} selectTab={selectTab} visited={visited} />
+          <AssistantResources action={action} selectTab={selectTab} visited={visited} toolbarHost={toolbarHost} />
         </div>}
       </HostFocus.Provider>
     </WorkspaceTabs>
@@ -160,6 +173,7 @@ type ResourceProps = {
   action: AssistantDeepLinkAction | null
   selectTab: (value: AssistantTab, hostId?: string, assistantId?: string) => void
   visited?: ReadonlySet<AssistantTab>
+  toolbarHost?: HTMLElement | null
 }
 
 function RelatedAssistant({ name, children }: { name: string; children: (close: () => void) => ReactNode }) {
@@ -201,7 +215,7 @@ function RelatedDetails({ id, workspace, bots, selectTab }: {
   </AssistantContent>
 }
 
-function AssistantResources({ action, selectTab, visited, children }: ResourceProps & { children?: (workspace: AcpWorkspaceView) => ReactNode }) {
+function AssistantResources({ action, selectTab, visited, toolbarHost, children }: ResourceProps & { children?: (workspace: AcpWorkspaceView) => ReactNode }) {
   const [workspace, setWorkspace] = useState<AcpWorkspaceView>()
   const [error, setError] = useState('')
   const [errorStatus, setErrorStatus] = useState(0)
@@ -260,7 +274,8 @@ function AssistantResources({ action, selectTab, visited, children }: ResourcePr
       <AlertDescription>删除助手前，请联系管理员恢复历史凭据文件。</AlertDescription>
     </Alert>}
     {workspace && !invalid && <AcpWorkspaceProvider workspace={workspace} disabled={Boolean(error)} onChange={reload}>
-      {children ? children(workspace) : <AssistantsBody workspace={workspace} action={action} selectTab={selectTab} visited={visited} reload={reload} />}
+      {children ? children(workspace) : <AssistantsBody workspace={workspace} action={action} selectTab={selectTab}
+        visited={visited} toolbarHost={toolbarHost} reload={reload} />}
     </AcpWorkspaceProvider>}
   </>
 }
@@ -275,7 +290,7 @@ function AssistantManagement({ row }: { row: AssistantRow }) {
   </div>
 }
 
-export function AssistantsBody({ workspace, action, selectTab, visited, reload }: ResourceProps & { workspace: AcpWorkspaceView; reload?: () => Promise<void> }) {
+export function AssistantsBody({ workspace, action, selectTab, visited, toolbarHost, reload }: ResourceProps & { workspace: AcpWorkspaceView; reload?: () => Promise<void> }) {
   const mobile = useIsMobile()
   const tab = assistantTab(action)
   const list = useResultList()
@@ -329,7 +344,7 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
       return <Button type="button" id={'assistant-model-list-' + item.id} variant="ghost" size="sm"
         aria-haspopup="dialog" aria-label={`${label}，查看 ${item.name} 的模型列表`}
         onClick={() => { setModelTarget({ id: item.id, name: item.name, openBot: !!item.bot }); setModelOpen(true) }}>
-        <span className="tabular-nums">{label}</span><ChevronRight data-icon="inline-end" />
+        <span className="tabular-nums">{label}</span>
       </Button>
     }
     const engine = (item: ListRow) => <AssistantEngine preset={item.profile?.preset ?? item.sharedProfile?.preset} fallback={item.preset} />
@@ -442,10 +457,12 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
       <AssistantLink.Provider value={(id, name) => <RelatedAssistant name={name}>
         {() => <RelatedDetails id={id} workspace={workspace} bots={bots} />}
       </RelatedAssistant>}>
-        <ComputersTab active={tab === 'hosts'} onCreated={() => { clear(); selectTab('assistants') }} />
+        <ComputersTab active={tab === 'hosts'} toolbarHost={toolbarHost} onCreated={() => { clear(); selectTab('assistants') }} />
       </AssistantLink.Provider>
     </TabsContent>
     <TabsContent value="assistants" className="min-w-0">
+      <AcpWorkspaceActions toolbarHost={toolbarHost} onCreated={clear} initialMode={action === 'create' ? 'create' : null}
+        onInitialModeHandled={() => selectTab('assistants')} />
       <div className="flex min-w-0 flex-col gap-4">
         {!workspace.hosts.length && !!assistants.length && assistants.every(row => row.sharedProfile) && <Alert variant="info">
           <Bot />
@@ -455,8 +472,8 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
         </Alert>}
         <Frame spacing="sm" dense ref={list.target} tabIndex={-1} aria-label={`助手列表，显示 ${rows.length} 个助手`}>
           <div className="flex flex-col gap-2 p-2">
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2 @min-[40rem]:flex @min-[40rem]:items-center">
-              <InputGroup className="col-span-2 min-w-0 @min-[40rem]:w-60">
+            <div className="flex flex-wrap items-center gap-2">
+              <InputGroup className="min-w-0 basis-full @min-[40rem]:w-60 @min-[40rem]:basis-auto">
                 <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
                 <InputGroupInput type="search" aria-label="搜索助手" placeholder="搜索助手" value={query} onChange={event => setQuery(event.target.value)} />
                 <InputGroupAddon align="inline-end">
@@ -481,9 +498,6 @@ export function AssistantsBody({ workspace, action, selectTab, visited, reload }
                   onClick={() => setIncludeHidden(value => !value)}>{includeHidden ? '收起已隐藏' : '显示已隐藏'}</Button>}
                 {rows.length > 0 && (query || status !== 'all' || source !== 'all') &&
                   <Button type="button" size="sm" variant="ghost" onClick={clear}>清除筛选</Button>}
-              </div>
-              <div className="shrink-0 justify-self-end">
-                <AcpWorkspaceActions onCreated={clear} initialMode={action === 'create' ? 'create' : null} onInitialModeHandled={() => selectTab('assistants')} />
               </div>
             </div>
           </div>
