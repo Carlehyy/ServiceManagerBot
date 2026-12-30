@@ -19,6 +19,7 @@ import { WebhookPanel } from './WebhookPanel'
 import type { SmartRoutingAgent, SmartRoutingKey, SmartRoutingRule, SmartRoutingView } from './smartRoutingApi'
 import appSource from '@/App.tsx?raw'
 import navSource from '@/lib/nav.ts?raw'
+import routeChunksSource from '@/lib/route-chunks.tsx?raw'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
@@ -54,7 +55,8 @@ describe('事件中枢页面', () => {
 
   it('源码接线：导航在助手管理之前，壳层按待办数量显示徽标', () => {
     expect(navSource).toContain("['/smart-routing', '/assistants', '/models', '/integrations']")
-    expect(appSource).toContain("'/smart-routing': SmartRoutingPage")
+    // 路由分包表在 lib/route-chunks.tsx：/smart-routing 进入正式的事件中枢页。
+    expect(routeChunksSource).toContain("'/smart-routing': chunk(() => import('@/pages/admin/smart-routing/SmartRoutingPage').then(m => ({ default: m.SmartRoutingPage })))")
     expect(appSource).toContain("'/smart-routing': pendingRouting")
     expect(appSource).toContain('SMART_ROUTING_CHANGED_EVENT')
     expect(appSource).toContain('getSmartRoutingAttentionCount')

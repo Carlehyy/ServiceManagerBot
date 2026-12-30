@@ -10,6 +10,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { PresenceContext } from './EmployeeAvatar'
 import { describe, expect, it, vi } from 'vitest'
 import appSource from '../../../App.tsx?raw'
+import routeChunksSource from '@/lib/route-chunks.tsx?raw'
 import pageSource from './DigitalEmployeePage.tsx?raw'
 import viewSource from './DigitalEmployeeView.tsx?raw'
 import workspaceSource from './useEmployeeWorkspace.ts?raw'
@@ -36,10 +37,11 @@ const messages: DigitalEmployeeMessage[] = [
 
 
 describe('数字员工页面静态结构', () => {
-  it('App 从正式页面 lazy 分包，不再引用数字员工占位导出', () => {
-    expect(appSource).toContain("lazy(() => import('@/pages/admin/digital-employee/DigitalEmployeePage')")
-    expect(appSource).not.toContain("import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.DigitalEmployeePage")
-    expect(appSource).toContain("'/digital-employee': DigitalEmployeePage")
+  it('壳层从正式页面 lazy 分包，不再引用数字员工占位导出', () => {
+    // 路由分包表在 lib/route-chunks.tsx，App 从表里取组件渲染。
+    expect(routeChunksSource).toContain("'/digital-employee': chunk(() => import('@/pages/admin/digital-employee/DigitalEmployeePage').then(m => ({ default: m.DigitalEmployeePage })))")
+    expect(`${routeChunksSource}${appSource}`).not.toContain("import('@/pages/admin/coming-soon/pages').then(m => ({ default: m.DigitalEmployeePage")
+    expect(appSource).toContain("routeChunks['/digital-employee'].Component")
   })
 
   it('目标电脑忙时提示自动恢复，旧清单只展示不可选', () => {

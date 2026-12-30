@@ -14,7 +14,7 @@ import {
   type GrantsSession,
 } from './adminKnowledgeFlow'
 // 只读接线源码，不执行 App（它会请求登录态）。
-import appSource from '../../../App.tsx?raw'
+import routeChunksSource from '@/lib/route-chunks.tsx?raw'
 import pageSource from './AdminKnowledgePage.tsx?raw'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
@@ -226,8 +226,9 @@ describe('共享知识库页面', () => {
 
   it('壳层接线：/admin/knowledge 指向管理员共享知识库页；列表按请求号读取，授权带着版本号保存', () => {
     expect(AdminKnowledgePage).toBeTypeOf('function')
-    expect(appSource).toContain("'/admin/knowledge': AdminKnowledgePage")
-    expect(appSource).toContain("import('@/pages/admin/knowledge/AdminKnowledgePage').then(m => ({ default: m.AdminKnowledgePage }))")
+    // 路由分包表在 lib/route-chunks.tsx：/admin/knowledge 指向管理员专用页面，不装载成员侧的知识库页。
+    expect(routeChunksSource).toContain("'/admin/knowledge': chunk(() => import('@/pages/admin/knowledge/AdminKnowledgePage').then(m => ({ default: m.AdminKnowledgePage })))")
+    expect(routeChunksSource).not.toContain("'/admin/knowledge': chunk(() => import('@/pages/admin/knowledge/KnowledgePage')")
     expect(pageSource).toContain("if (load.status !== 'pending') return")
     expect(pageSource).toContain("dispatch({ type: 'load-succeeded', seq, ...result })")
     expect(pageSource).toContain("dispatch({ type: 'load-failed', seq, message: classifyKnowledgeError(error, KNOWLEDGE_FALLBACKS.list).message })")

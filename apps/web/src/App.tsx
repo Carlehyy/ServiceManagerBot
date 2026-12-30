@@ -1,9 +1,10 @@
 import { toast } from 'sonner'
 import { IslandDesk } from '@/components/IslandDesk'
 import { island, closeIslandStream } from '@/lib/island'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ElementType } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type AuthRole, type AuthUserView } from '@/lib/api'
-import { isManagedPath, needsAnchorNotify, normalizeRoute, BEFORE_PAGE_CHANGE, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath, type WorkspaceRedirect } from '@/lib/router'
+import { DEFAULT_ROUTE, USER_MANAGEMENT_ROUTE, isManagedPath, needsAnchorNotify, normalizeRoute, BEFORE_PAGE_CHANGE, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath, type WorkspaceRedirect } from '@/lib/router'
+import { ROUTE_PAGES, prefetchRoute, prefetchWorkspaceChunks, routeChunks, sidebarChunk } from '@/lib/route-chunks'
 import { conversationDrafts } from '@/lib/team-chat-drafts'
 import { useChatInbox } from '@/lib/team-chat'
 import { FEEDBACK_CHANGED_EVENT } from '@/lib/feedback'
@@ -11,6 +12,7 @@ import { fetchPendingFeedbackCount } from '@/lib/feedbackApi'
 import { DecisionSlot } from '@/pages/admin/smart-routing/decisionSlot'
 import { SMART_ROUTING_CHANGED_EVENT, getSmartRoutingAttentionCount } from '@/pages/admin/smart-routing/smartRoutingApi'
 import { TeamName, useTeamName } from '@/lib/team-name'
+import { isAdminWorkspaceRoute } from '@/lib/nav'
 import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { MapLauncher } from '@/components/map-launcher'
@@ -25,7 +27,6 @@ import { AccountMenu } from '@/components/account-menu'
 import { ProfileDialog } from '@/components/profile-dialog'
 import { ChangePasswordDialog } from '@/components/ChangePasswordDialog'
 import { Spinner } from '@/components/spinner'
-import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { SidebarInset } from '@/components/ui/sidebar'
@@ -33,74 +34,24 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
-// 侧栏含全局搜索和助理入口。登录后再与当前路由并行加载，保留壳层宽度，避免正文跳动。
-const AppSidebar = lazy(() => import('@/components/app-sidebar').then(m => ({ default: m.AppSidebar })))
+// 页面与侧栏的懒加载、预取统一放在 lib/route-chunks.tsx：同一份加载函数既用于渲染也用于提前下载。
 const RemoteAccessDialog = lazy(() => import('@/components/remote-access-dialog').then(m => ({ default: m.RemoteAccessDialog })))
 const IslandDialog = lazy(() => import('@/components/IslandDialog').then(m => ({ default: m.IslandDialog })))
 
-// 页面级懒加载：按路由分包，首屏只加载当前页面代码，降低首屏 JS 体积。
-const DashboardPage = lazy(() => import('@/pages/admin/dashboard/DashboardPage').catch(() => ({
-  default: () => <Alert variant="destructive">
-    <AlertTitle>运营看板加载失败</AlertTitle>
-    <AlertDescription>请检查网络连接后重试。</AlertDescription>
-    <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => window.location.reload()}>刷新重试</Button></AlertAction>
-  </Alert>,
-})))
-const DigitalEmployeePage = lazy(() => import('@/pages/admin/digital-employee/DigitalEmployeePage').then(m => ({ default: m.DigitalEmployeePage })))
-const PortraitPage = lazy(() => import('@/pages/admin/portrait/PortraitPage'))
-const NotesPage = lazy(() => import('@/pages/admin/notes/NotesPage'))
-const ProjectsPage = lazy(() => import('@/pages/admin/projects/ProjectsPage'))
-const CommunityPage = lazy(() => import('@/pages/admin/community/CommunityPage').then(m => ({ default: m.CommunityPage })))
-const ModelsPage = lazy(() => import('@/pages/admin/models/ModelsPage'))
-const IntegrationsPage = lazy(() => import('@/pages/admin/integrations/IntegrationsPage').then(m => ({ default: m.IntegrationsPage })))
-const SessionsPage = lazy(() => import('@/pages/admin/sessions/SessionsPage').then(m => ({ default: m.SessionsPage })))
-const AssistantsPage = lazy(() => import('@/pages/admin/users/AssistantsPage').then(m => ({ default: m.AssistantsPage })))
-const DecisionNotices = lazy(() => import('@/pages/admin/smart-routing/DecisionNotices').then(m => ({ default: m.DecisionNotices })))
-const SmartRoutingPage = lazy(() => import('@/pages/admin/smart-routing/SmartRoutingPage').then(m => ({ default: m.SmartRoutingPage })))
-const KnowledgePage = lazy(() => import('@/pages/admin/knowledge/KnowledgePage').then(m => ({ default: m.KnowledgePage })))
-const SharedAppsPage = lazy(() => import('@/pages/admin/shared-apps/SharedAppsPage').then(m => ({ default: m.SharedAppsPage })))
-const PushPage = lazy(() => import('@/pages/admin/push/PushPage').then(m => ({ default: m.PushPage })))
-const PlatformUsersPage = lazy(() => import('@/pages/admin/platform-users/PlatformUsersPage').then(m => ({ default: m.PlatformUsersPage })))
-const OperationsPage = lazy(() => import('@/pages/admin/operations/OperationsPage'))
-const FeedbackAdminPage = lazy(() => import('@/pages/admin/feedback/FeedbackAdminPage').then(m => ({ default: m.FeedbackAdminPage })))
-// 管理员的共享知识库与成员侧的知识库页同在一个目录，但各自独立：这里只装载管理员专用页面。
-const PracticeMaterialsPage = lazy(() => import('@/pages/admin/community/best-practices/MaterialsPage'))
-const NewsAdmin = lazy(() => import('@/pages/admin/community/hot-topics/NewsAdmin'))
-const PracticeTopicsPage = lazy(() => import('@/pages/admin/community/PracticeTopicsPage'))
-const AdminKnowledgePage = lazy(() => import('@/pages/admin/knowledge/AdminKnowledgePage').then(m => ({ default: m.AdminKnowledgePage })))
 // 反馈弹窗里带分页控件（data-grid），第一次打开后按需加载，不把表格代码放进首屏包。
 const FeedbackDialog = lazy(() => import('@/components/FeedbackDialog').then(m => ({ default: m.FeedbackDialog })))
 
-const AdminPluginsPage = lazy(() => import('@/pages/admin/integrations/AdminPluginsPage'))
-const TeamLoginPage = lazy(() => import('@/pages/admin/team/TeamLoginPage'))
-const TeamMapPage = lazy(() => import('@/pages/admin/team/TeamMapPage'))
-
-const ROUTE_PAGES: Record<RoutePath, ElementType> = {
-  '/map': DashboardPage,
-  '/digital-employee': DigitalEmployeePage,
-  '/todo': ProjectsPage,
-  '/notes': NotesPage,
-  '/user-portrait': PortraitPage,
-  '/community': CommunityPage,
-  '/knowledge': KnowledgePage,
-  '/apps': SharedAppsPage,
-  '/smart-routing': SmartRoutingPage,
-  '/assistants': AssistantsPage,
-  '/models': ModelsPage,
-  '/integrations': IntegrationsPage,
-  '/sessions': SessionsPage,
-  '/push': PushPage,
-  '/admin/users': PlatformUsersPage,
-  '/admin/feedback': FeedbackAdminPage,
-  '/admin/operations': OperationsPage,
-  '/admin/knowledge': AdminKnowledgePage,
-  '/admin/team/login': TeamLoginPage,
-  '/admin/team/map': TeamMapPage,
-  '/admin/team/hot-topics': NewsAdmin,
-  '/admin/team/practices': PracticeTopicsPage,
-  '/admin/team/materials': PracticeMaterialsPage,
-  '/admin/team/plugins': AdminPluginsPage,
-}
+// 需要传 props 的页面从分包表里取具名组件；其余页面按路由经 ROUTE_PAGES 渲染。
+const AppSidebar = sidebarChunk.Component
+const DashboardPage = routeChunks['/map'].Component
+const DigitalEmployeePage = routeChunks['/digital-employee'].Component
+const PortraitPage = routeChunks['/user-portrait'].Component
+const NotesPage = routeChunks['/notes'].Component
+const ProjectsPage = routeChunks['/todo'].Component
+const IntegrationsPage = routeChunks['/integrations'].Component
+const PlatformUsersPage = routeChunks['/admin/users'].Component
+const SharedAppsPage = routeChunks['/apps'].Component
+const DecisionNotices = lazy(() => import('@/pages/admin/smart-routing/DecisionNotices').then(m => ({ default: m.DecisionNotices })))
 
 /** 内容区是唯一滚动容器（window 不滚动）：进入页面时回到页顶，不让上一页的滚动位置带过来。 */
 function scrollMainToTop() {
@@ -298,6 +249,21 @@ export function App() {
     document.addEventListener('click', onInternalLink)
     return () => document.removeEventListener('click', onInternalLink)
   }, [commitNavigation])
+
+  // 身份确认前就并行下载当前地址对应的页面分包和侧栏分包（见 lib/route-chunks.tsx）：
+  // 已有会话时省掉等登录态的那一轮；需要登录时，正好在用户输入账号期间把登录后要用的代码备好。
+  // 排在登录态检查之前：同一轮提交里先发起下载，再处理登录态。
+  useEffect(() => {
+    if (!island) prefetchWorkspaceChunks(window.location.pathname)
+  }, [])
+
+  // 未登录时补齐登录后的落点：管理员一律回 /admin/users（分包很小）；只有当前停在管理页地址时，
+  // 普通成员登录后才会被送回 /map，这时才值得提前下载它。
+  useEffect(() => {
+    if (!needLogin || island) return
+    prefetchRoute(USER_MANAGEMENT_ROUTE)
+    if (isAdminWorkspaceRoute(route)) prefetchRoute(DEFAULT_ROUTE)
+  }, [needLogin, route])
 
   // 登录态检查与未授权事件必须保留：深链刷新和接口 401 都回到统一登录页。
   useEffect(() => {

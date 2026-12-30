@@ -17,6 +17,17 @@
         } catch (error) {}
       })()
     </script>
+    <script>
+      // 登录态检查不依赖入口脚本：提前与入口脚本并行发出，App 挂载后由 src/lib/api.ts 接管结果，省掉一轮网络往返。
+      // 宣传页与手机扫码页不经过 App，不发。
+      (function () {
+        try {
+          var path = location.pathname
+          if (/^\/home\/?$/.test(path) || path === '/mobile-login') return
+          window.__smbotBootFetch = { '/api/auth/me': fetch('/api/auth/me', { credentials: 'same-origin' }) }
+        } catch (error) {}
+      })()
+    </script>
     <title>服务工作台</title>
   </head>
   <body class="min-h-screen bg-background text-foreground antialiased">

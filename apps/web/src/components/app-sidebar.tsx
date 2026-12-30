@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { ChevronRight, MessageCircle } from 'lucide-react'
 import { routeLabel, type RoutePath } from '@/lib/router'
+import { prefetchRoute } from '@/lib/route-chunks'
 import { NAV_GROUPS, ROUTE_ICONS, USER_MANAGEMENT_NAV_GROUPS, isAdminWorkspaceRoute, sectionsOf, type NavGroup } from '@/lib/nav'
 import { usePersonalAssistant } from '@/components/personal-assistant'
 import { GlobalSearch, SearchTrigger } from '@/components/global-search'
@@ -65,6 +66,9 @@ function Navigation({ route, section, navigate, groups, ariaLabel, badges }: {
                   aria-label={navOpen || isMobile ? undefined : label} tooltip={navOpen || isMobile ? undefined : label}
                   isActive={active}
                   aria-current={active ? 'page' : undefined}
+                  // 悬停或键盘聚焦即预取目标页面的分包：远程链路上分包下载要几秒，提前到点击之前开始。
+                  onPointerEnter={() => prefetchRoute(path)}
+                  onFocus={() => prefetchRoute(path)}
                   onClick={() => {
                     navigate(path)
                     if (sections.length > 0) setExpanded(path, true)
