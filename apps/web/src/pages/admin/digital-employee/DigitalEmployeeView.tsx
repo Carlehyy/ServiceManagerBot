@@ -32,7 +32,7 @@ import { AIContent } from '@/components/ai-content/AIContent'
 import { EmployeeAvatar, EmployeeContactAvatar, employeeTone } from './EmployeeAvatar'
 import { isImage, MessageFile } from './MessageFile'
 import type { DigitalEmployeeAgent, DigitalEmployeeAsk, DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
-import { CONVERSATION_STATUS_LABELS, EMPLOYEE_INTERRUPT_NOTICES, conversationStatusVariant, employeeAnsweredEntries, isConversationActive, retryablePrompt } from './digitalEmployeeFlow'
+import { CONVERSATION_STATUS_LABELS, EMPLOYEE_INTERRUPT_NOTICES, EMPLOYEE_STOP_UNKNOWN, conversationStatusVariant, employeeAnsweredEntries, isConversationActive, retryablePrompt } from './digitalEmployeeFlow'
 import { employeeAgentBlock, employeeAgentBlockText, type EmployeeAgentBlock } from './employeeRoster'
 import { displayDeliveryText, splitAttachments, splitQuote, withAttachments } from './employeeAttachments'
 import { AttachFiles, ModelPicker, fileUrl } from './EmployeeTools'
@@ -490,6 +490,13 @@ interface ConversationViewProps {
   continuations?: Record<string, string>
 }
 
+const stopNotices = new Map([
+  ['employee_stop_requested', '已请求停止，正在等待目标电脑确认'],
+  ['employee_stop_received', '目标电脑正在停止任务'],
+  ['employee_stop_offline', '已请求停止，电脑重连后将继续核对'],
+  ['employee_stop_waiting', '尚未确认停止，正在核对目标电脑'],
+])
+
 export function ConversationView({ control, notice: commandNotice, noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
@@ -518,7 +525,10 @@ export function ConversationView({ control, notice: commandNotice, noticeSlot, j
   const readOnly = agentBlock === 'disabled' || conversation?.archived
   const required = agent?.requiredDaemon || ((conversation?.model || conversation?.thought) && agent?.selectionDaemon)
     || ((conversation?.thought || draft.trim() === '/compact') && agent?.controlsDaemon)
-  const composerLocked = creating || uploading || Boolean(readOnly) || !agent || agentBlock !== null || loading || Boolean(error)
+  const stopping = active && commandNotice ? stopNotices.get(commandNotice) : undefined
+  const lastMessage = liveMessages.at(-1)
+  const held = lastMessage?.status === 'interrupted' && lastMessage.text === EMPLOYEE_STOP_UNKNOWN
+  const composerLocked = !!stopping || held || creating || uploading || Boolean(readOnly) || !agent || agentBlock !== null || loading || Boolean(error)
   const notice = control && !agentBlock && !required && !(control === 'platform' && active)
     ? sessionNotices.get(control) : undefined
   const canSend = !notice && !required && !composerLocked && !sending && !active && hasInput
@@ -591,7 +601,7 @@ export function ConversationView({ control, notice: commandNotice, noticeSlot, j
 
   // 排队条的说明：本轮还在进行；或本轮正常结束、马上发出；失败与被停止的一轮不自动接着发，如实说明。
   // 重试只给会话末尾那一轮的失败或停止；发送中禁用，免得连点开出两轮。
-  const retryPrompt = onRetryReply && !windowed.hasNewer ? retryablePrompt(messages) : ''
+  const retryPrompt = !held && onRetryReply && !windowed.hasNewer ? retryablePrompt(messages) : ''
   const retry = retryPrompt && onRetryReply ? () => onRetryReply(retryPrompt) : undefined
   const showStarters = !required && !uploading && !parts.paths.length && !readOnly && Boolean(agent && agentBlock === null) && messages.length === 0 && asks.length === 0 && !active && !loading && !error
   const offlineHint = agentBlock === 'host_offline' ? '助手所在电脑未连接，恢复后可继续对话' : null
@@ -837,6 +847,11 @@ export function ConversationView({ control, notice: commandNotice, noticeSlot, j
           <a href={agent.hostId ? '/assistants#computers/' + encodeURIComponent(agent.hostId) : '/assistants#computers'}>查看电脑连接</a>
         </Button></AlertAction>}
       </Alert>}
+      {stopping && <Alert variant="info" role="status">
+        <Clock aria-hidden />
+        <AlertTitle>{stopping}</AlertTitle>
+        <AlertDescription>确认前不会自动发送下一条消息。</AlertDescription>
+      </Alert>}
       {active && !waiting && !agentBlock && !loading && !error && commandNotice === 'employee_silent_command' &&
         <Alert variant="info" role="status">
           <Clock aria-hidden />
@@ -868,7 +883,7 @@ export function ConversationView({ control, notice: commandNotice, noticeSlot, j
         <CardContent className="flex max-h-40 flex-col gap-2 overflow-y-auto">
           <div className="flex items-center gap-2">
             <Clock aria-hidden className="size-4 text-muted-foreground" />
-            <span>{active ? '本轮结束后自动发送' : '等待发送'} · {queue.length}</span>
+            <span>{active && !stopping ? '本轮结束后自动发送' : '等待发送'} · {queue.length}</span>
             {!active && queue[0]?.clientMessageId && <Button type="button" size="sm" disabled={!!notice || !!required || sending || composerLocked} onClick={onResumeQueue}>继续发送</Button>}
           </div>
           {queue.map((item, index) => <div key={item.clientMessageId} className="flex items-center gap-2">
@@ -924,7 +939,7 @@ export function ConversationView({ control, notice: commandNotice, noticeSlot, j
           <ContextRing key={conversation?.id ?? agent?.id} usage={conversation?.usage} empty={!liveMessages.length && !loading && !error}
             unsupported={agent?.description === 'OpenBot'} compacting={compacting} compactDisabled={compactDisabled}
             onCompact={compact && agent?.shared === false && agent.description !== 'OpenBot' ? onCompact : undefined} />
-          {active ? <Button className="rounded-full" type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling} onClick={onCancel}>
+          {active ? <Button className="rounded-full" type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling || !!stopping} onClick={onCancel}>
             {cancelling ? <Spinner /> : <Square aria-hidden />}
           </Button> : <Button className="rounded-full" type="submit" size="icon" aria-label="发送" title="发送"
             variant={canSend ? 'default' : 'secondary'} aria-disabled={!canSend} disabled={!!notice || !!required || composerLocked || sending}>

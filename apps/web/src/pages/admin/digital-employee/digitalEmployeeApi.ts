@@ -227,7 +227,7 @@ export function answerDigitalEmployeeAsk(id: string, askId: string, answers: str
   return api('POST', `${conversationPath(id)}/asks/${encodeURIComponent(askId)}/answer`, { answers })
 }
 
-export function cancelDigitalEmployeeConversation(id: string, replyId?: string): Promise<{ ok: true }> {
+export function cancelDigitalEmployeeConversation(id: string, replyId?: string): Promise<{ ok: true; stopping?: true }> {
   const url = `${conversationPath(id)}/cancel`
   return replyId ? api('POST', url, { replyId }) : api('POST', url)
 }

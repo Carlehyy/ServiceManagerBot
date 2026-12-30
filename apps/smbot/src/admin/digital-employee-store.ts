@@ -86,6 +86,10 @@ export interface PendingTurn {
   deadline: number
   username: string
   answer?: string
+  generation?: number
+  stopAt?: number
+  handoff?: number
+  lastSeq?: number
 }
 
 const SCHEMA = `
@@ -102,6 +106,14 @@ CREATE TABLE IF NOT EXISTS digital_employee_turns (
   conversation_id TEXT PRIMARY KEY REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
   message_id TEXT NOT NULL UNIQUE, node_id TEXT NOT NULL, scope TEXT NOT NULL, deadline INTEGER NOT NULL,
   username TEXT NOT NULL, answer TEXT
+);
+CREATE TABLE IF NOT EXISTS digital_employee_controls (
+  message_id TEXT PRIMARY KEY REFERENCES digital_employee_turns(message_id) ON DELETE CASCADE,
+  generation INTEGER NOT NULL, stop_at INTEGER, handoff INTEGER NOT NULL DEFAULT 0, last_seq INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS digital_employee_holds (
+  conversation_id TEXT PRIMARY KEY REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL, message_id TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS digital_employee_bindings (
   conversation_id TEXT PRIMARY KEY REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
@@ -647,6 +659,11 @@ export class DigitalEmployeeStore {
       if (this.queue(id).length >= 20) return "full"
       this.db.prepare("INSERT INTO digital_employee_queue(conversation_id,client_id,content,priority) VALUES(?,?,?,?)")
         .run(id, key, text, mode === "tail" ? 0 : mode === "first" ? 1 : 2)
+      // Persist the stop intent in the same transaction as an immediate insert,
+      // even if the platform dies before its abort listener runs.
+      if (mode === "now") this.db.prepare(`UPDATE digital_employee_controls SET stop_at=?,handoff=1
+        WHERE stop_at IS NULL AND message_id=(SELECT message_id FROM digital_employee_turns WHERE conversation_id=?)`)
+        .run(Date.now(), id)
       this.changed(id)
       return "added"
     })
@@ -666,10 +683,27 @@ export class DigitalEmployeeStore {
     return this.db
       .prepare(
         `SELECT t.conversation_id conversationId,t.message_id id,t.scope,t.node_id nodeId,
-      t.deadline,t.username,t.answer,c.owner_id ownerId FROM digital_employee_turns t
+      t.deadline,t.username,t.answer,c.owner_id ownerId, x.generation, x.stop_at stopAt, x.handoff, x.last_seq lastSeq
+      FROM digital_employee_turns t LEFT JOIN digital_employee_controls x ON x.message_id=t.message_id
       JOIN digital_employee_conversations c ON c.id=t.conversation_id`,
       )
-      .all() as unknown as PendingTurn[]
+      .all().map(row => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null))) as unknown as PendingTurn[]
+  }
+
+  requestTurnStop(id: string, now: number, handoff: boolean, seq: number) {
+    this.transaction(() => {
+      const row = this.db.prepare("SELECT conversation_id FROM digital_employee_turns WHERE message_id=?").get(id)
+      if (!row || !this.db.prepare(`UPDATE digital_employee_controls
+        SET stop_at=coalesce(stop_at,?),handoff=?,last_seq=max(last_seq,?) WHERE message_id=?`)
+        .run(now, +handoff, seq, id).changes) throw Error("missing turn control")
+      this.db.prepare("UPDATE digital_employee_turns SET answer=NULL WHERE message_id=?").run(id)
+      this.cancelPendingAsks(String(row.conversation_id))
+      this.setConversationStatus(String(row.conversation_id), "running")
+    })
+  }
+
+  held(conversationId: string) {
+    return !!this.db.prepare("SELECT 1 FROM digital_employee_holds WHERE conversation_id=?").get(conversationId)
   }
 
   extendTurn(id: string, deadline: number) {
@@ -697,7 +731,7 @@ export class DigitalEmployeeStore {
    * 幂等重放与「会话是否仍在运行」的判断都在事务内：同一 clientMessageId 只开跑一次，
    * 运行中或等待输入的会话不会被写入新的一轮。写入中途失败时整轮回滚，会话保持发送前的样子。
    */
-  startTurn(conversationId: string, text: string, clientMessageId: string, pending?: Pick<PendingTurn,"nodeId"|"scope"|"deadline"|"username">): StartTurnResult {
+  startTurn(conversationId: string, text: string, clientMessageId: string, pending?: Pick<PendingTurn,"nodeId"|"scope"|"deadline"|"username"|"generation">): StartTurnResult {
     const createdAt = this.now()
     return this.transaction<StartTurnResult>(() => {
       const prior = this.findClientMessage(conversationId, clientMessageId)
@@ -724,6 +758,8 @@ export class DigitalEmployeeStore {
       const replyMessage = this.insertMessage(conversationId, "assistant", "", "running", undefined, createdAt)
       if (pending) this.db.prepare("INSERT INTO digital_employee_turns(conversation_id,message_id,node_id,scope,deadline,username) VALUES(?,?,?,?,?,?)")
         .run(conversationId,replyMessage.id,pending.nodeId,pending.scope,pending.deadline,pending.username)
+      if (pending?.generation) this.db.prepare("INSERT INTO digital_employee_controls(message_id,generation) VALUES(?,?)")
+        .run(replyMessage.id,pending.generation)
       this.insertEvent(conversationId, "message", replyMessage, createdAt)
       this.setConversationStatus(conversationId, "running")
       return { kind: "started", userMessage, replyMessage }
@@ -734,16 +770,19 @@ export class DigitalEmployeeStore {
    * 本轮收尾：助手回复的终态、对应的消息事件、会话状态与状态事件在同一事务里落库；
    * 失败或中断时再记一条 error 事件，仍在等待的 ASK 一并取消。写入中途失败时整笔回滚。
    */
-  finishRun(conversationId: string, messageId: string, content: string, status: "complete" | "failed" | "interrupted", files?: Array<Partial<Output> & { path: string }>): void {
+  finishRun(conversationId: string, messageId: string, content: string, status: "complete" | "failed" | "interrupted", files?: Array<Partial<Output> & { path: string }>, holdScope?: string): void {
     const conversationStatus = status === "interrupted" ? "interrupted" : "idle"
     const createdAt = this.now()
     this.transaction(() => {
+      if (holdScope) this.db.prepare(`INSERT OR REPLACE INTO digital_employee_holds
+        SELECT conversation_id,scope,message_id FROM digital_employee_turns WHERE conversation_id=? AND message_id=? AND scope=?`)
+        .run(conversationId, messageId, holdScope)
       this.db.prepare("DELETE FROM digital_employee_turns WHERE conversation_id=? AND message_id=?").run(conversationId,messageId)
       const message = this.messageById(messageId)
       if (message) {
         // 中断时保留停止前已经生成的内容；还没有任何正文时才写入停止原因。
         if (status === "complete" && files && message.conversationId === conversationId) indexOutputs(this.db, conversationId, messageId, files)
-        const finalContent = status === "interrupted" && message.content.trim() ? message.content : content
+        const finalContent = status === "interrupted" && !holdScope && message.content.trim() ? message.content : content
         const elapsedMs = Math.max(0, Math.round((createdAt - message.createdAt) * 1000))
         this.db.prepare("UPDATE digital_employee_messages SET content=?, status=?, elapsed_ms=? WHERE id=?").run(finalContent, status, elapsedMs, messageId)
         this.insertEvent(conversationId, "message", { ...message, content: finalContent, status, elapsedMs }, createdAt)

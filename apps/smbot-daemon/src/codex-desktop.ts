@@ -184,6 +184,42 @@ export async function desktopHistory(client: DesktopClient, threadId: string, pr
   throw changed()
 }
 
+// Recovery is read-only. Never spawn a writer, change settings or infer success
+// from the last visible assistant message alone.
+export async function recoverDesktopResult(
+  client: DesktopClient, threadId: string, expected: SessionHead, cwdHash: string,
+  selection: { model: string; thought?: string }, signal: AbortSignal,
+) {
+  if (!client.shared || !expected.client || !expected.chain) throw uncertain()
+  const verify = async () => {
+    signal.throwIfAborted()
+    const { thread } = threadInfo.parse(await client.call("thread/read", { threadId }))
+    if (thread.id !== threadId || digestText(thread.cwd) !== cwdHash ||
+        thread.path?.includes("/archived_sessions/") || thread.model !== selection.model ||
+        (thread.reasoningEffort ?? undefined) !== selection.thought) throw uncertain()
+    return thread
+  }
+  await verify()
+  const { data } = page.parse(await client.call("thread/turns/list", {
+    threadId, limit: 1, itemsView: "summary", deferImages: true,
+  }))
+  const turn = data[0]
+  if (!turn || data.length !== 1 || turn.error != null) throw uncertain()
+  const users = turn.items.filter(item => item.type === "userMessage")
+  if (users.length !== 1 || users[0]?.clientId !== expected.client ||
+      digestText(input.parse(users[0].content)[0].text) !== expected.digest) throw uncertain()
+  if (turn.status === "inProgress" && turn.completedAt == null) return
+  if (turn.status !== "completed") throw uncertain()
+  const finals = turn.items.filter(i => i.type === "agentMessage" && i.phase === "final_answer" && i.delivery == null)
+  const text = finals[0]?.text
+  if (finals.length !== 1 || !text?.trim() || text.length > ACP_MAX_REPLY_CHARS) throw uncertain()
+  const history = await desktopHistory(client, threadId, expected, signal)
+  if (history.latest !== turn.id || (await verify()).status?.type !== "idle") throw uncertain()
+  queue.parse(await client.call("thread/queue/list", { threadId, limit: 1 }))
+  signal.throwIfAborted()
+  return text
+}
+
 export async function desktopTurn(
   open: (thread: string) => Promise<DesktopClient>, threadId: string, frame: TurnStart, signal: AbortSignal, authorize: () => void,
   onSubmitting?: (model: string | null, thought: string | null, prefix: string) => void,

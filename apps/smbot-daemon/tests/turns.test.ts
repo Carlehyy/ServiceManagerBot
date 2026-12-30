@@ -698,3 +698,163 @@ it.runIf(process.platform === "darwin").each(["deepseek", "zcode"] as const)(
     }
   },
 )
+
+it("受控取消等 ACP 终态，重复取消和错代无效，终态恢复不重发提示词", async () => {
+  const { nativeTurnScope } = await import("../../smbot/src/agent/acp/turn-protocol.js")
+  const home = mkdtempSync(join(tmpdir(), "controlled-turn-"))
+  const states: TurnState[] = []
+  const script = fixture.replace('if(method==="session/new")', `
+    const mode = {id:"mode",category:"mode",type:"select",options:[{value:"agent-full-access"}]}
+    if(method==="session/new" || method==="session/set_config_option")
+      return result({sessionId:"s",configOptions:[{...mode,currentValue:"agent-full-access"}]})
+    if(method==="session/prompt") {global.answer=result;return}
+    if(method==="session/cancel") {setTimeout(()=>global.answer({stopReason:"cancelled"}),80);return}
+    if(method==="session/new")`)
+  const id = randomUUID(), conversationId = randomUUID()
+  const scope = nativeTurnScope(conversationId,2,1,"agent","host",1,"codex",home)
+  const frame = {t:"turn.start",id,scope,cwd:home,preset:"codex",renewOnActivity:true,generation:1,
+    employee:{ownerId:2,agentOwnerId:1,conversationId,agentId:"agent",hostId:"host"},
+    deadline:Date.now()+600_000,grantAt:Date.now(),text:"work",history:"",required:false} as const
+  let current = 1
+  const open = () => new TurnRunner({home,nodeId:"local",log:silentLogger,capacity:()=>4,send:s=>states.push(s),
+    pairingGeneration:()=>current,turnControl:()=>true,launch:async()=>({file:process.execPath,args:["-e",script],env:{}})})
+  let runner = open()
+  try {
+    runner.handle({...frame,grantAt:Date.now()+60000})
+    runner.handle({...frame,generation:2})
+    expect(runner.running).toBe(0)
+    runner.handle(frame)
+    const calls = () => readFileSync(join(home,"calls"),"utf8")
+    await vi.waitFor(()=>expect(calls()).toContain("session/prompt"),{timeout:5000})
+    const stop = { t:"turn.cancel", id, scope, generation:1 } as const
+    runner.handle({...stop,generation:undefined})
+    runner.handle({...stop,generation:2})
+    runner.handle({...stop,scope:"f".repeat(64)})
+    expect(states.some(s=>s.stop)).toBe(false)
+    for(let i=0;i<1000;i++)runner.handle(stop)
+    expect(states.at(-1)).toMatchObject({status:"running",stop:"pending"})
+    expect(runner.running).toBe(1)
+    await vi.waitFor(()=>expect(states.at(-1)).toMatchObject({status:"interrupted",stop:"cancelled"}),{timeout:6000})
+    expect(calls().match(/session\/cancel/g)).toHaveLength(1)
+    runner.close()
+    states.length=0
+    current=2
+    runner=open()
+    runner.replay()
+    runner.handle({...stop,generation:2})
+    expect(states).toHaveLength(0)
+    current=1
+    runner.handle(frame)
+    expect(states.at(-1)).toMatchObject({stop:"cancelled"})
+    expect(calls().match(/session\/prompt/g)).toHaveLength(1)
+  } finally {
+    runner.close()
+    await rm(home,{recursive:true,force:true,maxRetries:5})
+  }
+},15000)
+
+it("租约只允许原时间续签，休眠、重放、时钟倒退和断线宽限均不能无限延期", async () => {
+  const {TurnLease} = await import("../src/turn-lease.js")
+  const {TURN_LEASE_MS: lease, TURN_GRACE_MS: grace} = await import("../../smbot/src/agent/acp/turn-protocol.js")
+  const now = Date.now()
+  const grant = new TurnLease()
+  expect(grant.renew(now-lease,now)).toBe(false)
+  expect(grant.renew(now+10000,now)).toBe(false)
+  expect(grant.renew(now,now)).toBe(true)
+  expect(grant.renew(now,now+4000)).toBe(false)
+  expect(grant.renew(now+20000,now+21000)).toBe(true)
+  const end=now+20000+lease
+  grant.offline()
+  expect(grant.expired(end,true)).toBe(true)
+  expect(grant.expired(end)).toBe(false)
+  expect(grant.expired(end+grace)).toBe(true)
+  expect(grant.renew(end+grace,end+grace)).toBe(false)
+  const clock = vi.spyOn(performance,"now").mockReturnValue(performance.now()+lease+grace+3000)
+  try { expect(grant.expired(now-10000)).toBe(true) } finally { clock.mockRestore() }
+})
+
+it("断线宽限结束后回收忽略取消的 ACP 工作进程，迟到的授权不能重启任务", async () => {
+  const { nativeTurnScope, TURN_LEASE_MS, TURN_GRACE_MS } = await import("../../smbot/src/agent/acp/turn-protocol.js")
+  const home = mkdtempSync(join(tmpdir(),"turn-grace-"))
+  const states: TurnState[]=[]
+  let now = Date.now()
+  const script=fixture.replace('if(method==="session/new")',`
+    const mode={id:"mode",category:"mode",type:"select",options:[{value:"agent-full-access"}]}
+    if(method==="session/new"||method==="session/set_config_option")
+      return result({sessionId:"s",configOptions:[{...mode,currentValue:"agent-full-access"}]})
+    if(method==="session/prompt") return setInterval(()=>{},1000)
+    if(method==="session/new")`)
+  const runner = new TurnRunner({home,nodeId:"peer",log:silentLogger,capacity:()=>2,send:s=>states.push(s),
+    turnControl:()=>true,pairingGeneration:()=>1,serverNow:()=>now,launch:async()=>({file:process.execPath,args:["-e",script],env:{}})})
+  const id=randomUUID(), conversationId=randomUUID()
+  const scope=nativeTurnScope(conversationId,2,1,"agent","host",1,"codex",home)
+  try {
+    runner.handle({t:"turn.start",id,scope,cwd:home,preset:"codex",grantAt:now,generation:1,
+      employee:{ownerId:2,agentOwnerId:1,conversationId,agentId:"agent",hostId:"host"},
+      deadline:Date.now()+600000,text:"work",history:"",required:false})
+    await vi.waitFor(()=>expect(readFileSync(join(home,"calls"),"utf8")).toContain("session/prompt"),{timeout:4000})
+    runner.disconnected()
+    now += TURN_LEASE_MS + TURN_GRACE_MS + 1
+    runner.handle({t:"turn.sync",id,scope,generation:1,grantAt:now,seq:states.at(-1)!.seq})
+    await vi.waitFor(()=>expect(states.at(-1)).toMatchObject({stop:"exited",status:"interrupted",error:"lease_expired"}),{timeout:13000})
+    expect(runner.running).toBe(0)
+  } finally {
+    runner.close()
+    await rm(home,{recursive:true,force:true,maxRetries:5})
+  }
+},20000)
+
+
+it("重启后仅在本连接获授权后读取 Codex 原写入端，断线中的结果作废，绝不再投", async () => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { nextHead, digestText } = await import("../src/session-control.js")
+  const home = mkdtempSync(join(tmpdir(), "turn-resume-"))
+  const id = randomUUID(), threadId = randomUUID(), scope = "c".repeat(64)
+  const head = nextHead("question", "", id)
+  const states: TurnState[] = []
+  const launch = vi.fn(async () => { throw Error("must not launch") })
+  const close = vi.fn()
+  const call = vi.fn<import("../src/codex-desktop.js").DesktopClient["call"]>(async method => {
+    if (method === "thread/read") return { thread: { id: threadId, cwd: home, status: {type:"idle"}, model:"m", reasoningEffort:"max" } }
+    if (method === "thread/queue/list") return { data: [], nextCursor:null }
+    if (method === "thread/turns/list") return { data: [{ id: "turn", status: "completed", items: [
+      { type:"userMessage", clientId:id, content:[{type:"text", text:"question"}] },
+      { type:"agentMessage", phase:"final_answer", text:"verified" },
+    ] }], nextCursor:null }
+    throw Error("unexpected write")
+  })
+  const desktop = vi.fn(async () => ({ shared:true as const, call, close }))
+  const boot = () => new TurnRunner({home, nodeId:"peer", log:silentLogger, capacity:()=>2, launch,
+    desktop, mode:()=>"collaborate", pairingGeneration:()=>1, turnControl:()=>true, send:s=>states.push(s)})
+  let runner = boot()
+  try {
+    runner.close()
+    const db = new DatabaseSync(join(home, "turns-" + createHash("sha256").update("peer").digest("hex") + ".sqlite"))
+    try {
+      db.prepare("INSERT INTO bindings VALUES(?,?)").run(scope, threadId)
+      db.prepare("INSERT INTO desktop_heads VALUES(?,'external',?)").run(scope, id)
+      db.prepare("INSERT INTO tasks VALUES(?,?,?,?,0)").run(id, scope, Date.now()+600000, JSON.stringify({
+        t:"turn.state",id,scope,generation:1,status:"running",desktop:true,bound:true,seq:2,text:"",selection:{model:"m",thought:"max"},
+      }))
+      db.prepare("INSERT INTO turn_recovery VALUES(?,?,?,?)").run(id, digestText(home), head.digest, head.chain!)
+    } finally { db.close() }
+    runner = boot()
+    const sync = { t:"turn.sync", id, scope, generation:1, grantAt:Date.now(), seq:2 } as const
+    runner.handle({...sync,generation:2})
+    runner.handle({...sync,grantAt:sync.grantAt-600000})
+    expect(desktop).not.toHaveBeenCalled()
+    runner.handle(sync)
+    runner.disconnected()
+    await vi.waitFor(()=>expect(close).toHaveBeenCalledTimes(1))
+    expect(states).toHaveLength(0)
+    runner.handle({...sync,grantAt:Date.now()})
+    await vi.waitFor(()=>expect(states.at(-1)).toMatchObject({id,seq:3, status:"complete",text:"verified"}))
+    expect(launch).not.toHaveBeenCalled()
+    expect(call.mock.calls.every(([m])=>["thread/read","thread/turns/list","thread/queue/list"].includes(m))).toBe(true)
+    runner.close()
+    runner = boot()
+    runner.replay()
+    expect(states.at(-1)).toMatchObject({id,seq:3,status:"complete",text:"verified"})
+    expect(desktop).toHaveBeenCalledTimes(2)
+  } finally { runner.close(); await rm(home, {recursive:true,force:true}) }
+})

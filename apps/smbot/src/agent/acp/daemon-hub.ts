@@ -187,6 +187,9 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
   return {
     hello: {
       ...(limit === undefined ? {} : { maxStreams: limit }),
+      ...(frame.turnControl === true && frame.turns === true && frame.controlV1 === true && frame.controlV2 === true &&
+          frame.telemetry === true && frame.activityTurns === true && frame.employeeChecks === true &&
+          frame.ownerTurns === true && frame.employeeTurns === true ? { turnControl: true } : {}),
       ...(frame.turns === true && frame.telemetry === true && frame.controlV1 === true
         ? { controlV1: true, ...(frame.controlV2 === true ? { controlV2: true } : {}) } : {}),
       ...(frame.turns === true && frame.telemetry === true ? { telemetry: true } : {}),
@@ -415,7 +418,15 @@ export class DaemonHub {
   sendTurn(nodeId: string, frame: TurnCommand): boolean {
     const s = this.sessions.get(nodeId)
     if (frame.t === "turn.start" && s?.update?.state === "applying") return false
-    return !!s?.hello?.turns && s.ws.bufferedAmount < DAEMON_MAX_FRAME_BYTES && sendFrame(s, frame)
+    if (!s?.hello?.turns) return false
+    const urgent = frame.t === "turn.cancel" || frame.t === "turn.sync"
+    if (s.ws.bufferedAmount >= DAEMON_MAX_FRAME_BYTES + (urgent ? 16384 : 0)) return false
+    if (frame.generation !== undefined) {
+      if (!s.hello.turnControl || !s.device || frame.generation !== s.generation) return false
+      const { t, ...body } = frame
+      return sendFrame(s, { t, ...body, turnSession: s.device.session } as TurnCommand)
+    }
+    return sendFrame(s, frame)
   }
 
   // Advisory, scoped to this authenticated transport. Never block settings RPC
@@ -960,15 +971,17 @@ export class DaemonHub {
     const previous = this.sessions.get(nodeId)
     this.sessions.set(nodeId, session)
     if (!sendFrame(session, {
+      t: "welcome",
       ...(parsed.hello.sessionOwnership ? { sessionOwnership: true } : {}),
       ...(parsed.hello.desktopSettings ? { desktopSettings: true } : {}),
       ...(parsed.hello.codexSettings ? { codexSettings: true } : {}),
       ...(parsed.hello.turns ? { turns: true } : {}),
       ...(session.hello.controlV2 ? { controlV2: true } : {}),
+      ...(session.hello.turnControl ? { turnControl: true } : {}),
       ...(session.device ? { controlV1: session.device.session } : {}),
       ...(parsed.hello.telemetry ? { telemetry: true } : {}),
       ...(parsed.hello.modelChanges ? { modelChanges: true } : {}),
-      t: "welcome", protocol: DAEMON_PROTOCOL_VERSION, nodeId, generation: node.generation, serverTime: this.now(),
+      protocol: DAEMON_PROTOCOL_VERSION, nodeId, generation: node.generation, serverTime: this.now(),
       updateKey, release: release === null ? null : { version: release.version, size: release.size, sha256: release.sha256 },
     })) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "send failed")
     if (previous && previous !== session) this.closeSession(previous, DAEMON_CLOSE.REPLACED, "replaced")
@@ -1137,6 +1150,9 @@ export class DaemonHub {
     }
     if (frame.t === "turn.state") {
       if (!session.nodeId || this.sessions.get(session.nodeId) !== session || !session.hello.turns) return
+      if (frame.generation !== undefined && (!session.hello.turnControl || !session.device ||
+          frame.generation !== session.generation || frame.turnSession !== session.device.session)) return
+      if (frame.stop !== undefined && frame.generation === undefined) return
       const result = turnState.safeParse(frame)
       if (!result.success) return this.closeSession(session, DAEMON_CLOSE.BAD_FRAME, "invalid turn")
       try { this.onTurn?.(session.nodeId, result.data) }

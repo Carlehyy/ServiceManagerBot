@@ -701,8 +701,8 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     setCancelling(true)
     setOperationError(null)
     try {
-      await cancelDigitalEmployeeConversation(id, replyId)
-      updateConversationStatus(id, 'idle')
+      const result = await cancelDigitalEmployeeConversation(id, replyId)
+      if (!result?.stopping && runningReply(id) === replyId) updateConversationStatus(id, 'idle')
       if (selectionRef.current.conversationId === id) {
         setAsks([])
         setFocusOnOpen(false)

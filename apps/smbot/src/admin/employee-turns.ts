@@ -23,6 +23,7 @@ type Ticket = PendingTurn & {
   resolve: () => void
   seq: number
   last: number
+  grantSent?: number
   denials: number
   desktop?: boolean
 }
@@ -35,6 +36,8 @@ export function turnScope(c: EmployeeConversation, agent: ManagedAgent): string 
   )
 }
 
+const STOPPING = "employee_stop_requested"
+const UNCONFIRMED = "无法确认任务已停止，请先到目标电脑核对，后续消息已暂停"
 const WAITING = "连接中断，正在等待电脑补发本轮回复"
 const QUIET_COMMAND = "employee_silent_command"
 const QUEUED = "正在目标电脑上排队，空闲后会自动开始。可点「中断生成」取消。"
@@ -100,6 +103,8 @@ export class EmployeeTurns {
     if (!plan) return
     return {
       nodeId: node.nodeId,
+      ...(this.hub.nodeStatus(node.nodeId).hello?.turnControl && employeeMode(agent.profile.preset)
+        ? { generation: node.generation } : {}),
       scope: turnScope(c, agent),
       cwd: plan.sessionCwd,
       model: plan.model,
@@ -182,7 +187,7 @@ export class EmployeeTurns {
     return "ready" as const
   }
 
-  current(row: Pick<PendingTurn, "conversationId" | "ownerId" | "scope" | "nodeId">) {
+  current(row: Pick<PendingTurn, "conversationId" | "ownerId" | "scope" | "nodeId" | "generation">) {
     const c = this.store.get(row.conversationId, row.ownerId)
     if (!c) return
     const agent = this.deps.loader.acpRegistry.catalog().agents.get(c.agentId)
@@ -201,6 +206,7 @@ export class EmployeeTurns {
       node.revoked ||
       node.ownerId !== agent.ownerId ||
       node.nodeId !== row.nodeId ||
+      (row.generation !== undefined && node.generation !== row.generation) ||
       node.generation !== agent.nodeGeneration
     )
       return
@@ -215,6 +221,11 @@ export class EmployeeTurns {
       resolve = finish
     })
     const ticket: Ticket = { ...row, active, resolve, seq: 0, last: 0, denials: 0 }
+    if (row.stopAt) {
+      ticket.seq = row.lastSeq ?? 0
+      active.insertNow = !!row.handoff
+      active.stopping = true
+    }
     this.pending.set(row.id, ticket)
     active.controller.signal.addEventListener(
       "abort",
@@ -228,12 +239,16 @@ export class EmployeeTurns {
       },
       { once: true },
     )
-    if (!start)
+    if (!start && !row.stopAt)
       for (const ask of this.store.pendingAsks(row.conversationId)) {
         if (ask.messageId === row.id && ask.requestId !== null)
           active.asks.set(ask.id, { requestId: ask.requestId, sessionId: "" })
       }
     if (start) {
+      if (ticket.generation) {
+        start.generation = ticket.generation
+        start.grantAt = ticket.grantSent = Date.now()
+      }
       const current = this.current(ticket)
       if (current && employeeMode(start.preset)) {
         const hello = this.hub.nodeStatus(row.nodeId).hello
@@ -290,10 +305,14 @@ export class EmployeeTurns {
 
   private sync(ticket: Ticket) {
     const { id, nodeId, scope, deadline, seq, active, conversationId } = ticket
+    if (ticket.stopAt) return this.deliverStop(ticket)
     if (active.controller.signal.aborted || !this.current(ticket)) return this.cancel(ticket, "本轮已停止或助手权限已变化")
     if (Date.now() > deadline + TURN_RECOVERY_MS) return this.cancel(ticket, "等待补发超时，本轮已结束")
-    if (Date.now() - ticket.last < 2500) return
-    if (!this.hub.sendTurn(nodeId, { t: "turn.sync", id, scope, seq }) && active.notice !== WAITING) {
+    const now = Date.now()
+    if (now - ticket.last < 2500 && (!ticket.generation || now - (ticket.grantSent ?? 0) < 60000)) return
+    const grant = ticket.generation ? { generation: ticket.generation, grantAt: now } : {}
+    if (this.hub.sendTurn(nodeId, { t: "turn.sync", id, scope, seq, ...grant })) ticket.grantSent = now
+    else if (active.notice !== WAITING) {
       active.notice = WAITING
       this.store.appendEvent(conversationId, "status", {
         status: active.asks.size ? "waiting_input" : "running",
@@ -304,8 +323,8 @@ export class EmployeeTurns {
 
   answer(id: string, askId: string, requestId: number | string, content: Answer["content"], answers: string[][]) {
     const ticket = this.pending.get(id)
-    if (!ticket || !this.current(ticket)) return false
-    const command: Answer = { t: "turn.answer", id, scope: ticket.scope, requestId, content }
+    if (!ticket || ticket.stopAt || ticket.active.controller.signal.aborted || !this.current(ticket)) return false
+    const command: Answer = { t: "turn.answer", id, generation: ticket.generation, scope: ticket.scope, requestId, content }
     const data = JSON.stringify(command)
     if (Buffer.byteLength(data) > 65536) return false
     this.store.answerAsk(ticket.conversationId, askId, answers, data)
@@ -319,15 +338,51 @@ export class EmployeeTurns {
     const ticket = this.pending.get(id)
     if (!ticket) {
       // Late output or an ACK lost after commit. Never start or reopen a run here.
-      this.hub.sendTurn(nodeId, status === "running" ? { t: "turn.cancel", id, scope } : { t: "turn.ack", id, scope, seq })
+      this.hub.sendTurn(nodeId, status === "running"
+        ? { t: "turn.cancel", id, scope, generation: state.generation }
+        : { t: "turn.ack", id, scope, seq, generation: state.generation })
       return
     }
-    if (ticket.nodeId !== nodeId || scope !== ticket.scope) return
+    if (ticket.nodeId !== nodeId || scope !== ticket.scope || ticket.generation !== state.generation) return
     const current = this.current(ticket)
-    if (ticket.active.controller.signal.aborted || !current)
+    const { conversationId, active, generation } = ticket
+    if (!ticket.stopAt && (active.controller.signal.aborted || !current))
       return this.cancel(ticket, "账号、助手或电脑的授权已变化")
-    const { conversationId, active } = ticket
-    if (Date.now() > ticket.deadline + TURN_RECOVERY_MS) return this.cancel(ticket, "等待补发超时，本轮已结束")
+    if (generation && (ticket.stopAt || state.stop || status === "missing")) {
+      if (status !== "missing" && seq <= ticket.seq) return
+      if (status === "running") {
+        if (state.stop === "pending") {
+          // A lease expiry can originate on the target. Persist its stop
+          // fence before exposing the receipt or accepting the next sequence.
+          const at = ticket.stopAt ?? Date.now()
+          this.store.requestTurnStop(id, at, !!ticket.handoff, seq)
+          ticket.stopAt = at
+          ticket.answer = undefined
+          ticket.active.asks.clear()
+          ticket.active.stopping = true
+          ticket.seq = seq
+          this.stoppingNotice(ticket, "employee_stop_received")
+        }
+        return
+      }
+      // An already committed completion wins. A stale permission never
+      // permits a late response body or a queued successor to cross the boundary.
+      if (!current || status !== "complete") {
+        const confirmed = status === "interrupted" &&
+          (state.stop === "not_started" || state.stop === "cancelled" || state.stop === "exited")
+        const ended = confirmed || status === "complete"
+        if (!confirmed || !current) active.insertNow = false
+        const reason = !ended ? UNCONFIRMED : !current ? "助手权限已变化，本轮已结束"
+          : state.error === "lease_expired" ? "执行授权已到期，目标电脑已停止任务"
+          : state.stop === "not_started" ? "已取消，任务尚未提交" : "目标电脑已确认停止"
+        this.store.finishRun(conversationId, id, reason, "interrupted", undefined, ended ? undefined : scope)
+        this.finish(ticket)
+        this.hub.sendTurn(nodeId, { t: "turn.ack", id, scope, seq, generation })
+        return
+      }
+    }
+    if (!current) return
+    if (!ticket.stopAt && Date.now() > ticket.deadline + TURN_RECOVERY_MS) return this.cancel(ticket, "等待补发超时，本轮已结束")
     if (status === "missing") return this.cancel(ticket, "电脑未保留该任务，本轮已中断，未自动重试")
     if (ask && ticket.answer) {
       const command = turnCommand.parse(JSON.parse(ticket.answer))
@@ -381,7 +436,7 @@ export class EmployeeTurns {
         files,
       )
       this.finish(ticket)
-      this.hub.sendTurn(nodeId, { t: "turn.ack", id, scope, seq })
+      this.hub.sendTurn(nodeId, { t: "turn.ack", id, scope, seq, generation })
       if (complete && state.outputs?.length && current.agent.ownerId === current.c.ownerId) this.syncFiles?.(current.c,id)
       return
     }
@@ -392,7 +447,8 @@ export class EmployeeTurns {
     if (state.queued) {
       // current(ticket) checked the owner, shared access and pairing above. Confirm
       // this snapshot without sending the original prompt a second time.
-      this.hub.sendTurn(nodeId, { t: "turn.sync", id, scope, seq })
+      this.hub.sendTurn(nodeId, { t: "turn.sync", id, scope, seq,
+        ...(generation ? { generation, grantAt: Date.now() } : {}) })
       if (active.notice !== QUEUED) {
         active.notice = QUEUED
         this.store.appendEvent(conversationId, "status", { status: "running", notice: QUEUED })
@@ -483,9 +539,59 @@ export class EmployeeTurns {
     }
   }
 
+  private stoppingNotice(ticket: Ticket, notice: string) {
+    if (ticket.active.notice === notice) return
+    this.store.appendEvent(ticket.conversationId, "status", { status: "running", notice })
+    ticket.active.notice = notice
+  }
+
+  private deliverStop(ticket: Ticket) {
+    const { nodeId, id, scope, generation, stopAt } = ticket
+    if (!stopAt) return
+    const now = Date.now()
+    const nodes = this.deps.acpDaemon?.nodes.list?.()
+    const samePair = !nodes || nodes.some(n => n.nodeId === nodeId && n.generation === generation && !n.revoked)
+    if (!samePair || now - stopAt >= TURN_RECOVERY_MS) {
+      ticket.active.insertNow = false
+      this.store.finishRun(ticket.conversationId, id, UNCONFIRMED, "interrupted", undefined, scope)
+      this.finish(ticket)
+      return
+    }
+    if (now - ticket.last < 2500) return
+    ticket.last = now
+    const sent = this.hub.sendTurn(nodeId, { t: "turn.cancel", id, scope, generation })
+    if (!sent || ticket.active.notice === WAITING || !ticket.active.notice || now - stopAt > 30000)
+      this.stoppingNotice(ticket, !sent ? "employee_stop_offline"
+        : now - stopAt > 30000 ? "employee_stop_waiting" : STOPPING)
+  }
+
+  cancelHandoff(id: string) {
+    const ticket = this.pending.get(id)
+    if (!ticket?.stopAt || !ticket.handoff) return
+    this.store.requestTurnStop(id, ticket.stopAt, false, ticket.seq)
+    ticket.handoff = 0
+    ticket.active.insertNow = false
+  }
+
   private cancel(ticket: Ticket, reason: string) {
     const { conversationId, nodeId, id, scope } = ticket
     const unsent = reason.endsWith("本轮未发送")
+    if (ticket.generation && !unsent) {
+      ticket.active.stopping = true
+      if (!ticket.stopAt) {
+        const now = Date.now()
+        const handoff = !!ticket.active.insertNow
+        this.store.requestTurnStop(id, now, handoff, ticket.seq)
+        ticket.stopAt = now
+        ticket.handoff = +handoff
+        ticket.last = 0
+        ticket.answer = undefined
+        ticket.active.asks.clear()
+        this.stoppingNotice(ticket, STOPPING)
+      }
+      this.deliverStop(ticket)
+      return
+    }
     this.store.finishRun(conversationId, id, reason, unsent ? "failed" : "interrupted")
     this.finish(ticket)
     if (!unsent) this.hub.sendTurn(nodeId, { t: "turn.cancel", id, scope })
@@ -502,6 +608,9 @@ export class EmployeeTurns {
     this.closed = true
     this.hub.onCodexChange = undefined
     this.hub.onTurn = undefined
-    for (const ticket of this.pending.values()) this.finish(ticket)
+    for (const ticket of this.pending.values()) {
+      ticket.active.insertNow = false
+      this.finish(ticket)
+    }
   }
 }

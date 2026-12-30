@@ -114,6 +114,7 @@ export class DaemonClient {
   private socket: WebSocket | PollClient | null = null
   private turns?: TurnRunner
   private generation = 0
+  private turnControl = false
   private negotiated = false
   private clockOffset = 0
   private controlEnabled = false
@@ -233,6 +234,7 @@ export class DaemonClient {
       available: signal => this.turnAvailable(signal),
       launch: (preset, request) => preset === "codeagent" ? this.launch(preset, request) : options.launch(preset),
       pairingGeneration: () => this.generation,
+      turnControl: () => this.turnControl,
       serverNow: () => Date.now() - this.clockOffset,
       desktopOnline: () => this.online && this.desktopEnabled,
       desktopChanged: scope => {
@@ -248,7 +250,12 @@ export class DaemonClient {
         (options.loadLimit ? this.streams.tasks - this.streams.unmarkedCodex : this.streams.size),
       send: state => {
         this.scheduleSample()
-        if (this.online && this.negotiated && this.socket && this.socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES) this.send(state)
+        if (!this.online || !this.negotiated || !this.socket ||
+            this.socket.bufferedAmount >= DAEMON_MAX_FRAME_BYTES + (state.stop ? 16384 : 0)) return
+        if (state.generation !== undefined) {
+          if (!this.turnControl || state.generation !== this.channel?.generation) return
+          this.send({ ...state, turnSession: this.channel.session })
+        } else this.send(state)
       },
     })
     while (!this.stopped) {
@@ -361,7 +368,7 @@ export class DaemonClient {
           ...(this.posixUpdate ? { posixUpdate: true } : {}),
           t: "hello", modelChanges: true,
           ...(this.turns ? {
-            turns: true, telemetry: true, controlV1: true, controlV2: true,
+            turns: true, telemetry: true, controlV1: true, controlV2: true, turnControl: true,
             ownerTurns: true, employeeTurns: true, employeeChecks: true, activityTurns: true, commandMonitoring: true,
             sessionGuards: true, sessionControls: true, isolatedSelection: true,
           } : {}),
@@ -544,6 +551,9 @@ export class DaemonClient {
     }
     if (type.startsWith("turn.")) {
       if (this.online && this.negotiated) {
+        if (frame.generation !== undefined && (!this.turnControl || !this.channel ||
+            frame.generation !== this.channel.generation || frame.turnSession !== this.channel.session)) return
+        if (this.turnControl && type === "turn.start" && frame.employee && frame.generation === undefined) return
         const parsed = turnCommand.safeParse(frame)
         if (parsed.success) {
           if (parsed.data.t === "turn.start") parsed.data.deadline += this.clockOffset
@@ -660,6 +670,7 @@ export class DaemonClient {
       this.channel = new CommandChannel(key.data, serverTime, frame.controlV2 === true ? generation : undefined)
     }
     if (this.connectedOnce) this.counters.reconnects++
+    this.turnControl = frame.turnControl === true && !!this.channel?.generation
     this.connectedOnce = true
     this.negotiated = frame.turns === true
     this.online = true

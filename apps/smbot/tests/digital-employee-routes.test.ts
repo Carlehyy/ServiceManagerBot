@@ -2188,6 +2188,100 @@ describe("OpenBot 个人目录和会话", () => {
   })
 })
 
+it("受控任务停止必须等原代次终态，平台重启只补发停止，停止期间插队不提前执行", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(),"employee-activity-"))
+  dirs.push(dir)
+  const id = "demo", hostId = "host", ownerId = OWNER.id
+  const agent = makeAgent(ownerId,{id,host:{id:hostId,name:hostId,ownerId,kind:"daemon",os:"linux"},
+    profile:{id,name:id,hostId,ownerId,preset:"codex",cwd:"/tmp"}})
+  type Command = import("../src/agent/acp/turn-protocol.js").TurnCommand
+  const sent:Command[] = []
+  const hub = {
+    onTurn: undefined as ((node:string,state:import("../src/agent/acp/turn-protocol.js").TurnState)=>void)|undefined,
+    nodeStatus:()=>({online:true,hello:{turns:true,ownerTurns:true,employeeTurns:true,employeeChecks:true,activityTurns:true,commandMonitoring:true,turnControl:true}}),
+    sendTurn:(_:string,cmd:Command)=>{ sent.push(cmd); return true },
+  }
+  const daemon = {hub,generation:()=>1,nodes:{byHost:()=>({nodeId:hostId,generation:1,ownerId})}}
+  const boot = ()=>start({agent,acpDaemon:daemon as never,store:new DigitalEmployeeStore(path.join(dir,"db"))})
+  let now = Date.now()
+  vi.spyOn(Date,"now").mockImplementation(()=>now)
+  let server = await boot()
+  try {
+    const cid = await server.createConversation(id)
+    await server.post(CONVERSATIONS+"/"+cid+"/messages",{clientMessageId:"long-turn",text:"hello"})
+    const url = CONVERSATIONS+"/"+cid
+    const first = sent[0]!
+    expect(first).toMatchObject({t:"turn.start",generation:1,grantAt:now})
+    const state = { t:"turn.state", id:first.id, scope:first.scope, text:"", generation:1 } as const
+    hub.onTurn!(hostId,{...state,status:"running",seq:2})
+    await server.post(url+"/messages",{clientMessageId:"insert-task",text:"next",mode:"now",replyId:first.id})
+    expect(sent.at(-1)).toMatchObject({t:"turn.cancel", id:first.id,generation:1})
+    expect(server.store.pendingTurns()[0]?.stopAt).toBe(now)
+    expect(sent.filter(c=>c.t==="turn.start")).toHaveLength(1)
+    await server.close()
+    now+=10000
+    server=await boot()
+    expect(sent.at(-1)).toMatchObject({t:"turn.cancel",id:first.id,generation:1})
+    const stopped = {...state,seq:4,status:"interrupted",stop:"exited"} as const
+    hub.onTurn!("other",stopped)
+    hub.onTurn!(hostId,{...stopped,generation:2})
+    hub.onTurn!(hostId,{...stopped,scope:"b".repeat(64)})
+    hub.onTurn!(hostId,{...state,status:"running",seq:3,stop:"pending"})
+    expect(server.store.pendingTurns()[0]?.lastSeq).toBe(3)
+    await server.close()
+    now+=10000
+    server=await boot()
+    hub.onTurn!(hostId,{...stopped,seq:3})
+    hub.onTurn!(hostId,{...stopped,seq:2})
+    expect(server.store.pendingTurns()[0]?.id).toBe(first.id)
+    hub.onTurn!(hostId,stopped)
+    await vi.waitFor(()=>expect(sent.filter(c=>c.t==="turn.start")).toHaveLength(2))
+    expect(server.store.messages(cid)[1]?.status).toBe("interrupted")
+    const next=server.store.pendingTurns()[0]!
+    expect(next.id).not.toBe(first.id)
+    hub.onTurn!(hostId,stopped)
+    expect(server.store.pendingTurns()[0]?.id).toBe(next.id)
+    const response=await server.post(url+"/cancel",{replyId:next.id})
+    expect(response.statusCode).toBe(202)
+    for(let i=0;i<5;i++)await server.post(url+"/cancel",{replyId:next.id})
+    expect(sent.filter(c=>c.t==="turn.cancel" && c.id===next.id)).toHaveLength(1)
+    hub.onTurn!(hostId,{...state,id:next.id,seq:5,status:"complete",text:"finished first"})
+    expect(server.store.messages(cid).at(-1)).toMatchObject({content:"finished first",status:"complete"})
+    expect(server.store.pendingTurns()).toEqual([])
+
+    await server.post(url+"/messages",{clientMessageId:"one-more-turn",text:"third"})
+    const third = server.store.pendingTurns()[0]!
+    await server.post(url+"/messages",{clientMessageId:"must-stay-queued",text:"fourth",mode:"now",replyId:third.id})
+    hub.onTurn!(hostId,{...state,id:third.id,status:"interrupted",stop:"unconfirmed",seq:6})
+    await vi.waitFor(()=>expect(server.store.held(cid)).toBe(true))
+    expect(server.store.pendingTurns()).toEqual([])
+    expect(server.store.queue(cid)).toHaveLength(1)
+    await server.close()
+    server=await boot()
+    hub.onTurn!(hostId,{...state,id:third.id,status:"complete",seq:7,text:"too late"})
+    expect((await server.post(url+"/messages",{clientMessageId:"no-fallback",text:"blocked"})).statusCode).toBe(409)
+    expect(server.store.messages(cid).at(-1)?.content).toContain("无法确认")
+    expect(sent.filter(c=>c.t==="turn.start")).toHaveLength(3)
+
+    // Permission is temporarily unavailable at startup and restored before
+    // the old device acknowledges. Never expose a vacant execution slot.
+    const cid2 = await server.createConversation(id)
+    const url2 = CONVERSATIONS+"/"+cid2
+    await server.post(url2+"/messages",{clientMessageId:"before-restart",text:"work"})
+    const pending = server.store.pendingTurns()[0]!
+    await server.close()
+    const recovered = new Map<string, ManagedAgent>()
+    server = await start({agentMap:recovered,acpDaemon:daemon as never,store:new DigitalEmployeeStore(path.join(dir,"db"))})
+    expect(sent.at(-1)).toMatchObject({t:"turn.cancel",id:pending.id})
+    recovered.set(id,agent)
+    expect((await server.post(url2+"/messages",{clientMessageId:"blocked-at-restart",text:"wait"})).statusCode).toBe(409)
+    expect((await server.del(url2)).statusCode).toBe(409)
+    hub.onTurn!(hostId,{...state,scope:pending.scope,id:pending.id,seq:5,status:"interrupted",stop:"exited"})
+    await vi.waitFor(()=>expect(server.store.pendingTurns()).toEqual([]))
+    expect((await server.del(url2)).statusCode).toBe(200)
+  } finally { await server.close();vi.restoreAllMocks() }
+})
+
 it("活动续期随任务落库，跨天重启只同步，不接收异机、重放或未来进度", async () => {
   const dir = mkdtempSync(path.join(tmpdir(),"employee-activity-"))
   dirs.push(dir)

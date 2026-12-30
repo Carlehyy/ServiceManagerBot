@@ -57,6 +57,7 @@ class RunRefusedError extends Error {}
 
 export type ActiveRun = {
   managed?: boolean
+  stopping?: boolean
   hostId?: string
   botId?: string
   notice?: string
@@ -311,15 +312,19 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   }
 
   /** 中止会话的活动运行并丢弃它的租约，等本轮收尾写库完成。 */
-  async function stopRun(conversationId: string): Promise<void> {
+  async function stopRun(conversationId: string): Promise<boolean> {
     const active = activeRuns.get(conversationId)
-    if (active) active.insertNow = false
+    if (active) {
+      runtime.turns?.cancelHandoff(active.replyId)
+      active.insertNow = false
+    }
     active?.controller.abort()
     active?.connection?.close()
     const lease = leases.get(conversationId)
     lease?.connection.close()
     leases.delete(conversationId)
-    await active?.done
+    if (!active?.stopping) await active?.done
+    return !!active?.stopping
   }
 
   function owned(req: FastifyRequest, reply: FastifyReply, id: string) {
@@ -858,7 +863,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
     // 先停掉可能在跑的这一轮并等它收尾，再删记录：中途不会有写库把已删除的会话又写回来。
-    await stopRun(scope.conversation.id)
+    if (await stopRun(scope.conversation.id))
+      return reply.code(409).send({ error: "正在确认任务停止，请稍后再删除会话" })
     if (!store.delete(scope.conversation.id, scope.who.userId)) return reply.code(404).send({ ok: false, error: NO_CONVERSATION })
     return { ok: true }
   })
@@ -941,6 +947,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     }
     const prior = store.findClientMessage(scope.conversation.id, clientMessageId)
     if (prior) return { message: publicMessage(prior), conversation: scope.conversation, queue: store.queue(id) }
+    if (store.held(id)) return reply.code(409).send({ error: "原任务停止状态未确认，请在目标电脑核对后使用新会话" })
+    if (activeRuns.get(id)?.stopping) return reply.code(409).send({ error: "正在确认上一轮是否停止，请稍后再发送" })
     if (body.resume === undefined && head) {
       const queue = store.queue(id)
       if (queue.some(item => item.clientMessageId === clientMessageId)) return { queue, conversation: scope.conversation }
@@ -1158,7 +1166,9 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const replyId = (req.body as { replyId?: unknown } | null)?.replyId
     if (replyId !== undefined && activeRuns.get(scope.conversation.id)?.replyId !== replyId)
       return reply.code(409).send({ error: "该轮回复已结束，当前任务未被中断" })
-    await stopRun(scope.conversation.id)
+    if (await stopRun(scope.conversation.id))
+      return reply.code(202).send({ ok: true, stopping: true })
+    if (activeRuns.has(scope.conversation.id)) return { ok: true }
     // 收敛遗留的运行态：运行中的助手回复（连同对应的消息事件）、待答 ASK 与会话状态一次事务改为「已中断」。
     // 活动运行由上面的中止完成收尾，这里只补它没写成的那部分；没有活动运行时（上次运行不在本进程里结束、
     // 或收尾写库失败）全靠这一步，否则运行中的回复会一直挂着。没有遗留时不写入任何内容。
@@ -1405,6 +1415,17 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     for (const row of store.pendingTurns()) {
       const current = turns.current(row)
       if (!current) {
+        if (row.generation) {
+          // Keep the slot occupied if the catalog or permission returns
+          // before the original device confirms. Never chain a successor.
+          const active: ActiveRun = { managed: true, controller: new AbortController(), replyId: row.id,
+            asks: new Map(), done: null, connection: null, sessionId: null }
+          activeRuns.set(row.conversationId, active)
+          active.done = turns.track(row, active).finally(() => {
+            if (activeRuns.get(row.conversationId) === active) activeRuns.delete(row.conversationId)
+          })
+          continue
+        }
         store.finishRun(row.conversationId, row.id, "账号、助手或电脑的授权已变化", "interrupted")
         continue
       }

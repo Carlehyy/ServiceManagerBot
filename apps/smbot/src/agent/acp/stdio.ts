@@ -1333,6 +1333,15 @@ export class AcpConnection {
     })
   }
 
+  /** Give a managed prompt time to return the ACP cancelled stop reason.
+   * The owner still enforces an independent abort deadline. */
+  requestTurnStop(): boolean {
+    if (!this.active || this.final) return false
+    if (this.ask) this.replyAsk(this.ask, { action: "cancel" })
+    this.send({ jsonrpc: "2.0", method: METHOD_CANCEL, params: { sessionId: this.active.sessionId } })
+    return true
+  }
+
   private onAbort(entry: Pending): void {
     if (this.pending.get(entry.id) !== entry) return
     // 尽力而为：先结束未应答的 ASK，再通知 agent 取消当前 turn，随后清理进程。

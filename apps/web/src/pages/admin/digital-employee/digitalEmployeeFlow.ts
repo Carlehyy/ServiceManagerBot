@@ -187,8 +187,15 @@ export function employeeMessageRole(role: DigitalEmployeeMessage['role']): strin
   return '系统'
 }
 
+export const EMPLOYEE_STOP_UNKNOWN = '无法确认任务已停止，请先到目标电脑核对，后续消息已暂停'
+
 /** 回复被中断且没有任何正文时，消息里存的是这些说明之一；页面只显示一行提示，不再排成一段正文。 */
 export const EMPLOYEE_INTERRUPT_NOTICES: readonly string[] = [
+  '已取消，任务尚未提交',
+  '目标电脑已确认停止',
+  '执行授权已到期，目标电脑已停止任务',
+  '助手权限已变化，本轮已结束',
+  EMPLOYEE_STOP_UNKNOWN,
   '本轮已停止',
   'OpenBot 响应超时',
   '已停止接收，未能确认远端任务已停止，请在 OpenBot 中检查',

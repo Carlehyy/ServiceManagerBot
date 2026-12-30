@@ -176,3 +176,18 @@ it("队列同时限制帧数与 UTF-8 字节数，拒绝伪装成回环域名的
   expect(() => splitBatch("{}\n".repeat(65))).toThrow()
   expect(() => parseServerAddress("ws://127.example.test")).toThrow()
 })
+
+it("控制帧优先于积压数据，同一任务先启动后取消，持续同步不饿死正常帧", () => {
+  const buffer = new FrameBuffer()
+  const push = (t: string, index: number) => buffer.push(JSON.stringify({t, index}))
+  for (let i=0; i<100; i++) push("stream.stdin",i)
+  push("turn.start",1)
+  push("turn.cancel",1)
+  for (let i=0; i<100; i++) push("turn.sync",i)
+  const out: { t:string; index:number }[] = []
+  while(buffer.bytes) out.push(...splitBatch(buffer.take()).map(s=>JSON.parse(s)))
+  expect(out.slice(0,2).map(x=>x.t)).toEqual(["turn.start","turn.cancel"])
+  expect(out[8]?.t).toBe("stream.stdin")
+  for(const t of ["turn.sync","stream.stdin"])
+    expect(out.filter(x=>x.t===t).map(x=>x.index)).toEqual(Array.from({length:100},(_,i)=>i))
+})

@@ -61,9 +61,14 @@ const field = z.object({
   maximum: z.number().optional(),
   default: scalar.optional(),
 })
+// Only authenticated start/sync frames may renew execution.
+export const TURN_LEASE_MS = 5 * 60_000
+export const TURN_GRACE_MS = 15 * 60_000
+const execution = { ...key, generation: z.int().positive().optional(), turnSession: z.uuid().optional() }
+const grant = { grantAt: z.int().positive().optional() }
 export const turnCommand = z.discriminatedUnion("t", [
   z.object({
-    ...key,
+    ...execution, ...grant,
     t: z.literal("turn.start"),
     deadline: seq,
     renewOnActivity: z.literal(true).optional(),
@@ -88,10 +93,10 @@ export const turnCommand = z.discriminatedUnion("t", [
     conversationId: z.uuid().optional(),
     codexOwner: z.strictObject({ conversationId: z.uuid(), agentName: z.string().min(1).max(512) }).optional(),
   }),
-  z.object({ ...key, t: z.literal("turn.ack"), seq }),
-  z.object({ ...key, t: z.literal("turn.sync"), seq }),
-  z.object({ ...key, t: z.literal("turn.cancel") }),
-  z.object({ ...key, t: z.literal("turn.answer"), requestId, content: z.record(z.string(), scalar) }),
+  z.object({ ...execution, t: z.literal("turn.ack"), seq }),
+  z.object({ ...execution, t: z.literal("turn.sync"), ...grant, seq }),
+  z.object({ ...execution, t: z.literal("turn.cancel") }),
+  z.object({ ...execution, t: z.literal("turn.answer"), requestId, content: z.record(z.string(), scalar) }),
 ])
 // The execution receipt is taken after session/load, model, effort and mode
 // selection. A catalog probe is never evidence about a resumed session.
@@ -100,7 +105,8 @@ export const turnSelection = z.object({
   thought: z.string().regex(/^[a-zA-Z0-9_.:-]{1,100}$/).optional(),
 })
 export const turnState = z.object({
-  ...key,
+  ...execution,
+  stop: z.enum(["pending", "not_started", "cancelled", "exited", "unconfirmed"]).optional(),
   t: z.literal("turn.state"),
   seq,
   status: z.enum(["running", "complete", "failed", "interrupted", "missing"]),
@@ -121,7 +127,8 @@ export const turnState = z.object({
   ask: z
     .object({ id: requestId, message: z.string().max(2000), fields: z.array(field).max(ACP_ELICITATION_MAX_FIELDS) })
     .optional(),
-})
+}).refine(state => !state.stop || (state.generation !== undefined &&
+  (state.stop === "pending" ? state.status === "running" : state.status === "interrupted")))
 export type TurnCommand = z.infer<typeof turnCommand>
 export type TurnStart = Extract<TurnCommand, { t: "turn.start" }>
 export type TurnState = z.infer<typeof turnState>

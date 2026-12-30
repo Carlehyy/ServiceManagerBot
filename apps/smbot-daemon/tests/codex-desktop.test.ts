@@ -365,3 +365,34 @@ it("does not enqueue over a local message arriving during the last history scan"
     s.controller.signal, s.authorize)).rejects.toMatchObject({ code: "codex_session_busy" })
   expect(s.call.mock.calls.map(([method]) => method)).not.toContain("thread/queue/add")
 })
+
+it("重启后只读核对原写入端，拒绝人工插入、错目录、缺少终稿、相同文本不同提交", async () => {
+  const { recoverDesktopResult } = await import("../src/codex-desktop.js")
+  const { nextHead, digestText } = await import("../src/session-control.js")
+  const f = fixture()
+  const head = nextHead(f.frame.text, "", f.frame.id)
+  const call = vi.fn<DesktopClient["call"]>(async method => {
+    if (method === "thread/read") return {thread:f.thread}
+    if (method === "thread/queue/list") return {data:[],nextCursor:null}
+    if (method === "thread/turns/list") return {data:f.options.turn(),nextCursor:null}
+    throw Error("unexpected write")
+  })
+  const recover=()=>recoverDesktopResult({shared:true,call,close:vi.fn()},f.threadId,head,
+    digestText(f.frame.cwd),{model:"m",thought:"max"},f.controller.signal)
+  f.turn.status="inProgress"
+  expect(await recover()).toBeUndefined()
+  f.turn.status="completed"
+  expect(await recover()).toBe(f.frame.id)
+  f.options.turn=()=>[{...f.turn,id:"different"},f.turn]
+  await expect(recover()).rejects.toThrow()
+  f.options.turn=()=>[{...f.turn,items:[f.user]}]
+  await expect(recover()).rejects.toThrow()
+  f.options.turn=()=>[f.turn]
+  const original = f.user.clientId
+  f.user.clientId=randomUUID()
+  await expect(recover()).rejects.toThrow()
+  f.user.clientId=original
+  f.thread.cwd="/other"
+  await expect(recover()).rejects.toThrow()
+  expect(call.mock.calls.every(([m])=>["thread/read","thread/turns/list","thread/queue/list"].includes(m))).toBe(true)
+})

@@ -588,6 +588,17 @@ describe('对话区', () => {
     expect(html).not.toContain('aria-label="复制这条回复"')
   })
 
+  it('停止等待期间锁定重复提交和中断，终态后不再显示旧提示', () => {
+    const view = { ...base, agent:agents[0], messages:[user,{ ...reply, text:'', status:'running' as const }],
+      asks:[], notice:'employee_stop_offline', askHistory:[], draft:'下一条', onQueue:noop }
+    const html = renderToStaticMarkup(createElement(ConversationView, { ...view, conversation:{...conversations[0],status:'running'} }))
+    expect(html).toContain('已请求停止，电脑重连后将继续核对')
+    expect(html.match(/<button[^>]*aria-label="中断生成"[^>]*>/)?.[0]).toContain('disabled')
+    expect(html).not.toMatch(/<button(?![^>]*disabled)[^>]*aria-label="排队发送"/)
+    const done = renderToStaticMarkup(createElement(ConversationView, { ...view, conversation:{...conversations[0],status:'idle'} }))
+    expect(done).not.toContain('已请求停止')
+  })
+
   it('静默命令只在当前任务运行时提醒，不遮挡停止或排队发送', () => {
     const view = { ...base, agent:agents[0], messages:[user,{ ...reply, text:'', status:'running' as const }],
       asks:[], notice:'employee_silent_command', askHistory:[], draft:'下一条', onQueue:noop }
