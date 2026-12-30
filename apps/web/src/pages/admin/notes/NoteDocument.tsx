@@ -349,9 +349,9 @@ export default function NoteDocument({
   return (
     <>
       {header(editable && editor && <DocumentTools editor={editor} />)}
-      <div className="relative min-h-0 flex-1">
+      <div className="relative min-h-0 min-w-0 flex-1">
         <div ref={setScroll} data-note-scroll className="relative h-full overflow-y-auto scroll-pt-5">
-          <div className="mx-auto max-w-[48rem] px-4 pt-4 pb-24 sm:px-16">
+          <div className="px-4 pt-4 pb-24 sm:ps-16 sm:pe-8 lg:pe-16">
             {editable && editor ? (
               <DocumentTitle selectTitle={selectTitle} value={title} rename={rename} body={editor} />
             ) : (

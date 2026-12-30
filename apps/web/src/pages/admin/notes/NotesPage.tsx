@@ -8,6 +8,7 @@ import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
 import { InputGroupInput } from '@/components/ui/input-group'
 import { Spinner } from '@/components/spinner'
+import { cn } from '@/lib/utils'
 import { Alert, AlertTitle, AlertDescription } from '@/components/reui/alert'
 import {
   AlertDialog,
@@ -346,7 +347,7 @@ export default function NotesPage({ username }: { username: string }) {
   const detail = hash.startsWith('#note/') || hash.startsWith('#new/')
   const picker = hash === '#templates'
   return (
-    <div className="mx-auto h-full w-full min-w-0 max-w-6xl">
+    <div className={cn('h-full w-full min-w-0', !detail && 'mx-auto max-w-6xl')}>
       <Catalog
         key={hash === '#archive' ? 'archive' : 'active'}
         username={username}
