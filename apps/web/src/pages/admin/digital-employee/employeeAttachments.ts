@@ -1,3 +1,5 @@
+import { EMPLOYEE_MESSAGE_LIMIT } from '../../../../../smbot/src/admin/employee-quick-input-contract'
+
 const prefix = '附件（工作目录相对路径）：'
 const attachment = /^附件（工作目录相对路径）：(附件\/[a-f0-9-]{36}\/[^/\\\r\n]+)$/u
 
@@ -53,6 +55,30 @@ export function splitQuote(text: string) {
   return match
     ? { prefix: match[0], author: match[1], id: match[2], excerpt: match[3]!.replace(/^> /gm, '').trim(), body: text.slice(match[0].length) }
     : { prefix: '', body: text }
+}
+
+function wordBoundary(before: string, after: string): boolean {
+  return /[a-z0-9]$/i.test(before) && /^[a-z0-9]/i.test(after)
+}
+
+/** 光标只定位到可见正文，草稿里已有的引用和附件随消息保留。 */
+export function insertEmployeeQuickInput(draft: string, content: string, caret?: number) {
+  const parts = splitAttachments(draft)
+  const quoted = splitQuote(parts.text)
+  const position = Math.max(0, Math.min(caret ?? quoted.body.length, quoted.body.length))
+  const before = quoted.body.slice(0, position)
+  const after = quoted.body.slice(position)
+  const inserted = (wordBoundary(before, content) ? ' ' : '') + content + (wordBoundary(content, after) ? ' ' : '')
+  const value = withAttachments(quoted.prefix + before + inserted + after, parts.paths)
+  const submitted = value.trim()
+  if (submitted.length > EMPLOYEE_MESSAGE_LIMIT) return null
+  // 编辑器读取原草稿，提交消息则读取去掉首尾空白的版本。
+  const metadataChanged = [value, submitted].some(text => {
+    const parsed = splitAttachments(text)
+    return parsed.paths.length !== parts.paths.length || splitQuote(parsed.text).prefix !== quoted.prefix
+  })
+  if (metadataChanged) return { error: 'metadata' } as const
+  return { value, caret: position + inserted.length }
 }
 
 // Presentation only. Copy, quotes, exports and stored messages keep the original text.

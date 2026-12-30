@@ -4,6 +4,8 @@ import { registerDeliveries, savedDelivery } from "./employee-deliveries.js"
 import { posix, win32 } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { registerRoster } from "./employee-roster.js"
+import { registerEmployeeQuickInputs } from "./employee-quick-inputs.js"
+import { EMPLOYEE_MESSAGE_LIMIT as MAX_TEXT } from "./employee-quick-input-contract.js"
 import { normalizeDirectoryPath } from "../agent/acp/directories.js"
 import { posixDirectory } from "../agent/acp/daemon-protocol.js"
 import { randomUUID } from "node:crypto"
@@ -23,7 +25,6 @@ import { ACTIVITY_RANGE_MAX_DAYS, parseActivityRange } from "./employee-activity
 import { recordAdminAudit } from "./audit.js"
 import { log } from "../logger.js"
 
-const MAX_TEXT = 12_000
 const MAX_TITLE = 120
 const POLL_MAX = 200
 const RUN_TIMEOUT_MS = 10 * 60_000
@@ -268,6 +269,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     .filter(agent => visibleTo(agent, owner)).map(agent => agent.id)
   runtime.visibleAgentIds = visibleAgentIds
   runtime.portraitMessages = owner => store.portraitMessages(owner, visibleAgentIds(owner))
+  registerEmployeeQuickInputs(app, store, operator)
   registerRoster(app, store, operator, (owner,id) => {
     const agent = openbot.find(owner,id)
     return visibleTo(agent,owner) ? agent : undefined

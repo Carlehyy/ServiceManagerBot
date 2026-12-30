@@ -27,6 +27,7 @@ import { MessageScroller, MessageScrollerButton, MessageScrollerContent, Message
 import { Skeleton } from '@/components/ui/skeleton'
 import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
+import { EMPLOYEE_MESSAGE_LIMIT } from '../../../../../smbot/src/admin/employee-quick-input-contract'
 import { AskForm } from './AskForm'
 import { AIContent } from '@/components/ai-content/AIContent'
 import { EmployeeAvatar, EmployeeContactAvatar, employeeTone } from './EmployeeAvatar'
@@ -34,8 +35,9 @@ import { isImage, MessageFile } from './MessageFile'
 import type { DigitalEmployeeAgent, DigitalEmployeeAsk, DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 import { CONVERSATION_STATUS_LABELS, EMPLOYEE_INTERRUPT_NOTICES, EMPLOYEE_STOP_UNKNOWN, conversationStatusVariant, employeeAnsweredEntries, isConversationActive, retryablePrompt } from './digitalEmployeeFlow'
 import { employeeAgentBlock, employeeAgentBlockText, type EmployeeAgentBlock } from './employeeRoster'
-import { displayDeliveryText, splitAttachments, splitQuote, withAttachments } from './employeeAttachments'
+import { displayDeliveryText, insertEmployeeQuickInput, splitAttachments, splitQuote, withAttachments } from './employeeAttachments'
 import { AttachFiles, ModelPicker, fileUrl } from './EmployeeTools'
+import { EmployeeQuickInputs } from './EmployeeQuickInputs'
 import { ContextRing } from './ContextRing'
 import { EmployeeCatalogContext } from './useEmployeeCatalog'
 import { type ReadPositions } from './employeeInbox'
@@ -488,6 +490,7 @@ interface ConversationViewProps {
   onHistory?: () => void
   collapsed?: boolean
   onAttach?: (path: string) => void
+  quickInputsFor?: string
   onModel?: (model: string, thought: string) => Promise<void>
   onRestore?: () => void
   onBack?: () => void
@@ -521,8 +524,9 @@ const stopNotices = new Map([
   ['employee_stop_waiting', '尚未确认停止，正在核对目标电脑'],
 ])
 
-export function ConversationView({ collaboration, onSync, control, notice: commandNotice, noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
+export function ConversationView({ collaboration, onSync, control, notice: commandNotice, noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, quickInputsFor, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null)
+  const caretPlaced = useRef(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
   const windowed = useMessageWindow(conversation?.id, {
@@ -662,13 +666,34 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
     const prefix = '> 引用 · ' + (message.role === 'user' ? '我' : agent?.name ?? '助手') + ' ⟦' + message.id + '⟧\n> ' +
       excerpt.replace(/\n/g, '\n> ') + (excerpt.length < content.length ? '…' : '') + '\n\n'
     const next = withAttachments(prefix + quoted.body, parts.paths)
-    if (next.length > 12000) return toast.error('引用后消息过长，请缩短草稿')
+    if (next.length > EMPLOYEE_MESSAGE_LIMIT) return toast.error('引用后消息过长，请缩短草稿')
     onDraftChange(next)
     requestAnimationFrame(() => {
       const field = composerRef.current
       field?.focus()
       field?.setSelectionRange(field.value.length, field.value.length)
     })
+  }
+  const insertQuickInput = (content: string) => {
+    const field = composerRef.current
+    if (!field || composerLocked) return false
+    const next = insertEmployeeQuickInput(draft, content, caretPlaced.current ? field.selectionStart : undefined)
+    if (!next) {
+      toast.error('插入后消息过长，请缩短草稿')
+      return false
+    }
+    if ('error' in next) {
+      toast.error('这段文字会被识别为附件或引用，请在快捷内容设置中调整后再插入')
+      return false
+    }
+    onDraftChange(next.value)
+    caretPlaced.current = true
+    requestAnimationFrame(() => {
+      if (composerRef.current !== field || field.disabled) return
+      field.focus({ preventScroll: true })
+      field.setSelectionRange(next.caret, next.caret)
+    })
+    return true
   }
   const canPick = agent && !agent.shared && agent.description !== 'OpenBot' && onModel
   const session = !!conversation && ['codex', 'zcode', 'deepseek'].includes(agent?.description ?? '')
@@ -955,12 +980,20 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
           placeholder={placeholder}
           title={composerHint}
           aria-describedby="employee-message-hint"
-          onChange={event => onDraftChange(withAttachments(quoted.prefix + event.target.value, parts.paths))}
+          onPointerDown={() => { caretPlaced.current = true }}
+          onSelect={() => { caretPlaced.current = true }}
+          onChange={event => {
+            caretPlaced.current = true
+            onDraftChange(withAttachments(quoted.prefix + event.target.value, parts.paths))
+          }}
           onKeyDown={onComposerKeyDown}
         />
         <InputGroupAddon align="block-end">
-          {agent && !agent.shared && agent.description !== 'OpenBot' && onAttach && <AttachFiles receive={receive} conversation={conversation?.id} onCompact={onCompact}
-            compactDisabled={compactDisabled} agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />}
+          {agent && !agent.shared && agent.description !== 'OpenBot' && onAttach && <>
+            <AttachFiles receive={receive} conversation={conversation?.id} onCompact={onCompact}
+              compactDisabled={compactDisabled} agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />
+            {quickInputsFor && <EmployeeQuickInputs username={quickInputsFor} disabled={composerLocked} onInsert={insertQuickInput} />}
+          </>}
           {island && canPick && <div className="min-w-0">
             <ModelPicker session={session} key={conversation?.id ?? agent.id} thought={conversation ? conversation.thought : agent.defaultThought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
           </div>}

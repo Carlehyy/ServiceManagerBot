@@ -108,6 +108,9 @@ CREATE TABLE IF NOT EXISTS employee_roster (
   owner_id INTEGER NOT NULL, agent_id TEXT NOT NULL, pinned INTEGER DEFAULT 0,
   shape TEXT, tone TEXT, revision TEXT, image TEXT, PRIMARY KEY(owner_id, agent_id)
 );
+CREATE TABLE IF NOT EXISTS employee_quick_inputs (
+  owner_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision > 0), items TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS digital_employee_conversations (
   id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, agent_id TEXT NOT NULL, title TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'idle', created_at REAL NOT NULL, updated_at REAL NOT NULL

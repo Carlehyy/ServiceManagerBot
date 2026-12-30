@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { externalLocation, deliveredFiles, splitAttachments, withAttachments } from './employeeAttachments'
+import { externalLocation, deliveredFiles, insertEmployeeQuickInput, splitAttachments, withAttachments } from './employeeAttachments'
 
 it('附件可独立发送、移除，普通正文不丢失', () => {
   const files = ['图片.png', '录音.wav', '录像.mp4'].map(name => '附件/11223344-abcd-abcd-abcd-123456789012/' + name)
@@ -7,6 +7,29 @@ it('附件可独立发送、移除，普通正文不丢失', () => {
   expect(splitAttachments(withAttachments(text, files))).toEqual({ text, paths: files })
   expect(splitAttachments(withAttachments('', files).trim()).paths).toEqual(files)
   expect(withAttachments(text, [])).toBe(text)
+})
+
+it('快捷内容插在可见正文的光标处，保留引用、附件和光标后的文字', () => {
+  const paths = ['附件/11223344-abcd-abcd-abcd-123456789012/样例.txt']
+  const quote = '> 引用 · 助手 ⟦11223344-abcd-abcd-abcd-123456789012⟧\n> 要求\n\n'
+  const insert = '先核对\n再决定'
+  expect(insertEmployeeQuickInput(withAttachments(quote + '请优先处理', paths), insert, 1)).toEqual({
+    value: withAttachments(quote + '请先核对\n再决定优先处理', paths),
+    caret: 1 + insert.length,
+  })
+})
+
+it('未定位光标时追加到草稿末尾，插入后超限则保留原草稿', () => {
+  expect(insertEmployeeQuickInput('summarize', 'case notes')).toEqual({ value: 'summarize case notes', caret: 20 })
+  expect(insertEmployeeQuickInput('文'.repeat(12_000), '追加')).toBeNull()
+})
+
+it('快捷正文遇到系统附件行或引用格式时保留原草稿，避免把正文当作元数据', () => {
+  const attachmentLine = '附件（工作目录相对路径）：附件/11223344-abcd-abcd-abcd-123456789012/示例.txt'
+  const quote = '> 引用 · 助手\n> 这是一段示例\n\n请核对'
+  expect(insertEmployeeQuickInput('请按下列格式处理\n', attachmentLine)).toEqual({ error: 'metadata' })
+  expect(insertEmployeeQuickInput('', quote)).toEqual({ error: 'metadata' })
+  expect(insertEmployeeQuickInput('   ', quote)).toEqual({ error: 'metadata' })
 })
 
 it('文件交付只接受工作目录内的相对链接，拒绝越界和外链', () => {
