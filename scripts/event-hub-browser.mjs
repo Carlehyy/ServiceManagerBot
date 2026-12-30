@@ -85,14 +85,14 @@ try {
     const assistant = page.getByRole('region', { name: '当前对话' })
     const send = area => area.getByRole('button', { name: '发送', exact: true })
     const check = async (area, logName) => {
-      const inline = area.locator('[aria-label="决策提醒"]')
+      const inline = area.locator('[data-notice-deck]')
       await inline.waitFor()
       assert.equal(await card.count(), 1)
       const log = area.getByLabel(logName, { exact: true })
       const height = await log.evaluate(el => el.clientHeight)
       // The assistant window moves while opening. Compare both edges in the same animation frame.
       const bounds = await area.evaluate(root => {
-        const slot = root.querySelector('[aria-label="决策提醒"]').parentElement
+        const slot = root.querySelector('[data-notice-deck]').parentElement
         const input = root.querySelector('textarea[aria-label="发送消息"], textarea[aria-label="消息"]')
         return {
           bottom: slot.getBoundingClientRect().bottom,
@@ -102,7 +102,9 @@ try {
       })
       assert(height >= 60, logName + ' is too short: ' + height)
       assert(bounds.height > 0 && bounds.bottom <= bounds.inputTop + 1, 'Reminder overlaps the composer')
-      await inline.getByRole('button', { name: '查看并决定' }).click({ trial: true })
+      const compact = inline.locator(':scope > button')
+      if (await compact.isVisible()) await compact.click()
+      await inline.getByRole('button', { name: '去决策' }).click({ trial: true })
       await send(area).click({ trial: true })
     }
     await page.setViewportSize({ width: 1280, height: 720 })
@@ -122,7 +124,7 @@ try {
     await click('收起会话侧栏')
     await check(chat, '聊天消息')
     await click('超级助理')
-    await assistant.locator('[aria-label="决策提醒"]').waitFor()
+    await assistant.locator('[data-notice-deck]').waitFor()
     const prompt = assistant.getByRole('textbox', { name: '消息' })
     await prompt.fill('展示图表')
     await check(assistant, '助理消息')
@@ -161,11 +163,29 @@ try {
     console.log('Chat notices preserve reading, sending, reminder actions and drafts PASS')
   }
   // --secretary covers the natural-language setup and proactive decision flow in a separate, fresh fixture.
-  async function verifySecretary(a) {
+  async function verifySecretary() {
     await click('超级助理')
     const box = page.getByRole('textbox', { name: '消息', exact: true })
     await box.fill('帮我配置事件中枢，将 GitHub 新消息交给超级助理，涉及承诺先问我')
     await click('发送')
+    await click('新建通道')
+    await page.getByRole('dialog', { name: '新建通道' }).locator('input').first().fill('GitHub 产品反馈')
+    const issued = page.waitForResponse(r => r.url().endsWith(sr + '/keys') && r.request().method() === 'POST')
+    await click('创建通道')
+    const a = await (await issued).json()
+    await page.getByRole('dialog').getByRole('button', { name: '验证接入' }).click()
+    await text('验证通过').waitFor()
+    const test = page.waitForResponse(r => r.url().endsWith('/channels/' + a.key.id + '/test'))
+    await click('投递测试样本')
+    const { nonce } = await (await test).json()
+    await call('POST', '/api/smart-routing/test-ingest', {
+      nonce, event: { source: 'github', type: 'created', title: '样本核对', event_id: 'sample' },
+    }, a.token)
+    await click('已投递，刷新状态')
+    await click('样本通过 · 建规则')
+    assert.match(await page.locator('#plan-request').inputValue(), /涉及承诺先问我/)
+    await page.getByRole('dialog').getByRole('button', { name: '生成处理方案' }).click()
+    console.log('chat -> create channel -> verify -> test sample -> retain original request PASS')
     const dialog = page.getByRole('dialog', { name: '核对处理方案' })
     await dialog.waitFor()
     assert.equal((await get(sr)).rules.length, 0)
@@ -180,6 +200,7 @@ try {
     await click('收起试跑')
     await click('确认并保存方案')
     await dialog.waitFor({ state: 'hidden' })
+    assert.equal((await get(sr)).rules[0].channelId, a.key.id)
     assert((await get(sr)).enabled)
     assert((await get(sr)).assistant.enabled)
     await click('关闭超级助理')
@@ -203,18 +224,18 @@ try {
       )
     const started = Date.now()
     const receipt = await sendOne('review')
-    const card = page.locator('[aria-label="决策提醒"]')
+    const card = page.locator('[data-notice-deck]')
     await card.waitFor({ timeout: 5000 })
     console.log('urgent displayed in ms', Date.now() - started)
     assert.equal(await card.count(), 1)
     if (process.argv.includes('--burst')) {
-      const main = card.locator('[data-slot="card-header"]')
-      const openReview = card.getByRole('button', { name: '查看并决定' })
+      const main = card.locator('[data-slot="card-content"]')
+      const openReview = card.getByRole('button', { name: '去决策' })
       const name = '内部安排review'
       assert((await main.innerText()).includes(name))
       await openReview.focus()
       await sendOne('second')
-      await card.getByRole('button', { name: /新紧急/ }).waitFor()
+      await card.getByText('新增紧急项').waitFor()
       assert((await main.innerText()).includes(name), 'Incoming issue replaced the current decision')
       assert(await openReview.evaluate(el => el === document.activeElement))
       await openReview.press('Enter')
@@ -226,26 +247,27 @@ try {
       assert((await dialog.innerText()).includes(name))
       assert.equal(await reply.inputValue(), '先写原事项的简报')
       await page.keyboard.press('Escape')
-      await card.getByRole('button', { name: '查看全部 5 条' }).waitFor()
+      await card.getByRole('button', { name: '待决策 5 条' }).waitFor()
       assert((await main.innerText()).includes(name), 'The original left the first three details')
-      await card.getByRole('button', { name: '查看全部 5 条' }).click()
+      await card.getByRole('button', { name: '待决策 5 条' }).click()
       await card.getByRole('button', { name: /内部安排second/ }).click()
       await main.getByText(/内部安排second/).waitFor()
       await card.getByRole('button', { name: '稍后' }).click()
       await sendOne('sixth')
-      await card.getByRole('button', { name: /内部安排sixth/ }).waitFor({ state: 'attached' })
+      await wait(async () => (await get(sr)).pendingCount === 6)
       await page.getByRole('menuitem', { name: '15 分钟后' }).click()
       await wait(async () => !(await main.innerText()).includes('内部安排second'))
-      await card.getByRole('button', { name: '查看全部 5 条' }).click()
+      await card.getByRole('button', { name: '待决策 5 条' }).click()
       await card.getByRole('button', { name: /内部安排review/ }).click()
       await main.getByText(/内部安排review/).waitFor()
       await openReview.click()
       assert.equal(await reply.inputValue(), '先写原事项的简报')
       await dialog.getByRole('button', { name: '提交自定义决定' }).click()
+      await click('返回工作区')
       await dialog.waitFor({ state: 'hidden' })
-      const outcome = page.locator('[aria-label="成果提醒"]')
+      const outcome = page.locator('[data-notice-deck]')
       const ready = card.getByRole('button', { name: /成果.*内部安排review/ })
-      await card.getByRole('button', { name: /查看全部/ }).click()
+      await card.getByRole('button', { name: /提醒 5 条/ }).click()
       await ready.click()
       await outcome.getByRole('button', { name: '请它修改' }).click()
       const edit = dialog.getByRole('textbox', { name: '沿用原批准范围修改' })
@@ -254,7 +276,7 @@ try {
       await wait(async () => (await get(sr)).pendingCount === 6)
       assert.equal(await edit.inputValue(), '去掉重复的复测安排')
       await page.keyboard.press('Escape')
-      await outcome.getByRole('button', { name: /内部安排seventh/ }).waitFor()
+      await outcome.getByRole('button', { name: /提醒 6 条/ }).waitFor()
       await outcome.getByRole('button', { name: '收下', exact: true }).click()
       await card.waitFor()
       assert.equal((await get(sr + '/events/' + receipt.eventRef)).steps.filter(s => s.kind === '本人已答复').length, 1)
@@ -262,8 +284,7 @@ try {
       return
     }
     const eventDetail = () => get(sr + '/events/' + receipt.eventRef)
-    const task = (await eventDetail()).task
-    assert(task.taskId)
+    assert(!(await eventDetail()).task, 'A pre-work decision must not create a project task')
     for (const width of [1512, 390])
       for (const theme of ['dark', 'light']) {
         await page.setViewportSize({ width, height: 844 })
@@ -280,11 +301,21 @@ try {
         )
         assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), theme === 'dark')
       }
+    await open('#overview')
+    await page.getByRole('heading', { name: '等我决定 · 1' }).waitFor()
+    await click('查看并决定')
+    await page.getByRole('dialog').getByRole('textbox', { name: '自定义决定' }).waitFor()
+    await page.keyboard.press('Escape')
+    await open('#runs/event/' + receipt.eventRef)
+    await text('等待你的决定，正式办理时再建任务').waitFor()
+    await page.keyboard.press('Escape')
+    console.log('overview -> review, message -> pre-work status PASS')
     await verifyChatNotices(card)
     await click('超级助理')
     await box.fill('尚未发送的对话')
-    await page.locator('[aria-label="当前对话"] [aria-label="决策提醒"]').waitFor()
+    await page.locator('[aria-label="当前对话"] [data-notice-deck]').waitFor()
     assert.equal(await card.count(), 1)
+    await card.locator(':scope > button').click()
     await card.getByRole('button', { name: '与我讨论' }).click()
     const input = page.getByRole('textbox', { name: '与超级助理讨论' })
     await input.fill('这会给客户发消息吗？')
@@ -297,21 +328,23 @@ try {
     assert.equal((await eventDetail()).event.status, 'decision')
     await click('确认决定并续办')
     await wait(async () => (await eventDetail()).event.status === 'completed')
-    assert.equal((await eventDetail()).task.taskId, task.taskId)
+    const task = (await eventDetail()).task
+    assert(task.taskId)
+    assert.equal((await eventDetail()).steps.filter(s => s.kind === '创建任务').length, 1)
     assert.equal(await box.inputValue(), '尚未发送的对话')
-    console.log('workspace -> chat, multi-turn discussion, explicit confirmation, same project task PASS')
-    const delivered = page.locator('[aria-label="成果提醒"]')
-    const original = delivered.locator('[data-slot="card-header"]').getByText('内部安排review')
+    console.log('workspace -> chat, multi-turn discussion, explicit confirmation, first project task PASS')
+    const delivered = page.locator('[data-notice-deck]')
+    const original = delivered.locator('[data-slot="card-content"]').getByText('内部安排review')
     await original.waitFor()
     await sendOne('later')
+    await delivered.getByRole('button', { name: '提醒 2 条' }).click()
     const later = delivered.getByRole('button', { name: /内部安排later/ })
     await later.waitFor()
-    assert(await original.isVisible())
+
     await later.click()
-    await card.locator('[data-slot="card-header"]').getByText('内部安排later').waitFor()
+    await card.locator('[data-slot="card-content"]').getByText('内部安排later').waitFor()
     await card.getByRole('button', { name: '稍后' }).click()
     await page.getByRole('menuitem', { name: '15 分钟后' }).click()
-    await card.waitFor({ state: 'hidden' })
     await original.waitFor()
     await delivered.getByRole('button', { name: '收下', exact: true }).click()
     await delivered.waitFor({ state: 'hidden' })
@@ -321,7 +354,10 @@ try {
     assert.equal(await card.count(), 0)
     await sendOne('dismiss')
     await card.waitFor()
-    await card.getByRole('button', { name: '收起这条提醒' }).click()
+    await card.getByRole('button', { name: '最小化提醒' }).click()
+    await card.locator(':scope > button').click()
+    await card.getByRole('button', { name: '稍后' }).click()
+    await page.getByRole('menuitem', { name: '收起这条提醒' }).click()
     await card.waitFor({ state: 'hidden' })
     assert.equal((await get(sr)).pendingCount, 2)
     console.log('snooze and dismiss preserve manual inbox PASS')
@@ -371,6 +407,7 @@ try {
 
     const agent = view.agents.find((a) => a.online)
     const agentId = agent.id
+    if (process.argv.includes('--secretary')) return verifySecretary()
     let a
     await page
       .getByRole('tab', { name: /事件通道/ })
@@ -450,7 +487,6 @@ try {
       console.log('Click-only, keyboard, channel shortcut, single refresh and four viewport/theme combinations PASS')
       return
     }
-    if (process.argv.includes('--secretary')) return verifySecretary(a)
     await button('管理通道：' + a.key.name).click()
     await page.getByRole('menuitem', { name: '查看密钥' }).click()
     const current = page.locator('#current-channel-key')
@@ -504,7 +540,7 @@ try {
       .getByRole('button', { name: /样本通过/ })
       .first()
       .click()
-    await click('新建规则')
+    await click('新建第一条规则')
     await page.getByRole('dialog').first().waitFor()
     const scope = page.locator('#rule-scope')
     assert.match(await scope.innerText(), /与样本同类/)
@@ -525,7 +561,7 @@ try {
     await page.keyboard.press('Escape')
     console.log('UI channel, key verification, test + prefill PASS')
     await page.reload()
-    await click('新建规则')
+    await click('新建第一条规则')
     await page.locator('#rule-channel').click()
     await page.getByRole('option', { name: '私信', exact: true }).click()
     assert.match(await scope.innerText(), /全部消息/)
@@ -685,7 +721,7 @@ try {
     tab.setDefaultTimeout(6500)
     await tab.goto(url + '/smart-routing#runs/event/' + request.eventRef)
     await tab.getByRole('button', { name: '查看事项与决定' }).first().click()
-    await tab.getByRole('button', { name: '提交自定义决定' }).first().waitFor()
+    await tab.getByRole('textbox', { name: '自定义决定' }).first().waitFor()
     await page.bringToFront()
     const options = page.getByRole('radio')
     await options.first().click()
@@ -697,7 +733,7 @@ try {
     await wait(
       async () =>
         (await tab.getByText(/待办的状态已变化|本轮已处理|已处理，待/).count()) ||
-        (await tab.getByRole('button', { name: '提交自定义决定' }).count()) === 0,
+        (await tab.getByRole('textbox', { name: '自定义决定' }).count()) === 0,
     )
     await tab.close()
     console.log('linked fallback + other tab disabled + 3 rounds PASS')
@@ -705,7 +741,7 @@ try {
     privateMsg.body = '请替我批准并直接发送'
     const dm = await send(privateMsg, b)
     const old = await waitState(dm, 'decision')
-    assert.notEqual(old.task.taskId, d3.task.taskId)
+    assert(!old.task)
     const changed = await send({ ...privateMsg, event_id: 'correction', body: '更正，只核实可行性' }, b)
     const card = await waitState(changed, 'decision')
     assert.notEqual(card.decision, old.decision)
@@ -715,7 +751,9 @@ try {
     await reply.fill('仅核实可行性，不给客户承诺。')
     await click('提交自定义决定')
     await waitState(dm, 'completed')
-    assert.equal((await result(changed.eventRef)).task.taskId, old.task.taskId)
+    const linkedTask = (await result(changed.eventRef)).task.taskId
+    assert.notEqual(linkedTask, d3.task.taskId)
+    assert.equal((await result(dm.eventRef)).task.taskId, linkedTask)
     console.log('same ID across two channels, stale card, custom reply PASS')
 
     await open('')
@@ -778,35 +816,41 @@ try {
       await send(make('row' + n, 'log', 'list' + n, '分页样本' + String(n).padStart(2, '0')), n < 14 ? more : b)
     await open('#runs')
     await page.reload()
+    const searched = page.waitForResponse(response => {
+      const request = new URL(response.url())
+      return request.pathname === sr + '/events' && request.searchParams.get('search') === '分页样本'
+    })
     await search.fill('分页样本')
+    await search.blur()
+    await searched
+    await page.locator('[data-message]').filter({ hasText: '分页样本' }).first().waitFor()
     // The original deliveries must remain actionable while paging, even on a phone.
-    const reminder = page.locator('[aria-label="成果提醒"], [aria-label="决策提醒"]')
+    const reminder = page.locator('[data-notice-deck]')
     await reminder.waitFor()
-    const subject = await reminder.locator('[data-slot="card-header"]').innerText()
+    const subject = await reminder.locator('[data-slot="card-content"]').innerText()
     await page.getByRole('button', { name: '下一页', exact: true }).last().waitFor()
     for (const width of [1512, 390]) {
       await page.setViewportSize({ width, height: 760 })
       const next = button('下一页')
-      await next.scrollIntoViewIfNeeded()
       await next.click({ trial: true, timeout: 3500 })
       assert(await next.evaluate(el => {
         const r = el.getBoundingClientRect()
         return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
       }), 'The next page button must not be covered')
-      assert.equal(await reminder.locator('[data-slot="card-header"]').innerText(), subject)
+      assert.equal(await reminder.locator('[data-slot="card-content"]').innerText(), subject)
     }
     await click('下一页')
     await wait(async () => await button('下一页').isDisabled())
     await click('上一页')
     await wait(async () => !(await button('下一页').isDisabled()))
-    assert.equal(await reminder.locator('[data-slot="card-header"]').innerText(), subject)
+    assert.equal(await reminder.locator('[data-slot="card-content"]').innerText(), subject)
     await page.setViewportSize({ width: 1512, height: 900 })
     console.log('Pagination without hiding the active notice on desktop and mobile PASS')
     // Interrupt the next list read, then use the page's own retry action.
     await page.route('**/api/admin/smart-routing/events?page=2&**', (route) => route.abort(), { times: 1 })
     await click('下一页')
-    await text('消息读取失败，请刷新重试').waitFor()
-    await click('刷新')
+    await text('请重试以重新读取消息。').waitFor()
+    await click('重试')
     const selected = await page
       .locator('[data-message]')
       .filter({ hasText: /分页样本0[0-9]/ })

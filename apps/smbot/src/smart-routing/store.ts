@@ -906,10 +906,11 @@ export class SmartRoutingStore {
     return hashText(JSON.stringify([channel, event.source, "thread", event.thread_id]))
   }
 
-  register(run: PendingRun, projects: ReturnType<typeof import("../admin/projects.js").projectService>) {
+  register(run: PendingRun, projects: ReturnType<typeof import("../admin/projects.js").projectService>, triageOnly = false) {
     const business =
       this.threadKey(run.keyId, run.event) ?? hashText(JSON.stringify([run.keyId, run.event.source, "item", run.itemId]))
     const access = projects.access(run.ownerId)
+    if (triageOnly && !access.hasEventWork(run.itemId, business)) return
     const originalTitle = this.db.prepare("SELECT title FROM sr_items WHERE id=?").get(run.itemId)?.title
     const decision=this.db.prepare("SELECT choice,detail FROM sr_destinations WHERE run=? AND choice IS NOT NULL").get(run.id)
     let ticket
@@ -921,7 +922,7 @@ export class SmartRoutingStore {
       business,
       project: run.rule?.projectId,
       title: run.rule?.projectId ? run.rule.publicTitle || "事件跟进" : String(originalTitle ?? run.event.title),
-      goal: run.phase === "plan" ? "triage" : (run.rule?.goal ?? "follow"),
+      goal: run.rule?.goal ?? "follow",
       })
     } catch (error) {
       if (error instanceof DestinationConflict) {
@@ -938,7 +939,7 @@ export class SmartRoutingStore {
         VALUES(?,?,?,?,'registered',?,?,?)`,
         )
         .run(run.id, run.ownerId, run.itemId, run.id, JSON.stringify(ticket), ticket.task, ticket.project)
-      this.db.prepare("UPDATE sr_inbox SET task=? WHERE item=?").run(ticket.task, run.itemId)
+      this.db.prepare("UPDATE sr_inbox SET task=?,final=NULL WHERE item=?").run(ticket.task, run.itemId)
       if (inserted.changes)
         this.db
           .prepare("INSERT INTO sr_steps(owner,item,run,kind,at,detail) VALUES(?,?,?,?,?,?)")
@@ -983,16 +984,15 @@ export class SmartRoutingStore {
           if (row.execution === "completed" && row.status === "completed" && row.result && !receipt.archived) {
             const now = this.now()
             const rule = parseRule(text(row.rule_json))
-            const immediate = row.attention === "urgent" || rule?.goal === "follow" ||
+            // Routine progress stays available in the project and briefs. Preserve
+            // explicit delivery goals on rules saved before the independent switch.
+            const requested = (rule?.notifyResult ?? !!rule?.goal) ||
               !!this.db.prepare("SELECT 1 FROM sr_history WHERE item_id=? AND kind='answer' LIMIT 1").get(row.item!)
             this.db.prepare("UPDATE sr_deliveries SET received=? WHERE owner=? AND task=? AND received IS NULL")
               .run(now,row.owner!,row.task!)
-            if(row.attention !== "silent") {
-              const batch = this.db.prepare("SELECT min(due) due FROM sr_deliveries WHERE owner=? AND received IS NULL AND urgent=0 AND due>?")
-                .get(row.owner!,now)
-              const due = immediate ? now : Number(batch?.due ?? now + 300000)
+            if (requested && row.attention !== "silent") {
               this.db.prepare("INSERT OR IGNORE INTO sr_deliveries(op,owner,item,task,project,created,due,urgent) VALUES(?,?,?,?,?,?,?,?)")
-                .run(row.run!,row.owner!,row.item!,row.task!,row.project!,now,due,Number(immediate))
+                .run(row.run!,row.owner!,row.item!,row.task!,row.project!,now,now,1)
             }
           }
           this.db.prepare("UPDATE sr_inbox SET final=? WHERE item=?").run(receipt.archived ? "ignored" : row.status!, row.item!)
@@ -1339,7 +1339,7 @@ export class SmartRoutingStore {
     const source=itemId && this.db.prepare(`SELECT b.ref,
       CASE WHEN ? AND json_valid(e.payload_json) THEN substr(coalesce(nullif(json_extract(e.payload_json,'$.body'),''),
         json_extract(e.payload_json,'$.summary')),1,241) END excerpt,
-      (SELECT p.ref FROM sr_inbox p WHERE p.owner=b.owner AND p.task=b.task AND p.rowid<b.rowid
+      (SELECT p.ref FROM sr_inbox p WHERE p.owner=b.owner AND (p.task=b.task OR (b.task IS NULL AND p.item=b.item)) AND p.rowid<b.rowid
        ORDER BY p.rowid DESC LIMIT 1) previous FROM sr_inbox b
        LEFT JOIN smart_routing_events e ON e.id=b.ref AND e.owner_id=b.owner
        WHERE b.item=? ORDER BY b.rowid DESC LIMIT 1`).get(brief ? 0 : 1, itemId)

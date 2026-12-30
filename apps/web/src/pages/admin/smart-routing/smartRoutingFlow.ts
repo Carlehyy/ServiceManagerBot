@@ -9,7 +9,7 @@ const IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]*$/
 export type RuleDraft = SmartRoutingRule
 
 export function emptyRuleDraft(agentId: string): RuleDraft {
-  return { name: '', enabled: true, source: '', eventType: '', keyword: '', agentId, attention: 'first' }
+  return { name: '', enabled: true, source: '', eventType: '', keyword: '', agentId, attention: 'first', useDefaultReminder: true, notifyResult: false }
 }
 
 /** 与服务端同一套规则：名称必填、至少一个条件、目标助手必选，来源与类型只认标识符写法。 */
@@ -166,6 +166,10 @@ export function assistantError(settings: AssistantSettings) {
   return null
 }
 
+export function isChannelIntent(text: string) {
+  return /(?:新建|创建|接入|添加|配置|新增).{0,18}事件通道/u.test(text)
+}
+
 /** Only intercept explicit requests to change routing, never answers to a pending card. */
 export function isStrategyIntent(text: string) {
   if (
@@ -174,6 +178,7 @@ export function isStrategyIntent(text: string) {
   )
     return false
   return (
+    isChannelIntent(text) ||
     /(?:配置|管理|修改|设置|新增|暂停|停用|启用|调整|更新).{0,18}(?:事件中枢|通道规则|路由规则|分派规则|工作策略|事件规则)/u.test(
       text,
     ) ||
@@ -194,4 +199,24 @@ export function ruleSamples(rule:SmartRoutingRule) {
     return [yes,{...yes,type:other}]
   }
   return rule.source ? [yes,{...yes,source:source==='other'?'sample':'other'}] : [yes]
+}
+
+/** Only report full coverage. Overlapping examples alone do not prove a rule is unreachable. */
+export function coveringRule(rules: readonly SmartRoutingRule[], index: number, now = Date.now()) {
+  const target = rules[index]
+  if (!target?.enabled) return -1
+  const types = (r: SmartRoutingRule) => r.eventTypes?.length ? r.eventTypes : r.eventType ? [r.eventType] : []
+  const current = types(target)
+  return rules.findIndex((r, i) => {
+    if (i >= index || !r.enabled || r.semantic || r.judgeId || (r.startsAt ?? 0) > Math.max(now, target.startsAt ?? 0)) return false
+    if (r.channelId && r.channelId !== target.channelId || r.source && r.source !== target.source) return false
+    if (r.keyword && !target.keyword.toLowerCase().includes(r.keyword.toLowerCase())) return false
+    const covered = types(r)
+    return covered.length ? current.length > 0 && current.every(t => covered.includes(t)) : !!(r.channelId || r.source || r.keyword)
+  })
+}
+
+export function coverageWarning(rules: readonly SmartRoutingRule[], index: number) {
+  const earlier = coveringRule(rules, index)
+  return earlier < 0 ? '' : '第 ' + (earlier + 1) + ' 条「' + rules[earlier]!.name + '」会先接手全部符合条件的消息。请调整顺序或缩小前一条的范围。'
 }

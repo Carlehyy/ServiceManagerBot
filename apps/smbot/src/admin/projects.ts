@@ -262,6 +262,15 @@ export function projectService(auth: Pick<AuthService, "listPlatformAccounts">, 
         }
       },
       receipt,
+      // A read-only check for triage. A stale link must still go through register's
+      // ownership, cancellation and project checks, never silently start over.
+      hasEventWork(item: string, business: string) {
+        const db = store()
+        const owner = account().me.id
+        return !!db.prepare("SELECT 1 FROM routing_tasks WHERE owner=? AND item=?").get(owner, item) ||
+          !!db.prepare(`SELECT 1 FROM event_bindings b LEFT JOIN tasks t ON t.id=b.task
+            WHERE b.owner=? AND b.business=? AND t.progress IS NOT 100`).get(owner, business)
+      },
       registerEvent: (r: tracking.Registration) => write((db, me) => tracking.register(db, me.id, r)),
       verifyEvent: (t: tracking.Ticket) => tracking.verifyTicket(store(), account().me.id, t),
       recordEvent: (r: tracking.Result) => write((db, me) => tracking.record(db, me.id, r)),

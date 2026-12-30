@@ -23,12 +23,15 @@ export function useEditing() {
     }
     // Wait for the replacement focus target before growing the card under a tap.
     function blur() { timer = window.setTimeout(check, 180) }
+    // Focusing Send happens before click. Expanding here can move the button
+    // between pointerdown and pointerup and swallow the user's first click.
+    function focus() { if (editing()) check(); else blur() }
     check()
-    document.addEventListener('focusin', check)
+    document.addEventListener('focusin', focus)
     document.addEventListener('focusout', blur)
     return () => {
       clearTimeout(timer)
-      document.removeEventListener('focusin', check)
+      document.removeEventListener('focusin', focus)
       document.removeEventListener('focusout', blur)
     }
   }, [])

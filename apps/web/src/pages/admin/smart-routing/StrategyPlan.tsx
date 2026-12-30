@@ -16,7 +16,8 @@ import {
   type SmartRoutingRule,
   type SmartRoutingView,
 } from './smartRoutingApi'
-import { describeConditions, agentNameOf, attentionLabel, sameRules } from './smartRoutingFlow'
+import { WebhookPanel } from './WebhookPanel'
+import { isChannelIntent, coverageWarning, describeConditions, agentNameOf, attentionLabel, sameRules } from './smartRoutingFlow'
 import { RuleDialog } from './RuleDialog'
 import { Simulation, SampleCheck } from './RulePreview'
 
@@ -38,7 +39,8 @@ function explain(rule: SmartRoutingRule, view: SmartRoutingView) {
     rule.action !== 'archive' &&
       (rule.projectId ? (view.projects?.find((p) => p.id === rule.projectId)?.name ?? '不可用项目') : '事件收件箱'),
     rule.action !== 'archive' && (rule.goal === 'draft' ? '草稿' : '跟进'),
-    attentionLabel(rule.attention),
+    rule.action !== 'archive' && (rule.useDefaultReminder ? '遵循默认提醒' : attentionLabel(rule.attention)),
+    rule.action !== 'archive' && (rule.notifyResult ?? !!rule.goal) && '交稿后主动提醒',
     rule.instruction,
     rule.completion,
     rule.publicTitle,
@@ -49,7 +51,7 @@ function explain(rule: SmartRoutingRule, view: SmartRoutingView) {
 
 export function StrategyPlan({
   initial = '',
-  channelId,
+  channelId: fixedChannel,
   onClose,
   sendChat,
 }: {
@@ -58,6 +60,8 @@ export function StrategyPlan({
   onClose: (published?: boolean) => void
   sendChat?: () => void
 }) {
+  const [channelId, selectChannel] = useState(fixedChannel)
+  const [connecting, connect] = useState(false)
   const [view, setView] = useState<SmartRoutingView>()
   const [description, setDescription] = useState(initial)
   const [agent, setAgent] = useState('')
@@ -114,7 +118,8 @@ export function StrategyPlan({
         setView(base)
         const id = base.personal?.ready ? '@personal' : ''
         setAgent(id)
-        if (initial && !attempt && id && !(base.savedDraft?.rules.length && base.savedDraft.base === base.revision))
+        if (!attempt && !fixedChannel && (!base.keys.some(k => !k.expired) || isChannelIntent(initial))) connect(true)
+        else if (initial && !attempt && id && !(base.savedDraft?.rules.length && base.savedDraft.base === base.revision))
           void generate(base, id, initial)
       })
       .catch((e) => {
@@ -238,13 +243,30 @@ export function StrategyPlan({
             !error && <p role="status">正在读取规则…</p>
           ) : !plan || !assistant ? (
             <>
-              {!view.keys.length && (
-                <Button asChild variant="outline">
-                  <a href="/smart-routing#channels" target="_blank" rel="noreferrer">
-                    接入通道
-                  </a>
-                </Button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {!fixedChannel && <Select value={channelId || '*'} disabled={pending} onValueChange={id => selectChannel(id === '*' ? '' : id)}>
+                  <SelectTrigger aria-label="方案适用通道" className="max-w-full"><SelectValue placeholder="全部通道" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="*">全部通道</SelectItem>
+                    {view.keys.filter(k => !k.expired).map(k => <SelectItem key={k.id} value={k.id}>{k.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>}
+                {!fixedChannel && <Button type="button" variant="outline" disabled={pending} onClick={() => connect(!connecting)}>
+                  {connecting ? '返回配置' : '接入通道'}
+                </Button>}
+              </div>
+              {connecting && <WebhookPanel endpoint={view.endpoint} keys={view.keys} rules={view.rules}
+                fallback={view.assistant.enabled} autoEnabled={view.enabled}
+                onChanged={() => {
+                  window.dispatchEvent(new Event('smbot:channels-changed'))
+                  void checkChannels()
+                }}
+                onRules={id => {
+                  selectChannel(id)
+                  connect(false)
+                  setError('')
+                  setQuestion('')
+                }} />}
               <Field>
                 <FieldLabel htmlFor="plan-request">你希望我怎么处理事件？</FieldLabel>
                 <Textarea
@@ -322,22 +344,7 @@ export function StrategyPlan({
                   ) : (
                     <p className="text-sm">新消息会继续匹配后续规则。已有任务保留，续办时重新核对授权。</p>
                   )}
-                  {rule.enabled &&
-                    plan.rules
-                      .slice(0, index)
-                      .some(
-                        (r) =>
-                          r.enabled &&
-                          (!r.channelId || r.channelId === rule.channelId) &&
-                          !r.eventType &&
-                          !r.eventTypes?.length &&
-                          !r.keyword &&
-                          !r.source,
-                      ) && (
-                      <p role="status" className="text-sm text-muted-foreground">
-                        前面已有接收全部消息的规则。请核对试跑结果，必要时到路由规则调整顺序。
-                      </p>
-                    )}
+                  {coverageWarning(plan.rules, index) && <p role="status" className="wrap-anywhere text-sm">{coverageWarning(plan.rules, index)}</p>}
                 </div>
               ))}
               {(['principles', 'askWhen'] as const).map((key) => (

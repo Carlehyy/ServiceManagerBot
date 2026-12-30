@@ -73,4 +73,9 @@ it('紧急协助、待决策和已交稿分别计数，紧急不等于需要用�
   expect(noticeSummary(rows)).toEqual({ label: '提醒 3 条', breakdown: '待决策 1 · 待办 1 · 成果 1' })
   expect(noticeSummary(rows.filter(row => row.decision)).label).toBe('待决策 1 条')
   expect(rows.map(row => row.key)).toEqual(['a', 'b', 'c'])
+  const mixed = noticeOrder([
+    { ...base, id: 'blocked', urgent: false, decision: false },
+    { ...base, id: 'question', urgent: false, decision: true, at: 1050 },
+  ], [], 2000)
+  expect(mixed.map(row => row.key)).toEqual(['question', 'blocked'])
 })

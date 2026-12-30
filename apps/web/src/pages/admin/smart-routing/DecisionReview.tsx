@@ -135,7 +135,7 @@ function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, 
         channel.postMessage(item.id)
         channel.close()
       }
-      toast.success(action === 'answer' ? '已交给助手继续处理，可在原任务查看进展' : '已关闭待办')
+      toast.success(action === 'answer' ? '决定已提交，可在工作事项查看进展' : '已关闭待办')
       setReply(null)
       onChanged()
       onAnswered?.()

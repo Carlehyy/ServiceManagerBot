@@ -133,7 +133,16 @@ describe('规则列表', () => {
     const html = renderToStaticMarkup(createElement(RulesPanel, props({channels:[{id:'a',name:'服务台',active:true,createdAt:0,lastUsedAt:null}]})))
     expect(html).toContain('还没有规则')
     expect(html).toContain('新建第一条规则')
-    expect(html).toContain('外部事件就会按它交给你的助手处理')
+    expect(html).toContain('可交给助手、请超级助理判断或仅归档')
+  })
+
+  it('已有通道但没有电脑助手时仍能手动建归档规则', () => {
+    const html = renderToStaticMarkup(createElement(RulesPanel, props({
+      agents: [], channels: [{id: 'a', name: '服务台', active: true, createdAt: 0, lastUsedAt: null}],
+    })))
+    expect(html).toContain('新建第一条规则')
+    expect(html).toContain('仅归档')
+    expect(html).not.toContain('先到助手管理')
   })
 
   it('没有可用助手时不提供新建，提示先去助手管理', () => {

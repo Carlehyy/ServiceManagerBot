@@ -93,6 +93,8 @@ export const ruleSchema = z
     instruction: multiline.refine(value => value.length <= 1000).optional(),
     completion: multiline.refine(value => value.length <= 300).optional(),
     agentId: z.union([z.string().regex(ACP_AGENT_ID), z.literal("")]),
+    notifyResult: z.boolean().optional(),
+    useDefaultReminder: z.boolean().optional(),
     attention: z.enum(["silent", "needed", "first", "urgent"]),
   })
   .refine(rule => (rule.action === "archive" || rule.action === "assistant" ? !rule.agentId : !!rule.agentId))

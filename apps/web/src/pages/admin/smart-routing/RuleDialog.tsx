@@ -11,7 +11,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import type { SmartRoutingAgent, SmartRoutingKey, SmartRoutingAttentionPolicy } from './smartRoutingApi'
-import { emptyRuleDraft, ruleDraftError, type RuleDraft } from './smartRoutingFlow'
+import { agentNameOf, attentionLabel, coverageWarning, describeConditions, emptyRuleDraft, ruleDraftError, type RuleDraft } from './smartRoutingFlow'
 
 const eventLabels = new Map([
   ['issues.opened', '新建 Issue'],
@@ -134,6 +134,10 @@ export function RuleDialog({
   }
 
   const simulation = position < 0 ? [...rules, current] : rules.map((r, i) => (i === position ? current : r))
+  const warning = coverageWarning(simulation, position < 0 ? rules.length : position)
+  const destination = current.projectId ? projects.find(p => p.id === current.projectId)?.name ?? '不可用项目' : '我的事件收件箱'
+  const who = current.action === 'assistant' ? '超级助理判断' : agentNameOf(agents, current.agentId)
+  const conditions = [describeConditions(current), current.eventTypes?.join('、')].filter(Boolean).join('，类型为 ')
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent returnFocusTo={returnFocusTo} className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-xl">
@@ -287,6 +291,7 @@ export function RuleDialog({
                         action: value === 'archive' ? 'archive' : 'assistant',
                         agentId: '',
                         goal: undefined,
+                        notifyResult: value === 'archive' ? false : form.notifyResult,
                         ...(value === 'archive' && { projectId: undefined, publicTitle: undefined }),
                       })
                     }
@@ -366,7 +371,7 @@ export function RuleDialog({
                       <FieldLabel htmlFor="rule-goal">交付目标</FieldLabel>
                       <Select
                         value={form.goal ?? 'follow'}
-                        onValueChange={(value) => setForm({ ...form, goal: value as RuleDraft['goal'] })}
+                        onValueChange={(value) => setForm({ ...form, goal: value as RuleDraft['goal'], notifyResult: value === 'draft' })}
                       >
                         <SelectTrigger id="rule-goal">
                           <SelectValue />
@@ -378,6 +383,11 @@ export function RuleDialog({
                       </Select>
                     </Field>
                   )}
+                  <Label>
+                    <Switch checked={form.notifyResult ?? !!form.goal}
+                      onCheckedChange={notifyResult => setForm({ ...form, notifyResult })} />
+                    交稿后主动提醒我
+                  </Label>
                   <Field>
                     <FieldLabel htmlFor="rule-completion">完成条件</FieldLabel>
                     <Textarea
@@ -391,14 +401,15 @@ export function RuleDialog({
                   <Field>
                     <FieldLabel htmlFor="rule-attention">提醒方式</FieldLabel>
                     <Select
-                      value={form.attention}
-                      onValueChange={(value) => setForm({ ...form, attention: value as SmartRoutingAttentionPolicy })}
+                      value={form.useDefaultReminder ? 'default' : form.attention}
+                      onValueChange={(value) => setForm({ ...form, useDefaultReminder: value === 'default' || undefined, attention: value === 'default' ? 'first' : value as SmartRoutingAttentionPolicy })}
                     >
                       <SelectTrigger id="rule-attention" aria-label="提醒方式">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent position="popper">
                         <SelectGroup>
+                          <SelectItem value="default">遵循默认策略 · {attentionLabel(assistant?.reminder ?? 'first')}</SelectItem>
                           <SelectItem value="first">首条立即，后续合并</SelectItem>
                   <SelectItem value="needed">五分钟后提醒</SelectItem>
                           <SelectItem value="urgent">立即提醒</SelectItem>
@@ -407,9 +418,9 @@ export function RuleDialog({
                       </SelectContent>
                     </Select>
                     <FieldDescription>
-                      {form.attention === 'silent'
+                      {(form.useDefaultReminder ? assistant?.reminder : form.attention) === 'silent'
                         ? '需要决定或处理受阻时，仍会在总览生成待办。'
-                        : form.attention === 'urgent' ? '待办优先展示，成果立即送达。' : form.attention==='needed'?'普通待办五分钟后提醒。':'首条待办立即显示，后续合并。本人决定或明确跟进的成果立即送达，其他成果五分钟内汇总。'}
+                        : '决定和受阻事项按此方式提醒。本人要求的交稿主动送达。'}
                     </FieldDescription>
                   </Field>
                 </>
@@ -437,6 +448,15 @@ export function RuleDialog({
               </div>
             </>
           )}
+          {scope && channel && !ruleDraftError(current) && (
+            <p className="wrap-anywhere text-sm" role="status">
+              {current.enabled && !paused ? '' : '停用时不接收新工作。'}「{channel.name}」 · {conditions || '所有消息'}，
+              {current.action === 'archive' ? '仅归档，不创建任务。' :
+                '交给' + who + '。' + (current.action === 'assistant' ? '需要办理时' : '') + '在「' + destination + '」' +
+                (current.goal === 'draft' ? '跟踪草稿交付。' : '持续跟进。')}
+            </p>
+          )}
+          {warning && <p role="status" className="wrap-anywhere text-sm">{warning}</p>}
           {form.enabled&&scope&&<SampleCheck target={current} channels={channels} rules={simulation} assistant={assistant} agents={agents}/>}
           {error && <FieldError>{error}</FieldError>}
         </div>

@@ -224,7 +224,8 @@ export function Workbench({ view, onCount, go }: {
     setDecision(undefined)
     setDetail(id)
   }, [])
-  const process = useCallback(async (id: string) => {
+  const [discuss, setDiscuss] = useState(false)
+  const process = useCallback(async (id: string, discussion = false) => {
     decisionRequest.current?.abort()
     const controller = new AbortController()
     decisionRequest.current = controller
@@ -233,6 +234,7 @@ export function Workbench({ view, onCount, go }: {
       const current = await getRoutingItem(id, controller.signal)
       if (controller.signal.aborted) return
       if (current.decision) {
+        setDiscuss(discussion)
         setDecision(current.decision)
       } else {
         openProgress(id)
@@ -257,6 +259,28 @@ export function Workbench({ view, onCount, go }: {
   const closeDecision = (id: string) => setDecision(current => current?.id === id ? undefined : current)
   return <div className="flex min-w-0 flex-col gap-4">
     {(!error || overview) && <IntakeSummary overview={overview} select={jump} />}
+    {filter === 'all' && !search && page === 1 && !!overview?.decisions?.length && (
+      <Frame spacing="sm">
+        <FrameHeader>
+          <FrameTitle role="heading" aria-level={2}>等我决定 · {overview.counts.decision}</FrameTitle>
+          <Button type="button" size="sm" variant="ghost" onClick={() => jump('decision')}>查看全部待决策</Button>
+        </FrameHeader>
+        {overview.decisions.map(row => <FramePanel key={row.id} className="flex flex-wrap items-center gap-3">
+          <div className="flex min-w-0 flex-1 basis-64 flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              {row.urgent && <Badge variant="warning-light">紧急</Badge>}
+              <span className="truncate">{[row.source, row.agentName, formatRoutingTime(row.createdAt)].filter(Boolean).join(' · ')}</span>
+            </div>
+            <p className="line-clamp-2 font-medium break-words">{row.question || row.title}</p>
+            <p className="line-clamp-2 text-sm break-words text-muted-foreground">{row.recommendation || row.summary}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {view.personal?.ready && <Button type="button" size="sm" variant="outline" disabled={opening === row.id} onClick={() => void process(row.id, true)}>与我讨论</Button>}
+            <Button type="button" size="sm" disabled={opening === row.id} onClick={() => void process(row.id)}>查看并决定</Button>
+          </div>
+        </FramePanel>)}
+      </Frame>
+    )}
     {!!sync?.total && <Button asChild variant="outline" className="self-start"><a href="/smart-routing#runs/pending">
       {sync.total} 条消息待同步<ArrowRight data-icon="inline-end" aria-hidden />
     </a></Button>}
@@ -335,7 +359,7 @@ export function Workbench({ view, onCount, go }: {
         </FramePanel>
       </Frame>
     </section>
-    {decision && <DecisionDialog key={decision.id} item={decision} close={() => closeDecision(decision.id)} onAnswered={() => closeDecision(decision.id)}
+    {decision && <DecisionDialog discuss={discuss} key={decision.id} item={decision} close={() => closeDecision(decision.id)} onAnswered={() => closeDecision(decision.id)}
       returnFocusTo={() => {
         const actions = list.current?.querySelectorAll<HTMLButtonElement>(`[data-item-action="${CSS.escape(decision.itemId ?? '')}"]`)
         return Array.from(actions ?? []).find(button => button.getClientRects().length > 0) ?? list.current

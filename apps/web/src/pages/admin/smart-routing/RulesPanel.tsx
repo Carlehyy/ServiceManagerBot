@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { AssistantSettings, SmartRoutingAgent, SmartRoutingKey, SmartRoutingRule } from './smartRoutingApi'
-import { MAX_RULES, agentNameOf, attentionLabel, conditionParts, describeConditions, emptyRuleDraft, moveRule, type RuleDraft } from './smartRoutingFlow'
+import { coverageWarning, MAX_RULES, agentNameOf, attentionLabel, conditionParts, describeConditions, emptyRuleDraft, moveRule, type RuleDraft } from './smartRoutingFlow'
 import { StrategyPlan } from './StrategyPlan'
 import { DescribeRule } from './DescribeRule'
 import { RulePreview } from './RulePreview'
@@ -125,7 +125,7 @@ export function RulesPanel({ unsavedPolicy,projects,rules, channels = [], initia
                 ? '接入工单、告警等来源后，可用规则指定处理方式。'
                 : '请先接入事件通道。分派给电脑助手前，先到助手管理启用一个助手。')
               : assistant?.enabled ? '启用自动处理后，未匹配的消息交给超级助理判断。'
-              : agents.length ? '建一条规则，外部事件就会按它交给你的助手处理。' : '先到助手管理启用一个助手，再回来建规则。'}
+              : '选定通道和消息后，可交给助手、请超级助理判断或仅归档。'}
             action={canCreate ? <Button type="button" disabled={pending} onClick={event => openEditor(null, event.currentTarget)}>
               <Plus data-icon="inline-start" aria-hidden />新建第一条规则
             </Button> : !hasChannel ? <Button asChild variant="outline"><a href="/smart-routing#channels">接入通道</a></Button> : undefined} />
@@ -164,6 +164,7 @@ export function RulesPanel({ unsavedPolicy,projects,rules, channels = [], initia
                   <TableCell className="whitespace-normal @max-[52rem]:col-span-2 @min-[52rem]:min-w-52">
                     <div className="flex min-w-0 flex-col gap-1.5">
                       <span className="font-medium break-all">{rule.name}</span>
+                      {coverageWarning(rules, index) && <span className="wrap-anywhere text-xs">{coverageWarning(rules, index)}</span>}
                       {rule.startsAt && <span className="text-xs text-muted-foreground">{new Date(rule.startsAt).toLocaleString()} 起</span>}
                       {rule.instruction && <span className="line-clamp-2 max-w-md text-xs break-all text-muted-foreground">{rule.instruction}</span>}
                       <div className="flex flex-wrap items-center gap-1.5" aria-label={describeConditions(rule)}>
@@ -181,7 +182,7 @@ export function RulesPanel({ unsavedPolicy,projects,rules, channels = [], initia
                   <TableCell className="@max-[52rem]:col-span-2">
                     <Badge variant="outline">
                       {rule.attention !== 'silent' ? <BellRing aria-hidden /> : <BellOff aria-hidden />}
-                      {attentionLabel(rule.attention)}
+                      {rule.useDefaultReminder ? '默认 · ' + attentionLabel(assistant?.reminder ?? 'first') : attentionLabel(rule.attention)}
                     </Badge>
                   </TableCell>
                   <TableCell>

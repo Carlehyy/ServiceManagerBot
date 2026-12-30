@@ -88,7 +88,9 @@ function ChannelKeyDialog({ channel, close, rotate }: {
   )
 }
 
-export function WebhookPanel({ endpoint, keys, onChanged, onRules, rules=[] }: {
+export function WebhookPanel({ endpoint, keys, onChanged, onRules, rules=[], autoEnabled, fallback }: {
+  autoEnabled?: boolean
+  fallback?: boolean
   rules?: readonly import('./smartRoutingApi').SmartRoutingRule[]
   onRules?: (source?: string) => void
   endpoint: string
@@ -360,6 +362,13 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules, rules=[] }: {
                     </TableCell>
                     <TableCell className="whitespace-normal @max-[54rem]:col-span-2 @min-[54rem]:max-w-56">
                       <div className="flex flex-wrap gap-1">
+                        <Button type="button" variant="ghost" size="sm" onClick={() => onRules?.(key.id)}>
+                          {autoEnabled === false && '自动处理已暂停 · '}
+                          {rules.some(r => r.enabled && (!r.channelId || r.channelId === key.id))
+                            ? rules.filter(r => r.enabled && (!r.channelId || r.channelId === key.id)).length + ' 条规则'
+                            : fallback ? '超级助理判断' : '配置处理方式'}
+                          <ArrowRight aria-hidden />
+                        </Button>
                         {key.sources?.length ? (
                           key.sources.map(source => (
                             <Button
@@ -720,7 +729,7 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules, rules=[] }: {
               {verified && (
                 <Alert variant="success" role="status">
                   <AlertTitle>验证通过</AlertTitle>
-                  <AlertDescription>请从来源系统发送第一条消息，在通道中确认收件。</AlertDescription>
+                  <AlertDescription>平台连接和密钥已验证。请用来源系统投递测试样本，核对实际收件。</AlertDescription>
                 </Alert>
               )}
               <DialogFooter>
@@ -734,6 +743,11 @@ export function WebhookPanel({ endpoint, keys, onChanged, onRules, rules=[] }: {
                     {pending === 'probe' && <Spinner data-icon="inline-start" />}验证接入
                   </Button>
                 )}
+                {issued && verified && <Button type="button" variant="outline" disabled={!!pending} onClick={() => {
+                  const key = keys.find(k => k.id === issued.id)
+                  if (key) { dismiss(); void manage(key, 'test') }
+                  else onChanged()
+                }}>{keys.some(k => k.id === issued.id) ? '投递测试样本' : '刷新通道'}</Button>}
                 <Button type="button" disabled={!!pending} onClick={dismiss}>
                   {issued ? '我已保存' : verified ? '完成' : '取消'}
                 </Button>

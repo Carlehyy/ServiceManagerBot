@@ -152,7 +152,12 @@ export function SmartRoutingPage() {
       reload('all')
     }
     window.addEventListener('smbot:strategy-saved',refresh)
-    return ()=>window.removeEventListener('smbot:strategy-saved',refresh)
+    const keys = () => reload('keys')
+    window.addEventListener('smbot:channels-changed',keys)
+    return ()=> {
+      window.removeEventListener('smbot:strategy-saved',refresh)
+      window.removeEventListener('smbot:channels-changed',keys)
+    }
   },[dirty,pending,assistant,view,reload])
   const toggleCurrent = toggleRequest !== null && routingToggleIsCurrent(toggleRequest, view)
 
@@ -401,7 +406,7 @@ export function SmartRoutingPage() {
         </div>
       </TabsContent>
       <TabsContent tabIndex={-1} value="channels" className="min-w-0">
-        <WebhookPanel rules={view.rules} onRules={source => setTab('rules', source)} endpoint={view.endpoint} keys={view.keys} onChanged={() => { reload('keys'); notifyChanged() }} />
+        <WebhookPanel autoEnabled={view.enabled} fallback={view.assistant.enabled} rules={view.rules} onRules={source => setTab('rules', source)} endpoint={view.endpoint} keys={view.keys} onChanged={() => { reload('keys'); notifyChanged() }} />
       </TabsContent>
       <TabsContent tabIndex={-1} value="runs" className="min-w-0"><EventsPanel onCount={onCount} /></TabsContent>
     </WorkspaceTabs></HubAccount.Provider>}

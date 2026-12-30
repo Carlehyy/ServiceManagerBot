@@ -183,7 +183,9 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
   const additions = new Set(rows.filter(row => seen && !seen.has(row.key) && row.key !== key).map(row => row.key))
   // Phone cards and folded reminders reserve their own space above navigation.
   const target = slot ?? workspaceSlot ?? footerSlot
-  const surface = slot ? 'chat' : 'workspace'
+  const surface = slot ? 'chat' : workspaceSlot
+    ? workspaceSlot.closest('[aria-label="当前聊天"]') ? 'employee' : 'team'
+    : typeof window === 'undefined' || window.matchMedia('(min-width: 768px)').matches ? 'workspace' : 'mobile'
 
   // Keep the selected identity stable across reordering, paging and foreground changes.
   useLayoutEffect(() => {
@@ -357,7 +359,7 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
           <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
             {delivery ? <Badge variant="success-light">已交稿</Badge> :
               <Badge variant={current?.urgent ? 'destructive-light' : 'warning-light'}>
-                {current?.urgent ? '紧急' : decision ? '待决策' : '需要协助'}
+                {current?.urgent ? decision ? '紧急决策' : '紧急协助' : decision ? '待决策' : '需要协助'}
               </Badge>}
             <span className="min-w-0 flex-1 truncate">
               {delivery ? delivery.agent + ' · V' + delivery.version + (delivery.finished ? ' · 草稿任务已完成' : '')
@@ -370,6 +372,7 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
           <CardTitle className="line-clamp-2 wrap-anywhere" role="status">
             {delivery?.title ?? item?.brief?.question ?? item?.title}
           </CardTitle>
+          {item?.brief && <p className="line-clamp-2 wrap-anywhere text-sm">{item.brief.whyYou}</p>}
           <p className="line-clamp-2 wrap-anywhere text-muted-foreground">
             {item?.brief && <span className="font-medium text-foreground">建议　</span>}
             {delivery?.snippet ?? item?.brief?.recommendation ?? item?.summary}

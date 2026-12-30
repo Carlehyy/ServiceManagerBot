@@ -202,7 +202,7 @@ function deadline(ms: number) {
 }
 
 export function reminderFor(rule: RoutingRule | null, profile: AssistantSettings | null, event: RoutingEvent) {
-  const policy = rule?.attention ?? profile?.reminder ?? "first"
+  const policy = (rule?.useDefaultReminder ? undefined : rule?.attention) ?? profile?.reminder ?? "first"
   if (policy !== "needed" && policy!=="first") return policy
   const input = [event.title, event.summary, event.body].join("\n").toLowerCase()
   return profile?.urgentKeywords?.split(/[,，\n]/).some(word => word.trim() && input.includes(word.trim().toLowerCase()))
@@ -465,7 +465,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     // Only the personal secretary may combine triage with a private written reply,
     // on the already registered task. Direct assignments and recovery keep their worker.
     const allowDraft = !recovery && !run.rule && run.agentId === PERSONAL && run.supervisorId === PERSONAL &&
-      !!run.ticket && !run.ticket.created && !!draftAnswer(run.context)
+      !!run.ticket && !!draftAnswer(run.context)
     const request = allowDraft ? [
       prompt,
       "本人已答复。遵守处理原则和委派边界。若本人已明确要求起草、事实充分且应由你自行处理，优先在本轮直接交稿，用以下 completed 回执代替 handle。只写私稿，不能实施或发送。仍需请示、委派或不应起草时，沿用上面的动作。",
@@ -583,7 +583,9 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     if ("reason" in usable && usable.reason === "key_revoked") return store.cancelRun(run.id, usable.reason)
     if (options.projects) {
       try {
-        store.register(run, options.projects)
+        // An explicit writing request from the owner is work, even when the
+        // personal assistant can deliver it in the planning turn.
+        store.register(run, options.projects, run.phase === "plan" && !draftAnswer(run.context))
       } catch (error) {
         return error instanceof ProjectError && error.status === 409
           ? store.cancelRun(run.id,"task_conflict","任务未登记。"+error.message)
@@ -677,7 +679,9 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       if (options.projects && profile.agentId !== PERSONAL)
         return { index: null, reason: "电脑助手仅预览去向，不执行模拟", mode: "none" }
       const delegates = delegatesFor(ownerId, profile)
-      const prompt = planPrompt(event, profile.principles + decisionBoundary(profile), delegates, "", false)
+      const prompt = planPrompt(event, profile.principles + decisionBoundary(profile), delegates, "", false) +
+        (direct?.action === "assistant" ? "\n原工作目标及上轮安排（不得扩大授权）：" +
+          dataLine({ original: direct.instruction, completion: direct.completion }) : "")
       const text = await interactive(ownerId, profile.agentId, prompt, { event, profile })
       checkDraft(ownerId, profile)
       const current = delegatesFor(ownerId, profile)

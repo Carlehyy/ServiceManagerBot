@@ -6,6 +6,7 @@ import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/
 import { IconTile } from '@/components/reui/icon-tile'
 import { Button } from '@/components/ui/button'
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
@@ -172,6 +173,15 @@ export function AssistantPanel({ focusTest, embedded, view, rules, draft, pendin
             />
             <Field>
               <FieldLabel htmlFor={prefix + 'ask-when'}>哪些情况必须问我</FieldLabel>
+              <div className="flex flex-wrap gap-3">
+                {['改变项目方向','涉及费用或退款','新增对外承诺','生产环境变更'].map(condition => {
+                  const lines = draft.askWhen ? draft.askWhen.split('\n') : []
+                  const selected = lines.includes(condition)
+                  const askWhen = (selected ? lines.filter(line => line !== condition) : [...lines, condition]).join('\n')
+                  return <Label key={condition}><Checkbox checked={selected} disabled={pending || askWhen.length > 1000}
+                    onCheckedChange={() => onChange({ ...draft, askWhen })} />{condition}</Label>
+                })}
+              </div>
               <Textarea
                 id={prefix + 'ask-when'}
                 maxLength={1000}
@@ -183,7 +193,7 @@ export function AssistantPanel({ focusTest, embedded, view, rules, draft, pendin
               <p className="text-xs text-muted-foreground">指定助手和超级助理都会收到这些要求。仅用于分析与起草，不授予外发权限。</p>
             </Field>
             <Field>
-              <FieldLabel htmlFor={prefix+'reminder'}>未匹配消息的提醒方式</FieldLabel>
+              <FieldLabel htmlFor={prefix+'reminder'}>默认提醒方式（未匹配消息与遵循默认策略的规则）</FieldLabel>
               <Select value={draft.reminder??'first'} onValueChange={value=>onChange({...draft,reminder:value as AssistantSettings['reminder']})} disabled={pending}>
                 <SelectTrigger id={prefix+'reminder'}><SelectValue/></SelectTrigger>
                 <SelectContent>

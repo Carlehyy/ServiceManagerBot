@@ -98,7 +98,7 @@ export function events(db: DatabaseSync, owner: number, page: number, search: st
       ? ` AND instr(lower(b.event_id||' '||b.source||' '||coalesce(b.thread,'')||' '||coalesce(b.channel_name,'')||' '||coalesce(${messageTitle},'')),lower(?))>0`
       : "") +
     (pending ? " AND pending=1" : "") +
-    (archived ? " AND b.final='ignored' AND b.task IS NOT NULL" : "")
+    (archived ? " AND b.final='ignored'" : "")
   const args = [owner, ...(task ? [task] : []), ...(search ? [search] : [])]
   const items = db
     .prepare(`SELECT ${columns} ${where} ORDER BY b.received DESC,b.ref DESC LIMIT 20 OFFSET ?`)
@@ -127,8 +127,8 @@ export function trace(db: DatabaseSync, owner: number, ref: string, after: numbe
     .all(ref, owner, head.item!, after)
   return {
     event,
-    previous:head.task?db.prepare(`SELECT p.ref,p.event_id eventId FROM sr_inbox p JOIN sr_inbox b ON b.ref=?
-      WHERE p.owner=? AND p.task=? AND p.rowid<b.rowid ORDER BY p.rowid DESC LIMIT 1`).get(ref,owner,head.task):undefined,
+    previous:head.item?db.prepare(`SELECT p.ref,p.event_id eventId FROM sr_inbox p JOIN sr_inbox b ON b.ref=?
+      WHERE p.owner=? AND (p.task=b.task OR (b.task IS NULL AND p.item=b.item)) AND p.rowid<b.rowid ORDER BY p.rowid DESC LIMIT 1`).get(ref,owner):undefined,
     matching: JSON.parse(String(steps ?? "[]")),
     payload: payload ? JSON.parse(String(payload)) : null,
     steps: rows.slice(0, 50),

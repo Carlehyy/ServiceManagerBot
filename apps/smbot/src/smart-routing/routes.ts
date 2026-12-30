@@ -433,7 +433,7 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
         return {
           ...trace,
           mode,
-          task,
+          task: mode === "assistant" && task ? "需要正式办理时：" + task : task,
           available,
           at: Date.now(),
           revision: settings.revision,

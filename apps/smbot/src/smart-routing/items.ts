@@ -2,7 +2,7 @@ import { statement } from "./statements.js"
 import { PERSONAL, type Assignment, type Supervisor } from "./assistant.js"
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite"
 import { randomUUID } from "node:crypto"
-import type { DecisionBrief, DecisionDraft } from "./decision.js"
+import { readDecisionBrief, type DecisionBrief, type DecisionDraft } from "./decision.js"
 import { PAGE_SIZE, RETENTION_MS, RoutingError, type RoutingOutcome, type RoutingEvent, type RoutingRule } from "./models.js"
 
 // 事项独立于执行轮次。写方法均由 SmartRoutingStore 在同一 SQLite 事务内调用。
@@ -130,12 +130,22 @@ export class WorkItems {
       )
       .all(...args, PAGE_SIZE, (page - 1) * PAGE_SIZE)
       .map((item): Record<string, SQLOutputValue | boolean> => ({ ...item, hasAttention: item.hasAttention === 1 }))
+    const decisions = counts.decision ? this.db.prepare(`
+      SELECT i.id,i.title,i.source,i.agent_name agentName,a.created_at createdAt,a.summary,a.decision_json,
+        r.attention='urgent' urgent
+      FROM sr_active_items i JOIN smart_routing_runs r ON r.id=i.current_run AND r.owner_id=i.owner_id
+      JOIN smart_routing_attention a ON a.run_id=r.id AND a.owner_id=i.owner_id AND a.status='pending'
+      WHERE i.owner_id=? AND i.status='decision' ORDER BY urgent DESC,a.created_at,i.id LIMIT 3
+    `).all(owner).map(({ decision_json, urgent, ...row }) => {
+      const brief = readDecisionBrief(decision_json)
+      return { ...row, urgent: !!urgent, question: brief?.question, recommendation: brief?.recommendation }
+    }) : []
     return {
       items,
       page,
       total,
       pageSize: PAGE_SIZE,
-      overview: { intake, counts, all, following, nextWakeAt, sources, messages, asOf, hours, recent },
+      overview: { decisions, intake, counts, all, following, nextWakeAt, sources, messages, asOf, hours, recent },
     }
   }
 
@@ -237,7 +247,8 @@ export class WorkItems {
       WHERE i.owner_id=? AND i.source=? AND i.thread_id=? AND i.key_id IS ? AND i.rule_id=? AND i.revision=?
       AND (i.fingerprint IS ? OR i.fingerprint=? OR
         (?=1 AND c.supervisor_id=? AND length(i.fingerprint)=64 AND i.fingerprint NOT GLOB '*[^0-9a-f]*'))
-      AND c.revision IS ? AND i.status!='closed' AND NOT (i.status='completed' AND EXISTS(SELECT 1 FROM sr_inbox WHERE item=i.id AND task IS NOT NULL)) ORDER BY i.updated_at DESC LIMIT 1`,
+      AND c.revision IS ? AND i.status!='closed' AND NOT (i.status='completed' AND EXISTS(
+        SELECT 1 FROM sr_inbox WHERE item=i.id AND (task IS NOT NULL OR final='ignored'))) ORDER BY i.updated_at DESC LIMIT 1`,
           ).get(ownerId, event.source, event.thread_id, keyId, ruleId, revision, fingerprint, input.legacyFingerprint ?? null, Number(!!input.confirmedPersonal), PERSONAL, supervisor?.revision ?? null)
         : undefined
     const id = existing ? String(existing.id) : randomUUID()
@@ -348,6 +359,11 @@ export class WorkItems {
       this.now(),
       runId,
     )
+    if (ignored) {
+      // Preserve the reason in the run and the disposition in the message index
+      // even if the transient item is removed. Do not close an existing project.
+      statement(this.db, "UPDATE sr_inbox SET final='ignored' WHERE item=? AND task IS NULL").run(id)
+    }
     if (row.dirty) {
       this.log(id, "system", "判断期间收到更新，按最新消息重新判断")
       this.resume(id)

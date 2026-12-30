@@ -20,6 +20,7 @@ import { Pages, QueryState } from './LiveList'
 type Entry = {
   ref: string
   item?: string
+  task?: string
   channel?: string
   source: string
   type: string
@@ -219,6 +220,13 @@ function HistoryDialog({ id, close }: { id: string; close: () => void }) {
             {data.previous && <Button asChild variant="outline"><a href={'/smart-routing#runs/event/'+data.previous.ref}>
               <span className="truncate">前序消息 · {data.previous.eventId}</span>
             </a></Button>}
+            {!data.event.task && !data.task && data.event.item && <p className="text-muted-foreground">
+              {data.event.final === 'ignored' ? '分诊后无需跟进，未建任务'
+                : data.event.status === 'decision' ? '等待你的决定，正式办理时再建任务'
+                : data.event.status === 'blocked' ? '办理受阻，尚未关联任务'
+                : data.event.status === 'closed' ? '事项已关闭，未建任务'
+                : '尚未关联项目任务'}
+            </p>}
             {data.task && data.event.final==='ignored' && <p>已分诊归档 · {data.task.title}</p>}
             {data.task && data.event.final!=='ignored' && (
               <Button asChild variant="outline">
@@ -235,7 +243,7 @@ function HistoryDialog({ id, close }: { id: string; close: () => void }) {
                   {formatRoutingTime(r.created)} · {r.body}
                 </p>
               ))}
-            {data.event.item && data.payload && (
+            {data.event.item && data.event.status && data.payload && (
               <Button variant="outline" onClick={() => setItem(data.event.item!)}>
                 查看事项与决定
               </Button>

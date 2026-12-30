@@ -34,7 +34,7 @@ END;`
 
 export const noticeAction = z.strictObject({
   action: z.enum(["shown", "opened", "dismiss", "quarter", "hour", "tomorrow"]),
-  surface: z.enum(["chat", "workspace"]),
+  surface: z.enum(["chat", "workspace", "employee", "team", "mobile"]),
   generation: z.number().nullable(),
 })
 type Action = z.infer<typeof noticeAction>
@@ -116,7 +116,9 @@ export function recordNotice(db: DatabaseSync, owner: number, id: string, input:
   ).get(owner, id)
   if (!row || (row.due ?? null) !== input.generation || (row.due !== null ? Number(row.due) : Number(row.updated)+(row.attention==="needed"&&row.reason!=="task_conflict"?300000:0)) > now)
     throw new RoutingError(409, "notice_changed", "提醒已变化，请查看最新待办")
-  const surface = input.surface === "chat" ? "超级助理对话" : "工作区右下角"
+  const surface = {
+    chat: "超级助理对话", workspace: "工作区右下角", employee: "数字员工对话", team: "团队沟通", mobile: "底部导航上方",
+  }[input.surface]
   if (input.action === "opened") {
     const result = db.prepare("INSERT OR IGNORE INTO sr_notice_views VALUES(?,?)").run(id, now)
     if (result.changes && row.item)

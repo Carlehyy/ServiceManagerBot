@@ -32,7 +32,8 @@ export function Simulation({ target,channels=[],channel,rules, agents, assistant
   prefix: string; disabled?: boolean; focus?: boolean
 }) {
   const [selected, setSelected] = useState(channel ?? '')
-  const example = target ? {...ruleSamples(target)[0]!,thread_id:undefined} : channels.find(c => c.id === channel)?.sample
+  const received = channels.find(c => c.id === channel)?.sample
+  const example = received ?? (target ? {...ruleSamples(target)[0]!,thread_id:undefined} : undefined)
   const initial = example && (!initialType || initialType === example.type) &&
     (target || !initialSource || initialSource === example.source) ? example : undefined
   const [thread, setThread] = useState(initial?.thread_id ?? '')
@@ -253,13 +254,15 @@ export function Simulation({ target,channels=[],channel,rules, agents, assistant
             {match.action !== 'archive' && (
               <p>
                 {match.action === 'assistant' ? '超级助理判断' : agentNameOf(agents, match.agentId)} ·{' '}
-                {attentionLabel(match.attention)}
+                {attentionLabel(match.useDefaultReminder ? assistant?.reminder ?? 'first' : match.attention)}
               </p>
             )}
             {match.instruction && <p>处理要求：{match.instruction}</p>}
             {match.completion && <p>完成条件：{match.completion}</p>}
           </>
-        ) : !assistant?.enabled ? (
+        ) : null}
+        {complete && valid && (!match || match.action === 'assistant') && (!assistant?.enabled ? (
+          match ? '该规则需要先启用超级助理。' :
           initialSource !== undefined ? (
             '未命中规则，仅保留记录。可在「编辑策略」中开启助理。'
           ) : (
@@ -271,7 +274,7 @@ export function Simulation({ target,channels=[],channel,rules, agents, assistant
           <>
             {assistant.agentId !== '@personal' && <p>电脑助手仅预览去向，不执行模拟。</p>}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs text-muted-foreground">未命中规则 · {agentNameOf(agents, assistant.agentId)}</span>
+              <span className="text-xs text-muted-foreground">{match ? '按本条要求判断' : '未命中规则'} · {agentNameOf(agents, assistant.agentId)}</span>
               <Button
                 type="button"
                 variant="outline"
@@ -320,7 +323,7 @@ export function Simulation({ target,channels=[],channel,rules, agents, assistant
               </>
             )}
           </>
-        )}
+        ))}
       </div>
     </section>
   )

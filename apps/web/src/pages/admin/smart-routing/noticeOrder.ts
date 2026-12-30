@@ -8,7 +8,7 @@ export function noticeOrder(queue: Head[], deliveries: Delivery[], now: number) 
       kind: n.urgent ? '紧急' : n.decision ? '待决策' : '待办',
       decision: n.decision,
       at: n.generation ?? n.at,
-      rank: n.urgent ? 0 : n.opened ? 4 : 1,
+      rank: n.urgent ? 0 : n.opened ? 4 : n.decision ? 1 : 2,
       unread: !n.opened,
     })),
     ...deliveries.map((d) => ({
@@ -17,7 +17,7 @@ export function noticeOrder(queue: Head[], deliveries: Delivery[], now: number) 
       kind: '成果',
       decision: false,
       at: d.due,
-      rank: d.seen ? 5 : d.urgent ? 1 : 3,
+      rank: d.seen ? 5 : 3,
       unread: !d.seen,
     })),
   ].sort((a, b) => a.rank - b.rank || b.at - a.at)

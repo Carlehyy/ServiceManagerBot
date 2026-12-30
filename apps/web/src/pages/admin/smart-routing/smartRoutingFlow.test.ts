@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SmartRoutingRule } from './smartRoutingApi'
 import {
-  isStrategyIntent, MAX_RULES, agentNameOf, attentionLabel, conditionParts, describeConditions, emptyRuleDraft, formatRoutingTime,
+  coveringRule, isStrategyIntent, MAX_RULES, agentNameOf, attentionLabel, conditionParts, describeConditions, emptyRuleDraft, formatRoutingTime,
   ingestExample, ingestUrl, previewRule, moveRule, assistantError, legacyPrinciple, routingToggleIsCurrent, ruleDraftError, runStatusView, sameRules,
 } from './smartRoutingFlow'
 
@@ -158,8 +158,19 @@ it('只将明确的配置要求送入核对页，进度查询和决定仍留在�
     '从明天开始，GitHub 所有新建的 Issue 都交给研发助手，有架构调整的必须问我',
     '帮我暂停路由规则',
     '配置事件中枢',
+    '帮我创建 GitHub 事件通道',
   ])
     expect(isStrategyIntent(request)).toBe(true)
   for (const text of ['我同意', '先别调整规则', '事件中枢现在交给谁了？', '如何设置路由规则', '有哪些未匹配消息'])
     expect(isStrategyIntent(text)).toBe(false)
+})
+
+it('只提示完全被上游规则覆盖的条件，计入生效时间和跨通道范围', () => {
+  const upper = rule({keyword:'Bug', eventTypes:['opened','updated']})
+  const lower = rule({channelId:'a', keyword:'BUG123', eventType:'opened'})
+  expect(coveringRule([upper,lower],1)).toBe(0)
+  for (const patch of [{enabled:false},{channelId:'b'},{startsAt:20},{eventTypes:['closed']},{keyword:'error'}])
+    expect(coveringRule([{...upper,...patch},lower],1,10)).toBe(-1)
+  expect(coveringRule([upper,{...lower,eventType:'',eventTypes:['opened','closed']}],1)).toBe(-1)
+  expect(coveringRule([{...upper,startsAt:20},{...lower,startsAt:25}],1,10)).toBe(0)
 })

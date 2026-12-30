@@ -31,6 +31,8 @@ export interface SmartRoutingRule {
   instruction?: string
   completion?: string
   agentId: string
+  notifyResult?: boolean
+  useDefaultReminder?: boolean
   attention: SmartRoutingAttentionPolicy
 }
 
@@ -240,6 +242,8 @@ export interface RoutingDetail {
 export type ItemFilter = 'all' | 'following' | 'decision' | 'blocked' | 'completed' | 'closed'
 export type ActivityCounts = Record<Exclude<ItemFilter, 'all'>, number>
 export interface ItemOverview {
+  decisions?: { id: string; title: string; source: string; agentName?: string; createdAt: number; urgent: boolean
+    question?: string; recommendation?: string; summary: string }[]
   intake?: { received: number; sources: number }
   asOf: number
   messages: number

@@ -1,3 +1,4 @@
+import { events } from "../smart-routing/ledger.js"
 import {eventQuery} from "../smart-routing/eventQuery.js"
 import type { Projects } from "../admin/projects.js"
 import type { SmartRoutingRuntime } from "../smart-routing/runtime.js"
@@ -118,6 +119,8 @@ export function eventBrief(runtime: SmartRoutingRuntime, projects: Projects, id:
     const rows=Array.from(new Map(pages.flatMap(p=>p.items.slice(0,Math.ceil(8/pages.length))).map(r=>[r.id,r])).values()).slice(0,8)
     const tasks = projects.itemTasks(rows.map(row => String(row.id)))
     return JSON.stringify({
+      分诊归档: query.terms.flatMap(term => events(store.db, id, 1, term, undefined, false, true).items
+        .slice(0, 4).map(row => ({ 标题: row.title, 来源: row.source, 任务: row.task ? "历史归档" : "无需跟进，未建任务" }))).slice(0, 4),
       全部事项按状态: page.overview.counts,
       在办分工: store.db
         .prepare(
@@ -144,7 +147,7 @@ export function eventBrief(runtime: SmartRoutingRuntime, projects: Projects, id:
           最新已交稿: task?.resultVersion ? "V" + task.resultVersion : undefined,
           本人决定: String(answer?.text ?? "").slice(0, 350),
           本轮反馈: String(row.summary ?? "").slice(0, 400),
-          项目任务: task === null ? "不可查看" : task ? { ...task, projectId: undefined, taskId: undefined, resultVersion: undefined, submitted: undefined } : "未关联",
+          项目任务: task === null ? "不可查看" : task ? { ...task, projectId: undefined, taskId: undefined, resultVersion: undefined, submitted: undefined } : row.status === "decision" ? "等待本人决定，尚未建任务" : "未关联",
         }
       }),
     })

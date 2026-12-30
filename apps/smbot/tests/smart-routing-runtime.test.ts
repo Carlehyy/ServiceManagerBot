@@ -3,7 +3,7 @@
  * 覆盖：普通完成不打扰、需要处理/失败才生成待办、silent 规则保留办理入口、执行前复核、暂停与未命中、
  * 重复事件不重复执行、同一账号串行、服务停止时在途运行记为中断。
  */
-import { personalLead } from "../src/personal-assistant/routing.js"
+import { eventBrief, personalLead } from "../src/personal-assistant/routing.js"
 import { ModelStorage } from "../src/model-config/storage.js"
 import { documentSchema } from "../src/model-config/contract.js"
 import { runtimeDataPath } from "../src/paths.js"
@@ -894,13 +894,30 @@ it("三类来源各十条合成输入重复三轮，按预设回执核实分诊�
     await new Promise(r=>setImmediate(r))
     expect(w.executor.calls.length-before).toBe(expected==="delegate"?1:0)
     const run=w.store.getRun(OWNER,receipt.id)!
-    expect(run.itemStatus).toBe(expected==="ask"?"decision":"completed")
-    expect(projects.access(OWNER).itemTasks([run.itemId!]).get(run.itemId!)?.progress).toBe(expected==="ignore"?100:0)
+    const task = projects.access(OWNER).itemTasks([run.itemId!]).get(run.itemId!)
+    if (expected === "ask" || expected === "ignore") {
+      expect(task).toBeUndefined()
+      const entry = w.store.db.prepare("SELECT ref,task,final FROM sr_inbox WHERE run=?").get(receipt.id)!
+      expect(entry.task).toBeNull()
+      if (expected === "ignore") {
+        expect(entry.final).toBe("ignored")
+        expect(trace(w.store.db, OWNER, String(entry.ref), 0)?.steps.some(s => s.result === "无需处理：常规通知")).toBe(true)
+      } else expect(run.itemStatus).toBe("decision")
+    } else {
+      expect(run.itemStatus).toBe("completed")
+      expect(task?.progress).toBe(0)
+    }
   }
+  const overview = w.store.items.list(OWNER, 1).overview
+  expect(overview.decisions).toHaveLength(3)
+  expect(w.store.items.list(OTHER, 1).overview.decisions).toHaveLength(0)
+  const snapshot = eventBrief(w.runtime, projects.access(OWNER), OWNER, "事件中枢里「告警解除」处理得怎么样了")
+  expect(snapshot).toContain("无需跟进，未建任务")
+  expect(eventBrief(w.runtime, projects.access(OTHER), OTHER, "事件中枢里「告警解除」处理得怎么样了")).not.toContain("告警解除")
   expect(calls).toBe(117)
   expect(w.store.pendingCount(OWNER)).toBe(27)
   expect(w.executor.calls).toHaveLength(18)
-  expect(projects.access(OWNER).workspace().projects[0]?.tasks).toHaveLength(72)
+  expect(projects.access(OWNER).workspace().projects[0]?.tasks).toHaveLength(45)
 },15000)
 
 it("普通请求立即展示，静默只留待办，稍后到期可再次展示，过期操作不生效", async () => {
@@ -1006,6 +1023,21 @@ it("本人仅回复同意时不能生成授权范围，查看规则和分工不�
   expect(brief).not.toContain("合成私有正文")
   expect(eventBrief(w.runtime, projects, OWNER, "有哪些路由规则？")).toContain("检查新工单")
   expect(eventBrief(w.runtime, projects, OTHER, "有哪些路由规则？")).not.toContain("检查新工单")
+})
+
+it.each([
+  [false, "first", 0], [true, "first", 1], [true, "silent", 0],
+] as const)("交稿提醒 %s 和默认策略 %s 只影响提醒，不影响项目结果",async(notifyResult, reminder, count)=>{
+  const projects = tracking()
+  const w = world({ projects, behavior: done("内部进展") })
+  enable(w, [rule({goal:"follow", useDefaultReminder:true, attention:"urgent", notifyResult})])
+  w.store.saveAssistant(OWNER, {...w.store.assistant(OWNER), reminder})
+  const receipt = w.runtime.ingest(OWNER, event())
+  await settle(w.store, receipt.id)
+  w.store.flush(projects)
+  expect(w.store.notices(OWNER).delivered).toHaveLength(count)
+  const item = w.store.getRun(OWNER,receipt.id)!.itemId!
+  expect(projects.access(OWNER).itemTasks([item]).get(item)?.resultVersion).toBe(1)
 })
 
 it("交付只给本人，修改沿用任务，版本与正文、依据分离，旧版不能覆盖新成果",async()=>{
@@ -1164,8 +1196,9 @@ it.each(["正常", "无依据", "新消息", "虚构日期"])("金豆仅在本�
   await settle(w.store, w.runtime.ingest(OWNER, e).id)
   const initial = w.store.listAttention(OWNER, 1).items[0]!
   expect(inputs[0]).not.toContain("本轮直接交稿")
-  const task = projects.access(OWNER).workspace().projects[0]!.tasks[0]!.id
+  expect(projects.access(OWNER).workspace().projects).toHaveLength(0)
   w.runtime.answer(OWNER, initial.id, "两端都写。拟一条进度同步，只起草，不外发。")
+  const task = projects.access(OWNER).workspace().projects[0]!.tasks[0]!.id
   await vi.waitFor(() => expect(inputs.length).toBeGreaterThan(1))
   expect(inputs[1]).toContain("本轮直接交稿")
   if (mode === "新消息") {
@@ -1283,7 +1316,8 @@ it.each(["原样", "无关配置", "调用期间无关变化", "更换主模型"
   expect(w.executor.calls).toHaveLength(2)
   expect(results.map(r => r?.status)).toEqual(["completed", ok ? "completed" : "cancelled", ok ? "completed" : "cancelled", "completed"])
   expect(infer).toHaveBeenCalledTimes(ok ? 2 : 0)
-  expect(projects.access(OWNER).workspace().projects[0]!.tasks).toHaveLength(4)
+  // Only the two direct assignments are work. The other two are pre-work decisions.
+  expect(projects.access(OWNER).workspace().projects[0]!.tasks).toHaveLength(2)
 })
 
 it.each(["仅模型", "更换电脑", "重新配对", "工作目录", "预设", "停用"])("原任务等待本人期间，下一轮按电脑的有效模型续办：%s", async mode => {

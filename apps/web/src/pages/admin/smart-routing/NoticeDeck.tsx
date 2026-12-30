@@ -27,7 +27,8 @@ export function NoticeDeck({ rows, now, current, additions, floating, compact, l
   const next = rows[position + 1]
   const multi = rows.length > 1
   const { label, breakdown } = noticeSummary(rows)
-  const compactLabel = label + (additions.size > 0 ? ' · 新增 ' + additions.size : '')
+  const urgent = rows.filter(row => row.kind === '紧急' && row.unread).length
+  const compactLabel = (urgent ? '紧急 ' + urgent + ' · ' : '') + label + (additions.size > 0 ? ' · 新增 ' + additions.size : '')
   const list = useRef<HTMLDivElement>(null)
   const card = useRef<HTMLDivElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
