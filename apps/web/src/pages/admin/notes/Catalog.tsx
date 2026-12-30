@@ -36,9 +36,10 @@ import { Preview } from './Preview'
 const icons = [LayoutGrid, Lightbulb, CalendarDays, RefreshCw, Search, Goal, Waypoints]
 const choices = Object.keys(templates) as TemplateId[]
 
-export function Loading() {
+export function Loading({ message }: { message?: string }) {
   return (
-    <div role="status" aria-label="正在加载笔记" className="flex flex-col gap-3">
+    <div role="status" aria-label={message ?? '正在加载笔记'} className="flex flex-col gap-3">
+      {message && <p className="text-sm text-muted-foreground">{message}</p>}
       {[1, 2, 3].map((i) => (
         <Skeleton className="h-24" key={i} />
       ))}

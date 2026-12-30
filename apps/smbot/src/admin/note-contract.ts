@@ -44,7 +44,7 @@ export interface NoteRow {
 
 export const noteOperations = ["catalog", "archive", "detail", "save", "metadata", "delete"] as const
 export type NoteOperation = (typeof noteOperations)[number]
-export const noteResults = ["ok", "network", "http", "invalid_response", "unexpected"] as const
+export const noteResults = ["ok", "network", "http", "invalid_response", "unexpected", "timeout"] as const
 export type NoteAttempt = { result: (typeof noteResults)[number]; status?: number; ms: number }
 
 /** 个人笔记扩展的正文块。表格只保存单元格内容，目录每次由标题计算。 */

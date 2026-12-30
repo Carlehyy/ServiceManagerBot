@@ -285,7 +285,7 @@ it("浏览器报告仅允许同源普通成员提交固定字段，按成员限�
     trace: "abcdef0123456789",
     operation: "detail",
     online: true,
-    attempts: [{ result: "network", ms: 5 }],
+    attempts: [{ result: "timeout", ms: 8000 }],
   }
   const post = (payload: object, member = "1", origin?: string) =>
     app.inject({
@@ -307,6 +307,7 @@ it("浏览器报告仅允许同源普通成员提交固定字段，按成员限�
   expect((await post(report)).statusCode).toBe(429)
   expect((await post(report, "2")).statusCode).toBe(204)
   expect(output.mock.calls[0]![0]).toContain('"source":"browser"')
+  expect(output.mock.calls[0]![0]).toContain('"result":"timeout"')
 })
 
 it("文档支持一级标题、勾选状态、表格与目录，跨重启可搜索，拒绝非法结构和嵌套媒体", async () => {

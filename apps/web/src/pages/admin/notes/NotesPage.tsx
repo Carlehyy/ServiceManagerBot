@@ -314,7 +314,7 @@ function Detail({ hash, username }: { hash: string; username: string }) {
         <Retry {...error} retry={() => setRetry((r) => r + 1)} />
       ) : (
         <div className="w-full">
-          <Loading />
+          <Loading message="正在打开笔记" />
         </div>
       )}
     </div>
