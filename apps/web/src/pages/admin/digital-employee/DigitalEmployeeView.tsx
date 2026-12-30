@@ -195,7 +195,7 @@ function QuotedMessage({ value, remove, locate }: { locate?: () => void; value: 
 
 function ChatMessageRow({ question, agent, locate, quote, branch, regenerate, ownerAgent, message, waiting, answered, latest, runtimeError, onRetry, retryDisabled }: { question?: string; agent: DigitalEmployeeAgent | null; locate?: () => void; quote?: () => void; branch?: () => void; regenerate?: () => void; ownerAgent?: string; message: DigitalEmployeeMessage; waiting: boolean; answered: DigitalEmployeeAsk[]; latest: boolean; runtimeError?: string | null; onRetry?: () => void; retryDisabled?: boolean }) {
   const mine = message.role === 'user'
-  const parts = splitAttachments(message.text)
+  const parts = message.desktop ? { paths: [], text: message.text } : splitAttachments(message.text)
   const quoted = splitQuote(parts.text)
   const unsent = !mine && message.status === 'interrupted' && /^(请将目标电脑上的 Daemon 升级到 [\d.]+ 或更高版本|电脑不可用或助手权限已变化)，本轮未发送$/.test(message.text)
   if (unsent) message = { ...message, status: 'failed' }
@@ -226,10 +226,11 @@ function ChatMessageRow({ question, agent, locate, quote, branch, regenerate, ow
             <Clock className="size-3" />用时 {elapsed}
           </span>}
           <AssistantBody question={question} message={{ ...message, text: display }} waiting={waiting} />
-          {showFooter && ownerAgent && message.status === 'complete' && <MessageDeliveries
+          {showFooter && !message.desktop && ownerAgent && message.status === 'complete' && <MessageDeliveries
             agent={ownerAgent} cid={message.conversationId} mid={message.id} text={message.text} />}
         </>}
         <MessageFooter aria-hidden={!showFooter} className={cn('gap-1', !showFooter && 'invisible')}>
+          {message.desktop && <span>桌面同步</span>}
           <time dateTime={new Date(message.createdAt * 1000).toISOString()}>{messageTime(message.createdAt)}</time>
           {!showFooter && <Button type="button" variant="ghost" size="icon-xs" disabled><Spinner /></Button>}
           {showFooter && message.text && <CopyButton text={message.text} mine={mine} />}
@@ -427,7 +428,30 @@ const sessionNotices = new Map([
   ['platform', ['平台正在处理此会话', '等待本轮结果同步后即可继续。']],
 ])
 
+export type Collaboration = {
+  available: boolean
+  enabled: boolean
+  revision: string | null
+  eventId: number
+  automatic: boolean
+  reason?: string
+  since?: number
+}
+
+const desktopReasons = new Map([
+  ['running', '桌面端正在生成回复'],
+  ['approval', '请在桌面端确认审批'],
+  ['input', '桌面端正在等待输入'],
+  ['queued', '桌面端还有排队消息'],
+  ['visible', '桌面端已打开此会话'],
+  ['writer', '其他进程持有会话写入权'],
+  ['directory', '原会话的工作目录已变化'],
+  ['syncing', '正在同步桌面问答'],
+])
+
 interface ConversationViewProps {
+  collaboration?: Collaboration
+  onSync?: (enabled: boolean) => void
   control?: string
   noticeSlot?: NoticeTarget
   jump?: { id: string }
@@ -497,7 +521,7 @@ const stopNotices = new Map([
   ['employee_stop_waiting', '尚未确认停止，正在核对目标电脑'],
 ])
 
-export function ConversationView({ control, notice: commandNotice, noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
+export function ConversationView({ collaboration, onSync, control, notice: commandNotice, noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -531,8 +555,15 @@ export function ConversationView({ control, notice: commandNotice, noticeSlot, j
   const composerLocked = !!stopping || held || creating || uploading || Boolean(readOnly) || !agent || agentBlock !== null || loading || Boolean(error)
   const notice = control && !agentBlock && !required && !(control === 'platform' && active)
     ? sessionNotices.get(control) : undefined
+  const mirror = collaboration?.enabled
+  const syncing = control === 'changed' && collaboration?.reason === 'syncing'
+  const desktopQueue = !active && mirror && collaboration?.available && (control === 'desktop' || syncing || control === 'checking')
+  const canConfigure = collaboration && onSync && (mirror || (collaboration.available && !active && !agentBlock &&
+    (control === 'ready' || control === 'changed' || control === 'desktop')))
+  const visible = collaboration?.reason === 'visible'
+  const reason = notice && (control === 'desktop' || control === 'changed') && desktopReasons.get(collaboration?.reason ?? '')
   const canSend = !notice && !required && !composerLocked && !sending && !active && hasInput
-  const canQueue = !notice && !required && !composerLocked && !sending && active && hasInput
+  const canQueue = (!!desktopQueue || (!notice && active)) && !required && !composerLocked && !sending && hasInput
   const readPositionId = conversation ? positions?.[conversation.id] ?? '' : ''
   const anchorMessageId = windowed.browsing || windowed.hit ? undefined : selectVisibleReadCandidate(messages, unreadMessageId ? [unreadMessageId] : [], readPositionId, consumedAnchorId)
   const positioningVisibility = anchorMessageId ? '[content-visibility:visible]' : undefined
@@ -858,11 +889,19 @@ export function ConversationView({ control, notice: commandNotice, noticeSlot, j
           <AlertTitle>命令仍在执行</AlertTitle>
           <AlertDescription>已连续 1 小时没有新输出。可以继续等待，或点「中断生成」停止本轮。</AlertDescription>
         </Alert>}
-      {notice && <Alert variant="warning" role="status">
+      {notice && <Alert variant={desktopQueue ? "info" : "warning"} role="status">
         <Lock aria-hidden />
-        <AlertTitle>{notice[0]}</AlertTitle>
-        <AlertDescription>{notice[1]}</AlertDescription>
+        <AlertTitle>{reason || notice[0]}{control === 'desktop' && collaboration?.since
+          ? ' · ' + new Date(collaboration.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' 起' : ''}</AlertTitle>
+        <AlertDescription>{visible && '请在桌面端切换到其他会话。'}{desktopQueue
+          ? '可以排队，原会话空闲且同步完成后按顺序发送。' : notice[1]}</AlertDescription>
       </Alert>}
+      {canConfigure && <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
+        <span>{mirror ? '本会话已开启桌面问答同步' : '开启后，上次对齐以来的桌面问答将保存到本会话。'}</span>
+        <Button type="button" variant="ghost" size="xs" disabled={sending} onClick={() => onSync?.(!mirror)}>
+          {mirror ? '停止同步' : '同步桌面消息'}
+        </Button>
+      </div>}
       {sending && <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
         <Spinner />{active ? '正在提交消息…' : '正在发送…'}
       </span>}
@@ -883,8 +922,8 @@ export function ConversationView({ control, notice: commandNotice, noticeSlot, j
         <CardContent className="flex max-h-40 flex-col gap-2 overflow-y-auto">
           <div className="flex items-center gap-2">
             <Clock aria-hidden className="size-4 text-muted-foreground" />
-            <span>{active && !stopping ? '本轮结束后自动发送' : '等待发送'} · {queue.length}</span>
-            {!active && queue[0]?.clientMessageId && <Button type="button" size="sm" disabled={!!notice || !!required || sending || composerLocked} onClick={onResumeQueue}>继续发送</Button>}
+            <span>{active && !stopping ? '本轮结束后自动发送' : collaboration?.automatic ? '同步后自动发送' : '等待发送'} · {queue.length}</span>
+            {!active && !collaboration?.automatic && queue[0]?.clientMessageId && <Button type="button" size="sm" disabled={!!notice || !!required || sending || composerLocked} onClick={onResumeQueue}>继续发送</Button>}
           </div>
           {queue.map((item, index) => <div key={item.clientMessageId} className="flex items-center gap-2">
             <span className="text-xs text-muted-foreground">{index + 1}</span>
@@ -939,7 +978,9 @@ export function ConversationView({ control, notice: commandNotice, noticeSlot, j
           <ContextRing key={conversation?.id ?? agent?.id} usage={conversation?.usage} empty={!liveMessages.length && !loading && !error}
             unsupported={agent?.description === 'OpenBot'} compacting={compacting} compactDisabled={compactDisabled}
             onCompact={compact && agent?.shared === false && agent.description !== 'OpenBot' ? onCompact : undefined} />
-          {active ? <Button className="rounded-full" type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling || !!stopping} onClick={onCancel}>
+          {desktopQueue ? <Button type="button" size="sm" disabled={!canQueue} onClick={() => onQueue?.('tail')}>
+            <Send aria-hidden />排队发送
+          </Button> : active ? <Button className="rounded-full" type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling || !!stopping} onClick={onCancel}>
             {cancelling ? <Spinner /> : <Square aria-hidden />}
           </Button> : <Button className="rounded-full" type="submit" size="icon" aria-label="发送" title="发送"
             variant={canSend ? 'default' : 'secondary'} aria-disabled={!canSend} disabled={!!notice || !!required || composerLocked || sending}>

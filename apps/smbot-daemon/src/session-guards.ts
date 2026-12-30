@@ -88,6 +88,12 @@ export function recoveryAlias(root: string, alias: string) {
   return resolveAlias(join(root, ".zcode", "v2"),alias)
 }
 
+export function desktopAlias(alias: string, cwd: string) {
+  const original = resolveAlias(aliasDirectory(),alias)
+  if (relative(realpathSync(original.cwd), realpathSync(cwd)) !== "") throw new AcpError("zcode_binding_invalid")
+  return original.backend
+}
+
 function verifyAlias(db: DatabaseSync, dir: string, scope: string, alias: string, cwd: string) {
   const {backend, cwd: original} = resolveAlias(dir,alias)
   if (relative(realpathSync(original), realpathSync(cwd)) !== "") throw new AcpError("zcode_binding_invalid")

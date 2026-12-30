@@ -645,3 +645,47 @@ it("首次升级交付文件前备份旧会话库，重开时不重复备份", a
     expect(copy.prepare("PRAGMA quick_check").get()?.quick_check).toBe("ok")
   } finally { copy.close() }
 })
+
+it("imports one verified desktop pair atomically across reconnect, revocation and replay", () => {
+  const db = tempDbFile()
+  let store = new DigitalEmployeeStore(db)
+  const { id } = store.create(42, "agent")
+  store.bind(id, "scope")
+  const revision = store.configureSync(id, "scope", true, null)!
+  const pair = { id: crypto.randomUUID(), question: "local", answer: "reply" }
+  const cursor = { revision }
+  expect(store.importDesktop(id, "other", cursor, pair)).toBe(false)
+  expect(store.importDesktop(id, "scope", cursor, pair)).toBe(true)
+  store.close()
+  store = new DigitalEmployeeStore(db)
+  expect(store.importDesktop(id, "scope", cursor, pair)).toBe(false)
+  expect(store.importDesktop(id, "scope", { revision, ack: pair.id }, pair)).toBe(false)
+  expect(store.configureSync(id, "scope", false, null)).toBeUndefined()
+  expect(store.configureSync(id, "scope", false, revision)).toBeTruthy()
+  expect(store.importDesktop(id, "scope", { revision, ack: pair.id }, { ...pair, id: crypto.randomUUID() })).toBe(false)
+  expect(store.messages(id).every(m => m.desktop && !m.clientMessageId)).toBe(true)
+  expect(store.portraitMessages(42,["agent"])).toEqual([])
+  expect(store.messages(id).map(m => [m.role,m.content])).toEqual([["user","local"],["assistant","reply"]])
+  expect(store.queue(id)).toEqual([])
+  expect(store.pendingTurns()).toEqual([])
+  store.close()
+})
+
+it("rolls back both desktop messages, their events and the ack on an interrupted import",()=>{
+  const s=new DigitalEmployeeStore()
+  try {
+    const {id}=s.create(1,"agent")
+    s.bind(id,"scope")
+    const revision=s.configureSync(id,"scope",true,null)!
+    const pair={id:crypto.randomUUID(),question:"first",answer:"second"}
+    const before=s.latestEventId(id)
+    s.db.exec("CREATE TRIGGER reject_answer BEFORE INSERT ON digital_employee_messages WHEN NEW.role='assistant' BEGIN SELECT RAISE(ABORT,'full'); END;")
+    expect(()=>s.importDesktop(id,"scope",{revision},pair)).toThrow("full")
+    expect(s.messages(id)).toEqual([])
+    expect(s.latestEventId(id)).toBe(before)
+    expect(s.collaboration(id)?.ack).toBeUndefined()
+    s.db.exec("DROP TRIGGER reject_answer")
+    expect(s.importDesktop(id,"scope",{revision},pair)).toBe(true)
+    expect(s.messages(id)).toHaveLength(2)
+  } finally {s.close()}
+})

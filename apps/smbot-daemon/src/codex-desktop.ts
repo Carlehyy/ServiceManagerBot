@@ -1,4 +1,4 @@
-import { changed, digestText, type SessionHead } from "./session-control.js"
+import { changed, following, digestText, type SessionHead } from "./session-control.js"
 import { execFile } from "node:child_process"
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
@@ -76,6 +76,11 @@ export async function inspectWriter(threadId: string): Promise<"free" | "other" 
 
 // Only the existing, verified service may receive a turn. Never start a reader,
 // navigate the GUI or launch the application to resolve a writer conflict.
+export async function readIdleDesktop(threadId: string) {
+  if (desktopMode("codex") === "off" || !await codexDesktopConnected()) throw busy()
+  return sharedCodexClient(join(desktopHome(threadId),"app-server-control","app-server-control.sock"))
+}
+
 export async function openSharedDesktop(threadId: string): Promise<DesktopClient> {
   if (desktopMode("codex") === "off") throw busy()
   const owner = await inspectWriter(threadId)
@@ -120,7 +125,7 @@ export async function withEmployeeWriter(
 
 export const threadInfo = z.object({ thread: z.object({
   id: z.string(), cwd: z.string(), path: z.string().nullish(), model: z.string().nullable(), reasoningEffort: z.string().nullable(),
-  status: z.object({ type: z.string() }).optional(),
+  status: z.object({ type: z.string(), activeFlags:z.array(z.string()).optional() }).optional(),
 }) })
 // thread/read omits live permissions. Only the already verified desktop
 // writer may return these settings. Never supply resume overrides or history.
@@ -151,9 +156,11 @@ const input = z.tuple([z.object({ type: z.literal("text"), text: z.string() })])
 
 // The app-server pages newest first. Never infer ownership from the text of
 // the last message alone, and never accept a truncated or looping cursor.
-export async function desktopHistory(client: DesktopClient, threadId: string, previous: SessionHead, signal?: AbortSignal, requestId?: string) {
+export async function desktopHistory(client: DesktopClient, threadId: string, previous: SessionHead, signal?: AbortSignal, requestId?: string, mirror = false) {
   const seen = new Set<string>()
   const digests: string[] = []
+  const history: Parameters<typeof following>[1] = []
+  let bytes = 0
   let cursor: string | undefined
   let latest: string | undefined
   for (let i = 0; i < 64; i++) {
@@ -170,12 +177,20 @@ export async function desktopHistory(client: DesktopClient, threadId: string, pr
       const text = input.safeParse(users[0]?.content).data?.[0].text
       if (users.length !== 1 || !text || turn.status !== "completed" || turn.error != null) throw changed()
       const digest = digestText(text)
-      if (!latest && (previous.digest !== digest || previous.client && users[0]?.clientId !== previous.client)) throw changed()
+      if (mirror) {
+        const finals = turn.items.filter(i => i.type === "agentMessage" && i.phase === "final_answer" && !i.delivery)
+        const answer = finals.length === 1 ? finals[0]?.text : undefined
+        bytes += text.length + (answer?.length ?? 0)
+        if (bytes > 8*1024*1024) throw changed()
+        history.push({question:text,answer,client:users[0]?.clientId})
+      }
+      if (!mirror && !latest && (previous.digest !== digest || previous.client && users[0]?.clientId !== previous.client)) throw changed()
       latest ??= turn.id
       digests.push(digest)
     }
     if (!nextCursor) {
       const chain = digests.reverse().reduce(appendUserDigest, "")
+      if (mirror) return { latest, chain, delta: following(previous,history.reverse()) }
       if (previous.event || previous.chain && chain !== previous.chain) throw changed()
       return { latest, chain }
     }

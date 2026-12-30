@@ -1,3 +1,4 @@
+import { z } from "zod"
 import { chartGuidance } from "../chart-guidance.js"
 import { registerDeliveries, savedDelivery } from "./employee-deliveries.js"
 import { posix, win32 } from "node:path"
@@ -17,7 +18,7 @@ import type { AcpConnection, AcpElicitationRequest } from "../agent/acp/stdio.js
 import { registerOpenBot, StopUnconfirmed, type EmployeeAgent } from "./openbot.js"
 import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
 import type { AdminDeps } from "./routes.js"
-import { DigitalEmployeeStore, type EmployeeAsk, type EmployeeConversation, type EmployeeEvent, type EmployeeMessage } from "./digital-employee-store.js"
+import { DESKTOP_HANDOFF_MS, DigitalEmployeeStore, type EmployeeAsk, type EmployeeConversation, type EmployeeEvent, type EmployeeMessage } from "./digital-employee-store.js"
 import { ACTIVITY_RANGE_MAX_DAYS, parseActivityRange } from "./employee-activity-range.js"
 import { recordAdminAudit } from "./audit.js"
 import { log } from "../logger.js"
@@ -919,6 +920,23 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     return { queue: store.queue(scope.conversation.id), events, lastEventId: fetched.at(-1)?.id ?? after, hasMore: fetched.length === POLL_MAX, status: store.get(scope.conversation.id, scope.conversation.ownerId)?.status ?? "idle" }
   })
 
+  app.post<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/collaboration", async (req, reply) => {
+    const scope = conversationScope(req,reply,req.params.id)
+    if (!scope) return
+    const {conversation:c, agent, who} = scope
+    if (agent.ownerId !== who.userId) return reply.code(404).send({error:NO_CONVERSATION})
+    const body = z.strictObject({enabled:z.boolean(),revision:z.uuid().nullable()}).safeParse(req.body)
+    if (!body.success) return reply.code(400).send({error:"同步设置无效"})
+    const binding = store.binding(c.id)
+    const {enabled,revision} = body.data
+    if (!binding || (enabled && (!scope.usable || c.archived || !runtime.turns?.collaboration(c)?.available ||
+        !["desktop","changed","ready"].includes(runtime.turns.sessionOwnership(c) ?? ""))))
+      return reply.code(409).send({error:"请等待原会话连接并完成检查"})
+    if (!store.configureSync(c.id,binding,enabled,revision))
+      return reply.code(409).send({error:"同步设置已变化，请刷新后重试"})
+    return {ok:true}
+  })
+
   app.get<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/settings", async (req, reply) => {
     const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
@@ -927,6 +945,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       return reply.code(404).send({ error: NO_CONVERSATION })
     const control = runtime.turns?.sessionOwnership(c)
     return { model: c.model, thought: c.thought, settingsAt: c.settingsAt, control,
+      collaboration: runtime.turns?.collaboration(c),
       watching: !!control && control !== "background" || !!runtime.turns?.settingsTarget(c) }
   })
 
@@ -982,6 +1001,25 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       return { queue: store.queue(id), conversation: scope.conversation }
     }
     const control = runtime.turns?.sessionOwnership(scope.conversation)
+    const sync = store.collaboration(id)
+    if (sync?.enabled) {
+      const target = runtime.turns?.settingsTarget(scope.conversation)
+      const detail = runtime.turns?.collaboration(scope.conversation)
+      if (!detail?.available || !target?.policy || !target.generation || target.scope !== sync.scope ||
+          !control || control === "background" || mode !== "tail")
+        return reply.code(409).send({error:"等待原会话连接，协同时仅支持顺序发送"})
+      if (body.resume === undefined && (control === "desktop" || control === "checking" || control === "ready" ||
+          control === "changed" && detail.reason === "syncing")) {
+        const result = store.enqueue(id,clientMessageId,text,mode,{
+          revision:sync.revision,scope:target.scope,nodeId:target.nodeId,generation:target.generation,
+          policy:target.policy,username:req.authUser!.username,
+        })
+        if (result === "full") return reply.code(429).send({error:"排队消息已达 20 条"})
+        if (!head) runtime.turns?.refreshOwnership(scope.conversation)
+        return {queue:store.queue(id),conversation:scope.conversation}
+      }
+      if (control !== "ready" || store.handoffs(id).length) return reply.code(409).send({error:"请等待桌面端释放会话并完成同步"})
+    }
     if (control === "desktop" || control === "offline" || control === "changed" || control === "uncertain") {
       const messages = {
         desktop: "桌面端正在使用此会话，请稍后再试。",
@@ -1422,7 +1460,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         if (binding && binding !== target.scope || row.wasBound && !binding) return
         return prepareStart(agent,c,user,target,row.id,row.deadline,!!row.wasBound)
       },
-      conversationId => {
+      (conversationId, probedAt) => {
         for (const row of store.handoffs(conversationId)) {
           if (activeRuns.has(row.conversationId)) continue
           const current = turns.current(row)
@@ -1439,6 +1477,22 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
               target.nodeId !== row.nodeId) {
             store.dropHandoff(row.id)
             continue
+          }
+          const sync = store.collaboration(c.id)
+          if (row.id.startsWith("desktop:") && (!sync?.enabled || row.id !== "desktop:" + sync.revision)) {
+            store.dropHandoff(row.id)
+            continue
+          }
+          if (sync?.enabled) {
+            // The advisory cache can predate a simultaneous desktop send. A
+            // timer may request inspection but only a fresh response can start
+            // a turn. Allow a just-opened observer to publish its presence.
+            if (sync.scope !== target.scope || !turns.collaboration(c)?.available) continue
+            if (probedAt === undefined) {
+              turns.sessionOwnership(c)
+              continue
+            }
+            if (row.id.startsWith("desktop:") && probedAt < row.expires - DESKTOP_HANDOFF_MS + 750) continue
           }
           launch(agent,c,next.text,next.clientMessageId,row.username)
         }
@@ -1502,7 +1556,7 @@ function publicRunError(error: unknown): string {
 }
 
 function publicMessage(message: EmployeeMessage) {
-  return { ...(message.quoteId ? { quoteId: message.quoteId } : {}), id: message.id, conversationId: message.conversationId, ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}), elapsedMs: message.elapsedMs, role: message.role, text: message.status === "running" ? "" : message.content, status: message.status, createdAt: message.createdAt }
+  return { ...(message.desktop ? {desktop:true} : {}), ...(message.quoteId ? { quoteId: message.quoteId } : {}), id: message.id, conversationId: message.conversationId, ...(message.clientMessageId ? { clientMessageId: message.clientMessageId } : {}), elapsedMs: message.elapsedMs, role: message.role, text: message.status === "running" ? "" : message.content, status: message.status, createdAt: message.createdAt }
 }
 function publicAsk(ask: EmployeeAsk) {
   const payload = asRecord(ask.payload)

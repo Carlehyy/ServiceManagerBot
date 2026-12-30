@@ -4,7 +4,8 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import * as zlib from "node:zlib"
 import { afterEach, expect, it } from "vitest"
-import { captureNative, readNative } from "../src/native-recovery.js"
+import { digestText, nextHead } from "../src/session-control.js"
+import { harnessDelta, zcodeDelta, captureNative, readNative } from "../src/native-recovery.js"
 import { turnCommand, turnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import { randomUUID } from "node:crypto"
 
@@ -132,6 +133,22 @@ it("ZCode 校验原生轮次、空闲、用户父消息、终止原因和会话�
     const read = () => readNative(root, "zcode", "s", proof)
     db.prepare("INSERT INTO turn_usage VALUES('s','turn',?,?, 'completed',0,NULL,'u')").run(Date.now(), Date.now())
     expect(read()).toBe("answer")
+    const head = nextHead("input", "")
+    const mirror = () => zcodeDelta(join(root, ".zcode"), "s", root, head)
+    expect(mirror()).toBeUndefined()
+    db.exec(`
+      INSERT INTO message VALUES('s','human',3,'{"role":"user"}'),('s','hidden',4,'{"role":"user","synthetic":true}'),
+        ('s','bot',5,'{"role":"assistant","parentID":"human","finish":"stop"}');
+      INSERT INTO part VALUES('s','human',1,'{"type":"text","text":"visible"}'),('s','hidden',1,'{"type":"text","text":"private"}'),
+        ('s','bot',1,'{"type":"reasoning","text":"secret"}'),('s','bot',2,'{"type":"text","text":"public"}');`)
+    expect(mirror).toThrow()
+    db.exec("INSERT INTO turn_usage VALUES('s','two',1,2,'completed',0,NULL,'human')")
+    expect(mirror()).toEqual({ question: "visible", answer: "public", next: nextHead("visible", head.chain!) })
+    db.exec("UPDATE message SET data=json_set(data,'$.parentID','other') WHERE id='bot'")
+    expect(mirror).toThrow()
+    db.exec(
+      "DELETE FROM message WHERE sequence>2; DELETE FROM part WHERE message_id IN ('human','hidden','bot'); DELETE FROM turn_usage WHERE turn_id='two'",
+    )
     db.exec("INSERT INTO session_runtime_presence VALUES('s')")
     expect(read()).toBeUndefined()
     db.exec("DELETE FROM session_runtime_presence; UPDATE turn_usage SET cancelled_by_user=1")
@@ -182,4 +199,51 @@ it("恢复请求不接受旧协议、无代次或带终态正文的伪造预备�
   expect(turnCommand.safeParse(start).success).toBe(true)
   expect(turnCommand.safeParse({ ...start, resumeSeq: 1 }).success).toBe(false)
   expect(turnCommand.safeParse({ ...start, recoverable: true }).success).toBe(false)
+})
+
+it.skipIf(!zlib.zstdCompressSync)("Harness desktop delta requires original cursor and complete visible text", () => {
+  const root = workspace(),
+    id = randomUUID(),
+    dir = join(root, "sessions", "project", id)
+  mkdirSync(dir, { recursive: true })
+  const header = { type: "session", id, version: 4, cwd: root, delegationDepth: 0 }
+  const turn = (turn: number, text: string) => [
+    { type: "turn/start", data: { turn } },
+    { type: "user/message", data: { source: { kind: "user" }, content: [{ type: "text", text }] } },
+    {
+      type: "user/message",
+      data: { source: { kind: "runtime-context" }, content: [{ type: "text", text: "hidden" }] },
+    },
+    {
+      type: "assistant/message",
+      data: {
+        turn,
+        step: 1,
+        message: {
+          role: "assistant",
+          content: [
+            { type: "reasoning", text: "secret" },
+            { type: "text", text: "reply" },
+          ],
+        },
+      },
+    },
+    { type: "turn/end", data: { turn, reason: { kind: "completed" } } },
+  ]
+  const entries = [...turn(1, "initial"), ...turn(2, "visible")].map((v, seq) => ({ ...v, seq }))
+  const head = {
+    digest: digestText("initial"),
+    client: null,
+    event: digestText(JSON.stringify([id, 2, entries[2]!.type, entries[2]!.data])),
+  }
+  const read = (rows: unknown[]) => {
+    writeFileSync(join(dir, "session.v4.jsonl.zstd"), zlib.zstdCompressSync(serialize([header, ...rows])))
+    return harnessDelta(root, id, root, head)
+  }
+  expect(read(entries.slice(0, 5))).toBeUndefined()
+  expect(read(entries)).toMatchObject({ question: "visible", answer: "reply" })
+  expect(() => read(entries.slice(0, -1))).toThrow()
+  expect(() => read(entries.filter((e) => e.seq !== 7))).toThrow()
+  expect(() => read(entries.map((e) => (e.seq === 2 ? { ...e, data: {} } : e)))).toThrow()
+  expect(() => read(entries.map((e) => (e.seq === 8 ? { ...e, type: "tool/result" } : e)))).toThrow()
 })

@@ -18,7 +18,7 @@ import { EMPLOYEE_IDLE_MS, TURN_RECOVERY_MS, TURN_LEASE_MS, nativeTurnScope, tur
 import type { Logger } from "./log.js"
 import { employeeMode, isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
 import { desktopMode, recoverAgentInputs, sessionRoot, type DesktopMode } from "./background.js"
-import { recoverDesktopResult, codexDesktopConnected, desktopTurn, desktopHistory, threadInfo, queue, openSharedDesktop, withEmployeeWriter, inspectWriter, type DesktopClient } from "./codex-desktop.js"
+import { recoverDesktopResult, codexDesktopConnected, desktopTurn, desktopHistory, readIdleDesktop, threadInfo, queue, openSharedDesktop, withEmployeeWriter, inspectWriter, type DesktopClient } from "./codex-desktop.js"
 import { DesktopSettings } from "./desktop-settings.js"
 import { CodexSettings } from "./codex-settings.js"
 import { hasCodexGrant, checkCodexOwner, loadCodexSession, personalBinding } from "./codex-session.js"
@@ -117,7 +117,7 @@ export class TurnRunner {
       : !!this.live?.connected(preset)
   }
   private readonly inspecting = new Set<string>()
-  async inspectSession(q: SessionCheck): Promise<SessionState["state"] | undefined> {
+  async inspectSession(q: SessionCheck, detail: Pick<SessionState,"reason"|"pair"> = {}): Promise<SessionState["state"] | undefined> {
     const { scope, ownerId, agentId, hostId, conversationId, preset, cwd } = q
     const generation = this.options.pairingGeneration?.()
     if (this.closed || !generation || nativeTurnScope(conversationId, ownerId, ownerId, agentId, hostId,
@@ -130,22 +130,55 @@ export class TurnRunner {
     this.inspecting.add(scope)
     let client: DesktopClient | undefined
     try {
-      const head = this.control.read(scope)
       if (!await this.connected(preset)) return "offline"
-      if (preset !== "codex") return this.live?.inUse(scope) ? "desktop" : "ready"
-      if (typeof native !== "string") return "ready"
-      const writer = await (this.options.inspectWriter ?? inspectWriter)(native)
-      if (writer === "free") return "ready"
-      if (writer === "other") return "desktop"
-      client = await (this.options.desktop ?? openSharedDesktop)(native)
-      const { thread } = threadInfo.parse(await client.call("thread/read", { threadId: native }))
-      if (thread.id !== native || thread.cwd !== cwd || thread.status?.type !== "idle") return "desktop"
-      if (!queue.safeParse(await client.call("thread/queue/list", { threadId: native, limit: 1 })).success) return "desktop"
-      if (head) await desktopHistory(client, native, head, AbortSignal.timeout(3000))
+      if (typeof native !== "string") return q.mirror ? "changed" : "ready"
+      const head = q.mirror ? this.control.resume(scope,native,q.mirror) : this.control.read(scope)
+      const busy = (reason: SessionState["reason"]) => { detail.reason = reason; return "desktop" as const }
+      let delta
+      if (preset !== "codex") {
+        if (q.mirror && head) {
+          const read = connectors[preset].readObserver
+          if (!read) throw changed()
+          delta = read(this.db, scope, native, cwd, head)
+        }
+        if (!delta && this.live?.inUse(scope)) return busy("visible")
+      } else {
+        const writer = await (this.options.inspectWriter ?? inspectWriter)(native)
+        if (writer === "free" && !q.mirror) return "ready"
+        if (writer === "other") return busy("writer")
+        client = await (this.options.desktop ?? (writer === "free" ? readIdleDesktop : openSharedDesktop))(native)
+        const { thread } = threadInfo.parse(await client.call("thread/read", { threadId: native }))
+        if (thread.id !== native || thread.cwd !== cwd) { detail.reason = "directory"; return "changed" }
+        if (thread.status?.type !== "idle" && !(writer === "free" && thread.status?.type === "notLoaded")) {
+          const flags = thread.status?.activeFlags
+          return busy(flags?.includes("waitingOnApproval") ? "approval" : flags?.includes("waitingOnUserInput")
+            ? "input" : thread.status?.type === "active" ? "running" : "writer")
+        }
+        if (!queue.safeParse(await client.call("thread/queue/list", { threadId: native, limit: 1 })).success)
+          return busy("queued")
+        if (head) delta = (await desktopHistory(client,native,head,AbortSignal.timeout(3000),undefined,!!q.mirror)).delta
+      }
+      if (this.closed || generation !== this.options.pairingGeneration?.() || [...this.jobs.values()].some(job => job.state.scope === scope))
+        return "checking"
+      if (delta && head && q.mirror) {
+        detail.pair = this.control.offer(scope,native,head,delta)
+        detail.reason = "syncing"
+        return "changed"
+      }
+      this.control.read(scope)
       return "ready"
     } catch (error) {
-      if (error instanceof AcpError && error.code === "desktop_history_changed") return "changed"
       if (error instanceof AcpError && error.code === "desktop_unconfirmed") return "uncertain"
+      // An observer can see the native journal between a user event and its
+      // final reply. Keep the writer blocked and revalidate after release.
+      if (preset !== "codex" && this.live?.inUse(scope)) {
+        detail.reason = "visible"
+        return "desktop"
+      }
+      if (error instanceof AcpError && error.code === "desktop_history_changed") {
+        detail.reason = "history"
+        return "changed"
+      }
       return "checking"
     } finally {
       this.inspecting.delete(scope)

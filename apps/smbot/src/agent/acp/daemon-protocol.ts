@@ -340,6 +340,7 @@ export interface DaemonHelloFrame {
   commandMonitoring?: true
   sessionControls?: true
   sessionOwnership?: true
+  sessionSync?: true
   desktopSettings?: true
   codexSettings?: true
   turns?: true
@@ -414,6 +415,7 @@ export interface DaemonWelcomeFrame {
   telemetry?: true
   modelChanges?: true
   sessionOwnership?: true
+  sessionSync?: true
   desktopSettings?: true
   codexSettings?: true
   turns?: true

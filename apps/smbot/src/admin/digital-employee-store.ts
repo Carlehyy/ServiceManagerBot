@@ -1,3 +1,4 @@
+import type { DesktopPair, SessionCheck } from "../agent/acp/turn-protocol.js"
 import { deliverySchema, indexOutputs } from "./employee-deliveries.js"
 import { deliveryRefs, type Output } from "../agent/acp/deliveries.js"
 import { DatabaseSync } from "node:sqlite"
@@ -37,6 +38,7 @@ export interface EmployeeConversation {
   queueStamp?: string
 }
 export interface EmployeeMessage {
+  desktop?: true
   id: string
   conversationId: string
   clientMessageId?: string
@@ -139,6 +141,10 @@ CREATE TABLE IF NOT EXISTS digital_employee_dispatch (
   message_id TEXT PRIMARY KEY REFERENCES digital_employee_turns(message_id) ON DELETE CASCADE,
   request_hash TEXT NOT NULL DEFAULT '', was_bound INTEGER NOT NULL, policy TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS digital_employee_sync (
+  conversation_id TEXT PRIMARY KEY REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL, revision TEXT NOT NULL, enabled INTEGER NOT NULL, ack TEXT
+);
 CREATE TABLE IF NOT EXISTS digital_employee_handoffs (
   conversation_id TEXT PRIMARY KEY REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
   message_id TEXT NOT NULL, queue_seq INTEGER UNIQUE NOT NULL REFERENCES digital_employee_queue(seq) ON DELETE CASCADE,
@@ -203,6 +209,8 @@ SELECT c.parent_id, c.fork_id, c.read_reply_id, c.cwd, c.settings_at, c.thought,
     ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS preview
 FROM digital_employee_conversations c WHERE c.owner_id=? ORDER BY c.updated_at DESC, c.id DESC
 `
+
+export const DESKTOP_HANDOFF_MS = 24 * 3600_000
 
 export class DigitalEmployeeStore {
   readonly failedDeliveries = new Set<string>()
@@ -436,7 +444,7 @@ export class DigitalEmployeeStore {
     const end = range ? Date.parse(range.to) / 1000 - 28800 + 86400 : midnight + 86400
     const ids = JSON.stringify(visibleAgents)
     // startTurn 同一事务、同一时刻依次写入带 client_message_id 的问题与回复。
-    // branch 不复制 client_message_id，即使原会话已删除，也能剔除分支里的历史副本。
+    // 分支不复制发送请求 ID。桌面导入只保留来源标记，两者都不计入平台执行。
     const days = this.db.prepare(`
       WITH messages AS (
         SELECT c.agent_id AS agentId, c.id AS cid, m.role, m.status, m.elapsed_ms, m.created_at,
@@ -449,7 +457,7 @@ export class DigitalEmployeeStore {
         SELECT *, first_value(CASE WHEN status='failed' THEN cid END) OVER (
           PARTITION BY agentId, date ORDER BY (status='failed') DESC, created_at DESC, cid
         ) AS failedConversation
-        FROM messages WHERE role='assistant' AND request IS NOT NULL AND status IN ('complete','failed','interrupted')
+        FROM messages WHERE role='assistant' AND request IS NOT NULL AND request NOT LIKE 'desktop:%' AND status IN ('complete','failed','interrupted')
       )
       SELECT agentId, date, sum(status='complete') AS complete, sum(status='failed') AS failed,
         sum(status='interrupted') AS interrupted, failedConversation,
@@ -493,7 +501,7 @@ export class DigitalEmployeeStore {
     const rows = this.db.prepare(`SELECT m.id, m.conversation_id, m.created_at, substr(m.content,1,1501) AS content
       FROM digital_employee_conversations c JOIN digital_employee_messages m ON m.conversation_id=c.id
       WHERE c.owner_id=? AND c.agent_id IN (SELECT value FROM json_each(?))
-        AND m.role='user' AND m.status='complete' AND m.client_message_id IS NOT NULL
+        AND m.role='user' AND m.status='complete' AND m.client_message_id IS NOT NULL AND m.client_message_id NOT LIKE 'desktop:%'
       ORDER BY m.created_at DESC,m.rowid DESC LIMIT 120`).all(owner, JSON.stringify(agents))
     return rows.map(row => ({ id: String(row.id), room: String(row.conversation_id), text: String(row.content), at: Math.round(Number(row.created_at) * 1000) }))
   }
@@ -540,8 +548,9 @@ export class DigitalEmployeeStore {
         .run(id, title, now, now, messageId, source.id, source.ownerId)
       const rows = this.db.prepare(`SELECT id,role,quote_id FROM digital_employee_messages WHERE conversation_id=?
         AND (created_at,rowid) <= (?,?) ORDER BY created_at,rowid`).all(source.id, anchor.created_at!, anchor.rowid!)
-      const copy = this.db.prepare(`INSERT INTO digital_employee_messages(id,conversation_id,role,content,status,steps,elapsed_ms,created_at,quote_id)
-        SELECT ?,?,role,content,status,steps,elapsed_ms,created_at,? FROM digital_employee_messages WHERE id=? AND conversation_id=?`)
+      const copy = this.db.prepare(`INSERT INTO digital_employee_messages(id,conversation_id,role,content,status,steps,elapsed_ms,created_at,quote_id,client_message_id)
+        SELECT ?,?,role,content,status,steps,elapsed_ms,created_at,?,
+          CASE WHEN client_message_id LIKE 'desktop:%' THEN client_message_id END FROM digital_employee_messages WHERE id=? AND conversation_id=?`)
       const copyAnswers = this.db.prepare(`INSERT INTO digital_employee_asks
         (id,conversation_id,message_id,request_id_json,payload_json,status,answers_json,created_at)
         SELECT lower(hex(randomblob(16))),?,?,request_id_json,payload_json,status,answers_json,created_at
@@ -673,12 +682,63 @@ export class DigitalEmployeeStore {
       .all(id) as { clientMessageId: string; text: string }[]
   }
 
-  enqueue(id: string, key: string, text: string, mode: "tail" | "first" | "now") {
+  collaboration(id: string) {
+    const row = this.db.prepare("SELECT scope,revision,enabled,ack FROM digital_employee_sync WHERE conversation_id=?").get(id)
+    if (row) return { scope: String(row.scope), revision: String(row.revision), enabled: row.enabled === 1,
+      ...(row.ack ? { ack: String(row.ack) } : {}) }
+  }
+
+  configureSync(id: string, scope: string, enabled: boolean, expected: string | null) {
+    return this.transaction(() => {
+      const old = this.collaboration(id)
+      if ((old?.revision ?? null) !== expected || this.binding(id) !== scope || old && old.scope !== scope) return
+      const revision = randomUUID()
+      this.db.prepare("INSERT OR REPLACE INTO digital_employee_sync VALUES(?,?,?,?,?)")
+        .run(id, scope, revision, +enabled, old?.ack ?? null)
+      this.db.prepare("DELETE FROM digital_employee_handoffs WHERE conversation_id=? AND message_id LIKE 'desktop:%'").run(id)
+      return revision
+    })
+  }
+
+  // No prompt dispatch, delivery processing or command parsing for imported text.
+  importDesktop(id: string, scope: string, cursor: NonNullable<SessionCheck["mirror"]>, pair: DesktopPair) {
+    return this.transaction(() => {
+      const old = this.collaboration(id)
+      const key = "desktop:" + pair.id
+      if (!old?.enabled || old.scope !== scope || this.binding(id) !== scope || old.revision !== cursor.revision ||
+          old.ack !== cursor.ack || this.findClientMessage(id, key) || this.isConversationActive(id) || this.held(id)) return false
+      const at = this.now()
+      for (const role of ["user","assistant"] as const) {
+        const user = role === "user"
+        // The HTTP client ID grammar excludes colons. Preserve this origin
+        // across snapshots and branches without exposing the receipt.
+        const message = this.insertMessage(id, role, user ? pair.question : pair.answer, "complete", user ? key : key + ":reply", at)
+        this.insertEvent(id, "message", { ...message, desktop: true }, at)
+      }
+      this.db.prepare("UPDATE digital_employee_sync SET ack=? WHERE conversation_id=?").run(pair.id, id)
+      this.touchConversation(id, "idle")
+      this.changed(id)
+      return true
+    })
+  }
+
+  enqueue(id: string, key: string, text: string, mode: "tail" | "first" | "now",
+    defer?: { revision: string; scope: string; nodeId: string; generation: number; policy: string; username: string }) {
     return this.transaction(() => {
       if (this.findClientMessage(id, key) || this.queue(id).some(item => item.clientMessageId === key)) return "duplicate"
       if (this.queue(id).length >= 20) return "full"
       this.db.prepare("INSERT INTO digital_employee_queue(conversation_id,client_id,content,priority) VALUES(?,?,?,?)")
         .run(id, key, text, mode === "tail" ? 0 : mode === "first" ? 1 : 2)
+      if (defer) {
+        const { scope, revision, nodeId, generation, username, policy } = defer
+        this.db.prepare(`INSERT OR IGNORE INTO digital_employee_handoffs
+          SELECT conversation_id,?,seq,?,?,?,?,?,? FROM digital_employee_queue
+          WHERE conversation_id=? AND client_id=? AND EXISTS (SELECT 1 FROM digital_employee_sync
+            WHERE conversation_id=? AND scope=? AND enabled=1 AND revision=?)
+          AND NOT EXISTS (SELECT 1 FROM digital_employee_queue WHERE conversation_id=? AND client_id<>?)`)
+          .run("desktop:" + revision, nodeId, generation, scope, username, policy, Date.now()+DESKTOP_HANDOFF_MS,
+            id, key, id, scope, revision, id, key)
+      }
       // Persist the stop intent in the same transaction as an immediate insert,
       // even if the platform dies before its abort listener runs.
       if (mode === "now") this.db.prepare(`UPDATE digital_employee_controls SET stop_at=?,handoff=1
@@ -1088,7 +1148,9 @@ function messageRow(row: Record<string, unknown>): EmployeeMessage {
     ...(row.quote_id ? { quoteId: String(row.quote_id) } : {}),
     ...(steps && steps.success ? { steps: steps.data } : {}),
     id: String(row.id), conversationId: String(row.conversation_id),
-    ...(typeof row.client_message_id === "string" ? { clientMessageId: row.client_message_id } : {}),
+    ...(typeof row.client_message_id === "string"
+      ? row.client_message_id.startsWith("desktop:") ? { desktop: true as const } : { clientMessageId: row.client_message_id }
+      : {}),
     ...(typeof row.elapsed_ms === "number" ? { elapsedMs: row.elapsed_ms } : {}),
     role: row.role as EmployeeMessage["role"], content: String(row.content), status: row.status as EmployeeMessage["status"], createdAt: Number(row.created_at),
   }

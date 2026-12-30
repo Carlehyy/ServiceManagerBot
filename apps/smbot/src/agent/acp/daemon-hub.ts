@@ -139,7 +139,8 @@ interface Session {
   load?: { running: number; queued: number; at: number }
   device?: DeviceSession
   generation: number
-  controls?: Map<string, { id?: string; requested: number; received?: number; state?: SessionState["state"] }>
+  controls?: Map<string, { id?: string; requested: number; received?: number; state?: SessionState["state"]
+    mirror?: SessionCheck["mirror"]; reason?: SessionState["reason"]; since?: number }>
   modelChanges?: Record<string, number>
   connectedAt: number
   lastSeenAt: number
@@ -195,7 +196,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
       ...(frame.turns === true && frame.telemetry === true ? { telemetry: true } : {}),
       ...(frame.modelChanges === true ? { modelChanges: true } : {}),
       ...(frame.taskPriority === true ? { taskPriority: true } : {}),
-      ...(frame.turns === true && frame.sessionOwnership === true ? { sessionOwnership: true } : {}),
+      ...(frame.turns === true && frame.sessionOwnership === true ? { sessionOwnership: true, ...(frame.sessionSync === true ? {sessionSync: true} : {}) } : {}),
       ...(frame.turns === true && frame.codexSettings === true && frame.personalSettings === true ? { personalSettings: true } : {}),
       ...(frame.turns === true && frame.codexSettings === true ? { codexSettings: true } : {}),
       ...(frame.sessionGuards === true && frame.isolatedZcodeProbe === true ? { isolatedZcodeProbe: true } : {}),
@@ -412,6 +413,15 @@ export class DaemonHub {
     })
   }
 
+  onSessionReady?: (nodeId: string, scope: string, cursor: NonNullable<SessionCheck["mirror"]>, requested: number) => void
+  onDesktopPair?: (nodeId: string, scope: string, cursor: NonNullable<SessionCheck["mirror"]>, pair: NonNullable<SessionState["pair"]>) => void
+  forgetOwnership(nodeId: string, scope: string) {
+    this.sessions.get(nodeId)?.controls?.delete(scope)
+  }
+  sessionDetail(nodeId: string, scope: string) {
+    const item = this.sessions.get(nodeId)?.controls?.get(scope)
+    if (item?.received !== undefined && this.now() - item.received < 6000) return { reason: item.reason, since: item.since }
+  }
   onCodexChange?: (nodeId: string, scope: string) => void
   onTurn?: (nodeId: string, frame: TurnState) => void
 
@@ -438,12 +448,17 @@ export class DaemonHub {
     const controls: NonNullable<Session["controls"]> = session.controls ??= new Map()
     const now = this.now()
     for (const [scope, item] of controls) if (now - item.requested > 12000) controls.delete(scope)
-    const old = controls.get(query.scope)
+    if (!session.hello.sessionSync && query.mirror) return
+    let old = controls.get(query.scope)
+    if (old && (old.mirror?.revision !== query.mirror?.revision || old.mirror?.ack !== query.mirror?.ack)) {
+      controls.delete(query.scope)
+      old = undefined
+    }
     if ((!old || now - old.requested >= (old.id ? 5000 : 1500)) && (old || controls.size < 64) &&
         session.ws.bufferedAmount < DAEMON_MAX_FRAME_BYTES) {
       const id = randomUUID()
-      controls.set(query.scope, { ...old, id, requested: now })
-      sendFrame(session, { ...query, id, t: "session.check" })
+      controls.set(query.scope, { ...old, id, requested: now, mirror: query.mirror })
+      sendFrame(session, { ...query, ...(session.hello.sessionSync ? {detail:true} : {}), id, t: "session.check" })
     }
     return old?.received !== undefined && now - old.received < 6000 ? old.state : "checking"
   }
@@ -973,7 +988,7 @@ export class DaemonHub {
     this.sessions.set(nodeId, session)
     if (!sendFrame(session, {
       t: "welcome",
-      ...(parsed.hello.sessionOwnership ? { sessionOwnership: true } : {}),
+      ...(parsed.hello.sessionOwnership ? { sessionOwnership: true, sessionSync: parsed.hello.sessionSync } : {}),
       ...(parsed.hello.desktopSettings ? { desktopSettings: true } : {}),
       ...(parsed.hello.codexSettings ? { codexSettings: true } : {}),
       ...(parsed.hello.turns ? { turns: true } : {}),
@@ -1138,9 +1153,22 @@ export class DaemonHub {
       const item = session.controls?.get(result.data.scope)
       const now = this.now()
       if (item && item.id === result.data.id && now - item.requested < 5000) {
+        const { scope, state, reason, pair } = result.data
+        if ((reason || pair) && !session.hello.sessionSync || pair && !item.mirror) return
         item.id = undefined
-        item.state = result.data.state
+        if (item.state !== state || item.reason !== reason || item.received === undefined || now - item.received >= 6000)
+          item.since = now
+        item.state = state
+        item.reason = reason
+        if (pair && item.mirror) {
+          try { this.onDesktopPair?.(session.nodeId, scope, item.mirror, pair) }
+          catch { /* No commit, no acknowledgement. Retry from the same cursor. */ }
+        }
         item.received = now
+        if (item.mirror && state === "ready") {
+          try { this.onSessionReady?.(session.nodeId,scope,item.mirror,item.requested) }
+          catch { /* The durable queue will initiate another probe. */ }
+        }
       }
       return
     }

@@ -1492,3 +1492,56 @@ it("只采纳本连接主动查询的原指令，拒绝伪造、重复、超期�
     next.close()
   } finally { await h.close() }
 })
+
+it("正文必须匹配当前连接的单次授权请求，历史回执与空闲许可不能跨游标复用", async () => {
+  let now = Date.now()
+  const h = await startHub({now:()=>now})
+  try {
+    const {daemon,nodeId,token}=await pairDaemon(h)
+    const q={conversationId:randomUUID(),ownerId:101,agentId:"agent",hostId:"host",preset:"deepseek" as const,
+      cwd:"/workspace",scope:"a".repeat(64)}
+    const c=raw(h.url,`Bearer ${token}`)
+    await c.opened
+    send(c.ws,{...fakeHello(),turns:true,sessionOwnership:true,sessionSync:true})
+    expect(await waitFrame(c,f=>f.t==="welcome")).toMatchObject({sessionSync:true})
+    await daemon.waitClosed()
+    const accepted:string[]=[],ready:string[]=[]
+    h.hub.onDesktopPair=(_node,_scope,cur,pair)=>accepted.push(cur.revision+pair.id)
+    h.hub.onSessionReady=(_node,_scope,cur)=>ready.push(cur.revision)
+    const check=(mirror?:{revision:string;ack?:string})=>h.hub.sessionOwnership(nodeId,{...q,mirror})
+    const ids=new Set<unknown>()
+    const probe=async()=>{
+      const req=await waitFrame(c,f=>f.t==="session.check"&&!ids.has(f.id))
+      ids.add(req.id)
+      return {t:"session.state",scope:q.scope,state:"changed",id:req.id}
+    }
+    const pair={id:randomUUID(),question:"private",answer:"answer"}
+    const payload={reason:"syncing",pair}
+    expect(check()).toBe("checking")
+    const disabled=await probe()
+    send(c.ws,{...disabled,...payload})
+    const cursor={revision:randomUUID()}
+    expect(check(cursor)).toBe("checking")
+    const stale=await probe()
+    now+=5500
+    send(c.ws,{...stale,...payload})
+    check(cursor)
+    const fresh=await probe()
+    send(c.ws,{...fresh,...payload,pair:{...pair,command:"run"}})
+    send(c.ws,{...fresh,...payload})
+    send(c.ws,{...fresh,...payload})
+    await waitUntil(()=>accepted.length>0)
+    const next={...cursor,ack:pair.id}
+    expect(check(next)).toBe("checking")
+    const current=await probe()
+    send(c.ws,{...fresh,state:"ready"})
+    send(c.ws,{...current,state:"ready"})
+    await waitUntil(()=>ready.length>0)
+    expect(accepted).toEqual([cursor.revision+pair.id])
+    expect(ready).toEqual([cursor.revision])
+    expect(h.hub.sessionDetail(nodeId,q.scope)).toEqual({reason:undefined,since:now})
+    expect(check()).toBe("checking")
+    expect(h.hub.sessionDetail(nodeId,q.scope)).toBeUndefined()
+    c.close()
+  } finally {await h.close()}
+})

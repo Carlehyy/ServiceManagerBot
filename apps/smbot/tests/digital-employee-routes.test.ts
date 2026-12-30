@@ -3230,3 +3230,71 @@ it.each(["normal","deleted","expired","changed","unsent"])("跨进程恢复只�
     vi.restoreAllMocks()
   }
 })
+
+it.each(["codex","zcode","deepseek"] as const)("%s 只允许机主有条件地导入原会话，桌面占用时只接受顺序交接",async preset=>{
+  const ownerId = OWNER.id, id = "sync-agent", hostId = "mac"
+  const agent = makeAgent(ownerId,{ id,nodeGeneration:1,host:{id:hostId,name:hostId,ownerId,kind:"daemon",os:"macos"},
+    profile:{id,name:id,ownerId,hostId,cwd:"/project",preset} })
+  const {turnScope} = await import("../src/admin/employee-turns.js")
+  const sent:unknown[]=[]
+  const hub = {
+    onSessionReady:undefined as import("../src/agent/acp/daemon-hub.js").DaemonHub["onSessionReady"],
+    onDesktopPair:undefined as import("../src/agent/acp/daemon-hub.js").DaemonHub["onDesktopPair"],
+    sessionOwnership:vi.fn(()=>"desktop"),sessionDetail:()=>({reason:"running"}),forgetOwnership:vi.fn(),
+    nodeStatus:()=>({online:true,hello:{turns:true,ownerTurns:true,employeeTurns:true,employeeChecks:true,
+      activityTurns:true,commandMonitoring:true,turnControl:true,turnRecovery:true,sessionOwnership:true,
+      sessionSync:true,personalSettings:true,codexSettings:true,desktopSettings:true,sessionGuards:true,
+      isolatedSelection:true,sessionControls:true}}),
+    sendTurn:(_:string,cmd:unknown)=>{ sent.push(cmd);return true },
+  }
+  const daemon = {hub,generation:()=>1,nodes:{byHost:()=>({nodeId:hostId,generation:1,ownerId})}}
+  const s = await start({agent,acpDaemon:daemon as never})
+  try {
+    const c=s.store.create(ownerId,id,"collaboration"),scope=turnScope(c,agent)
+    const url=CONVERSATIONS+"/"+c.id, configure=url+"/collaboration"
+    const enable={enabled:true,revision:null}
+    expect((await s.post(configure,enable)).statusCode).toBe(409)
+    s.store.bind(c.id,scope)
+    expect((await s.post(configure,{...enable,scope})).statusCode).toBe(400)
+    expect((await s.post(configure,enable)).statusCode).toBe(200)
+    expect((await s.post(configure,enable)).statusCode).toBe(409)
+    const {collaboration}= (await s.get(url+"/settings")).json()
+    expect(collaboration).toMatchObject({enabled:true,available:true,reason:"running"})
+    const cursor={revision:collaboration.revision}
+    const pair={id:crypto.randomUUID(),question:"/compact",answer:"text only"}
+    hub.onDesktopPair!("other",scope,cursor,pair)
+    hub.onDesktopPair!(hostId,scope,{revision:crypto.randomUUID()},pair)
+    expect(s.store.messages(c.id)).toHaveLength(0)
+    const ask={text:"wait",clientMessageId:"queued-sync"}
+    expect((await s.post(url+"/messages",{...ask,mode:"now"})).statusCode).toBe(409)
+    for (const r of await Promise.all([s.post(url+"/messages",ask),s.post(url+"/messages",ask)]))
+      expect(r.json().queue).toHaveLength(1)
+    expect(s.store.handoffs()).toHaveLength(1)
+    // A cached ready indication, even from the correct node, predates this
+    // request. A response from a stale consent revision cannot release it.
+    hub.onSessionReady!(hostId,scope,cursor,Date.now()-5000)
+    hub.onSessionReady!(hostId,scope,{revision:crypto.randomUUID()},Date.now()+1000)
+    expect(sent).toEqual([])
+    hub.onDesktopPair!(hostId,scope,cursor,pair)
+    hub.onDesktopPair!(hostId,scope,cursor,pair)
+    expect(s.store.messages(c.id).map(m=>m.content)).toEqual(["/compact","text only"])
+    expect((await s.post(configure,{...cursor,enabled:false})).statusCode).toBe(200)
+    expect(s.store.handoffs()).toHaveLength(0)
+    expect(s.store.queue(c.id)).toEqual([ask])
+    expect(sent).toEqual([])
+  } finally {await s.close()}
+})
+
+it("共享助手的使用者不能开启机主的原生消息同步", async () => {
+  const agent = makeAgent(OWNER.id)
+  agent.profile.shared = true
+  const s = await start({agent,user:{...OTHER,role:"user"}})
+  try {
+    const c=s.store.create(OTHER.id,agent.id,"mine")
+    s.store.bind(c.id,"scope")
+    const url=CONVERSATIONS+"/"+c.id
+    expect((await s.post(url+"/collaboration",{enabled:true,revision:null})).statusCode).toBe(404)
+    expect((await s.get(url+"/settings")).statusCode).toBe(404)
+    expect(s.store.collaboration(c.id)).toBeUndefined()
+  } finally {await s.close()}
+})

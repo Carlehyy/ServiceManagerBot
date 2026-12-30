@@ -4,10 +4,10 @@ import type { DatabaseSync } from "node:sqlite"
 import * as zlib from "node:zlib"
 import { z } from "zod"
 import { ACP_MAX_REPLY_CHARS } from "../../smbot/src/agent/acp/stdio.js"
-import { digestText } from "./session-control.js"
+import { following, changed, digestText, type SessionHead, type DesktopDelta } from "./session-control.js"
 
 // Native logs are local evidence, not a source of instructions. Only inspect
-// the verified owner's isolated session, never a GUI profile or arbitrary path.
+// a verified owner binding or the isolated worker's anchored session.
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
 const anchor = z.object({
   preset: z.enum(["deepseek", "zcode", "codex"]),
@@ -54,8 +54,15 @@ function bounded(root: string, path: string) {
   }
 }
 
-function zcode<T>(root: string, session: string, cwd: string, read: (db: DatabaseSync) => T, fresh = false) {
-  const path = file(root, join(root, ".zcode", "cli", "db", "db.sqlite"))
+function zcode<T>(
+  root: string,
+  session: string,
+  cwd: string,
+  read: (db: DatabaseSync) => T,
+  fresh = false,
+  desktop = false,
+) {
+  const path = file(root, join(root, desktop ? "." : ".zcode", "cli", "db", "db.sqlite"))
   for (const suffix of ["-wal", "-shm", "-journal"]) {
     if (lstatSync(path + suffix, { throwIfNoEntry: false })) file(root, path + suffix)
   }
@@ -145,7 +152,8 @@ function readZcode(root: string, id: string, a: Anchor) {
   })
 }
 
-function readHarness(root: string, id: string, a: Anchor) {
+function harnessLines(root: string, id: string, cwd: string) {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return
   const dir = join(root, "sessions")
   const dirs = readdirSync(dir, { withFileTypes: true })
   if (dirs.length > 128) return
@@ -158,8 +166,14 @@ function readHarness(root: string, id: string, a: Anchor) {
   const lines = zlib.zstdDecompressSync(data, { maxOutputLength: limit }).toString().trimEnd().split("\n")
   if (lines.length > 65536) return
   const h = JSON.parse(lines.shift()!)
-  if (h.type !== "session" || h.version !== 4 || h.id !== id || digestText(h.cwd) !== a.cwd || h.delegationDepth !== 0)
+  if (h.type !== "session" || h.version !== 4 || h.id !== id || digestText(h.cwd) !== cwd || h.delegationDepth !== 0)
     return
+  return lines
+}
+
+function readHarness(root: string, id: string, a: Anchor) {
+  const lines = harnessLines(root, id, a.cwd)
+  if (!lines) return
   let turn: number | undefined,
     matched = false,
     final: string | undefined,
@@ -318,4 +332,130 @@ export function readNative(root: string, preset: string, native: string, proof: 
   const a = anchor.parse(JSON.parse(proof))
   if (a.preset !== preset || a.native !== digestText(native)) return
   return nativeReaders[a.preset](root, native, a)
+}
+
+// Read one SQLite snapshot. Validate the user sequence as ACP would replay
+// it. Internal parts (reasoning, files, tool calls) are never serialized.
+export function zcodeDelta(home: string, id: string, cwd: string, head: SessionHead) {
+  const snapshot = zcode(
+    home,
+    id,
+    digestText(cwd),
+    (db) => {
+      const rows = db
+        .prepare(
+          `SELECT id,sequence,CASE WHEN length(data)<=131072 THEN data END data
+      FROM message WHERE session_id=? ORDER BY sequence LIMIT 4097`,
+        )
+        .iterate(id)
+      const turns: Parameters<typeof following>[1] = []
+      let count = 0,
+        bytes = 0,
+        parent: string | undefined,
+        sequence = -1
+      const text = (key: string, user: boolean) => {
+        const parts = db
+          .prepare(
+            `SELECT CASE WHEN length(data)<=524288 THEN data END data FROM part
+        WHERE session_id=? AND message_id=? AND (? OR json_extract(data,'$.type')='text') LIMIT 2`,
+          )
+          .all(id, key, +user)
+        if (parts.length !== 1 || typeof parts[0]?.data !== "string") throw changed()
+        bytes += parts[0].data.length
+        const p = JSON.parse(parts[0].data)
+        if (bytes > limit || p.type !== "text" || p.synthetic || p.ignored || !usable(p.text)) throw changed()
+        return p.text as string
+      }
+      for (const row of rows) {
+        if (
+          ++count > 4096 ||
+          typeof row.id !== "string" ||
+          typeof row.data !== "string" ||
+          Number(row.sequence) <= sequence ||
+          (bytes += row.data.length) > limit
+        )
+          throw changed()
+        sequence = Number(row.sequence)
+        const m = JSON.parse(row.data)
+        // Desktop injects hidden context as separate synthetic user rows.
+        if (m.role === "user" && m.synthetic === true) continue
+        if (m.role === "user" && !m.synthetic) {
+          parent = row.id
+          turns.push({ question: text(parent, true) })
+        } else if (m.role === "assistant" && parent && m.parentID === parent) {
+          const last = turns.at(-1)!
+          last.answer = undefined
+          if (m.finish !== "stop" || m.error || m.synthetic) continue
+          const usage = db
+            .prepare(
+              `SELECT status,error_type,cancelled_by_user,completed_at FROM turn_usage
+          WHERE session_id=? AND user_message_id=? LIMIT 2`,
+            )
+            .all(id, parent)
+          const t = usage[0]
+          if (
+            usage.length === 1 &&
+            t?.status === "completed" &&
+            !t.error_type &&
+            !t.cancelled_by_user &&
+            t.completed_at
+          )
+            last.answer = text(row.id, false)
+        } else throw changed()
+      }
+      return { delta: following(head, turns) }
+    },
+    false,
+    true,
+  )
+  if (!snapshot) throw changed()
+  return snapshot.delta
+}
+
+// Harness has a native sequence cursor instead of ACP history replay.
+export function harnessDelta(home: string, id: string, cwd: string, head: SessionHead): DesktopDelta | undefined {
+  const lines = harnessLines(home, id, digestText(cwd))
+  if (!lines || !head.event) throw changed()
+  let found = false,
+    turn: number | undefined,
+    question = "",
+    answer = "",
+    event = ""
+  for (const [i, line] of lines.entries()) {
+    const e = JSON.parse(line),
+      d = e.data
+    if (e.seq !== i) throw changed()
+    if (e.type === "turn/start" || e.type === "user/message") event = digestText(JSON.stringify([id, e.seq, e.type, d]))
+    if (e.type === "turn/start") {
+      if (turn !== undefined || !Number.isSafeInteger(d.turn)) throw changed()
+      turn = d.turn
+      question = answer = ""
+    } else if (e.type === "user/message" && d.source?.kind !== "runtime-context") {
+      if (
+        turn === undefined ||
+        question ||
+        d.source?.kind !== "user" ||
+        d.content?.length !== 1 ||
+        d.content[0].type !== "text" ||
+        !usable(d.content[0].text)
+      )
+        throw changed()
+      question = d.content[0].text
+    } else if (e.type === "step/start") answer = ""
+    else if (e.type === "assistant/message") {
+      if (!question || d.turn !== turn || d.message?.role !== "assistant") throw changed()
+      const blocks = d.message.content.filter((b: { type: string }) => b.type !== "reasoning")
+      answer = blocks.length === 1 && blocks[0].type === "text" && Number.isSafeInteger(d.step) ? blocks[0].text : ""
+    } else if (e.type === "turn/end") {
+      if (turn === undefined || turn !== d.turn || !question || d.reason?.kind !== "completed") throw changed()
+      const digest = digestText(question)
+      if (found) {
+        if (!usable(answer)) throw changed()
+        return { question, answer, next: { digest, client: null, event } }
+      }
+      if (event === head.event && digest === head.digest) found = true
+      turn = undefined
+    }
+  }
+  if (!found || turn !== undefined) throw changed()
 }

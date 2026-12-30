@@ -62,8 +62,20 @@ export class EmployeeTurns {
     private readonly publicError: (e: unknown) => string,
     private readonly syncFiles?: (c: EmployeeConversation, mid: string) => void,
     private readonly reconstruct?: (c: EmployeeConversation, agent: ManagedAgent, row: PendingTurn) => TurnStart | undefined,
-    private readonly dispatchQueue?: (conversationId?: string) => void,
+    private readonly dispatchQueue?: (conversationId?: string, probedAt?: number) => void,
   ) {
+    hub.onSessionReady = (node,scope,cursor,requested) => {
+      const c = this.store.boundConversation(scope)
+      const sync = c && this.store.collaboration(c.id)
+      if (c && sync?.enabled && sync.revision === cursor.revision && sync.ack === cursor.ack &&
+          this.settingsTarget(c,node)?.personal) this.dispatchQueue?.(c.id, requested)
+    }
+    hub.onDesktopPair = (node, scope, cursor, pair) => {
+      const c = this.store.boundConversation(scope)
+      const target = c && this.settingsTarget(c, node)
+      if (c && target?.personal && target.scope === scope && this.hub.nodeStatus(node).hello?.sessionSync)
+        this.store.importDesktop(c.id, scope, cursor, pair)
+    }
     hub.onCodexChange = (node, scope) => {
       const c = this.store.boundConversation(scope)
       if (c) void this.syncSettings(c, node).catch(() => {})
@@ -128,10 +140,32 @@ export class EmployeeTurns {
   private readonly syncing = new Map<string, Promise<"ready" | "pending" | "unavailable">>()
   private closed = false
 
+  refreshOwnership(c: EmployeeConversation) {
+    const target = this.settingsTarget(c)
+    if (target) {
+      this.hub.forgetOwnership(target.nodeId,target.scope)
+      this.sessionOwnership(c)
+    }
+  }
+
+  collaboration(c: EmployeeConversation) {
+    const target = this.settingsTarget(c)
+    const stored = this.store.collaboration(c.id)
+    const hello = target && this.hub.nodeStatus(target.nodeId).hello
+    const available = !!(target?.personal && hello?.sessionSync && hello.turnControl && hello.turnRecovery)
+    if (!available && !stored?.enabled) return
+    return { enabled: !!stored?.enabled, available, revision: stored?.revision ?? null,
+      eventId: this.store.latestEventId(c.id),
+      automatic: !!stored?.enabled && this.store.handoffs(c.id).some(row => row.expires > Date.now()),
+      ...(target && available ? this.hub.sessionDetail(target.nodeId, target.scope) : {}) }
+  }
+
   sessionOwnership(c: EmployeeConversation) {
     const target = this.settingsTarget(c, undefined, true)
     if (!target?.personal || !this.hub.nodeStatus(target.nodeId).hello?.sessionOwnership) return
+    const sync = this.store.collaboration(c.id)
     return this.hub.sessionOwnership(target.nodeId, {
+      ...(sync?.enabled && sync.scope === target.scope ? {mirror:{revision:sync.revision, ack:sync.ack}} : {}),
       scope: target.scope, preset: target.preset, conversationId: c.id, cwd: target.cwd, ...target.personal,
     })
   }
@@ -675,6 +709,8 @@ export class EmployeeTurns {
   close() {
     clearInterval(this.timer)
     this.closed = true
+    this.hub.onDesktopPair = undefined
+    this.hub.onSessionReady = undefined
     this.hub.onCodexChange = undefined
     this.hub.onTurn = undefined
     for (const ticket of this.pending.values()) {

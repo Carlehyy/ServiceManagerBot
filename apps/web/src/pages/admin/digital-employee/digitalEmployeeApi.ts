@@ -62,6 +62,7 @@ export interface DigitalEmployeeConversation {
 }
 
 export interface DigitalEmployeeMessage {
+  desktop?: true
   quoteId?: string
   steps?: { kind: string; status?: string; files: string[]; changes?: { name: string; patch: string; truncated: boolean }[] }[]
   id: string

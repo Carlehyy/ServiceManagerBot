@@ -28,7 +28,7 @@ import { splitAttachments, withAttachments } from './employeeAttachments'
 import { EmployeeFiles } from './EmployeeFiles'
 import { cn } from '@/lib/utils'
 import { DeleteConversationDialog, RenameConversationDialog } from './ConversationDialogs'
-import { ConversationView } from './DigitalEmployeeView'
+import { ConversationView, type Collaboration } from './DigitalEmployeeView'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { DigitalEmployeeSidebar, EmployeeHistory } from './EmployeeContacts'
 import { employeeNoticeText, isConversationActive } from './digitalEmployeeFlow'
@@ -94,9 +94,20 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
   }, [])
   // Poll only the active owner's small platform snapshot. Native reads stay on the Mac.
   const watchId = selectedAgent && ['codex', 'zcode', 'deepseek'].includes(selectedAgent.description ?? '') && selectedAgent.shared === false &&
-    selectedAgent.enabled !== false && selectedAgent.online !== false && !selectedConversation?.archived
+    selectedAgent.enabled !== false && !selectedConversation?.archived
     ? selectedConversationId : undefined
-  const [session, setSession] = useState<{ id: string; state?: string }>()
+  const [session, setSession] = useState<{ id: string; state?: string; collaboration?: Collaboration }>()
+  const [syncVersion, setSyncVersion] = useState(0)
+  const { refreshIfBehind } = stream
+  const changeSync = async (enabled: boolean) => {
+    if (!watchId || session?.id !== watchId || !session.collaboration) return
+    try {
+      await api('POST', DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(watchId) + '/collaboration',
+        { enabled, revision: session.collaboration.revision })
+      toast.success(enabled ? '已开启本会话同步' : '已停止同步，已有消息保留')
+    } catch (err) { toast.error(err instanceof Error ? err.message : '同步设置未保存') }
+    finally { setSyncVersion(v => v + 1) }
+  }
   const { conversationsRef, saveConversation } = workspace
   useEffect(() => {
     setSession(undefined)
@@ -110,10 +121,12 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
       running = true
       let delay = 5000
       try {
-        const result = await api<Pick<DigitalEmployeeConversation, 'settingsAt' | 'model' | 'thought'> & { watching: boolean; control?: string }>(
+        const result = await api<Pick<DigitalEmployeeConversation, 'settingsAt' | 'model' | 'thought'> & { watching: boolean; control?: string; collaboration?: Collaboration }>(
           'GET', DIGITAL_EMPLOYEE_PATH + '/conversations/' + encodeURIComponent(watchId!) + '/settings', undefined, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6500)]) })
         if (controller.signal.aborted) return
-        setSession({ id: watchId!, state: result.control })
+        setSession({ id: watchId!, state: result.control, collaboration: result.collaboration })
+        if (result.collaboration?.enabled && !isConversationActive(selectedConversationStatus ?? 'idle'))
+          refreshIfBehind(watchId!, result.collaboration.eventId)
         const current = conversationsRef.current.find(item => item.id === watchId)
         if (current && (result.settingsAt ?? 0) > (current.settingsAt ?? 0)) {
           saveConversation({ ...current, settingsAt: result.settingsAt, model: result.model, thought: result.thought, usage: undefined })
@@ -137,7 +150,7 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
       document.removeEventListener('visibilitychange', refresh)
       window.removeEventListener('online', refresh)
     }
-  }, [watchId, conversationsRef, saveConversation, selectedConversationStatus])
+  }, [watchId, conversationsRef, saveConversation, selectedConversationStatus, syncVersion, refreshIfBehind])
 
   const preference = async (id: string, patch: { pinned: boolean } | { archived: boolean } | { model: string; thought: string }) => {
     try {
@@ -325,6 +338,8 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
       }>
       <div className={cn(mobileChatOpen ? 'flex' : 'hidden', 'min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background lg:flex')}>
         <ConversationView
+          collaboration={session && session.id === watchId ? session.collaboration : undefined}
+          onSync={changeSync}
           control={session && session.id === watchId ? session.state : undefined}
           noticeSlot={noticeSlot}
           jump={jump?.conversationId === selectedConversationId ? jump : undefined}

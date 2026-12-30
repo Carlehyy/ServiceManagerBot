@@ -7,7 +7,7 @@ import { managedScript, supervised, replaceWorker } from "./posix-supervisor.js"
 import { observeModelChanges } from "./model-changes.js"
 import { desktopMode } from "./background.js"
 import { TurnRunner } from "./turns.js"
-import { turnCommand, sessionCheck } from "../../smbot/src/agent/acp/turn-protocol.js"
+import { turnCommand, sessionCheck, type SessionState } from "../../smbot/src/agent/acp/turn-protocol.js"
 /**
  * Daemon 的连接生命周期：连上去、握手、分发帧、心跳、断线与重连。
  *
@@ -120,6 +120,7 @@ export class DaemonClient {
   private negotiated = false
   private clockOffset = 0
   private controlEnabled = false
+  private sessionSync = false
   private desktopEnabled = false
   private checkModels?: ReturnType<typeof observeModelChanges>
   private settingsEnabled = false
@@ -367,7 +368,7 @@ export class DaemonClient {
         const rolledBack = this.update?.pendingRollback() ?? null
         this.send({
           ...(this.turns ? { isolatedZcodeProbe: true } : {}),
-          ...(this.turns ? { sessionOwnership: true } : {}),
+          ...(this.turns ? { sessionOwnership: true, sessionSync: true } : {}),
           ...(this.turns?.desktopAvailable ? { desktopSettings: true } : {}),
           ...(this.turns && desktopMode("codex") !== "off" ? { codexSettings: true, personalSettings: true } : {}),
           ...(this.posixUpdate ? { posixUpdate: true } : {}),
@@ -547,9 +548,11 @@ export class DaemonClient {
       const socket = this.socket
       if (check.success && this.controlEnabled && this.turns && socket) {
         const { id, scope } = check.data
-        void this.turns.inspectSession(check.data).then(state => {
+        if ((check.data.detail || check.data.mirror) && !this.sessionSync || check.data.mirror && !check.data.detail) return
+        const detail: Pick<SessionState, "pair" | "reason"> = {}
+        void this.turns.inspectSession(check.data, detail).then(state => {
           if (state && this.online && this.socket === socket && socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES)
-            this.send({ t: "session.state", id, scope, state })
+            this.send({ t: "session.state", id, scope, state, ...(check.data.detail ? detail : {}) })
         }).catch(() => {})
       }
       return
@@ -661,6 +664,7 @@ export class DaemonClient {
     if (this.options.turns && this.options.turns.nodeId !== nodeId) return this.stop("unauthorized")
     this.checkModels = frame.modelChanges === true ? observeModelChanges() : undefined
     this.controlEnabled = frame.turns === true && frame.sessionOwnership === true
+    this.sessionSync = this.controlEnabled && frame.sessionSync === true
     this.desktopEnabled = frame.turns === true && frame.desktopSettings === true
     this.settingsEnabled = desktopMode("codex") !== "off" &&
       frame.turns === true && frame.codexSettings === true

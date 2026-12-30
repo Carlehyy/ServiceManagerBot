@@ -24,14 +24,27 @@ export const personalIdentity = z.strictObject({
   ownerId: z.int().positive(), agentId: z.string().min(1).max(512), hostId: z.string().min(1).max(512),
 })
 const key = { id: z.uuid(), scope: z.string().regex(/^[a-f0-9]{64}$/) }
+const visibleText = z.string().min(1).max(65536).refine(s => !!s.trim() && !s.includes("\0"))
+export const desktopPair = z.strictObject({ id: z.uuid(), question: visibleText, answer: visibleText })
+  .refine(p => Buffer.byteLength(JSON.stringify(p)) <= 192 * 1024)
+export type DesktopPair = z.infer<typeof desktopPair>
 export const sessionCheck = z.strictObject({
   t: z.literal("session.check"), ...key, ...personalIdentity.shape,
+  detail: z.literal(true).optional(),
+  mirror: z.strictObject({ revision: z.uuid(), ack: z.uuid().optional() }).optional(),
   preset: z.enum(["codex", "deepseek", "zcode"]), conversationId: z.uuid(), cwd: z.string().min(1).max(4096),
 })
 export type SessionCheck = z.infer<typeof sessionCheck>
 export const sessionState = z.strictObject({
   t: z.literal("session.state"), ...key,
   state: z.enum(["background", "ready", "desktop", "offline", "changed", "uncertain", "platform", "checking"]),
+  reason: z.enum(["running", "approval", "input", "queued", "visible", "writer", "directory", "syncing", "history"]).optional(),
+  pair: desktopPair.optional(),
+}).refine(s => {
+  if (s.reason === "syncing") return s.state === "changed" && !!s.pair
+  if (s.pair) return false
+  if (s.reason === "directory" || s.reason === "history") return s.state === "changed"
+  return !s.reason || s.state === "desktop"
 })
 export type SessionState = z.infer<typeof sessionState>
 const seq = z.int().nonnegative()

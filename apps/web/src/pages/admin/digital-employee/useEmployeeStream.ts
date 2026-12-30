@@ -128,6 +128,10 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
   const refreshWorkspace = useRef<(() => void) | null>(null)
   const wakePoll = useRef<((stream: boolean) => void) | null>(null)
   const eventCursorRef = useRef<EmployeeEventId>(0)
+  const refreshIfBehind = useCallback((id: string, eventId: number) => {
+    if (!snapshotInFlightRef.current && selectionRef.current.conversationId === id && eventId > Number(eventCursorRef.current))
+      requestSnapshot('silent')
+  }, [requestSnapshot, selectionRef])
   const messageRequestsRef = useRef<Record<string, DigitalEmployeeMessageRequest | undefined>>({})
   const [notices, setNotices] = useState<EmployeeConversationNotice[]>([])
   const notifiedNoticeKeysRef = useRef(new Set<string>())
@@ -787,6 +791,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     askError,
     managingId,
     requestSnapshot,
+    refreshIfBehind,
     markRead,
     selectAgent,
     selectConversation,
