@@ -490,7 +490,7 @@ interface ConversationViewProps {
   continuations?: Record<string, string>
 }
 
-export function ConversationView({ control, noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
+export function ConversationView({ control, notice: commandNotice, noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -837,6 +837,12 @@ export function ConversationView({ control, noticeSlot, jump, onBranch, onBranch
           <a href={agent.hostId ? '/assistants#computers/' + encodeURIComponent(agent.hostId) : '/assistants#computers'}>查看电脑连接</a>
         </Button></AlertAction>}
       </Alert>}
+      {active && !waiting && !agentBlock && !loading && !error && commandNotice === 'employee_silent_command' &&
+        <Alert variant="info" role="status">
+          <Clock aria-hidden />
+          <AlertTitle>命令仍在执行</AlertTitle>
+          <AlertDescription>已连续 1 小时没有新输出。可以继续等待，或点「中断生成」停止本轮。</AlertDescription>
+        </Alert>}
       {notice && <Alert variant="warning" role="status">
         <Lock aria-hidden />
         <AlertTitle>{notice[0]}</AlertTitle>

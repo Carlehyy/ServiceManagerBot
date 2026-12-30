@@ -288,7 +288,7 @@ function proposedPlan(preset: string | undefined, params: Record<string, unknown
 
 interface ActivePrompt {
   onActivity?: () => void
-  toolActivity?: Map<string, string>
+  toolActivity?: Map<string, { stamp: string; execute: boolean; status?: string }>
   plan?: string
   final?: { messageId?: string; received: number; explicit: boolean; completed?: Set<string> }
   autonomous?: boolean
@@ -307,14 +307,18 @@ function toolProgress(active: ActivePrompt, update: Record<string, unknown>) {
   const id = update.toolCallId
   if (!active.onActivity || typeof id !== "string" || !id || id.length > 256) return
   if (update.sessionUpdate !== "tool_call" && !update.status && !update.content && !update.rawOutput) return
-  const tools = active.toolActivity ??= new Map<string, string>()
+  const tools = active.toolActivity ??= new Map()
   let stamp: string
   try {
     stamp = createHash("sha256").update(JSON.stringify([update.status, update.content, update.rawOutput])).digest("hex")
   } catch { return } // Excessively nested JSON is not evidence of progress.
-  if (tools.get(id) === stamp) return
+  const previous = tools.get(id)
+  if (previous && ["completed","failed","cancelled","canceled"].includes(previous.status ?? "")) return
+  const execute = update.kind === undefined ? previous?.execute === true : update.kind === "execute"
+  const status = update.status === undefined ? previous?.status : typeof update.status === "string" ? update.status : "invalid"
+  if (previous?.stamp === stamp && previous.execute === execute) return
   if (tools.size >= 512 && !tools.has(id)) tools.delete(tools.keys().next().value!)
-  tools.set(id, stamp)
+  tools.set(id, {stamp, execute, status})
   active.onActivity()
 }
 
@@ -955,6 +959,15 @@ export class AcpConnection {
   /** 进程已启动、未退出、未发生致命错误且未 close()。 */
   get alive(): boolean {
     return this.transport !== null && !this.exited && this.down === null
+  }
+
+  /** Only a matching, unfinished execute call can justify a local process check. */
+  get executingCommand(): boolean {
+    if (!this.alive || !this.active?.toolActivity) return false
+    for (const call of this.active.toolActivity.values()) {
+      if (call.execute && call.status === "in_progress") return true
+    }
+    return false
   }
 
   /** 注册连接结束回调：agent 进程已结束（或无法启动）后触发一次；若已结束则异步立即触发。返回取消函数。 */

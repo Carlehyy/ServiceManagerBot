@@ -2198,7 +2198,7 @@ it("活动续期随任务落库，跨天重启只同步，不接收异机、重�
   const sent:Command[] = []
   const hub = {
     onTurn: undefined as ((node:string,state:import("../src/agent/acp/turn-protocol.js").TurnState)=>void)|undefined,
-    nodeStatus:()=>({online:true,hello:{turns:true,ownerTurns:true,employeeTurns:true,employeeChecks:true,activityTurns:true}}),
+    nodeStatus:()=>({online:true,hello:{turns:true,ownerTurns:true,employeeTurns:true,employeeChecks:true,activityTurns:true,commandMonitoring:true}}),
     sendTurn:(_:string,cmd:Command)=>{ sent.push(cmd); return true },
   }
   const daemon = {hub,generation:()=>1,nodes:{byHost:()=>({nodeId:hostId,generation:1,ownerId})}}
@@ -2210,7 +2210,7 @@ it("活动续期随任务落库，跨天重启只同步，不接收异机、重�
     const cid = await server.createConversation(id)
     await server.post(CONVERSATIONS+"/"+cid+"/messages",{clientMessageId:"long-turn",text:"hello"})
     const first = sent[0]!
-    expect(first).toMatchObject({t:"turn.start",renewOnActivity:true,deadline:now+600_000})
+    expect(first).toMatchObject({t:"turn.start",renewOnActivity:true,monitorCommands:true,deadline:now+600_000})
     const state = {t:"turn.state",id:first.id,scope:first.scope,status:"running",text:""} as const
     const deadline = ()=>server.store.pendingTurns()[0]?.deadline
     const hour = 3600_000
@@ -2230,7 +2230,24 @@ it("活动续期随任务落库，跨天重启只同步，不接收异机、重�
     expect(sent.at(-1)?.t).toBe("turn.sync")
     hub.onTurn!(hostId,{...state,seq:49,activityAt:latest})
     expect(deadline()).toBe(latest+hour)
-    hub.onTurn!(hostId,{...state,seq:51,status:"complete",text:"finished"})
+    const notice = async () => (await server.get(CONVERSATIONS+"/"+cid+"/messages")).json().notice
+    now = latest+hour
+    hub.onTurn!(hostId,{...state,seq:50,activityAt:latest,quietCommandAt:now+hour})
+    expect(await notice()).not.toBe("employee_silent_command")
+    expect(deadline()).toBe(latest+hour)
+    const checked = now
+    hub.onTurn!(hostId,{...state,seq:51,activityAt:latest,quietCommandAt:checked})
+    expect(await notice()).toBe("employee_silent_command")
+    expect(deadline()).toBe(checked+hour)
+    now += 60_000
+    await server.close()
+    server = await boot()
+    hub.onTurn!(hostId,{...state,seq:51,activityAt:latest,quietCommandAt:checked})
+    expect(await notice()).toBe("employee_silent_command")
+    expect(deadline()).toBe(checked+hour)
+    hub.onTurn!(hostId,{...state,seq:52,activityAt:now})
+    expect(await notice()).toBeUndefined()
+    hub.onTurn!(hostId,{...state,seq:53,status:"complete",text:"finished"})
     await server.waitForRun(cid)
     expect(server.store.messages(cid).at(-1)).toMatchObject({status:"complete",content:"finished"})
     expect(sent.filter(c=>c.t==="turn.start")).toHaveLength(1)

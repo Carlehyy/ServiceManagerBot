@@ -18,7 +18,7 @@ function fixture() {
     { type: "agentMessage", phase: "final_answer", text: id },
   ] }
   let enqueued = false
-  const options = { queue: [] as unknown[], turn: () => [turn], lost: false }
+  const options = { queue: [] as unknown[], turn: (): unknown[] => [turn], lost: false }
   const call = vi.fn<DesktopClient["call"]>(async (method, p) => {
     if (p.threadId !== threadId) throw Error("wrong thread")
     if (method === "thread/read") return { thread }
@@ -54,6 +54,21 @@ function sharedFixture() {
     s.threadId, s.frame, s.controller.signal, s.authorize)
   return { ...s, thread, call, sync, run }
 }
+
+it("桌面命令的在执行状态来自当前消息的实时回读，静默轮询不伪造进展", async () => {
+  const s = fixture()
+  const command = vi.fn(), activity = vi.fn()
+  let reads = 0
+  s.options.turn = () => {
+    if (++reads === 3) return [s.turn]
+    const item = {type:"commandExecution", status:"inProgress"}
+    return [{...s.turn,status:"inProgress",items:[s.user,item]}]
+  }
+  await desktopTurn(async () => ({call:s.call,close:s.close}), s.threadId, s.frame,
+    s.controller.signal, s.authorize, undefined, undefined, undefined, activity, command)
+  expect(command.mock.calls).toEqual([[true],[true],[false]])
+  expect(activity).toHaveBeenCalledTimes(2)
+})
 
 it("原桌面会话只在本轮内容变化时续期，轮询同一快照不续期", async () => {
   const s = fixture()

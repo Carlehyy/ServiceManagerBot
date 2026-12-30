@@ -588,6 +588,18 @@ describe('对话区', () => {
     expect(html).not.toContain('aria-label="复制这条回复"')
   })
 
+  it('静默命令只在当前任务运行时提醒，不遮挡停止或排队发送', () => {
+    const view = { ...base, agent:agents[0], messages:[user,{ ...reply, text:'', status:'running' as const }],
+      asks:[], notice:'employee_silent_command', askHistory:[], draft:'下一条', onQueue:noop }
+    const html = renderToStaticMarkup(createElement(ConversationView, { ...view, conversation:{...conversations[0],status:'running'} }))
+    expect(html.match(/命令仍在执行/g)).toHaveLength(1)
+    expect(html).toContain('aria-label="中断生成"')
+    expect(html).toContain('aria-label="排队发送"')
+    expect(html).not.toContain('employee_silent_command')
+    const done = renderToStaticMarkup(createElement(ConversationView, { ...view, conversation:{...conversations[0],status:'idle'} }))
+    expect(done).not.toContain('命令仍在执行')
+  })
+
   it('助手还没有输出时显示思考状态；运行中输入框可以继续打字，发送位置是停止按钮', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: { ...conversations[0], status: 'running' }, messages: [user, { ...reply, text: '', status: 'running' }], asks: [], notice: null, askHistory: [], draft: '' }))
     expect(html).toContain('role="status"')

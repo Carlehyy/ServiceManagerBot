@@ -334,6 +334,33 @@ describe("ACP stdio：elicitation 表单往返", () => {
     expect(activity).toHaveBeenCalledTimes(6)
   })
 
+  it("静默检查只跟踪当前轮已启动的命令，完成、失败和旧更新都不续命", async () => {
+    const { conn, written, deliver } = memoryAgent("codex")
+    await conn.initialize(NEVER)
+    await conn.newSession(NEVER)
+    const turn = conn.prompt("s-mem","run",NEVER,{ finalOnly:true, onActivity:vi.fn() })
+    const update = (toolCallId:string, status:string, kind?:string, sessionId="s-mem") => deliver({
+      jsonrpc:"2.0",method:"session/update",params:{sessionId,update:{
+        sessionUpdate:kind ? "tool_call":"tool_call_update",toolCallId,kind,status,
+      }},
+    })
+    update("another","in_progress","execute","elsewhere")
+    update("read","in_progress","read")
+    update("one","pending","execute")
+    expect(conn.executingCommand).toBe(false)
+    update("one","in_progress")
+    update("two","in_progress","execute")
+    update("one","completed")
+    expect(conn.executingCommand).toBe(true)
+    update("two","failed")
+    update("one","in_progress","execute")
+    expect(conn.executingCommand).toBe(false)
+    update("three","in_progress","execute")
+    deliver({jsonrpc:"2.0",id:written.at(-1)?.id,result:{stopReason:"end_turn"}})
+    await turn
+    expect(conn.executingCommand).toBe(false)
+  })
+
   it("数字员工按消息和工具边界提取整段终稿，过滤旁白，忽略迟到的工具更新", async () => {
     const { conn, written, deliver } = memoryAgent("codex")
     await conn.initialize(NEVER)

@@ -142,6 +142,7 @@ const page = z.object({ nextCursor: z.string().nullish(), data: z.array(z.object
   id: z.string(), status: z.string(), error: z.unknown().optional(), completedAt: z.number().nullish(),
   items: z.array(z.object({
     type: z.string(), clientId: z.string().nullish(), phase: z.string().nullish(),
+    status: z.unknown().optional(),
     completedAtMs: z.number().nullish(), delivery: z.string().nullish(),
     content: z.unknown().optional(), text: z.string().optional(),
   })),
@@ -189,6 +190,7 @@ export async function desktopTurn(
   prepareDelivery?: () => Promise<void>,
   previous?: SessionHead,
   onActivity?: () => void,
+  onCommand?: (running: boolean) => void,
 ) {
   let client: DesktopClient | undefined
   let submitted = false, queuedId: string | undefined
@@ -354,6 +356,8 @@ export async function desktopTurn(
         // Another reader can see "interrupted" while the desktop is still finalizing.
         // Only a persisted terminal item can precede the turn-level completion event.
         const last = turn.items.at(-1)
+        onCommand?.(turn.status === "inProgress" && turn.completedAt == null &&
+          turn.items.some(i => i.type === "commandExecution" && i.status === "inProgress" && i.completedAtMs == null))
         if (onActivity) {
           // Polling a desktop thread can return the same partial turn for hours.
           // Only count progress in the submission whose identity we just verified.

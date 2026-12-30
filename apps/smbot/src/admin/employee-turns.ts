@@ -36,6 +36,7 @@ export function turnScope(c: EmployeeConversation, agent: ManagedAgent): string 
 }
 
 const WAITING = "连接中断，正在等待电脑补发本轮回复"
+const QUIET_COMMAND = "employee_silent_command"
 const QUEUED = "正在目标电脑上排队，空闲后会自动开始。可点「中断生成」取消。"
 
 export class EmployeeTurns {
@@ -235,7 +236,11 @@ export class EmployeeTurns {
     if (start) {
       const current = this.current(ticket)
       if (current && employeeMode(start.preset)) {
-        if (this.hub.nodeStatus(row.nodeId).hello?.activityTurns) start.renewOnActivity = true
+        const hello = this.hub.nodeStatus(row.nodeId).hello
+        if (hello?.activityTurns) {
+          start.renewOnActivity = true
+          if (hello.commandMonitoring) start.monitorCommands = true
+        }
         start.employee = {
           conversationId: current.c.id, ownerId: current.c.ownerId, agentOwnerId: current.agent.ownerId,
           agentId: current.agent.id, hostId: current.agent.host.id,
@@ -334,10 +339,15 @@ export class EmployeeTurns {
     if (seq <= ticket.seq) return
     // Persist the moving recovery window before consuming the sequence. A restart
     // resets seq, so derive the deadline from the original activity, never receipt.
+    const hello = this.hub.nodeStatus(nodeId).hello
+    let quiet = false
     if (status === "running" && !state.queued && state.activityAt !== undefined &&
-        employeeMode(current.agent.profile.preset) && this.hub.nodeStatus(nodeId).hello?.activityTurns) {
+        employeeMode(current.agent.profile.preset) && hello?.activityTurns) {
       const now = Date.now()
-      const deadline = Math.min(now, state.activityAt) + EMPLOYEE_IDLE_MS
+      const checked = state.quietCommandAt
+      quiet = !!hello.commandMonitoring && !ask && checked !== undefined &&
+        checked >= state.activityAt + EMPLOYEE_IDLE_MS - 1000 && checked <= now + 60_000
+      const deadline = Math.min(now, quiet ? checked! : state.activityAt) + EMPLOYEE_IDLE_MS
       if (state.activityAt <= now + 60_000 && deadline > ticket.deadline) {
         this.store.extendTurn(id, deadline)
         ticket.deadline = deadline
@@ -387,6 +397,12 @@ export class EmployeeTurns {
         active.notice = QUEUED
         this.store.appendEvent(conversationId, "status", { status: "running", notice: QUEUED })
       }
+    } else if (quiet) {
+      if (state.desktop) ticket.desktop = true
+      if (active.notice !== QUIET_COMMAND) {
+        active.notice = QUIET_COMMAND
+        this.store.appendEvent(conversationId, "status", { status: "running", notice: active.notice })
+      }
     } else if (state.desktop) {
       // Keep cancellation semantics independent of the visible thinking indicator.
       ticket.desktop = true
@@ -400,7 +416,7 @@ export class EmployeeTurns {
         ? "已按安全设置拒绝助手的授权请求（共 " + ticket.denials + " 次）"
         : "已重新连接电脑，继续接收回复"
       this.store.appendEvent(conversationId, "status", { status: ask ? "waiting_input" : "running", notice: active.notice })
-    } else if (active.notice === QUEUED || active.notice === "正在连接助手…") {
+    } else if (active.notice === QUEUED || active.notice === QUIET_COMMAND || active.notice === "正在连接助手…") {
       active.notice = undefined
       this.store.appendEvent(conversationId, "status", { status: "running" })
     }

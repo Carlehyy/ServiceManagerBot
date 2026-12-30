@@ -362,7 +362,7 @@ export class DaemonClient {
           t: "hello", modelChanges: true,
           ...(this.turns ? {
             turns: true, telemetry: true, controlV1: true, controlV2: true,
-            ownerTurns: true, employeeTurns: true, employeeChecks: true, activityTurns: true,
+            ownerTurns: true, employeeTurns: true, employeeChecks: true, activityTurns: true, commandMonitoring: true,
             sessionGuards: true, sessionControls: true, isolatedSelection: true,
           } : {}),
           ...(this.options.loadLimit ? { taskPriority: true } : {}),

@@ -67,6 +67,7 @@ export const turnCommand = z.discriminatedUnion("t", [
     t: z.literal("turn.start"),
     deadline: seq,
     renewOnActivity: z.literal(true).optional(),
+    monitorCommands: z.literal(true).optional(),
     cwd: z.string().max(4096),
     preset: z.string().max(64),
     planOnly: z.literal(true).optional(),
@@ -105,6 +106,8 @@ export const turnState = z.object({
   status: z.enum(["running", "complete", "failed", "interrupted", "missing"]),
   // Server-clock time of actual work. Replaying a snapshot never changes it.
   activityAt: seq.optional(),
+  // A fresh check of a quiet command is not new output or work.
+  quietCommandAt: seq.optional(),
   queued: z.literal(true).optional(),
   text: z.string().max(ACP_MAX_REPLY_CHARS + 128),
   error: z.string().max(100).optional(),

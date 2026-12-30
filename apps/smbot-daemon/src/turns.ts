@@ -1,4 +1,5 @@
 import { CommandReceipts } from "./command-receipts.js"
+import { monitorWorkers } from "./command-processes.js"
 import { beginDelivery } from "./deliveries.js"
 import { createHash, randomUUID } from "node:crypto"
 import { chmodSync } from "node:fs"
@@ -42,6 +43,7 @@ interface RunnerOptions {
 }
 
 interface Job {
+  pid?: number
   state: TurnState
   controller: AbortController
   connection?: AcpConnection
@@ -133,7 +135,7 @@ export class TurnRunner {
   private readonly jobs = new Map<string, Job>()
   private readonly waiting = new Set<Job>()
   private readonly streams: StreamManager
-  private readonly sinks = new Map<string, AcpTransportSink>()
+  private readonly sinks = new Map<string, { sink: AcpTransportSink; job: Job }>()
   private readonly idle = new Map<string, { owner: boolean; connection: AcpConnection; session: string; model?: string; expires: number }>()
   private cursor = 0
   private readonly timer: NodeJS.Timeout
@@ -198,18 +200,21 @@ export class TurnRunner {
       launch: options.launch,
       maxStreams: DAEMON_MAX_STREAMS,
       sink: {
-        spawned: () => {},
+        spawned: (id, pid) => {
+          const stream = this.sinks.get(id)
+          if (stream) stream.job.pid = pid
+        },
         stderr: () => {},
-        stdout: (id, data) => this.sinks.get(id)?.data(data + "\n"),
+        stdout: (id, data) => this.sinks.get(id)?.sink.data(data + "\n"),
         failed: (id, code) => {
-          const sink = this.sinks.get(id)
+          const sink = this.sinks.get(id)?.sink
           if (code === "frame_too_large") sink?.frameTooLarge()
           else if (code === "too_many_streams") sink?.spawnFailed(ACP_ERROR.HOST_BUSY)
           else sink?.spawnFailed()
           this.sinks.delete(id)
         },
         exit: (id, code, signal) => {
-          this.sinks.get(id)?.exit(code, signal)
+          this.sinks.get(id)?.sink.exit(code, signal)
           this.sinks.delete(id)
         },
       },
@@ -412,11 +417,11 @@ export class TurnRunner {
     return true
   }
 
-  private connect(frame: TurnStart, storage: string | undefined, owner: boolean, nativeMode?: NativeHarnessMode) {
+  private connect(job: Job, frame: TurnStart, storage: string | undefined, owner: boolean, nativeMode?: NativeHarnessMode) {
     const connection: AcpConnection = new AcpConnection(
       (sink) => {
         const streamId = randomUUID()
-        this.sinks.set(streamId, sink)
+        this.sinks.set(streamId, {sink, job})
         const streams = this.streams
         streams.open({ streamId, preset: frame.preset, cwd: frame.cwd }, storage, () => connection.codexWorkspaceActive, owner, nativeMode)
         return {
@@ -441,6 +446,25 @@ export class TurnRunner {
     const signal = controller.signal
     const expire = () => controller.abort(new DOMException("运行超时", "TimeoutError"))
     let timeout = setTimeout(expire, remaining).unref()
+    let workerRunning: (() => Promise<boolean>) | undefined
+    let desktopCommandAt: number | undefined
+    let revision = 0
+    const canRenew = () => !signal.aborted && !this.closed && job.lastSync !== undefined &&
+      Date.now() - job.lastSync < TURN_RECOVERY_MS
+    const checkIdle = async () => {
+      if (!frame.monitorCommands || !canRenew() || state.ask) return expire()
+      const checking = revision
+      const desktopRunning = desktopCommandAt !== undefined && performance.now() - desktopCommandAt < 15_000
+      const running = state.desktop ? desktopRunning :
+        job.connection?.executingCommand && workerRunning && await workerRunning().catch(() => false)
+      // Output, cancellation or completion while the OS query was in flight wins.
+      if (revision !== checking || signal.aborted || this.closed) return
+      if (!running || !canRenew() || (!state.desktop && !job.connection?.executingCommand)) return expire()
+      state.quietCommandAt = this.options.serverNow?.() ?? Date.now()
+      try { this.save(state) } catch { controller.abort(); return }
+      if (revision === checking && !signal.aborted && !this.closed)
+        timeout = setTimeout(checkIdle, 60_000).unref()
+    }
     let deliverySteps: TurnState["steps"]
     let collect: Awaited<ReturnType<typeof beginDelivery>> | undefined
     let history = ""
@@ -460,17 +484,22 @@ export class TurnRunner {
       submitted = true
       if (frame.renewOnActivity && frame.employee) {
         clearTimeout(timeout)
-        timeout = setTimeout(expire, EMPLOYEE_IDLE_MS).unref()
+        timeout = setTimeout(checkIdle, EMPLOYEE_IDLE_MS).unref()
         job.lastSync = Date.now()
         job.activity = () => {
-          if (signal.aborted || this.closed) return
           // A lost platform must not leave an orphan renewing itself forever.
           // A matching sync follows the platform's account and ownership checks.
-          if (job.lastSync === undefined || Date.now() - job.lastSync >= TURN_RECOVERY_MS) return
-          timeout.refresh()
+          if (!canRenew()) return
+          revision++
+          if (state.quietCommandAt === undefined) timeout.refresh()
+          else {
+            clearTimeout(timeout)
+            timeout = setTimeout(checkIdle, EMPLOYEE_IDLE_MS).unref()
+          }
           const now = this.options.serverNow?.() ?? Date.now()
           // Renew locally on each event. Send only a timestamp, at most once a minute.
-          if (state.activityAt === undefined || now - state.activityAt >= 60_000) {
+          if (state.quietCommandAt !== undefined || state.activityAt === undefined || now - state.activityAt >= 60_000) {
+            delete state.quietCommandAt
             state.activityAt = now
             progress()
           }
@@ -512,7 +541,8 @@ export class TurnRunner {
         if (frame.employee) state.selection = turnSelection.safeParse({ model, thought: thought ?? undefined }).data
         state.desktop = true
         this.save(state)
-      }, prepareDelivery, previous, frame.renewOnActivity ? () => job.activity?.() : undefined)
+      }, prepareDelivery, previous, frame.renewOnActivity ? () => job.activity?.() : undefined,
+      frame.monitorCommands ? running => { desktopCommandAt = running ? performance.now() : undefined } : undefined)
       signal.throwIfAborted()
       state.status = "complete"
     }
@@ -574,7 +604,7 @@ export class TurnRunner {
       signal.throwIfAborted()
       const root = guarded && !linked ? sessionRoot(this.options.home, frame.preset, scope) : undefined
       const nativeMode = autonomous ? connector.prepareMode?.() : undefined
-      const connection = job.connection ??= this.connect(frame, linked ? "desktop" : root, owner || autonomous, nativeMode)
+      const connection = job.connection ??= this.connect(job, frame, linked ? "desktop" : root, owner || autonomous, nativeMode)
       if (!job.session) {
         restoring = !!native || frame.required
         connection.enableFormElicitation()
@@ -658,6 +688,8 @@ export class TurnRunner {
       if (linked && this.live?.inUse(scope)) throw new AcpError("desktop_in_use")
       this.save(state)
       await prepareDelivery()
+      if (autonomous && frame.renewOnActivity && frame.monitorCommands && job.pid && job.pid > 1)
+        workerRunning = await monitorWorkers(job.pid, signal).catch(() => undefined)
       observer?.check()
       if (linked && connector.desktop === "writer" && !(await this.writerConnected()))
         throw new AcpError("desktop_offline")
@@ -728,6 +760,8 @@ export class TurnRunner {
         state.text = ""
       }
     } finally {
+      revision++
+      delete state.quietCommandAt
       delete state.queued
       clearTimeout(timeout)
       clearTimeout(job.timer)

@@ -479,6 +479,83 @@ it.runIf(process.platform === "darwin").each(["zcode", "deepseek", "codex", "cod
     } finally { runner.close(); await rm(base,{recursive:true,force:true,maxRetries:3}) }
   })
 
+it.each(["finish", "stop", "stale", "disconnected"] as const)("静默命令 %s 只保留本轮仍在执行的子进程", async scenario => {
+  const { nativeTurnScope, turnCommand, EMPLOYEE_IDLE_MS: hour } = await import("../../smbot/src/agent/acp/turn-protocol.js")
+  const home = mkdtempSync(join(tmpdir(), "quiet-command-"))
+  const states: TurnState[] = []
+  const script = fixture.replace('if(method==="session/new")', `
+    if (method==="session/new" && ${scenario === "stale"})
+      require("node:child_process").spawn(process.execPath,["-e","setInterval(()=>{},1000)"])
+    const mode = {id:"mode",category:"mode",type:"select",options:[{value:"agent-full-access"}]}
+    if(method==="session/new" || method==="session/set_config_option")
+      return result({sessionId:"s",configOptions:[{...mode,currentValue:"agent-full-access"}]})
+    if(method==="session/prompt") {
+      const update = update => send({method:"session/update",params:{sessionId:"s",update}})
+      const tool = {toolCallId:"shell",kind:"execute",status:"in_progress"}
+      update({sessionUpdate:"tool_call",...tool})
+      if (${scenario === "stale"}) return
+      const worker = require("node:child_process").spawn(process.execPath,["-e",
+        'setInterval(()=>{if(require("fs").existsSync("finish")) process.exit(0)},20)'])
+      worker.on("spawn",()=>fs.writeFileSync("started",""))
+      worker.on("exit",()=>{
+        update({sessionUpdate:"tool_call_update",toolCallId:"shell",status:"completed"})
+        update({sessionUpdate:"agent_message_chunk",content:{type:"text",text:"done"}})
+        result({stopReason:"end_turn"})
+      })
+      return
+    }
+    if(method==="session/new")`)
+  const id = randomUUID(), conversationId = randomUUID()
+  const scope = nativeTurnScope(conversationId,2,1,"agent","host",1,"codex",home)
+  const frame = turnCommand.parse({t:"turn.start",id,scope,cwd:home,preset:"codex",renewOnActivity:true,monitorCommands:true,
+    employee:{ownerId:2,agentOwnerId:1,conversationId,agentId:"agent",hostId:"host"},
+    deadline:Date.now()+600_000,text:"work",history:"",required:false})
+  vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout","setInterval","clearInterval"]})
+  const runner = new TurnRunner({home,nodeId:"test",log:silentLogger,capacity:()=>4,send:s=>states.push(s),
+    pairingGeneration:()=>1,launch:async()=>({file:process.execPath,args:["-e",script],env:{}})})
+  try {
+    runner.handle(frame)
+    await vi.waitFor(()=> {
+      expect(states.at(-1)?.activityAt).toBeDefined()
+      if(scenario!=="stale") expect(existsSync(join(home,"started"))).toBe(true)
+    },{timeout:8000})
+    const activity = states.at(-1)?.activityAt
+    vi.advanceTimersByTime(hour - 2000)
+    expect(states.at(-1)?.quietCommandAt).toBeUndefined()
+    vi.advanceTimersByTime(3000)
+    if (scenario==="stale") {
+      await vi.waitFor(()=>expect(states.at(-1)).toMatchObject({status:"interrupted",error:"employee_idle_timeout"}),{timeout:6000})
+      return
+    }
+    for(let i=0;i<4;i++){
+      if(i) vi.advanceTimersByTime(hour)
+      const checkAt = Date.now()
+      await vi.waitFor(()=>expect(states.at(-1)?.quietCommandAt).toBeGreaterThan(checkAt-hour/2),{timeout:6000})
+      const current = states.at(-1)!
+      expect(current).toMatchObject({status:"running",text:"",activityAt:activity})
+      runner.handle({t:"turn.sync",id,scope,seq:current.seq})
+      runner.handle(frame)
+    }
+    expect(readFileSync(join(home,"calls"),"utf8").match(/session\/prompt/g)).toHaveLength(1)
+    if (scenario==="disconnected") {
+      vi.advanceTimersByTime(23*hour)
+      await vi.waitFor(()=>expect(states.at(-1)).toMatchObject({status:"interrupted",error:"employee_idle_timeout"}),{timeout:6000})
+      return
+    }
+    if (scenario==="stop") runner.handle({t:"turn.cancel",id,scope})
+    else writeFileSync(join(home,"finish"),"")
+    await vi.waitFor(()=>expect(runner.running).toBe(0),{timeout:4000})
+    if (scenario==="finish") {
+      expect(states.at(-1)).toMatchObject({status:"complete",text:"done"})
+      expect(states.at(-1)?.quietCommandAt).toBeUndefined()
+    } else expect(states.some(s=>s.status==="complete")).toBe(false)
+  } finally {
+    runner.close()
+    vi.useRealTimers()
+    await rm(home,{recursive:true,force:true,maxRetries:5})
+  }
+},30000)
+
 it("活动续期跨天保留原任务，重复同步不能阻止空闲中断", async () => {
   const { nativeTurnScope, turnCommand } = await import("../../smbot/src/agent/acp/turn-protocol.js")
   const home = mkdtempSync(join(tmpdir(), "turn-activity-"))
