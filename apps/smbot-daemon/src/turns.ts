@@ -1,3 +1,4 @@
+import { CommandReceipts } from "./command-receipts.js"
 import { beginDelivery } from "./deliveries.js"
 import { createHash, randomUUID } from "node:crypto"
 import { chmodSync } from "node:fs"
@@ -127,6 +128,7 @@ export class TurnRunner {
     if (this.mode("codex") === "off") return { state: "unavailable" as const }
     return this.syncIdle(params, () => this.settings.sync(params))
   }
+  readonly receipts: CommandReceipts
   private readonly db: DatabaseSync
   private readonly jobs = new Map<string, Job>()
   private readonly waiting = new Set<Job>()
@@ -156,9 +158,9 @@ export class TurnRunner {
       CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, scope TEXT NOT NULL, expires INTEGER NOT NULL, snapshot TEXT, bytes INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS pending ON tasks(id) WHERE snapshot IS NOT NULL;
       CREATE INDEX IF NOT EXISTS expiry ON tasks(expires);
-      CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY, until INTEGER NOT NULL);
-      CREATE INDEX IF NOT EXISTS command_expiry ON commands(until);
+
     `)
+    this.receipts = new CommandReceipts(this.db)
     this.control = new SessionControl(this.db)
     this.settings = new CodexSettings(this.db, {
       ...options, background: scope => this.background(scope),
@@ -221,15 +223,6 @@ export class TurnRunner {
       }
     }, 5000)
     this.timer.unref()
-  }
-
-  /** Reserve before acknowledging a command. Never evict live IDs to make room. */
-  claimCommand(id: string, now: number) {
-    this.db.prepare("DELETE FROM commands WHERE until <= ?").run(now)
-    return this.db.prepare(`
-      INSERT OR IGNORE INTO commands(id, until)
-      SELECT ?, ? WHERE (SELECT count(*) FROM commands) < 8192
-    `).run(id, now + 15 * 60_000).changes === 1
   }
 
   get running() {

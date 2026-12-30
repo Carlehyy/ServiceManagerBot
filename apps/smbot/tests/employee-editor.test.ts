@@ -16,7 +16,7 @@ it("编辑回调仅接受签名版本，复核权限，冲突后继续写副本�
     SMBOT_ONLYOFFICE_SECRET: secret,
   })!
   let valid = true
-  const agent = { id: "test", ownerId: 1, host: { id: "host" }, profile: { cwd: "/work" } } as ManagedAgent
+  const agent = { id: "test", ownerId: 1, nodeGeneration: 7, host: { id: "host" }, profile: { cwd: "/work" } } as ManagedAgent
   const download = vi.fn(async (url: URL) => new Response("PK\x03\x04" + url.pathname))
   vi.stubGlobal("fetch", download)
   try {
@@ -38,7 +38,7 @@ it("编辑回调仅接受签名版本，复核权限，冲突后继续写副本�
     expect(workspace).toHaveBeenCalledTimes(2)
     expect(editor.status(key, agent.id)?.conflict).toBe("副本.docx")
     expect((await notify("https://docs.example/b", 2)).json().error).toBe(0)
-    expect(workspace).toHaveBeenLastCalledWith("host", expect.objectContaining({ path: "docs/副本.docx" }))
+    expect(workspace).toHaveBeenLastCalledWith("host", expect.objectContaining({ path: "docs/副本.docx" }), 7)
     expect(editor.status(key, agent.id)?.done).toBe(true)
   } finally { vi.unstubAllGlobals(); await app.close() }
 })
@@ -46,7 +46,7 @@ it("编辑回调仅接受签名版本，复核权限，冲突后继续写副本�
 it("缺少独立文档服务配置或目标电脑没有保存能力时不创建编辑会话", async () => {
   const app = Fastify()
   const daemon = { workspace: async () => ({ size: 3, data: "YWJj" }) } as unknown as AcpDaemonService
-  const agent = { id: "test", ownerId: 1, host: { id: "host" }, profile: { cwd: "/work" } } as ManagedAgent
+  const agent = { id: "test", ownerId: 1, nodeGeneration: 7, host: { id: "host" }, profile: { cwd: "/work" } } as ManagedAgent
   try {
     expect(registerEditor(app, daemon, {})).toBeUndefined()
     const editor = registerEditor(app, daemon, { SMBOT_ONLYOFFICE_URL: "https://docs.example",

@@ -722,7 +722,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         try {
           const page = await deps.acpDaemon?.workspace(agent.host.id, {
             root, path: path.slice(root.length).split(fs.sep).join("/"), action: "list", offset: 0, skipGit: true,
-          })
+          }, agent.nodeGeneration)
           if (!page || page.missing || !Array.isArray(page.entries)) throw Error()
         } catch { return reply.code(409).send({ error: "无法访问这个目录，请重新选择" }) }
         const current = openbot.find(who.userId, agentId)

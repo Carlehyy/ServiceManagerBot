@@ -2879,7 +2879,7 @@ it.each(["codex","zcode","deepseek","codeagent"] as const)("%s 的终态自动�
     expect(workspace).toHaveBeenCalledTimes(2)
     const file = listing.json().files.at(-1)
     expect((await server.post(route+"/deliveries/"+file.id,{})).statusCode).toBe(200)
-    expect(workspace).toHaveBeenLastCalledWith(hostId,{root:"/",path:"other/原件.txt",action:"read",offset:0})
+    expect(workspace).toHaveBeenLastCalledWith(hostId,{root:"/",path:"other/原件.txt",action:"read",offset:0}, 1)
     expect((await server.get(AGENTS + "/" + id + "/files?conversationId="+cid+"&delivery="+file.id+"&download=1")).body).toBe("abc")
   } finally { await server.close() }
 })
@@ -2907,7 +2907,7 @@ it.each(["macos","linux"] as const)("%s 手动归档历史链接时仅转换 Mac
       workspace.mockClear()
       expect((await server.post(route + "/" + file.id,{})).statusCode).toBe(200)
       expect(workspace.mock.calls).toEqual([0,2].map(offset =>
-        [hostId,{root:"/",path:expected,action:"read",offset}]))
+        [hostId,{root:"/",path:expected,action:"read",offset}, 1]))
       expect((await server.get(AGENTS + "/" + id + "/files?conversationId="+cid+"&delivery="+file.id+"&download=1")).body).toBe("abc")
       expect((await server.post(route + "/" + file.id,{})).statusCode).toBe(200)
       expect(workspace).toHaveBeenCalledTimes(2)

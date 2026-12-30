@@ -155,6 +155,37 @@ export function osText(os: { name: string; release: string }): string {
   return `${os.name === "windows" ? "Windows" : os.name === "macos" ? "macOS" : "Linux"} ${os.release}`.trim()
 }
 
+// One FIFO per pairing. Two readers can share the head on V2. Once a
+// writer reaches the head, later readers wait even if one slot is idle.
+class WorkspaceQueue {
+  private active = 0
+  private writing = false
+  private waiting: Array<{ read: boolean; start: () => void }> = []
+  get size() { return this.waiting.length + this.active }
+
+  run<T>(read: boolean, work: () => Promise<T>) {
+    return new Promise<T>((resolve, reject) => {
+      this.waiting.push({ read, start: () => {
+        this.active++
+        this.writing = !read
+        void work().finally(() => {
+          this.active--
+          this.writing = false
+          this.drain()
+        }).then(resolve, reject)
+      } })
+      this.drain()
+    })
+  }
+
+  private drain() {
+    while (!this.writing && this.waiting.length && this.active < 2) {
+      if (this.active && !this.waiting[0]!.read) return
+      this.waiting.shift()!.start()
+    }
+  }
+}
+
 export class AcpDaemonService implements AcpDaemonChannel {
   readonly nodes: AcpNodeStore
   readonly pairings: AcpPairings
@@ -176,6 +207,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
     this.nodes = new AcpNodeStore(path.join(options.registry.configDir, ACP_NODES_FILE), { protector: options.protector, now: this.now })
     this.pairings = new AcpPairings({ now: () => this.now().getTime() })
     this.hub = options.listen === null ? null : new DaemonHub({
+      journalFile: path.join(options.registry.configDir, "acp-commands.sqlite"),
       matchesOs: (hostId, os) => options.registry.workspace.read().hosts.some(host => host.id === hostId && host.os === os),
       pair: (code, os) => this.completePairing(code, os),
       nodes: {
@@ -609,7 +641,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
 
   async openbot(hostId: string, params: OpenBotRequest): Promise<OpenBotResult> {
     const { nodeId, generation } = this.nodeFor(hostId)
-    // 每台电脑仅允许一条在途 RPC。多会话只在通道忙且尚未发帧时等待，绝不重发写请求。
+    // 多会话只在平台尚未发帧时等待写入名额，绝不重发写请求。
     for (let attempt = 0; ; attempt++) {
       const current = this.nodeFor(hostId)
       if (current.nodeId !== nodeId || current.generation !== generation) throw new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE)
@@ -633,27 +665,37 @@ export class AcpDaemonService implements AcpDaemonChannel {
     return this.hub!.rpc(record.nodeId, "install", { preset }, DAEMON_INSTALL_TIMEOUT_MS)
   }
 
-  // Hub 每台电脑同时只接一个 RPC。展开多层目录后，各层刷新和分块传输按节点排队。
-  private readonly workspaceQueues = new Map<string, { tail: Promise<void>; size: number }>()
+  // Keep chunk order within a pairing. A replacement must never inherit its predecessor’s queue.
+  private readonly workspaceQueues = new Map<string, WorkspaceQueue>()
 
-  async workspace(hostId: string, params: import("./daemon-protocol.js").WorkspaceRequest) {
-    const { nodeId } = this.nodeFor(hostId)
-    const queue = this.workspaceQueues.get(nodeId) ?? { tail: Promise.resolve(), size: 0 }
+  async workspace(hostId: string, params: import("./daemon-protocol.js").WorkspaceRequest, expectedGeneration?: number) {
+    const { nodeId, generation, ownerId } = this.nodeFor(hostId)
+    const verify = () => {
+      const current = this.nodeFor(hostId)
+      if (current.nodeId !== nodeId || current.ownerId !== ownerId || current.generation !== generation ||
+          (expectedGeneration !== undefined && generation !== expectedGeneration))
+        throw new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE)
+    }
+    verify()
+    const key = nodeId + ":" + generation
+    const queue = this.workspaceQueues.get(key) ?? new WorkspaceQueue()
     if (queue.size >= 64) throw new DaemonHubError(DAEMON_RPC_ERROR.BUSY)
     const deadline = Date.now() + 20000
-    const task = queue.tail.then(() => {
-      if (this.nodeFor(hostId).nodeId !== nodeId) throw new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE)
-      const remaining = deadline - Date.now()
-      if (remaining <= 0) throw new DaemonHubError(DAEMON_RPC_ERROR.TIMEOUT)
-      return this.hub!.rpc(nodeId, "workspace", params, remaining)
-    })
-    queue.size++
-    const release = () => {
-      if (--queue.size === 0) this.workspaceQueues.delete(nodeId)
+    const read = (params.action === "read" || params.action === "list") &&
+      this.hub!.nodeStatus(nodeId).hello?.controlV2 === true
+    this.workspaceQueues.set(key, queue)
+    try {
+      return await queue.run(read, async () => {
+        verify()
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) throw new DaemonHubError(DAEMON_RPC_ERROR.TIMEOUT)
+        const result = await this.hub!.rpc(nodeId, "workspace", params, remaining)
+        verify()
+        return result
+      })
+    } finally {
+      if (!queue.size && this.workspaceQueues.get(key) === queue) this.workspaceQueues.delete(key)
     }
-    queue.tail = task.then(release, release)
-    this.workspaceQueues.set(nodeId, queue)
-    return task
   }
 
   /** 列出这台电脑上一个目录的下一级文件夹；页大小由平台固定，请求不能改。 */

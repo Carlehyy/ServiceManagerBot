@@ -1,3 +1,4 @@
+import { canDispatch, commandLane, queryReceipts, SYNC_LIMIT, type Lane, type Outcome } from "../../smbot/src/agent/acp/command-protocol.js"
 import { CommandChannel } from "./command-channel.js"
 import { sessionKey } from "../../smbot/src/agent/acp/daemon-telemetry.js"
 import { PollClient } from "./poll-client.js"
@@ -147,7 +148,7 @@ export class DaemonClient {
   private get posixUpdate() {
     return !!this.options.turns && supervised() && managedScript(this.options.turns.home)
   }
-  private readonly pendingRpc = new Set<string>()
+  private readonly pendingRpc = new Map<string, Lane>()
   private readonly recentRpc = new Set<string>()
 
   // Called only by the head of the native FIFO, before opening a stream or
@@ -358,7 +359,12 @@ export class DaemonClient {
           ...(this.turns?.desktopAvailable ? { desktopSettings: true } : {}),
           ...(this.turns && desktopMode("codex") !== "off" ? { codexSettings: true, personalSettings: true } : {}),
           ...(this.posixUpdate ? { posixUpdate: true } : {}),
-          t: "hello", modelChanges: true, ...(this.turns ? { turns: true, telemetry: true, controlV1: true, ownerTurns: true, employeeTurns: true, employeeChecks: true, activityTurns: true, sessionGuards: true, sessionControls: true, isolatedSelection: true } : {}),
+          t: "hello", modelChanges: true,
+          ...(this.turns ? {
+            turns: true, telemetry: true, controlV1: true, controlV2: true,
+            ownerTurns: true, employeeTurns: true, employeeChecks: true, activityTurns: true,
+            sessionGuards: true, sessionControls: true, isolatedSelection: true,
+          } : {}),
           ...(this.options.loadLimit ? { taskPriority: true } : {}),
           ...(this.options.maxStreams ? { maxStreams: this.options.maxStreams } : {}),
           protocol: DAEMON_PROTOCOL_VERSION,
@@ -511,6 +517,19 @@ export class DaemonClient {
   private dispatch(frame: Record<string, unknown>, type: string): void {
     if (!this.online && type !== "paired" && type !== "welcome") return this.dropConnection()
     if (this.online && (type === "welcome" || type === "paired")) return this.dropConnection()
+    if (type === "rpc.query") {
+      const channel = this.channel
+      if (!channel?.generation || !this.turns || frame.session !== channel.session || frame.generation !== channel.generation ||
+          !Array.isArray(frame.ids) || frame.ids.length > SYNC_LIMIT) return
+      const query = queryReceipts.safeParse(frame)
+      if (!query.success) return
+      const { session, generation, queryId, ids } = query.data
+      try {
+        const results = this.turns.receipts.read(ids, generation, channel.now())
+        this.send({ t: "rpc.status", session, generation, queryId, results })
+      } catch { this.dropConnection() }
+      return
+    }
     if (type === "session.check") {
       const check = sessionCheck.safeParse(frame)
       const socket = this.socket
@@ -632,11 +651,13 @@ export class DaemonClient {
     this.generation = generation
     this.clockOffset = Date.now() - serverTime
     this.channel = undefined
+    if (frame.controlV2 !== undefined && (frame.controlV2 !== true || !frame.controlV1 ||
+        !Number.isSafeInteger(generation) || generation < 1)) return this.dropConnection()
     if (frame.controlV1 !== undefined) {
       const key = sessionKey.safeParse(frame.controlV1)
       if (!key.success || frame.telemetry !== true || !this.turns || frame.turns !== true ||
           !Number.isSafeInteger(serverTime) || serverTime < 0) return this.dropConnection()
-      this.channel = new CommandChannel(key.data, serverTime)
+      this.channel = new CommandChannel(key.data, serverTime, frame.controlV2 === true ? generation : undefined)
     }
     if (this.connectedOnce) this.counters.reconnects++
     this.connectedOnce = true
@@ -832,29 +853,51 @@ export class DaemonClient {
       return refuse(DAEMON_RPC_ERROR.NOT_SUPPORTED, "不支持的方法")
     if (this.pendingRpc.has(id) || this.recentRpc.has(id))
       return refuse(DAEMON_RPC_ERROR.FAILED, "重复的请求 id")
-    if (this.pendingRpc.size) return refuse(DAEMON_RPC_ERROR.HOST_BUSY, "电脑正忙，请稍后重试")
+    const lane = commandLane(method, frame.params)
+    const generation = channel?.generation
+    if (!canDispatch(lane, this.pendingRpc.values(), generation !== undefined))
+      return refuse(DAEMON_RPC_ERROR.HOST_BUSY, "电脑正忙，请稍后重试")
+    let recorded = true
+    const settle = (state: Exclude<Outcome, "running">) => {
+      if (generation === undefined) return
+      try { recorded = this.turns?.receipts.finish(id, generation, state) === true }
+      catch { recorded = false }
+      if (!recorded) {
+        this.options.log.warn("client", "指令终态未能持久化，请核对本机结果")
+        if (socket === this.socket) this.dropConnection()
+      }
+    }
     if (request && channel) {
       if (!socket || socket.bufferedAmount >= DAEMON_MAX_FRAME_BYTES) return this.dropConnection()
       try {
-        if (!this.turns?.claimCommand(id, request.now)) return refuse(DAEMON_RPC_ERROR.NOT_ALLOWED, "无法登记指令")
+        if (!this.turns?.receipts.claim(id, generation, request.now)) return refuse(DAEMON_RPC_ERROR.NOT_ALLOWED, "无法登记指令")
       } catch {
         return refuse(DAEMON_RPC_ERROR.FAILED, "无法登记指令")
       }
-      if (request.expiresAt <= channel.now()) return refuse(DAEMON_RPC_ERROR.TIMEOUT, "指令已过期")
-      if (!this.trySend({ t: "rpc.accepted", id, receipt: request.receipt })) return this.dropConnection()
+      if (request.expiresAt <= channel.now()) {
+        settle("expired")
+        return refuse(DAEMON_RPC_ERROR.TIMEOUT, "指令已过期")
+      }
+      if (!this.trySend({ t: "rpc.accepted", id, receipt: request.receipt })) {
+        settle("rejected")
+        return this.dropConnection()
+      }
     }
-    this.pendingRpc.add(id)
+    this.pendingRpc.set(id, lane)
     this.scheduleSample()
     try {
-      const result = await this.rpc.run(method, frame.params, () => {
+      const result = await this.rpc.run(method, frame.params, outcome => {
+        settle(outcome)
         this.pendingRpc.delete(id)
         this.recentRpc.add(id)
         if (this.recentRpc.size > 512) this.recentRpc.delete(this.recentRpc.values().next().value!)
         this.scheduleSample()
       })
+      if (!recorded) return
       this.counters.completed++
       respond({ t: "rpc.result", id, ok: true, result })
     } catch (error) {
+      if (!recorded) return
       this.counters.failed++
       const code = error instanceof RpcError ? error.code : DAEMON_RPC_ERROR.FAILED
       const message = error instanceof RpcError ? error.message : "目标电脑操作失败"
@@ -869,7 +912,7 @@ export class DaemonClient {
       running: this.turns.running - this.turns.queued, queued: this.turns.queued,
       streams: this.streams.size, maxStreams: this.options.maxStreams ?? DAEMON_MAX_STREAMS,
       // Exclude the instantaneous sample request itself.
-      rpcBusy: !manual && !!this.pendingRpc.size,
+      rpcBusy: this.pendingRpc.size > (manual ? 1 : 0),
     }, this.counters)
   }
 

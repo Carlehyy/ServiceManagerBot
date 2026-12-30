@@ -55,7 +55,7 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
       for (let offset = 0; offset < bytes.length; offset += CHUNK) {
         const end = Math.min(bytes.length, offset + CHUNK)
         const result = await daemon?.workspace(agent.host.id, { root: agent.profile.cwd, action: "upload", path, offset,
-          data: bytes.subarray(offset, end).toString("base64") })
+          data: bytes.subarray(offset, end).toString("base64") }, agent.nodeGeneration)
         if (result?.size !== end) throw Error()
       }
       return { path }
@@ -103,7 +103,7 @@ export function registerEmployeeFiles(app: FastifyInstance, daemon: AcpDaemonSer
       const call = (target: string, action: "list" | "read", offset: number) => {
         if (reply.raw.destroyed) throw Error()
         if (!daemon || cloud) throw Error()
-        return daemon.workspace(agent.host.id, { root, path: target, action, offset, ...(archive && action === "list" ? { skipGit: true } : {}) })
+        return daemon.workspace(agent.host.id, { root, path: target, action, offset, ...(archive && action === "list" ? { skipGit: true } : {}) }, agent.nodeGeneration)
       }
       const list = async (target: string, start: number) => {
         const page = await call(target, "list", start)

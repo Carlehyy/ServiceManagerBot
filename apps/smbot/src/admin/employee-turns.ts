@@ -156,7 +156,7 @@ export class EmployeeTurns {
       scope, cwd, preset: target.preset as "zcode" | "deepseek", at, conversationId: c.id,
       personal: target.personal!, model: c.model ?? (at ? target.model : undefined), thought: c.thought,
     }, 6000)
-    // One RPC slot per machine. Give a competing directory read or another scope time to finish.
+    // Wait only for pre-dispatch contention. Revalidate the scope after every wait.
     let result
     for (let attempt = 0; ; attempt++) {
       try { result = await send(); break }

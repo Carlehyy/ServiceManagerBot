@@ -7,7 +7,7 @@ import type { Command, Receipt, Telemetry } from "./daemon-telemetry.js"
  *
  * 通道：Daemon 主动出站，优先 WebSocket，升级受阻时使用同源 HTTP 长轮询，一条连接承载三类流量——
  *   连接级：hello / welcome、升级协商；
- *   RPC：按方法名分发的请求-应答，一个在途请求；
+ *   RPC：按方法名分发的请求-应答，旧版单请求，协商 V2 后按类别限制并发；
  *   流：每个 ACP Agent 进程一条双向流，ACP 帧按行原样搬运、不改写。
  *
  * RPC 的方法是封闭的登记表：平台下发的只有「方法名 + 参数」，绝不是命令或脚本。
@@ -318,6 +318,7 @@ export type DaemonStreamErrorCode = (typeof DAEMON_STREAM_ERROR)[keyof typeof DA
 
 export interface DaemonHelloFrame {
   controlV1?: true
+  controlV2?: true
   telemetry?: true
   modelChanges?: true
   /** 目标机的本地并发上限，缺省使用协议上限。 */
@@ -360,6 +361,7 @@ export interface DaemonRpcResultFrame {
 }
 
 export type DaemonFrame =
+  | import("./command-protocol.js").ReportReceipts
   | Telemetry
   | { t: "rpc.accepted"; id: string; receipt: Receipt }
   | import("./turn-protocol.js").SessionState
@@ -401,6 +403,7 @@ export interface DaemonPairedFrame {
 
 export interface DaemonWelcomeFrame {
   controlV1?: string
+  controlV2?: true
   telemetry?: true
   modelChanges?: true
   sessionOwnership?: true
@@ -419,6 +422,7 @@ export interface DaemonWelcomeFrame {
 }
 
 export type PlatformFrame =
+  | import("./command-protocol.js").QueryReceipts
   | import("./turn-protocol.js").SessionCheck
   | import("./turn-protocol.js").TurnCommand
   | DaemonPairedFrame

@@ -59,7 +59,7 @@ export interface DaemonRpcDispatch {
   /** 方法名是否已登记；未登记的一律回 daemon_not_supported。 */
   has(method: unknown): method is DaemonRpcMethod
   /** 执行并套上该方法的处理超时。 */
-  run(method: DaemonRpcMethod, params: unknown, onSettled?: () => void): Promise<unknown>
+  run(method: DaemonRpcMethod, params: unknown, onSettled?: (outcome: "succeeded" | "failed" | "unknown") => void): Promise<unknown>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -154,7 +154,14 @@ export function createRpcDispatch(options: RpcDispatchOptions): DaemonRpcDispatc
       // Timing out a response cannot cancel arbitrary filesystem work. Keep the
       // worker slot until the handler itself settles, even across a reconnect.
       const work = (async (): Promise<unknown> => table[method].handle(params))()
-      return withTimeout(work.finally(onSettled), timeouts[method] ?? table[method].timeoutMs)
+      const tracked = work.then(value => {
+        onSettled?.("succeeded")
+        return value
+      }, error => {
+        onSettled?.(error instanceof RpcError && error.code === DAEMON_RPC_ERROR.TIMEOUT ? "unknown" : "failed")
+        throw error
+      })
+      return withTimeout(tracked, timeouts[method] ?? table[method].timeoutMs)
     },
   }
 }

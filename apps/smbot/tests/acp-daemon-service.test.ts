@@ -924,3 +924,65 @@ it("同时刷新多级工作空间时按节点串行，单个目录失败不影�
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it("工作区队列和迟到结果都不能穿过重新配对的代次边界", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "acp-queue-"))
+  const h = await startDaemonHarness({ configDir: path.join(dir, "eabot_config") })
+  try {
+    const { pairing } = await pairNew(h, 1, "旧电脑")
+    const host = pairing.hostId
+    const input = { root: "C:\\demo", path: "a", action: "read" as const, offset: 0 }
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const rpc = vi.spyOn(h.service.hub!, "rpc").mockImplementationOnce(async () => {
+      await gate
+      return { size: 100 }
+    })
+    const results = Promise.allSettled([h.service.workspace(host, input),
+      h.service.workspace(host, { ...input, action: "save" })])
+    await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    await rePair(h, 1, host, { onRpc: () => ({ ok: true, result: { size: 100 } }) })
+    release()
+    expect((await results).map(r => r.status)).toEqual(["rejected", "rejected"])
+    expect(rpc).toHaveBeenCalledTimes(1)
+    await expect(h.service.workspace(host, input)).resolves.toMatchObject({ size: 100 })
+  } finally {
+    await h.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it("V2 工作区同时读两项，写入按到达顺序独占，后来的读不能插队", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "acp-fair-"))
+  const h = await startDaemonHarness({ configDir: path.join(dir, "eabot_config") })
+  const gates: Array<() => void> = []
+  try {
+    const { pairing } = await pairNew(h, 1, "队列测试")
+    const hub = h.service.hub!
+    const status = hub.nodeStatus(h.service.nodes.byHost(pairing.hostId)!.nodeId)
+    vi.spyOn(hub, "nodeStatus").mockReturnValue({ ...status, hello: { ...status.hello!, controlV2: true } })
+    const started: string[] = []
+    vi.spyOn(hub, "rpc").mockImplementation(async (_, _method, params) => {
+      started.push(String("path" in params && params.path))
+      await new Promise<void>(resolve => { gates.push(resolve) })
+      return { size: 10 }
+    })
+    const tasks = ["a","b","write","c","d"].map(name => h.service.workspace(pairing.hostId, {
+      root: "C:\\synthetic", path: name, action: name === "write" ? "upload" : "read", offset: 0,
+    }))
+    await vi.waitFor(() => expect(started).toEqual(["a","b"]))
+    gates[1]!()
+    await tasks[1]
+    expect(started).toEqual(["a","b"])
+    gates[0]!()
+    await vi.waitFor(() => expect(started).toEqual(["a","b","write"]))
+    gates[2]!()
+    await vi.waitFor(() => expect(started).toEqual(["a","b","write","c","d"]))
+    gates[3]!()
+    gates[4]!()
+    expect(await Promise.all(tasks)).toHaveLength(5)
+  } finally {
+    await h.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

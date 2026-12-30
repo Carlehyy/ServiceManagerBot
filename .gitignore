@@ -62,6 +62,7 @@ eabot_config/acp-daemon-tls.json
 eabot_config/acp-daemon-tls.json.*
 eabot_config/acp-nodes.json
 eabot_config/acp-nodes.json.*
+eabot_config/acp-commands.sqlite*
 secrets.json
 
 # Config audit logs (阶段四热加载审计)

@@ -751,3 +751,49 @@ it("指令按连接、时限和序号准入；执行中重放不会抢先报错�
   expect(await second.peer.waitFor("rpc.result")).toMatchObject({ id, ok: false, error: { code: "daemon_task_not_allowed" } })
   expect(calls).toBe(1)
 })
+
+it("V2 在万次重复投递和超额并发下保持采样可用，恶意查询不产生回执", { timeout: 15000 }, async () => {
+  const home = makeDir()
+  let calls = 0
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const context = await setup({ turns: { home, nodeId: "node-1" }, runner: async () => {
+    calls++
+    await gate
+    return { code: 0, stdout: "private", timedOut: false, stderrBytes: 0, overflowed: false }
+  } })
+  const running = context.run()
+  const peer = await context.platform.nextPeer()
+  expect(await peer.waitFor("hello")).toMatchObject({ controlV2: true })
+  const session = randomUUID(), issuedAt = Date.now(), generation = 3
+  peer.send({ t: "welcome", protocol: DAEMON_PROTOCOL_VERSION, generation, nodeId: "node-1", updateKey: "",
+    serverTime: issuedAt, turns: true, telemetry: true, controlV1: session, controlV2: true })
+  await peer.waitFor("telemetry")
+  const command = { session, generation, seq: 1, issuedAt, expiresAt: issuedAt + 30000 }
+  const id = randomUUID()
+  const frame = { t: "rpc", id, method: "install", params: { preset: "deepseek" }, command }
+  const query = { t: "rpc.query", session, generation, queryId: randomUUID(), ids: [id] }
+  try {
+    peer.send(frame)
+    await peer.waitFor("rpc.accepted")
+    for (let i = 0; i < 10000; i++) peer.send(frame)
+    for (const invalid of [{ generation: 4 }, { session: randomUUID() }, { ids: [id, id] },
+      { ids: Array.from({ length: 33 }, () => randomUUID()) }, { method: "install" }])
+      peer.send({ ...query, ...invalid })
+    const blocked = randomUUID()
+    peer.send({ ...frame, id: blocked, command: { ...command, seq: 2 }, priority: "control" })
+    expect(await peer.waitFor("rpc.result")).toMatchObject({ id: blocked, ok: false, error: { code: "daemon_host_busy" } })
+    const sample = randomUUID()
+    peer.send({ t: "rpc", id: sample, method: "refreshTelemetry", params: {}, command: { ...command, seq: 3 } })
+    expect(await peer.waitFor("rpc.result")).toMatchObject({ id: sample, ok: true, result: { rpcBusy: true } })
+    expect(peer.frames.some(f => f.t === "rpc.status")).toBe(false)
+    peer.send(query)
+    expect(await peer.waitFor("rpc.status")).toEqual({ t: "rpc.status", queryId: query.queryId, session, generation,
+      results: [{ id, state: "running" }] })
+    release()
+    expect(await peer.waitFor("rpc.result")).toMatchObject({ id, ok: true })
+    peer.send({ ...query, queryId: randomUUID() })
+    expect(await peer.waitFor("rpc.status")).toMatchObject({ results: [{ id, state: "succeeded" }] })
+    expect(calls).toBe(1)
+  } finally { release(); context.client.stop(); await running }
+})

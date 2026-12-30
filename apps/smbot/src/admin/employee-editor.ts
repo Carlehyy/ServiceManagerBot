@@ -121,7 +121,7 @@ export function registerEditor(app: FastifyInstance, daemon: AcpDaemonService | 
       const chunks: Buffer[] = []
       let size = 0
       for (let offset = 0; !offset || offset < size;) {
-        const part = await daemon.workspace(host, { action: "read", path, root, offset })
+        const part = await daemon.workspace(host, { action: "read", path, root, offset }, agent.nodeGeneration)
         if (!part.canEdit || !part.size || !Number.isSafeInteger(part.size) || part.size < 0 || part.size > MAX || (offset && size !== part.size) || !part.data) throw Error()
         size = part.size
         const bytes = Buffer.from(part.data, "base64")
@@ -152,7 +152,7 @@ export function registerEditor(app: FastifyInstance, daemon: AcpDaemonService | 
             if (!valid()) throw Error()
             const end = Math.min(offset + CHUNK, data.length)
             const result = await daemon.workspace(host, { action: "save", root, path, offset, transferId,
-              expectedHash, total: data.length, data: data.subarray(offset, end).toString("base64") })
+              expectedHash, total: data.length, data: data.subarray(offset, end).toString("base64") }, agent.nodeGeneration)
             if (result.size !== end) throw Error()
             if (end === data.length) {
               const name = result.savedName

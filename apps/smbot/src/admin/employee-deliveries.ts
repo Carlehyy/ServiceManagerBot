@@ -85,7 +85,7 @@ export function registerDeliveries(app: FastifyInstance, store: DigitalEmployeeS
       let size = file.size
       for (let offset = 0;;) {
         allowed()
-        const request = () => daemon.workspace(host,{...(external ?? { root,path }),action:"read",offset})
+        const request = () => daemon.workspace(host,{...(external ?? { root,path }),action:"read",offset}, agent.nodeGeneration)
         const part = await request().catch(async error => {
           if (offset) throw error
           await delay(450)

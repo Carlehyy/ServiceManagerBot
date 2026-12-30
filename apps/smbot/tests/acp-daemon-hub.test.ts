@@ -1395,3 +1395,97 @@ it("重新配对凭据生效时立即停止给上一代下发，未握手的旧�
     fresh.close()
   } finally { await h.close() }
 })
+
+it("V2 安装期间可以查询状态，回执按 ID 匹配，旧代次和错序应答无效", async () => {
+  const h = await startHub()
+  try {
+    const { token, nodeId } = await pairDaemon(h)
+    const c = raw(h.url, `Bearer ${token}`)
+    await c.opened
+    send(c.ws, { ...fakeHello(), turns: true, telemetry: true, controlV1: true, controlV2: true })
+    const welcome = await waitFrame(c, f => f.t === "welcome")
+    expect(welcome.controlV2).toBe(true)
+    const session = welcome.controlV1, generation = welcome.generation
+    const install = h.hub.rpc(nodeId, "install", { preset: "zcode" }, 5000)
+    void install.catch(() => {})
+    const first = await waitFrame(c, f => f.method === "install")
+    const ack = { t: "rpc.accepted", id: first.id, receipt: { session, generation, seq: 1 } }
+    send(c.ws, ack)
+    await expect(h.hub.rpc(nodeId, "install", { preset: "deepseek" }, 1000)).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.BUSY })
+    const sample = h.hub.rpc(nodeId, "refreshTelemetry", {}, 3000)
+    void sample.catch(() => {})
+    const next = await waitFrame(c, f => f.method === "refreshTelemetry")
+    expect(next.command).toMatchObject({ session, generation, seq: 2 })
+    const receipt = { session, generation, seq: 2 }
+    send(c.ws, { ...ack, id: next.id, receipt })
+    send(c.ws, { ...ack, t: "rpc.result", ok: true, receipt: { ...ack.receipt, generation: generation + 1 } })
+    send(c.ws, { ...ack, t: "rpc.result", ok: true, receipt })
+    send(c.ws, { t: "rpc.result", id: next.id, receipt, ok: true, result: {
+      t: "telemetry", session, seq: 1, sampledAt: Date.now(), running: 0, queued: 0, streams: 0, maxStreams: 3,
+      rpcBusy: true, rssMiB: 85, uptimeSec: 42, completed: 0, failed: 0, rejected: 0, reconnects: 0, suppressed: 0,
+    } })
+    expect(await sample).toMatchObject({ rpcBusy: true })
+    expect(h.hub.overview(nodeId, generation).commands.find(x => x.method === "install")?.state).toBe("accepted")
+    send(c.ws, { ...ack, t: "rpc.result", ok: true, result: "done" })
+    expect(await install).toBe("done")
+    // BUSY is reserved for pre-dispatch failures. The peer cannot ask the
+    // service layer to silently submit another write under a fresh ID.
+    const write = h.hub.rpc(nodeId, "openbot", {
+      op: "create", connectionId: "test", botId: "test", requestId: randomUUID(),
+    }, 3000)
+    const outgoing = await waitFrame(c, f => f.method === "openbot")
+    const proof = { id: outgoing.id, receipt: { session, generation, seq: outgoing.command.seq } }
+    send(c.ws, { t: "rpc.accepted", ...proof })
+    send(c.ws, { t: "rpc.result", ...proof, ok: false, error: { code: DAEMON_RPC_ERROR.BUSY } })
+    await expect(write).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.FAILED })
+    c.close()
+  } finally { await h.close() }
+})
+
+it("只采纳本连接主动查询的原指令，拒绝伪造、重复、超期和串代的对账结果", async () => {
+  let now = Date.now()
+  const h = await startHub({ now: () => now, pingIntervalMs: 100 })
+  try {
+    const { token, nodeId } = await pairDaemon(h)
+    const connect = async () => {
+      const c = raw(h.url, `Bearer ${token}`)
+      await c.opened
+      send(c.ws, { ...fakeHello(), turns: true, telemetry: true, controlV1: true, controlV2: true })
+      const welcome = await waitFrame(c, f => f.t === "welcome")
+      return { c, welcome }
+    }
+    const { c, welcome } = await connect()
+    const view = () => h.hub.overview(nodeId, welcome.generation)
+    const lost = expect(h.hub.rpc(nodeId, "install", { preset: "deepseek" }, 5000))
+      .rejects.toMatchObject({ code: DAEMON_RPC_ERROR.OFFLINE })
+    const first = await waitFrame(c, f => f.method === "install")
+    send(c.ws, { t: "rpc.accepted", id: first.id, receipt: {
+      session: first.command.session, generation: first.command.generation, seq: first.command.seq,
+    } })
+    await waitUntil(() => view().commands[0]?.state === "accepted")
+    c.close()
+    await lost
+    const { c: next } = await connect()
+    const query = await waitFrame(next, f => f.t === "rpc.query")
+    expect(query.ids).toEqual([first.id])
+    expect(next.frames.some(f => f.t === "rpc")).toBe(false)
+    const { session, generation, queryId } = query
+    const report = { t: "rpc.status", session, generation, queryId, results: [{ id: first.id, state: "failed" }] }
+    for (const invalid of [{ session: welcome.controlV1 }, { generation: generation + 1 }, { queryId: randomUUID() },
+      { extra: true }, { results: [{ id: randomUUID(), state: "failed" }] }, { results: [...report.results, ...report.results] }])
+      send(next.ws, { ...report, ...invalid })
+    now += 11000
+    const retry = await waitFrame(next, f => f.t === "rpc.query" && f.queryId !== queryId)
+    send(next.ws, report)
+    send(next.ws, { ...report, queryId: retry.queryId, results: [{ id: first.id, state: "succeeded" }] })
+    send(next.ws, { ...report, queryId: retry.queryId })
+    // A second command acts as a barrier: even duplicate reports cannot change the settled row.
+    const check = h.hub.rpc(nodeId, "inspect", {}, 3000)
+    const rpc = await waitFrame(next, f => f.method === "inspect")
+    send(next.ws, { t: "rpc.result", id: rpc.id, receipt: { session, generation, seq: rpc.command.seq },
+      ok: false, error: { code: DAEMON_RPC_ERROR.HOST_BUSY } })
+    await expect(check).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.HOST_BUSY })
+    expect(view().commands).toMatchObject([{ state: "rejected" }, { state: "succeeded", reconciledAt: now }])
+    next.close()
+  } finally { await h.close() }
+})

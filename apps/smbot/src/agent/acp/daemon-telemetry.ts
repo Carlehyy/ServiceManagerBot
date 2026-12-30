@@ -8,10 +8,11 @@ export const sessionKey = z.uuid()
 const counter = z.int().nonnegative()
 const slots = counter.max(DAEMON_MAX_STREAMS)
 export const receipt = z.strictObject({ session: sessionKey, seq: z.int().positive().max(2147483647) })
-export const command = receipt.extend({ issuedAt: counter, expiresAt: counter })
+export const proof = receipt.extend({ generation: z.int().positive().optional() })
+export const command = proof.extend({ issuedAt: counter, expiresAt: counter })
   .refine(c => c.expiresAt > c.issuedAt && c.expiresAt - c.issuedAt <= MAX_COMMAND_MS)
 export type Command = z.infer<typeof command>
-export type Receipt = z.infer<typeof receipt>
+export type Receipt = z.infer<typeof proof>
 
 // Each sample is self-contained. Only the fixed numeric/boolean fields cross into the admin view.
 export const telemetry = receipt.extend({
@@ -27,6 +28,8 @@ export interface CommandSummary {
   backgroundRead?: true
   state: "sent" | "accepted" | "succeeded" | "failed" | "rejected" | "expired" | "unknown"
   sentAt: number
+  reconciledAt?: number
+  checking?: boolean
   acceptedMs?: number
   elapsedMs?: number
 }
@@ -44,8 +47,8 @@ export class DeviceSession {
   private serial = 0
   constructor(readonly session: string) {}
 
-  issue(now: number, timeout: number): Command {
-    return { session: this.session, seq: ++this.serial, issuedAt: now, expiresAt: now + timeout }
+  issue(now: number, timeout: number, generation?: number): Command {
+    return { generation, session: this.session, seq: ++this.serial, issuedAt: now, expiresAt: now + timeout }
   }
 
   ingest(input: unknown, now: number): Reading | undefined {
@@ -68,45 +71,4 @@ export class DeviceSession {
       sample.sampledAt > now + CLOCK_TOLERANCE_MS ? "stale" : "fresh"
     return { state, sample, gaps: this.gaps, commands }
   }
-}
-
-// Short-lived troubleshooting metadata survives transport replacement, never
-// pairing replacement. The hub owns the active entry, including after eviction.
-export class CommandHistory {
-  private readonly nodes = new Map<string, { generation: number; entries: CommandSummary[]; nextSample: number }>()
-  cooling(nodeId: string, generation: number, now: number) {
-    const node = this.nodes.get(nodeId)
-    return node?.generation === generation && now < node.nextSample
-  }
-  sweep(now: number) {
-    for (const [nodeId, node] of this.nodes) {
-      node.entries = this.list(nodeId, node.generation, now)
-      if (!node.entries.length) this.nodes.delete(nodeId)
-    }
-  }
-  list(nodeId: string, generation: number, now: number) {
-    const node = this.nodes.get(nodeId)
-    if (!node || node.generation !== generation) return []
-    return node.entries.filter(row => now - row.sentAt < 30 * 60_000)
-  }
-  begin(nodeId: string, generation: number, method: DaemonRpcMethod, now: number, backgroundRead = false) {
-    const row: CommandSummary = { method, sentAt: now, state: "sent" }
-    if (backgroundRead) row.backgroundRead = true
-    const previousRows = this.list(nodeId, generation, now)
-    const entries = [row, ...previousRows.filter(item =>
-      !(backgroundRead && item.backgroundRead && item.state === "succeeded"))].slice(0, 8)
-    const previous = this.nodes.get(nodeId)
-    const nextSample = method === "refreshTelemetry" ? now + 3000
-      : previous?.generation === generation ? previous.nextSample : 0
-    this.nodes.delete(nodeId)
-    this.nodes.set(nodeId, { generation, entries, nextSample })
-    if (this.nodes.size > 512) this.nodes.delete(this.nodes.keys().next().value!)
-    return row
-  }
-  forget(nodeId: string) { this.nodes.delete(nodeId) }
-}
-
-export function finishCommand(row: CommandSummary, state: Exclude<CommandSummary["state"], "sent" | "accepted">, now: number) {
-  row.state = state
-  row.elapsedMs = Math.max(0, now - row.sentAt)
 }

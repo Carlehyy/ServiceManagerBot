@@ -35,19 +35,22 @@ function RecentCommands({ commands }: Pick<DeviceOverview, 'commands'>) {
     <FrameHeader><FrameTitle>最近指令</FrameTitle></FrameHeader>
     <FramePanel>
       {commands.length ? <ul className="flex flex-col divide-y">
-        {commands.map(({ method, backgroundRead, sentAt, state, elapsedMs, acceptedMs }, index) =>
+        {commands.map(({ method, backgroundRead, sentAt, state, elapsedMs, acceptedMs, checking, reconciledAt }, index) =>
           <li key={sentAt + '-' + index} className="flex items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
             <div className="flex flex-col gap-0.5">
               <span className="text-sm">{backgroundRead ? 'OpenBot 查询' : methods[method]}</span>
               <span className="text-xs text-muted-foreground tabular-nums">
                 {[time(sentAt), acceptedMs != null && '接收 ' + acceptedMs + ' ms',
-                  elapsedMs != null && '耗时 ' + elapsedMs + ' ms'].filter(Boolean).join(' · ')}
+                  !checking && elapsedMs != null && '耗时 ' + elapsedMs + ' ms',
+                  reconciledAt != null && '核对于 ' + time(reconciledAt)].filter(Boolean).join(' · ')}
               </span>
             </div>
             <Badge variant={state === 'succeeded' ? 'success-light' : state === 'failed' ? 'destructive-light'
-              : state === 'sent' || state === 'accepted' ? 'info-light' : 'warning-light'}>{states[state]}</Badge>
+              : state === 'sent' || state === 'accepted' || checking ? 'info-light' : 'warning-light'}>
+              {checking ? '待核对' : states[state]}
+            </Badge>
           </li>)}
-      </ul> : <p className="text-sm text-muted-foreground">近 30 分钟暂无指令记录</p>}
+      </ul> : <p className="text-sm text-muted-foreground">暂无近期指令记录</p>}
     </FramePanel>
   </Frame>
 }
