@@ -104,13 +104,13 @@ function useCat(active: boolean, activity: Activity | null) {
     const visibility = () => {
       if (document.hidden) { hiddenAt.current = Date.now(); restart() } else arrive(false)
     }
-    // 键盘、鼠标、滚轮都算动静；睡沉的猫被吵醒会先伸个懒腰。
+    // 键盘、鼠标、滚轮都算动静；睡沉的猫被吵醒会先伸个懒腰。页面自己的自动滚动不算，所以不监听 scroll。
     const wake = () => {
       lastInput = Date.now()
       if (!dozing) return
       dozing = false
+      if (still()) return restart()
       clear()
-      if (still()) return setShow(undefined)
       play('stretch', CAT_MOMENTS.stretch.ms)
       later(step.current, CAT_MOMENTS.stretch.ms + CAT_PAUSE[0])
     }
@@ -121,7 +121,6 @@ function useCat(active: boolean, activity: Activity | null) {
     document.addEventListener('keydown', wake, { passive: true })
     document.addEventListener('pointerdown', wake, { passive: true })
     document.addEventListener('wheel', wake, { passive: true })
-    document.addEventListener('scroll', wake, { passive: true, capture: true })
     return () => {
       clear()
       reduced.removeEventListener('change', restart)
@@ -129,7 +128,6 @@ function useCat(active: boolean, activity: Activity | null) {
       document.removeEventListener('keydown', wake)
       document.removeEventListener('pointerdown', wake)
       document.removeEventListener('wheel', wake)
-      document.removeEventListener('scroll', wake, true)
     }
   }, [active])
   useEffect(() => {
