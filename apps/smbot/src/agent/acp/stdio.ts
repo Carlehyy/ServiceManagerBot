@@ -256,6 +256,8 @@ export type AcpElicitationReply = "ok" | "unknown" | "invalid"
 
 /** prompt 的可选交互回调：只投递 ASK，不等待；调用方稍后用 answerElicitation(id, answer) 发回。 */
 export interface AcpPromptOptions {
+  /** Current-session work only. Do not expose thought, tool or message contents. */
+  onActivity?: () => void
   /** Collect the final assistant message only. Tool calls and business questions delimit earlier progress. */
   finalOnly?: boolean
   autonomous?: boolean
@@ -285,6 +287,8 @@ function proposedPlan(preset: string | undefined, params: Record<string, unknown
 }
 
 interface ActivePrompt {
+  onActivity?: () => void
+  toolActivity?: Map<string, string>
   plan?: string
   final?: { messageId?: string; received: number; explicit: boolean; completed?: Set<string> }
   autonomous?: boolean
@@ -295,6 +299,23 @@ interface ActivePrompt {
   onElicitation?: (request: AcpElicitationRequest) => void
   onText?: (text: string) => void
   onPermissionDenied?: (title: string) => void
+}
+
+// Do not retain raw tool output. A repeated snapshot (including a poll of a
+// stalled command) must not reset the idle timer. Bound memory on long turns.
+function toolProgress(active: ActivePrompt, update: Record<string, unknown>) {
+  const id = update.toolCallId
+  if (!active.onActivity || typeof id !== "string" || !id || id.length > 256) return
+  if (update.sessionUpdate !== "tool_call" && !update.status && !update.content && !update.rawOutput) return
+  const tools = active.toolActivity ??= new Map<string, string>()
+  let stamp: string
+  try {
+    stamp = createHash("sha256").update(JSON.stringify([update.status, update.content, update.rawOutput])).digest("hex")
+  } catch { return } // Excessively nested JSON is not evidence of progress.
+  if (tools.get(id) === stamp) return
+  if (tools.size >= 512 && !tools.has(id)) tools.delete(tools.keys().next().value!)
+  tools.set(id, stamp)
+  active.onActivity()
 }
 
 interface ElicitationAsk {
@@ -1204,11 +1225,13 @@ export class AcpConnection {
     if (typeof sessionId !== "string" || sessionId === "" || sessionId.length > MAX_SESSION_ID_CHARS || typeof text !== "string") {
       throw new AcpError(ACP_ERROR.INVALID_PROMPT)
     }
+    const onActivity = options?.onActivity
     const onElicitation = options?.onElicitation
     const onSteps = options?.onSteps
     const onText = options?.onText
     const onPermissionDenied = options?.onPermissionDenied
     if (options !== undefined && (!isRecord(options)
+      || (onActivity !== undefined && typeof onActivity !== "function")
       || (onElicitation !== undefined && typeof onElicitation !== "function")
       || (onSteps !== undefined && typeof onSteps !== "function")
       || (onText !== undefined && typeof onText !== "function")
@@ -1228,7 +1251,7 @@ export class AcpConnection {
       {
         sessionId, ownerPermissions: options?.ownerPermissions === true, autonomous: options?.autonomous === true,
         final: options?.finalOnly ? { received: 0, explicit: false } : undefined,
-        onElicitation, onText, onPermissionDenied, onTool: onSteps && stepCollector(this.sessionCwd, onSteps),
+        onActivity, onElicitation, onText, onPermissionDenied, onTool: onSteps && stepCollector(this.sessionCwd, onSteps),
       },
     )
     return { text: collected, stopReason: value }
@@ -1819,12 +1842,15 @@ export class AcpConnection {
         } else if (update.sessionUpdate === "tool_call" || update.status !== undefined) final.completed?.delete(id)
       }
       if (final && !final.explicit && !replay && update.sessionUpdate === "tool_call") this.resetAnswer(active)
+      if (!replay) toolProgress(active, update)
       try { active.onTool?.(update) } catch { /* Optional progress cannot interrupt the prompt. */ }
       return
     }
-    if (update.sessionUpdate !== AGENT_MESSAGE_CHUNK) return
+    if (update.sessionUpdate !== AGENT_MESSAGE_CHUNK && update.sessionUpdate !== "agent_thought_chunk") return
     const content = update.content
     if (!isRecord(content) || content.type !== "text" || typeof content.text !== "string") return
+    if (content.text.trim()) active.onActivity?.()
+    if (update.sessionUpdate === "agent_thought_chunk") return
     const final = active.final
     if ((final?.received ?? active.text.length) + content.text.length > ACP_MAX_REPLY_CHARS) {
       this.active = null

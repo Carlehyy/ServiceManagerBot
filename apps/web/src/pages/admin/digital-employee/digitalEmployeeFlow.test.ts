@@ -276,13 +276,14 @@ describe('复制整段对话', () => {
       reply({ id: 'a-failed', text: '助手未返回完整回复，请重新发送消息', status: 'failed', createdAt: at(2) }),
       reply({ id: 'a-running', text: '正在生成', status: 'running', createdAt: at(3) }),
       reply({ id: 'a-stopped', text: '本轮已停止', status: 'interrupted', createdAt: at(4) }),
+      reply({ id: 'a-idle', text: '助手已连续 1 小时无进展，本轮已停止。请先核对已完成的操作。', status: 'interrupted', createdAt: at(4) }),
       reply({ id: 'a-partial', text: '写了一半的内容', status: 'interrupted', createdAt: at(5) }),
       message({ id: 'sys', role: 'system', text: '系统消息', createdAt: at(6) }),
     ])
     expect(text).toContain('问题')
     expect(text).toContain('写了一半的内容')
     expect(text).toContain('（以上为停止前已生成的内容）')
-    for (const dropped of ['助手未返回完整回复', '正在生成', '本轮已停止', '系统消息']) expect(text).not.toContain(dropped)
+    for (const dropped of ['助手未返回完整回复', '正在生成', '本轮已停止', '系统消息', '无进展']) expect(text).not.toContain(dropped)
   })
 
   it('助手回答前被问过的问题连答案一起带上，自定义回答并入所属的选择题', () => {

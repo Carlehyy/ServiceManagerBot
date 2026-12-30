@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { DatabaseSync } from "node:sqlite"
 import { AcpConnection, AcpError, ACP_ERROR, type AcpTransportSink } from "../../smbot/src/agent/acp/stdio.js"
 import { DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS } from "../../smbot/src/agent/acp/daemon-protocol.js"
-import { nativeTurnScope, turnSelection, type SessionCheck, type SessionState, type TurnCommand, type TurnStart, type TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
+import { EMPLOYEE_IDLE_MS, TURN_RECOVERY_MS, nativeTurnScope, turnSelection, type SessionCheck, type SessionState, type TurnCommand, type TurnStart, type TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import type { Logger } from "./log.js"
 import { employeeMode, isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
 import { desktopMode, recoverAgentInputs, sessionRoot, type DesktopMode } from "./background.js"
@@ -48,6 +48,8 @@ interface Job {
   timer?: NodeJS.Timeout
   cancelled?: boolean
   confirmedAt?: number
+  activity?: () => void
+  lastSync?: number
 }
 
 type Row = { scope: string; snapshot: string | null }
@@ -315,7 +317,10 @@ export class TurnRunner {
       data = JSON.stringify(state)
       this.jobs.get(state.id)?.controller.abort()
     }
-    this.db.prepare("UPDATE tasks SET snapshot=?,bytes=? WHERE id=?").run(data, Buffer.byteLength(data), state.id)
+    // Keep the deduplication row and the final receipt for a full day after work,
+    // including turns that run longer than the retention interval.
+    this.db.prepare("UPDATE tasks SET snapshot=?,bytes=?,expires=? WHERE id=?")
+      .run(data, Buffer.byteLength(data), Date.now() + RETENTION, state.id)
     if (publish) this.options.send({ ...state })
   }
 
@@ -342,6 +347,7 @@ export class TurnRunner {
         job.connection?.answerElicitation(frame.requestId, { action: "accept", content: frame.content }, job.session) === "ok"
       ) {
         job.state.ask = undefined
+        job.activity?.()
         this.save(job.state)
       }
       return
@@ -353,8 +359,10 @@ export class TurnRunner {
       return
     }
     if (frame.t === "turn.sync" || row) {
-      if (frame.t === "turn.sync" && job?.state.queued && frame.seq === job.state.seq)
-        job.confirmedAt = performance.now()
+      if (frame.t === "turn.sync" && job && frame.seq === job.state.seq) {
+        if (job.state.queued) job.confirmedAt = performance.now()
+        if (job.activity) job.lastSync = Date.now()
+      }
       if (state && (frame.t === "turn.start" || state.seq > frame.seq)) this.options.send(state)
       if (!state && frame.t === "turn.sync")
         this.options.send({ t: "turn.state", id, scope, seq: 1, status: "missing", text: "" })
@@ -437,7 +445,9 @@ export class TurnRunner {
   private async run(job: Job, frame: TurnStart, remaining: number, queueable: boolean) {
     const { state, controller } = job
     const { scope, id } = frame
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(remaining)])
+    const signal = controller.signal
+    const expire = () => controller.abort(new DOMException("运行超时", "TimeoutError"))
+    let timeout = setTimeout(expire, remaining).unref()
     let deliverySteps: TurnState["steps"]
     let collect: Awaited<ReturnType<typeof beginDelivery>> | undefined
     let history = ""
@@ -455,6 +465,25 @@ export class TurnRunner {
         this.control.submit(scope, bound, id, previous)
       }
       submitted = true
+      if (frame.renewOnActivity && frame.employee) {
+        clearTimeout(timeout)
+        timeout = setTimeout(expire, EMPLOYEE_IDLE_MS).unref()
+        job.lastSync = Date.now()
+        job.activity = () => {
+          if (signal.aborted || this.closed) return
+          // A lost platform must not leave an orphan renewing itself forever.
+          // A matching sync follows the platform's account and ownership checks.
+          if (job.lastSync === undefined || Date.now() - job.lastSync >= TURN_RECOVERY_MS) return
+          timeout.refresh()
+          const now = this.options.serverNow?.() ?? Date.now()
+          // Renew locally on each event. Send only a timestamp, at most once a minute.
+          if (state.activityAt === undefined || now - state.activityAt >= 60_000) {
+            state.activityAt = now
+            progress()
+          }
+        }
+        job.activity()
+      }
     }
     let restoring = false
     const progress = () => {
@@ -490,7 +519,7 @@ export class TurnRunner {
         if (frame.employee) state.selection = turnSelection.safeParse({ model, thought: thought ?? undefined }).data
         state.desktop = true
         this.save(state)
-      }, prepareDelivery, previous)
+      }, prepareDelivery, previous, frame.renewOnActivity ? () => job.activity?.() : undefined)
       signal.throwIfAborted()
       state.status = "complete"
     }
@@ -646,6 +675,7 @@ export class TurnRunner {
       submit()
       const result = await connection.prompt(job.session, history + frame.text, signal, {
         autonomous, finalOnly: autonomous,
+        onActivity: job.activity,
         ownerPermissions: owner && !autonomous,
         onSteps: autonomous ? (collect ? steps => { deliverySteps = steps } : undefined) : frame.reportSteps ? steps => {
           state.steps = steps
@@ -661,6 +691,7 @@ export class TurnRunner {
           progress()
         },
         onElicitation: ({ id, message, fields }) => {
+          job.activity?.()
           state.ask = { id, message, fields }
           this.save(state)
         },
@@ -693,7 +724,8 @@ export class TurnRunner {
       state.error = collision ?? (code.startsWith("desktop_") ? code : state.queued && (signal.aborted || code === ACP_ERROR.TIMEOUT)
         ? "queue_timeout"
         : signal.aborted
-        ? state.desktop ? "codex_desktop_pending" : ACP_ERROR.TIMEOUT
+        ? state.desktop ? "codex_desktop_pending"
+          : job.activity && signal.reason?.name === "TimeoutError" ? "employee_idle_timeout" : ACP_ERROR.TIMEOUT
         : restoring && ![ACP_ERROR.HOST_BUSY, ACP_ERROR.SELECTION_MISMATCH, ACP_ERROR.MODEL_UNAVAILABLE, ACP_ERROR.SESSION_BUSY, "codex_session_busy", "zcode_binding_invalid"].includes(code)
           ? "session_restore_failed"
           : code)
@@ -704,6 +736,7 @@ export class TurnRunner {
       }
     } finally {
       delete state.queued
+      clearTimeout(timeout)
       clearTimeout(job.timer)
       if (collect) {
         try {

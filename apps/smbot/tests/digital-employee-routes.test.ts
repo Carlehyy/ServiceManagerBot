@@ -2188,6 +2188,55 @@ describe("OpenBot 个人目录和会话", () => {
   })
 })
 
+it("活动续期随任务落库，跨天重启只同步，不接收异机、重放或未来进度", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(),"employee-activity-"))
+  dirs.push(dir)
+  const id = "demo", hostId = "host", ownerId = OWNER.id
+  const agent = makeAgent(ownerId,{id,host:{id:hostId,name:hostId,ownerId,kind:"daemon",os:"linux"},
+    profile:{id,name:id,hostId,ownerId,preset:"codex",cwd:"/tmp"}})
+  type Command = import("../src/agent/acp/turn-protocol.js").TurnCommand
+  const sent:Command[] = []
+  const hub = {
+    onTurn: undefined as ((node:string,state:import("../src/agent/acp/turn-protocol.js").TurnState)=>void)|undefined,
+    nodeStatus:()=>({online:true,hello:{turns:true,ownerTurns:true,employeeTurns:true,employeeChecks:true,activityTurns:true}}),
+    sendTurn:(_:string,cmd:Command)=>{ sent.push(cmd); return true },
+  }
+  const daemon = {hub,generation:()=>1,nodes:{byHost:()=>({nodeId:hostId,generation:1,ownerId})}}
+  const boot = ()=>start({agent,acpDaemon:daemon as never,store:new DigitalEmployeeStore(path.join(dir,"db"))})
+  let now = Date.now()
+  vi.spyOn(Date,"now").mockImplementation(()=>now)
+  let server = await boot()
+  try {
+    const cid = await server.createConversation(id)
+    await server.post(CONVERSATIONS+"/"+cid+"/messages",{clientMessageId:"long-turn",text:"hello"})
+    const first = sent[0]!
+    expect(first).toMatchObject({t:"turn.start",renewOnActivity:true,deadline:now+600_000})
+    const state = {t:"turn.state",id:first.id,scope:first.scope,status:"running",text:""} as const
+    const deadline = ()=>server.store.pendingTurns()[0]?.deadline
+    const hour = 3600_000
+    for (let seq=1;seq<=49;seq++) {
+      now += hour/2
+      hub.onTurn!(hostId,{...state,seq,activityAt:now})
+      expect(deadline()).toBe(now+hour)
+    }
+    const latest = now
+    now += hour/2
+    hub.onTurn!("other",{...state,seq:50,activityAt:now})
+    hub.onTurn!(hostId,{...state,seq:49,activityAt:now})
+    hub.onTurn!(hostId,{...state,seq:50,activityAt:now+100*hour})
+    expect(deadline()).toBe(latest+hour)
+    await server.close()
+    server = await boot()
+    expect(sent.at(-1)?.t).toBe("turn.sync")
+    hub.onTurn!(hostId,{...state,seq:49,activityAt:latest})
+    expect(deadline()).toBe(latest+hour)
+    hub.onTurn!(hostId,{...state,seq:51,status:"complete",text:"finished"})
+    await server.waitForRun(cid)
+    expect(server.store.messages(cid).at(-1)).toMatchObject({status:"complete",content:"finished"})
+    expect(sent.filter(c=>c.t==="turn.start")).toHaveLength(1)
+  } finally { await server.close() }
+})
+
 it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投递、取消及撤销均不覆盖终态", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "turn-recovery-"))
   dirs.push(dir)
@@ -2226,6 +2275,7 @@ it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投
     const states = agents.map(({ host }, i): State => {
       const start = sent.get(host.id)!
       expect(start.t).toBe("turn.start")
+      expect(start).not.toHaveProperty("renewOnActivity")
       expect(start).toMatchObject({platformControls:true,codexOwner:{conversationId:ids[i],agentName:agents[i]!.name}})
       return { t: "turn.state", id: start.id, scope: start.scope, seq: 3, text: "answer-" + i, status: "complete", bound: true }
     })

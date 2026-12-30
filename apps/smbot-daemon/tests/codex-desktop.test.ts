@@ -55,6 +55,22 @@ function sharedFixture() {
   return { ...s, thread, call, sync, run }
 }
 
+it("原桌面会话只在本轮内容变化时续期，轮询同一快照不续期", async () => {
+  const s = fixture()
+  const activity = vi.fn()
+  let reads = 0
+  s.options.turn = () => {
+    reads++
+    if (reads === 3) return [s.turn]
+    return [{...s.turn,status:"inProgress",items:s.turn.items.slice(0,2)}]
+  }
+  const result = await desktopTurn(async () => ({call:s.call,close:s.close}), s.threadId, s.frame,
+    s.controller.signal, s.authorize, undefined, undefined, undefined, activity)
+  expect(result).toBe(s.frame.id)
+  expect(activity).toHaveBeenCalledTimes(2)
+  expect(s.call.mock.calls.filter(([m]) => m === "thread/queue/add")).toHaveLength(1)
+})
+
 it("仅更新原会话的思考深度，回读通过后只提交一次", async () => {
   const s = sharedFixture()
   expect(await s.run()).toBe(s.frame.id)

@@ -332,6 +332,7 @@ export interface DaemonHelloFrame {
   ownerTurns?: true
   employeeTurns?: true
   employeeChecks?: true
+  activityTurns?: true
   sessionControls?: true
   sessionOwnership?: true
   desktopSettings?: true

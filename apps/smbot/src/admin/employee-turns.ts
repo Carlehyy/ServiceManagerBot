@@ -6,7 +6,7 @@ import { ACP_MODEL_ID, planSession } from "../agent/acp/launch.js"
 import type { ManagedAgent } from "../agent/acp/registry.js"
 import { DaemonHubError, type DaemonHub } from "../agent/acp/daemon-hub.js"
 import { deliveryRefs } from "../agent/acp/deliveries.js"
-import { nativeTurnScope, turnCommand, type TurnCommand, type TurnState } from "../agent/acp/turn-protocol.js"
+import { EMPLOYEE_IDLE_MS, TURN_RECOVERY_MS, nativeTurnScope, turnCommand, type TurnCommand, type TurnState } from "../agent/acp/turn-protocol.js"
 import { log } from "../logger.js"
 import type { ActiveRun } from "./digital-employee.js"
 import type { DigitalEmployeeStore, EmployeeConversation, PendingTurn } from "./digital-employee-store.js"
@@ -37,7 +37,6 @@ export function turnScope(c: EmployeeConversation, agent: ManagedAgent): string 
 
 const WAITING = "连接中断，正在等待电脑补发本轮回复"
 const QUEUED = "正在目标电脑上排队，空闲后会自动开始。可点「中断生成」取消。"
-const RECOVERY_MS = 23 * 3600_000
 
 export class EmployeeTurns {
   private readonly pending = new Map<string, Ticket>()
@@ -236,6 +235,7 @@ export class EmployeeTurns {
     if (start) {
       const current = this.current(ticket)
       if (current && employeeMode(start.preset)) {
+        if (this.hub.nodeStatus(row.nodeId).hello?.activityTurns) start.renewOnActivity = true
         start.employee = {
           conversationId: current.c.id, ownerId: current.c.ownerId, agentOwnerId: current.agent.ownerId,
           agentId: current.agent.id, hostId: current.agent.host.id,
@@ -286,7 +286,7 @@ export class EmployeeTurns {
   private sync(ticket: Ticket) {
     const { id, nodeId, scope, deadline, seq, active, conversationId } = ticket
     if (active.controller.signal.aborted || !this.current(ticket)) return this.cancel(ticket, "本轮已停止或助手权限已变化")
-    if (Date.now() > deadline + RECOVERY_MS) return this.cancel(ticket, "等待补发超时，本轮已结束")
+    if (Date.now() > deadline + TURN_RECOVERY_MS) return this.cancel(ticket, "等待补发超时，本轮已结束")
     if (Date.now() - ticket.last < 2500) return
     if (!this.hub.sendTurn(nodeId, { t: "turn.sync", id, scope, seq }) && active.notice !== WAITING) {
       active.notice = WAITING
@@ -322,7 +322,7 @@ export class EmployeeTurns {
     if (ticket.active.controller.signal.aborted || !current)
       return this.cancel(ticket, "账号、助手或电脑的授权已变化")
     const { conversationId, active } = ticket
-    if (Date.now() > ticket.deadline + RECOVERY_MS) return this.cancel(ticket, "等待补发超时，本轮已结束")
+    if (Date.now() > ticket.deadline + TURN_RECOVERY_MS) return this.cancel(ticket, "等待补发超时，本轮已结束")
     if (status === "missing") return this.cancel(ticket, "电脑未保留该任务，本轮已中断，未自动重试")
     if (ask && ticket.answer) {
       const command = turnCommand.parse(JSON.parse(ticket.answer))
@@ -332,6 +332,17 @@ export class EmployeeTurns {
       }
     }
     if (seq <= ticket.seq) return
+    // Persist the moving recovery window before consuming the sequence. A restart
+    // resets seq, so derive the deadline from the original activity, never receipt.
+    if (status === "running" && !state.queued && state.activityAt !== undefined &&
+        employeeMode(current.agent.profile.preset) && this.hub.nodeStatus(nodeId).hello?.activityTurns) {
+      const now = Date.now()
+      const deadline = Math.min(now, state.activityAt) + EMPLOYEE_IDLE_MS
+      if (state.activityAt <= now + 60_000 && deadline > ticket.deadline) {
+        this.store.extendTurn(id, deadline)
+        ticket.deadline = deadline
+      }
+    }
     if (state.bound && !this.store.binding(conversationId)) this.store.bind(conversationId, scope)
     if (status !== "running") {
       const complete = status === "complete" && !!text.trim()
@@ -399,6 +410,8 @@ export class EmployeeTurns {
 
   private reason(code?: string) {
     switch (code) {
+      case "employee_idle_timeout":
+        return "助手已连续 1 小时无进展，本轮已停止。请先核对已完成的操作。"
       case "queue_timeout":
         return "等待目标电脑空闲超时，本次提问未发送给助手。"
       case "desktop_offline":

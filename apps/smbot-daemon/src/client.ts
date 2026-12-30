@@ -358,7 +358,7 @@ export class DaemonClient {
           ...(this.turns?.desktopAvailable ? { desktopSettings: true } : {}),
           ...(this.turns && desktopMode("codex") !== "off" ? { codexSettings: true, personalSettings: true } : {}),
           ...(this.posixUpdate ? { posixUpdate: true } : {}),
-          t: "hello", modelChanges: true, ...(this.turns ? { turns: true, telemetry: true, controlV1: true, ownerTurns: true, employeeTurns: true, employeeChecks: true, sessionGuards: true, sessionControls: true, isolatedSelection: true } : {}),
+          t: "hello", modelChanges: true, ...(this.turns ? { turns: true, telemetry: true, controlV1: true, ownerTurns: true, employeeTurns: true, employeeChecks: true, activityTurns: true, sessionGuards: true, sessionControls: true, isolatedSelection: true } : {}),
           ...(this.options.loadLimit ? { taskPriority: true } : {}),
           ...(this.options.maxStreams ? { maxStreams: this.options.maxStreams } : {}),
           protocol: DAEMON_PROTOCOL_VERSION,

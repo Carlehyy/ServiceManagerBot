@@ -308,6 +308,32 @@ describe("ACP stdio：elicitation 表单往返", () => {
     expect((await turn).text).toBe("写好了。")
   })
 
+  it("活动只来自当前任务的新推理、正文或工具变化，回调不携带内容", async () => {
+    const { conn, written, deliver } = memoryAgent("codex")
+    await conn.initialize(NEVER)
+    await conn.newSession(NEVER)
+    const activity = vi.fn()
+    const turn = conn.prompt("s-mem","report",NEVER,{ finalOnly:true, onActivity:activity })
+    const update = (update: Entry, sessionId = "s-mem") => deliver({jsonrpc:"2.0",method:"session/update",params:{sessionId,update}})
+    const content = {type:"text",text:"private"}
+    update({sessionUpdate:"agent_message_chunk",content},"other")
+    update({sessionUpdate:"agent_thought_chunk",content:{type:"text",text:" "}})
+    update({sessionUpdate:"usage_update",size:1000,used:1})
+    expect(activity).not.toHaveBeenCalled()
+    update({sessionUpdate:"agent_thought_chunk",content})
+    update({sessionUpdate:"agent_message_chunk",content,phase:"commentary"})
+    update({sessionUpdate:"tool_call",toolCallId:"t1",status:"pending"})
+    const tool = {sessionUpdate:"tool_call_update",toolCallId:"t1",status:"in_progress",rawOutput:"step"}
+    update(tool)
+    update(tool)
+    update({...tool,rawOutput:"step 2"})
+    expect(activity.mock.calls).toEqual([[],[],[],[],[]])
+    update({sessionUpdate:"agent_message_chunk",content:{type:"text",text:"done"}})
+    deliver({jsonrpc:"2.0",id:written.at(-1)?.id,result:{stopReason:"end_turn"}})
+    expect((await turn).text).toBe("done")
+    expect(activity).toHaveBeenCalledTimes(6)
+  })
+
   it("数字员工按消息和工具边界提取整段终稿，过滤旁白，忽略迟到的工具更新", async () => {
     const { conn, written, deliver } = memoryAgent("codex")
     await conn.initialize(NEVER)

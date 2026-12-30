@@ -196,7 +196,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
       ...(frame.turns === true && frame.ownerTurns === true ? { ownerTurns: true } : {}),
       ...(frame.turns === true && frame.ownerTurns === true && frame.employeeTurns === true ? { employeeTurns: true } : {}),
       ...(frame.turns === true && frame.ownerTurns === true && frame.employeeTurns === true && frame.employeeChecks === true
-        ? { employeeChecks: true } : {}),
+        ? { employeeChecks: true, ...(frame.activityTurns === true ? { activityTurns: true } : {}) } : {}),
       ...(frame.sessionControls === true ? { sessionControls: true } : {}),
       ...(frame.sessionGuards === true ? { sessionGuards: true } : {}),
       ...(frame.turns === true ? { turns: true } : {}),

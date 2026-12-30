@@ -71,7 +71,7 @@ it("封锁 Upgrade 后经固定证书配对、收发 RPC 和有序流，撤销�
     client = new DaemonClient({ ...options, authorization: "Bearer " + token, turns: { home: dir, nodeId } })
     const running = client.run()
     await vi.waitFor(() => expect(client?.isOnline).toBe(true), { timeout: 3000 })
-    expect(hub.nodeStatus(nodeId)).toMatchObject({ online: true, transport: "http" })
+    expect(hub.nodeStatus(nodeId)).toMatchObject({ online: true, transport: "http", hello: { activityTurns: true } })
     expect(phases.slice(2,4)).toEqual(["ws", "open"])
     expect(await hub.rpc(nodeId, "inspect", {}, 3000)).toHaveProperty("installed")
     expect(await hub.rpc(nodeId, "refreshTelemetry", {}, 3000)).toMatchObject({ t: "telemetry", completed: 1 })

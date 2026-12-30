@@ -188,6 +188,7 @@ export async function desktopTurn(
   onSubmitting?: (model: string | null, thought: string | null, prefix: string) => void,
   prepareDelivery?: () => Promise<void>,
   previous?: SessionHead,
+  onActivity?: () => void,
 ) {
   let client: DesktopClient | undefined
   let submitted = false, queuedId: string | undefined
@@ -331,6 +332,7 @@ export async function desktopTurn(
     let checkQueueAt = Date.now() + 45_000
     let missingSince: number | undefined
     let turnId: string | undefined
+    let itemCount = 0, textLength = 0, completed = 0
     for (;;) {
       signal.throwIfAborted()
       const matches = await recent().catch(async e => {
@@ -352,6 +354,19 @@ export async function desktopTurn(
         // Another reader can see "interrupted" while the desktop is still finalizing.
         // Only a persisted terminal item can precede the turn-level completion event.
         const last = turn.items.at(-1)
+        if (onActivity) {
+          // Polling a desktop thread can return the same partial turn for hours.
+          // Only count progress in the submission whose identity we just verified.
+          const length = last?.text?.length ?? 0
+          const count = turn.items.filter(i => i.completedAtMs != null).length
+          if (turn.items.length > itemCount || count > completed ||
+              (turn.items.length === itemCount && length > textLength)) {
+            onActivity()
+            textLength = turn.items.length > itemCount ? length : Math.max(textLength, length)
+            itemCount = Math.max(itemCount, turn.items.length)
+            completed = Math.max(completed, count)
+          }
+        }
         const final = (turn.status === "interrupted" || turn.status === "inProgress") &&
           last?.type === "agentMessage" && last.phase === "final_answer" && last.delivery == null && last.completedAtMs != null
         if (turn.status === "completed" || final) {

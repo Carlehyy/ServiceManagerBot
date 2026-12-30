@@ -479,6 +479,64 @@ it.runIf(process.platform === "darwin").each(["zcode", "deepseek", "codex", "cod
     } finally { runner.close(); await rm(base,{recursive:true,force:true,maxRetries:3}) }
   })
 
+it("活动续期跨天保留原任务，重复同步不能阻止空闲中断", async () => {
+  const { nativeTurnScope, turnCommand } = await import("../../smbot/src/agent/acp/turn-protocol.js")
+  const home = mkdtempSync(join(tmpdir(), "turn-activity-"))
+  const states: TurnState[] = []
+  const script = fixture.replace('if(method==="session/new")', `
+    const mode = {id:"mode",category:"mode",type:"select",options:[{value:"agent-full-access"}]}
+    if(method==="session/new" || method==="session/set_config_option")
+      return result({sessionId:"s",configOptions:[{...mode,currentValue:"agent-full-access"}]})
+    if(method==="session/prompt") {
+      let last = ""
+      setInterval(() => {
+        if (!fs.existsSync("tick")) return
+        const tick = fs.readFileSync("tick","utf8")
+        if (!tick || tick === last) return
+        last = tick
+        send({method:"session/update",params:{sessionId:"s",update:{sessionUpdate:"tool_call",toolCallId:tick,kind:"read"}}})
+      },10)
+      return
+    }
+    if(method==="session/new")`)
+  const id = randomUUID(), conversationId = randomUUID()
+  const scope = nativeTurnScope(conversationId,2,1,"agent","host",1,"codex",home)
+  const frame = turnCommand.parse({t:"turn.start",id,scope,cwd:home,preset:"codex",renewOnActivity:true,
+    employee:{ownerId:2,agentOwnerId:1,conversationId,agentId:"agent",hostId:"host"},
+    deadline:Date.now()+600_000,text:"work",history:"",required:false})
+  vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout","setInterval","clearInterval"]})
+  const runner = new TurnRunner({home,nodeId:"test",log:silentLogger,capacity:()=>4,send:s=>states.push(s),
+    pairingGeneration:()=>1,launch:async()=>({file:process.execPath,args:["-e",script],env:{}})})
+  try {
+    runner.handle(frame)
+    await vi.waitFor(() => expect(states.some(s=>s.activityAt)).toBe(true), {timeout:3000})
+    for (let i=1; i<=26; i++) {
+      vi.advanceTimersByTime(57*60_000)
+      const now = Date.now()
+      writeFileSync(join(home,"tick"),String(i))
+      await vi.waitFor(() => {
+        vi.advanceTimersByTime(250)
+        expect(states.at(-1)?.activityAt).toBeGreaterThanOrEqual(now)
+      }, { timeout:3000, interval:20 })
+      expect(states.at(-1)).toMatchObject({id,status:"running",text:""})
+      runner.handle({t:"turn.sync",id,scope,seq:states.at(-1)!.seq})
+    }
+    runner.handle(frame)
+    expect(readFileSync(join(home,"calls"),"utf8").match(/session\/prompt/g)).toHaveLength(1)
+    const last = states.at(-1)!
+    vi.advanceTimersByTime(50*60_000)
+    runner.handle({t:"turn.sync",id,scope,seq:0})
+    expect(states.at(-1)).toEqual(last)
+    await vi.advanceTimersByTimeAsync(10*60_000)
+    runner.replay()
+    expect(states.at(-1)).toMatchObject({id,status:"interrupted",error:"employee_idle_timeout"})
+  } finally {
+    runner.close()
+    vi.useRealTimers()
+    await rm(home,{recursive:true,force:true,maxRetries:5})
+  }
+},15000)
+
 it.each([
   ["codex", "agent-full-access"], ["zcode", "yolo"], ["deepseek", "danger-full-access"],
 ] as const)("%s 本人和共享者新建及恢复均核实模式，只交付最终正文，拒绝错配和不支持的权限", async (preset, mode) => {

@@ -5,6 +5,10 @@ import { z } from "zod"
 import { ACP_MODEL_ID } from "./launch.js"
 import { ACP_ELICITATION_MAX_FIELDS, ACP_ELICITATION_MAX_OPTIONS, ACP_MAX_REPLY_CHARS } from "./stdio.js"
 
+// The initial deadline still bounds queueing and setup on every daemon version.
+export const EMPLOYEE_IDLE_MS = 60 * 60_000
+export const TURN_RECOVERY_MS = 23 * 3600_000
+
 // Keep the 0.8 binding format, including both owners. A local grant must match this exact scope.
 export function nativeTurnScope(
   conversationId: string, ownerId: number, agentOwnerId: number, agentId: string,
@@ -62,6 +66,7 @@ export const turnCommand = z.discriminatedUnion("t", [
     ...key,
     t: z.literal("turn.start"),
     deadline: seq,
+    renewOnActivity: z.literal(true).optional(),
     cwd: z.string().max(4096),
     preset: z.string().max(64),
     planOnly: z.literal(true).optional(),
@@ -98,6 +103,8 @@ export const turnState = z.object({
   t: z.literal("turn.state"),
   seq,
   status: z.enum(["running", "complete", "failed", "interrupted", "missing"]),
+  // Server-clock time of actual work. Replaying a snapshot never changes it.
+  activityAt: seq.optional(),
   queued: z.literal(true).optional(),
   text: z.string().max(ACP_MAX_REPLY_CHARS + 128),
   error: z.string().max(100).optional(),

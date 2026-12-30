@@ -672,6 +672,11 @@ export class DigitalEmployeeStore {
       .all() as unknown as PendingTurn[]
   }
 
+  extendTurn(id: string, deadline: number) {
+    this.db.prepare("UPDATE digital_employee_turns SET deadline=? WHERE message_id=? AND deadline<?")
+      .run(deadline, id, deadline)
+  }
+
   boundConversation(scope: string) {
     const row = this.db.prepare(`SELECT c.id,c.owner_id FROM digital_employee_bindings b
       JOIN digital_employee_conversations c ON c.id=b.conversation_id WHERE b.scope=?`).get(scope)
