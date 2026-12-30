@@ -24,6 +24,14 @@ it('未定位光标时追加到草稿末尾，插入后超限则保留原草稿'
   expect(insertEmployeeQuickInput('文'.repeat(12_000), '追加')).toBeNull()
 })
 
+it('快捷正文遇到系统附件行或引用格式时保留原草稿，避免把正文当作元数据', () => {
+  const attachmentLine = '附件（工作目录相对路径）：附件/11223344-abcd-abcd-abcd-123456789012/示例.txt'
+  const quote = '> 引用 · 助手\n> 这是一段示例\n\n请核对'
+  expect(insertEmployeeQuickInput('请按下列格式处理\n', attachmentLine)).toEqual({ error: 'metadata' })
+  expect(insertEmployeeQuickInput('', quote)).toEqual({ error: 'metadata' })
+  expect(insertEmployeeQuickInput('   ', quote)).toEqual({ error: 'metadata' })
+})
+
 it('文件交付只接受工作目录内的相对链接，拒绝越界和外链', () => {
   expect(deliveredFiles('[一](./资料/结果%20A.md) [二](资料/结果 A.md) [三](%2e%2e/x) [四](/etc/x) [五](https://example.org)')).toEqual(['资料/结果 A.md'])
 })

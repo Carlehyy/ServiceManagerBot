@@ -70,7 +70,14 @@ export function insertEmployeeQuickInput(draft: string, content: string, caret?:
   const after = quoted.body.slice(position)
   const inserted = (wordBoundary(before, content) ? ' ' : '') + content + (wordBoundary(content, after) ? ' ' : '')
   const value = withAttachments(quoted.prefix + before + inserted + after, parts.paths)
-  if (value.trim().length > EMPLOYEE_MESSAGE_LIMIT) return null
+  const submitted = value.trim()
+  if (submitted.length > EMPLOYEE_MESSAGE_LIMIT) return null
+  // 编辑器读取原草稿，提交消息则读取去掉首尾空白的版本。
+  const metadataChanged = [value, submitted].some(text => {
+    const parsed = splitAttachments(text)
+    return parsed.paths.length !== parts.paths.length || splitQuote(parsed.text).prefix !== quoted.prefix
+  })
+  if (metadataChanged) return { error: 'metadata' } as const
   return { value, caret: position + inserted.length }
 }
 

@@ -151,6 +151,18 @@ describe("数字员工快捷内容", () => {
     return app.inject({ method: "PUT", url: EMPLOYEE_QUICK_INPUTS_PATH, payload: { username, revision, items } })
   }
 
+  it("清单数据损坏时提示读取失败，响应不含损坏记录", async () => {
+    const f = await start()
+    try {
+      f.store.db.prepare("INSERT INTO employee_quick_inputs(owner_id,revision,items) VALUES(?,1,?)")
+        .run(OWNER.id, "{合成损坏记录")
+      const result = await f.get(listUrl)
+      expect(result.statusCode).toBe(503)
+      expect(result.headers["cache-control"]).toContain("no-store")
+      expect(result.json()).toEqual({ error: "快捷内容暂时无法读取，请稍后重试" })
+    } finally { await f.close() }
+  })
+
   it("创建、重排、编辑和移除条目后，新开的平台实例读取同一份有序清单", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "employee-quick-inputs-"))
     dirs.push(dir)

@@ -651,6 +651,10 @@ export function ConversationView({ control, notice: commandNotice, noticeSlot, j
       toast.error('插入后消息过长，请缩短草稿')
       return false
     }
+    if ('error' in next) {
+      toast.error('这段文字会被识别为附件或引用，请在快捷内容设置中调整后再插入')
+      return false
+    }
     onDraftChange(next.value)
     caretPlaced.current = true
     requestAnimationFrame(() => {

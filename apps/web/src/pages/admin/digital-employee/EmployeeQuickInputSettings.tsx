@@ -176,7 +176,7 @@ export function EmployeeQuickInputSettings({ open, onClose, snapshot, onSave, re
         <AlertDialogHeader>
           <AlertDialogMedia className="bg-destructive/10 text-destructive"><Trash2 /></AlertDialogMedia>
           <AlertDialogTitle>删除快捷内容？</AlertDialogTitle>
-          <AlertDialogDescription>「{deleting?.title}」删除后无法恢复。</AlertDialogDescription>
+          <AlertDialogDescription className="wrap-anywhere">「{deleting?.title}」删除后无法恢复。</AlertDialogDescription>
         </AlertDialogHeader>
         {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
         <AlertDialogFooter>
