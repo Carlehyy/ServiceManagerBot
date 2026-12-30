@@ -30,10 +30,10 @@ import { TaskDetail } from './TaskDetail'
 const ProjectCalendar = lazy(() => import('./Schedules').then((m) => ({ default: m.ProjectCalendar })))
 const TeamChat = lazy(() => import('./team-chat/TeamChat'))
 const nav = {
-  overview: ['项目总览', ChartNoAxesCombined],
-  projects: ['项目任务', ListChecks],
-  calendar: ['项目日历', CalendarDays],
-  members: ['团队沟通', MessagesSquare],
+  overview: ['项目总览', ChartNoAxesCombined, 'violet'],
+  projects: ['项目任务', ListChecks, 'blue'],
+  calendar: ['项目日历', CalendarDays, 'amber'],
+  members: ['团队沟通', MessagesSquare, 'teal'],
 } as const
 
 function Loading() {
@@ -222,10 +222,11 @@ function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Pro
               {tabs
                 .filter((key) => key !== 'mine')
                 .map((key) => {
-                  const [title, Icon] = nav[key]
+                  const [title, Icon, swatch] = nav[key]
                   return (
-                    <TabsTrigger value={key} key={key}>
-                      <Icon data-icon="inline-start" aria-hidden className="hidden @min-[32rem]:block" />
+                    <TabsTrigger value={key} key={key} className="group/trigger">
+                      <Icon data-icon="inline-start" data-swatch={swatch} aria-hidden
+                        className="hidden opacity-70 group-data-[state=active]/trigger:opacity-100 @min-[32rem]:block" />
                       {title}
                       {key === 'members' && unread > 0 && (
                         <>
