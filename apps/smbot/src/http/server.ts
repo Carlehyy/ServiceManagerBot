@@ -2,6 +2,7 @@ import { Hindsight, configuration as hindsightConfig } from "../personal-assista
 import { assistantAccess, personalLead } from "../personal-assistant/routing.js"
 import { registerAssistant } from "../personal-assistant/routes.js"
 import { registerIsland } from "./island.js"
+import { registerResponseCompression } from "./compress.js"
 import Fastify, { type FastifyRequest } from "fastify"
 import { registerWebAssets } from "./web-assets.js"
 import { existsSync } from "node:fs"
@@ -271,6 +272,7 @@ export async function startServers(opts: HttpOptions) {
   const adminWithIntegrations = { ...admin, xiaoluban: { service: xiaoluban, mcpAddress } }
 
   const adminApp = Fastify({ logger: false })
+  registerResponseCompression(adminApp)
   await adminApp.register(async (instance) => {
     await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled: false })
   })
@@ -287,6 +289,7 @@ export async function startServers(opts: HttpOptions) {
 
   // UI 与管理 API 共用同一套路由：3111 提供页面 + /api，4182 提供 API
   const uiApp = Fastify({ logger: false })
+  registerResponseCompression(uiApp)
   for (const app of [adminApp, uiApp]) {
     registerIsland(app, path.resolve(opts.webDir ?? "dist/web", "../island"), token => {
       const user = auth.userBySession(token)
