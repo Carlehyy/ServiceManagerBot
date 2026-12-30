@@ -55,6 +55,20 @@ export default function ProjectsPage(props: Props) {
 function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Props) {
   const [route, select] = useHashTabs(tabs, 'overview')
   const tab = route === 'mine' ? 'projects' : route
+  const tabStrip = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    // Reveal the selected tab after the browser has handled focus scrolling.
+    const frame = requestAnimationFrame(() => {
+      const strip = tabStrip.current
+      const selectedTab = strip?.querySelector('[role="tab"][aria-selected="true"]')
+      if (!strip || !selectedTab || strip.scrollWidth <= strip.clientWidth) return
+      const viewport = strip.getBoundingClientRect()
+      const selected = selectedTab.getBoundingClientRect()
+      if (selected.left < viewport.left) strip.scrollLeft += selected.left - viewport.left
+      else if (selected.right > viewport.right) strip.scrollLeft += selected.right - viewport.right
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [tab])
   const chatting = tab === 'members'
   const [address, setAddress] = useState(() => (typeof window === 'undefined' ? '' : location.hash))
   const lastChat = useRef('')
@@ -217,7 +231,7 @@ function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Pro
         className={tab === 'overview' ? 'min-w-0 gap-5' : 'h-full min-w-0 gap-5'}
       >
         <div className="@container flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <div className="no-scrollbar! -m-1 flex min-w-0 max-w-full items-center overflow-x-auto p-1">
+          <div ref={tabStrip} className="no-scrollbar! -m-1 flex min-w-0 max-w-full items-center overflow-x-auto overscroll-x-contain p-1">
             <TabsList aria-label="日程视图" className="shrink-0">
               {tabs
                 .filter((key) => key !== 'mine')
@@ -226,7 +240,7 @@ function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Pro
                   return (
                     <TabsTrigger value={key} key={key} className="group/trigger">
                       <Icon data-icon="inline-start" data-swatch={swatch} aria-hidden
-                        className="hidden opacity-70 group-data-[state=active]/trigger:opacity-100 @min-[32rem]:block" />
+                        className="opacity-70 group-data-[state=active]/trigger:opacity-100" />
                       {title}
                       {key === 'members' && unread > 0 && (
                         <>
