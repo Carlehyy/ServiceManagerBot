@@ -272,6 +272,9 @@ it("管理路由隔离、成员只读、视频 Range、撤回失效", async () =
   expect(response.statusCode).toBe(200)
   expect(response.body).not.toContain("synthetic")
   const item = response.json().items[0]
+  expect((await app.inject({ url: path, query: { q: "请按期切换" } })).json().items[0]?.id).toBe(item.id)
+  expect((await app.inject({ url: path, query: { q: "查无此条" } })).json().total).toBe(0)
+  expect((await app.inject({ url: path, query: { q: "x".repeat(121) } })).statusCode).toBe(400)
   const detail = await app.inject({ url: path + "/" + item.id })
   const report = detail.json().reports[0]
   const url = path + "/media/" + report.id + "/" + report.version + "/2"
@@ -924,8 +927,13 @@ it("热榜先按条件过滤再取十条，不把信号、旧报道或已撤回�
   expect(news.list("hot", "", "", 1).total).toBe(10)
   expect(news.list("hot", signal.name, "", 1).total).toBe(0)
   expect(news.list("hot", "", "低频分类", 1).total).toBe(1)
+  expect(news.list("hot", "", "", 1, " 低频分类 ").items.map((item) => item.topic)).toEqual(["低频分类"])
+  expect(news.list("hot", signal.name, "", 1, "低频分类").total).toBe(0)
+  expect(news.list("hot", "", "", 1, "请按期切换").total).toBe(10)
+  expect(news.list("hot", "", "", 1, "没有对应的关键词").total).toBe(0)
   const old = news.dashboard().articles.find((r) => r.topic === "低频分类")!
   await news.moderate({ ...old, action: "withdraw" })
+  expect(news.list("latest", "", "", 1, "低频分类").total).toBe(0)
   expect(news.list("hot", "", "低频分类", 1).total).toBe(0)
   now += 48 * 3600000
   expect(news.list("hot", "", "", 1).total).toBe(0)

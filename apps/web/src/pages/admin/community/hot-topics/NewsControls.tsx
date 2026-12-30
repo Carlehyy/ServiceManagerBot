@@ -49,18 +49,20 @@ export function Choice({
   value,
   options,
   change,
+  position,
 }: {
   label: string
   value: string
   options: [string, string][]
   change: (v: string) => void
+  position?: 'item-aligned' | 'popper'
 }) {
   return (
     <Select value={value || ' '} onValueChange={(v) => change(v === ' ' ? '' : v)}>
       <SelectTrigger aria-label={label} className="w-full min-w-0">
         <SelectValue />
       </SelectTrigger>
-      <SelectContent>
+      <SelectContent position={position} align={position === 'popper' ? 'end' : undefined}>
         {options.map(([id, name]) => (
           <SelectItem key={id} value={id || ' '}>
             {name}

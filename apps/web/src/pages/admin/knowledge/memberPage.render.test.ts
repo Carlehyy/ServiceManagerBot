@@ -94,10 +94,12 @@ const results: KnowledgeSearchResult[] = [
 describe('知识治理首屏', () => {
   const html = renderToStaticMarkup(createElement(KnowledgePage))
 
-  it('目录按范围、权限、类型、搜索、排序和新建排列，范围可通过下拉框选择', () => {
+  it('目录搜索在左侧，显示方式、回收站与排序在右侧', () => {
     expect(html).toMatch(/<h1[^>]*id="knowledge-library-heading"[^>]*class="sr-only"[^>]*>知识库<\/h1>/)
     expect(html).toContain('搜索知识库')
-    expect(html).toMatch(/role="combobox"[^>]*aria-label="知识库范围".*aria-label="按权限筛选".*aria-label="按知识库类型筛选".*aria-label="搜索知识库"/s)
+    expect(html).toMatch(/aria-label="搜索知识库".*aria-label="按权限筛选".*aria-label="按知识库类型筛选"/s)
+    expect(html).not.toContain('aria-label="知识库范围"')
+    expect(html).toMatch(/aria-label="列表展示".*aria-label="卡片展示".*aria-label="回收站".*aria-label="知识库排序，最近更新"/s)
     expect(html).toContain('正在加载知识库')
     expect(html).toMatch(/aria-label="搜索知识库".*aria-label="知识库排序，最近更新".*新建知识库/s)
     expect(html).not.toContain('aria-label="刷新"')
@@ -611,7 +613,6 @@ describe('成员目录与详情', () => {
   })
   it('星标和简介搜索都遵循当前授权', () => {
     const view = { ...initialCatalog, starred: [SHARED_ID] }
-    expect(catalogRows(data, view).counts.map(scope => scope.name)).toEqual(['全部', '星标', '回收站'])
     const filter = { ...view, scope: '星标', query: ' 共用 ' }
     expect(catalogRows(data, filter).items).toEqual([sharedReadOnly])
     expect(catalogRows(libraries('ready', []), filter).items).toEqual([])

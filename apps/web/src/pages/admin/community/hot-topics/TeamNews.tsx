@@ -1,8 +1,10 @@
-import { createElement, useEffect, useState, useRef, useLayoutEffect, type ReactNode } from 'react'
-import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, RefreshCw, TrendingUp } from 'lucide-react'
+import { createElement, useEffect, useState, useRef, useLayoutEffect, useCallback, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, Search, TrendingUp, X } from 'lucide-react'
 import { Frame, FramePanel } from '@/components/reui/frame'
 import { Badge } from '@/components/reui/badge'
 import { Button } from '@/components/ui/button'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { subscribeHashChange } from '@/hooks/use-hash-tabs'
 import {
@@ -16,6 +18,7 @@ import {
   type NewsPage,
 } from './NewsControls'
 import { Flowchart } from './Flowchart'
+import { NEWS_SEARCH_LIMIT } from '../../../../../../smbot/src/topics/types'
 import { codeText, isFlowchart, maxDiagramLength } from '../../../../../../smbot/src/topics/flowchart'
 import { HotTopicsPanel } from './HotTopicsPanel'
 import {
@@ -296,16 +299,35 @@ function Story({ id }: { id: string }) {
 function eventId(hash: string) {
   return /^#hot-topics\/event\/([a-f0-9-]{36})$/.exec(hash)?.[1] || ''
 }
-export function TeamNews() {
+export function TeamNews({ toolbarHost }: { toolbarHost: HTMLDivElement | null }) {
   const [id, open] = useState(() => (typeof window === 'undefined' ? '' : eventId(window.location.hash)))
   const [view, select] = useState('selected')
   const [source, setSource] = useState('')
-  const [topic, setTopic] = useState('')
+  const [draft, setDraft] = useState('')
+  const [keyword, setKeyword] = useState('')
+  const [composing, setComposing] = useState(false)
   const [page, setPage] = useState(1)
   const offset = useRef(0)
-  const { data, error, refresh } = useNews<NewsPage>(
-    path + '?' + new URLSearchParams({ view, source, topic, page: String(page) }),
-  )
+  const input = useRef<HTMLInputElement>(null)
+  const url = path + '?' + new URLSearchParams({ view, source, q: keyword, page: String(page) })
+  const { data, url: resultUrl, error, refresh } = useNews<NewsPage>(url, true)
+  const current = resultUrl === url
+  const search = useCallback((value: string) => {
+    setKeyword(value.trim())
+    setPage(1)
+  }, [])
+
+  useEffect(() => {
+    if (composing || draft.trim() === keyword) return
+    const timer = window.setTimeout(() => search(draft), 300)
+    return () => window.clearTimeout(timer)
+  }, [composing, draft, keyword, search])
+
+  function changeDraft(value: string) {
+    setDraft(value)
+    if (!composing && !value.trim()) search('')
+  }
+
   useEffect(
     () =>
       subscribeHashChange((hash) => {
@@ -321,113 +343,122 @@ export function TeamNews() {
   }, [id, page])
   if (data?.legacy) return <HotTopicsPanel />
   if (id) return <Story id={id} />
-  if (error) return <HotTopicsError message={error} onRetry={refresh} />
-  if (!data) return <Loading />
   return (
     <Tabs
       value={view}
       onValueChange={(v) => {
         select(v)
-        setPage(1)
+        if (!composing) search(draft)
+        else setPage(1)
       }}
       className="gap-3"
     >
-      <div className="grid min-w-0 items-center gap-2 @min-[42rem]/community:grid-cols-[minmax(0,1fr)_min(45%,24rem)]">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
-          <TabsList variant="line" aria-label="热点排序">
-            {views.map(([key, name]) => (
-              <TabsTrigger key={key} value={key}>
-                {name}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          {data.updated > 0 && (
-            <p className="text-xs tabular-nums text-muted-foreground">
-              {data.stale ? '部分信源未更新 · ' : ''}更新于 {time(data.updated)}
-            </p>
-          )}
-        </div>
-        <div className="flex min-w-0 items-center gap-2">
-          <Choice
-            label="按主题筛选"
-            value={topic}
-            options={[['', '全部主题'], ...data.topics.map((x): [string, string] => [x, x])]}
-            change={(x) => {
-              setTopic(x)
-              setPage(1)
-            }}
-          />
-          <Choice
-            label="按来源筛选"
-            value={source}
-            options={[['', '全部来源'], ...data.sources.map((x): [string, string] => [x, x])]}
-            change={(x) => {
-              setSource(x)
-              setPage(1)
-            }}
-          />
-          <Button type="button" variant="outline" size="icon" aria-label="刷新热点" onClick={refresh}>
-            <RefreshCw />
-          </Button>
-        </div>
-      </div>
-      <TabsContent value={view} className="flex min-w-0 flex-col gap-3">
-        {!data.items.length ? (
-          <HotTopicsEmpty
-            title={view === 'hot' ? '暂无上榜事件' : view === 'selected' ? '暂无精选' : '暂无热点话题'}
-            desc={
-              view === 'hot'
-                ? '近 48 小时内暂无符合条件的报道，可切换到「最新」查看更早的内容。'
-                : view === 'latest'
-                  ? '暂无符合条件的内容'
-                  : '可以切换到「最新」查看全部动态'
-            }
-          />
-        ) : (
-          <Frame spacing="sm">
-            {data.items.map((item, i) => (
-              <FramePanel key={item.id}>
-                <div
-                  className={
-                    item.media
-                      ? 'grid min-w-0 items-center gap-3 @min-[42rem]/community:grid-cols-[minmax(0,1fr)_min(34%,17rem)] @min-[42rem]/community:gap-5'
-                      : 'min-w-0'
+      {toolbarHost && createPortal(
+        <>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <TabsList variant="line" aria-label="热点排序" className="shrink-0">
+              {views.map(([key, name]) => <TabsTrigger key={key} value={key}>{name}</TabsTrigger>)}
+            </TabsList>
+            {!!data?.updated && <p className="text-xs whitespace-nowrap tabular-nums text-muted-foreground">
+              更新于 {time(data.updated)}
+            </p>}
+          </div>
+          <div className="ms-auto flex min-w-0 flex-1 basis-full items-center gap-2 @min-[48rem]/community:max-w-84 @min-[48rem]/community:basis-72">
+            <InputGroup className="min-w-0 flex-1">
+              <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
+              <InputGroupInput ref={input} value={draft} placeholder="搜索关键词" aria-label="搜索热点关键词"
+                maxLength={NEWS_SEARCH_LIMIT} onChange={event => changeDraft(event.target.value)}
+                onCompositionStart={() => setComposing(true)}
+                onCompositionEnd={() => setComposing(false)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !composing && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    const value = event.currentTarget.value
+                    if (value.trim() === keyword && page === 1) refresh()
+                    else search(value)
                   }
-                >
-                  <a
-                    href={'#hot-topics/event/' + item.id}
-                    className="group flex min-w-0 flex-col gap-2 [overflow-wrap:anywhere] only:col-span-full"
+                }} />
+              {draft && <InputGroupAddon align="inline-end">
+                <InputGroupButton type="button" size="icon-xs" aria-label="清空热点搜索" onClick={() => {
+                  setDraft('')
+                  setComposing(false)
+                  search('')
+                  input.current?.focus()
+                }}><X aria-hidden /></InputGroupButton>
+              </InputGroupAddon>}
+            </InputGroup>
+            <div className="w-28 shrink-0 sm:w-32">
+              <Choice label="按来源筛选" value={source} position="popper"
+                options={[['', '全部来源'], ...(data?.sources ?? (source ? [source] : [])).map((x): [string, string] => [x, x])]}
+                change={(value) => {
+                  setSource(value)
+                  if (!composing) search(draft)
+                  else setPage(1)
+                }} />
+            </div>
+          </div>
+        </>,
+        toolbarHost,
+      )}
+      <TabsContent value={view} className="flex min-w-0 flex-col gap-3">
+        {current && error ? <HotTopicsError message={error} onRetry={refresh} /> : !current || !data ? <Loading /> : <>
+          {!data.items.length ? (
+            <HotTopicsEmpty
+              title={keyword ? '没有找到匹配的话题' : view === 'hot' ? '暂无上榜事件' : view === 'selected' ? '暂无精选' : '暂无热点话题'}
+              desc={
+                keyword ? '试试其他关键词或来源。' : view === 'hot'
+                  ? '近 48 小时内暂无符合条件的报道，可切换到「最新」查看更早的内容。'
+                  : view === 'latest'
+                    ? '暂无符合条件的内容'
+                    : '可以切换到「最新」查看全部动态'
+              }
+            />
+          ) : (
+            <Frame spacing="sm">
+              {data.items.map((item, i) => (
+                <FramePanel key={item.id}>
+                  <div
+                    className={
+                      item.media
+                        ? 'grid min-w-0 items-center gap-3 @min-[42rem]/community:grid-cols-[minmax(0,1fr)_min(34%,17rem)] @min-[42rem]/community:gap-5'
+                        : 'min-w-0'
+                    }
                   >
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      {view === 'hot' && <Badge variant="outline">#{i + 1}</Badge>}
-                      <span>{item.count === 1 ? item.sources.join(' · ') : item.sources[0]}</span>
-                      <span>{time(item.time)}</span>
-                      {view === 'hot' && <span>{item.heat > 0 ? item.participants + ' 个独立来源' : '单篇推荐'}</span>}
-                      {item.rising && view === 'hot' && (
-                        <Badge variant="success-light">
-                          <TrendingUp />
-                          上升
-                        </Badge>
-                      )}
-                      {item.count > 1 && <span>{item.count} 篇报道</span>}
-                    </div>
-                    <h2 className="font-semibold tracking-tight transition-colors group-hover:text-primary">
-                      {item.title}
-                    </h2>
-                    <p className="line-clamp-3 text-sm leading-relaxed text-muted-foreground">{item.summary}</p>
-                    <TeamValue text={item.reason} />
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="outline">{item.topic}</Badge>
-                      {item.selected && view !== 'selected' && <Badge variant="outline">精选</Badge>}
-                    </div>
-                  </a>
-                  {item.media && <Gallery key={item.media.version} media={item.media} />}
-                </div>
-              </FramePanel>
-            ))}
-          </Frame>
-        )}
-        <Paging page={page} size={20} total={data.total} change={setPage} />
+                    <a
+                      href={'#hot-topics/event/' + item.id}
+                      className="group flex min-w-0 flex-col gap-2 [overflow-wrap:anywhere] only:col-span-full"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        {view === 'hot' && <Badge variant="outline">#{i + 1}</Badge>}
+                        <span>{item.count === 1 ? item.sources.join(' · ') : item.sources[0]}</span>
+                        <span>{time(item.time)}</span>
+                        {view === 'hot' && <span>{item.heat > 0 ? item.participants + ' 个独立来源' : '单篇推荐'}</span>}
+                        {item.rising && view === 'hot' && (
+                          <Badge variant="success-light">
+                            <TrendingUp />
+                            上升
+                          </Badge>
+                        )}
+                        {item.count > 1 && <span>{item.count} 篇报道</span>}
+                      </div>
+                      <h2 className="font-semibold tracking-tight transition-colors group-hover:text-primary">
+                        {item.title}
+                      </h2>
+                      <p className="line-clamp-3 text-sm leading-relaxed text-muted-foreground">{item.summary}</p>
+                      <TeamValue text={item.reason} />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="outline">{item.topic}</Badge>
+                        {item.selected && view !== 'selected' && <Badge variant="outline">精选</Badge>}
+                      </div>
+                    </a>
+                    {item.media && <Gallery key={item.media.version} media={item.media} />}
+                  </div>
+                </FramePanel>
+              ))}
+            </Frame>
+          )}
+          <Paging page={page} size={20} total={data.total} change={setPage} />
+        </>}
       </TabsContent>
     </Tabs>
   )

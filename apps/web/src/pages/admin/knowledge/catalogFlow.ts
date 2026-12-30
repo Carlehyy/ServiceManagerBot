@@ -25,17 +25,15 @@ export function catalogRows(data: KnowledgeLibrariesResult | null, view: Catalog
   const matches = (l: KnowledgeLibrary) =>
     (view.category === '全部类型' || (l.category ?? defaultCategory) === view.category) &&
     [l.name, l.description].some(value => value?.toLowerCase().includes(query))
-  const all = accessibleLibraries(data).filter(l => matches(l) && (view.access === '全部权限' || accessOf(l) === view.access))
-  const trash = (data?.trash ?? []).filter(matches)
-  const starred = all.filter(l => view.starred.includes(l.id))
-  const items = view.scope === '回收站' ? trash : view.scope === '星标' ? starred : all
+  const inTrash = view.scope === '回收站'
+  const items = (inTrash ? data?.trash ?? [] : accessibleLibraries(data)).filter(l =>
+    matches(l) && (inTrash || view.access === '全部权限' || accessOf(l) === view.access)
+      && (view.scope !== '星标' || view.starred.includes(l.id)),
+  )
   items.sort((a, b) => {
     if (view.sort === '名称升序') return a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
     if (view.sort === '文档数量') return (b.count ?? -1) - (a.count ?? -1)
     return (b.updated ?? '').localeCompare(a.updated ?? '')
   })
-  return {
-    counts: [{ name: '全部', count: all.length }, { name: '星标', count: starred.length }, { name: '回收站', count: trash.length }],
-    items,
-  }
+  return { items }
 }

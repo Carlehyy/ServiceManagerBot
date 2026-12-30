@@ -4,6 +4,7 @@ import { isSameOriginRequest } from "../admin/auth.js"
 import { Conflict } from "./settings.js"
 import { TopicError, mediaType } from "./transport.js"
 import type { NewsService } from "./service.js"
+import { NEWS_SEARCH_LIMIT } from "./types.js"
 
 const admin = "/api/admin/team/hot-topics",
   reader = "/api/community/hot-topics"
@@ -69,9 +70,10 @@ export async function registerNews(app: FastifyInstance, svc?: NewsService) {
         view: z.enum(["selected", "hot", "latest"]).default("selected"),
         source: z.string().max(80).default(""),
         topic: z.string().max(40).default(""),
+        q: z.string().trim().max(NEWS_SEARCH_LIMIT).default(""),
       })
       .parse(req.query)
-    return svc!.list(q.view, q.source, q.topic, q.page)
+    return svc!.list(q.view, q.source, q.topic, q.page, q.q)
   })
   app.get(reader + "/:event", async (req, reply) => {
     const item = svc!.detail(z.object({ event: z.uuid() }).parse(req.params).event)

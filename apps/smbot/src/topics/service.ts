@@ -676,17 +676,19 @@ export class NewsService {
     }
     return material
   }
-  list(view: string, source: string, topic: string, page: number): NewsPage {
+  list(view: string, source: string, topic: string, page: number, query = ""): NewsPage {
     const cfg = this.configuration.read()
     if (cfg.legacy) return { legacy: true, items: [], total: 0, topics: [], sources: [], updated: 0, stale: false }
     const now = this.clock()
     const rows = this.rows(cfg)
     const representatives = new Map<string, RecordRow>()
     const all = this.memberEvents(cfg, rows, now, representatives)
+    const keyword = query.trim().toLowerCase()
     const items = all.filter(
       (e) =>
         (!source || e.sources.includes(source)) &&
         (!topic || e.topics.includes(topic)) &&
+        (!keyword || [e.title, e.summary, ...e.topics].some((text) => text.toLowerCase().includes(keyword))) &&
         (view === "latest" || (view === "hot" ? e.heat > 0 || e.time > now - 48 * hour : e.selected)),
     )
     if (view === "hot") {

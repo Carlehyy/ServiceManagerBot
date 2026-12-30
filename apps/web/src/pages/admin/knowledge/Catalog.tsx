@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useState } from 'react'
-import { BookOpen, NotebookTabs, ScrollText, Workflow, Check, ChevronRight, Ellipsis, Eye, Files, FolderClosed, FolderOpen, FolderSymlink, LockKeyhole, LogOut, Pencil, Plus, RotateCcw, Trash2, Star, UserRound, UserRoundPen, Users } from 'lucide-react'
+import { BookOpen, NotebookTabs, ScrollText, Workflow, Check, ChevronRight, Ellipsis, Eye, Files, FolderClosed, FolderOpen, FolderSymlink, LayoutGrid, List, LockKeyhole, LogOut, Pencil, Plus, RotateCcw, Trash2, Star, UserRound, UserRoundPen, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
@@ -18,6 +18,7 @@ import {
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { EmptyState } from '@/components/layout'
+import { cn } from '@/lib/utils'
 import { IconTile } from '@/components/reui/icon-tile'
 import { NameSearch, SortMenu } from './KnowledgeControls'
 import { catalogRows, accessOf, accessOptions, type CatalogView } from './catalogFlow'
@@ -54,8 +55,8 @@ const emptyHint: Record<string, string> = {
   星标: '点知识库右侧的星号即可标记，之后登录仍可查看。',
 }
 
-function LibraryRow({ library, refresh, open, edit, starred, toggle, remove, restore, restoring }: {
-  remove: () => void; restore: () => void; restoring: boolean
+function LibraryRow({ library, refresh, open, edit, starred, toggle, remove, restore, restoring, card }: {
+  remove: () => void; restore: () => void; restoring: boolean; card: boolean
   library: KnowledgeLibrary; refresh: Refresh; open: (id: string) => void; edit: () => void; starred: boolean; toggle: () => void
 }) {
   const openId = useId()
@@ -66,10 +67,11 @@ function LibraryRow({ library, refresh, open, edit, starred, toggle, remove, res
   const access = accessOf(library)
   const AccessIcon = owned ? library.sharedCount ? Users : LockKeyhole : accessIcons[access]
   const visibility = owned ? library.sharedCount ? '已共享给 ' + library.sharedCount + ' 人' : '仅自己可见' : undefined
-  return <CardContent className="relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 @4xl/library:grid-cols-[minmax(0,1fr)_auto_7.75rem] @4xl/library:gap-6">
+  return <CardContent className={cn('relative min-w-0 gap-3', card ? 'flex flex-1 flex-col'
+    : 'grid grid-cols-[minmax(0,1fr)_auto] items-center @4xl/library:grid-cols-[minmax(0,1fr)_auto_7.75rem] @4xl/library:gap-6')}>
     {!trashed && <Label htmlFor={openId} aria-hidden title={[library.name, library.description].filter(Boolean).join(' · ')}
       className="absolute inset-x-0 -inset-y-(--card-spacing) cursor-pointer transition-colors hover:bg-muted/50" />}
-    <div className="pointer-events-none relative col-span-full flex min-w-0 items-center gap-3 @lg/library:col-span-1">
+    <div className={cn('pointer-events-none relative flex min-w-0 items-center gap-3', !card && 'col-span-full @lg/library:col-span-1')}>
       <IconTile variant="soft" data-swatch={owned ? 'blue' : library.canManage ? 'teal' : 'violet'} aria-hidden>
         <Icon />
       </IconTile>
@@ -83,7 +85,8 @@ function LibraryRow({ library, refresh, open, edit, starred, toggle, remove, res
         </CardDescription>}
       </div>
     </div>
-    <div className="pointer-events-none relative row-start-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @lg/library:col-span-full text-xs text-muted-foreground tabular-nums @4xl/library:col-span-1 @4xl/library:row-auto @4xl/library:grid @4xl/library:grid-cols-[6rem_12rem_8rem] @4xl/library:text-sm">
+    <div className={cn('pointer-events-none relative flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums',
+      !card && 'row-start-2 @lg/library:col-span-full @4xl/library:col-span-1 @4xl/library:row-auto @4xl/library:grid @4xl/library:grid-cols-[6rem_12rem_8rem] @4xl/library:text-sm')}>
       {library.count !== undefined && <span className="flex items-center gap-1.5">
         <Files aria-hidden className="size-3.5" />{library.count} 份文档
       </span>}
@@ -101,7 +104,8 @@ function LibraryRow({ library, refresh, open, edit, starred, toggle, remove, res
         </time>}
       </>}
     </div>
-    <div className="relative col-start-2 row-start-2 flex items-center justify-end gap-1 justify-self-end @lg/library:row-start-1 @4xl/library:col-start-3">
+    <div className={cn('relative flex items-center justify-end gap-1', card ? 'mt-auto'
+      : 'col-start-2 row-start-2 justify-self-end @lg/library:row-start-1 @4xl/library:col-start-3')}>
       {trashed ? <Button type="button" size="sm" variant="outline" disabled={restoring}
         aria-label={'恢复知识库 ' + library.name} onClick={restore}>
         {restoring ? <Spinner data-icon="inline-start" /> : <RotateCcw data-icon="inline-start" aria-hidden />}恢复
@@ -162,6 +166,24 @@ export function Catalog({
   const [description, setDescription] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
+  const [layout, setLayout] = useState<'list' | 'cards'>('list')
+  const accountId = data?.preferences?.accountId
+  const layoutKey = accountId === undefined ? '' : 'knowledge.catalog-layout.' + accountId
+  useEffect(() => {
+    if (!layoutKey) return
+    try {
+      setLayout(localStorage.getItem(layoutKey) === 'cards' ? 'cards' : 'list')
+    } catch {
+      setLayout('list')
+    }
+  }, [layoutKey])
+  function changeLayout(value: string) {
+    if (value !== 'list' && value !== 'cards') return
+    setLayout(value)
+    if (layoutKey) {
+      try { localStorage.setItem(layoutKey, value) } catch { /* Storage is optional for the display preference. */ }
+    }
+  }
   const unchanged = editing && name.trim() === editing.name && category === (editing.category ?? defaultCategory)
     && description.trim() === (editing.description ?? '')
   const leaving = removing?.kind === 'shared'
@@ -232,7 +254,7 @@ export function Catalog({
       setBusy(false)
     }
   }
-  const { items, counts } = catalogRows(data, view)
+  const { items } = catalogRows(data, view)
   const { scope, access, category: filterCategory } = view
   const inTrash = scope === '回收站'
   const query = view.query.trim()
@@ -263,22 +285,24 @@ export function Catalog({
     setDescription(library?.description ?? '')
     setFormOpen(true)
   }
+  const cards = layout === 'cards'
+  const rows = items.map((library, index) => {
+    const row = <LibraryRow library={library} open={open} refresh={refresh} edit={() => openForm(library)}
+      remove={() => { setRemoveError(''); setRemoving(library) }} restoring={moving === library.id}
+      restore={() => void changeLibrary(library, 'restore')}
+      starred={view.starred.includes(library.id)} toggle={() => toggleStar(library.id)} card={cards} />
+    if (cards) return <Card key={library.id} size="sm" className="min-w-0">{row}</Card>
+    return <Fragment key={library.id}>{index > 0 && <Separator />}{row}</Fragment>
+  })
   return (
     <>
       <header className="@container/catalog">
         <h1 id="knowledge-library-heading" tabIndex={-1} className="sr-only">知识库</h1>
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <div className="flex w-full flex-wrap items-center gap-2 @3xl/catalog:w-auto">
-            <Select value={scope} onValueChange={scope => update({ ...view, scope })}>
-              <SelectTrigger aria-label="知识库范围"><SelectValue /></SelectTrigger>
-              <SelectContent position="popper" align="start">
-                {counts.map(({ name, count }) => (
-                  <SelectItem key={name} value={name} textValue={name}>
-                    {name}{data && <span className="text-xs text-muted-foreground tabular-nums">{count}</span>}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <div className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-2 @3xl/catalog:basis-auto">
+            <div className="min-w-32 flex-1 basis-full @lg/catalog:max-w-64 @lg/catalog:basis-auto">
+              <NameSearch label="搜索知识库" maxLength={240} value={view.query} change={query => update({ ...view, query })} />
+            </div>
             {!inTrash && <Select value={view.access} onValueChange={access => update({ ...view, access })}>
               <SelectTrigger aria-label="按权限筛选"><SelectValue /></SelectTrigger>
               <SelectContent position="popper" align="start">
@@ -298,11 +322,22 @@ export function Catalog({
                 ))}
               </SelectContent>
             </Select>
+            {!inTrash && <Button type="button" size="icon-sm" variant="ghost" aria-label="只看星标" title="只看星标"
+              aria-pressed={scope === '星标'} onClick={() => update({ ...view, scope: scope === '星标' ? '全部' : '星标' })}>
+              <Star aria-hidden className={scope === '星标' ? 'fill-current text-primary' : undefined} />
+            </Button>}
           </div>
-          <div className="min-w-32 flex-1 @3xl/catalog:max-w-64">
-            <NameSearch label="搜索知识库" maxLength={240} value={view.query} change={query => update({ ...view, query })} />
-          </div>
-          <div className="flex shrink-0 items-center justify-end gap-1">
+          <div className="ms-auto flex flex-wrap items-center justify-end gap-1">
+            <ToggleGroup type="single" value={layout} onValueChange={changeLayout} variant="outline" spacing={0}
+              aria-label="知识库显示方式">
+              <ToggleGroupItem type="button" value="list" aria-label="列表展示" title="列表展示"><List aria-hidden /></ToggleGroupItem>
+              <ToggleGroupItem type="button" value="cards" aria-label="卡片展示" title="卡片展示"><LayoutGrid aria-hidden /></ToggleGroupItem>
+            </ToggleGroup>
+            <Button type="button" size="icon-sm" variant="ghost" aria-label="回收站" title={inTrash ? '返回知识库' : '回收站'}
+              aria-pressed={inTrash} className="aria-pressed:bg-accent"
+              onClick={() => update({ ...view, scope: inTrash ? '全部' : '回收站' })}>
+              <Trash2 aria-hidden />
+            </Button>
             <SortMenu label="知识库排序" value={view.sort}
               options={{ 最近更新: '最近更新', 名称升序: '名称升序', 文档数量: '文档数量' }}
               change={sort => update({ ...view, sort })} />
@@ -338,17 +373,18 @@ export function Catalog({
             ? <Button type="button" variant="outline" onClick={() => update({ ...view, scope: '全部' })}>查看全部</Button>
             : <Button type="button" variant="outline" onClick={() => openForm()}>开始创建</Button>}
       />}
-      {items.length > 0 && <Card className="@container/library min-w-0">
-        <div className={libraryList}>
-          {items.map((library, index) => <Fragment key={library.id}>
-            {index > 0 && <Separator />}
-            <LibraryRow library={library} open={open} refresh={refresh} edit={() => openForm(library)}
-              remove={() => { setRemoveError(''); setRemoving(library) }} restoring={moving === library.id}
-              restore={() => void changeLibrary(library, 'restore')}
-              starred={view.starred.includes(library.id)} toggle={() => toggleStar(library.id)} />
-          </Fragment>)}
+      {inTrash && <h2 className="text-sm font-medium">回收站</h2>}
+      {items.length > 0 && (cards ? (
+        <div className="@container/library">
+          <div role="region" aria-label="知识库卡片" className="grid min-w-0 gap-3 @lg/library:grid-cols-2 @4xl/library:grid-cols-3">
+            {rows}
+          </div>
         </div>
-      </Card>}
+      ) : (
+        <Card className="@container/library min-w-0">
+          <div className={libraryList}>{rows}</div>
+        </Card>
+      ))}
       <AlertDialog open={!!removing} onOpenChange={next => { if (!next && !moving) setRemoving(null) }}>
         {removing && <AlertDialogContent size="sm" returnFocusTo={() => document.getElementById('knowledge-library-heading')}>
           <AlertDialogHeader>

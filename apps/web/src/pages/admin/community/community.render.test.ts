@@ -65,9 +65,9 @@ describe('开放社区标签页', () => {
   it('只有当前标签的内容会渲染：默认是热点话题的首载骨架屏，另一个面板隐藏且为空', () => {
     const out = html()
     // 面板容器两个都在，未激活的由组件库隐藏；里面的内容只渲染当前标签这一份。
-    expect(out.match(/role="tabpanel"/g)).toHaveLength(2)
+    expect(out.match(/role="tabpanel"[^>]*id="[^"]*-content-(hot-topics|best-practices)"/g)).toHaveLength(2)
     expect(out.match(/data-state="inactive"[^>]*role="tabpanel"[^>]*hidden=""[^>]*><\/div>/g)).toHaveLength(1)
-    expect(out.match(/data-state="active"[^>]*role="tabpanel"[^>]*>/g)).toHaveLength(1)
+    expect(out.match(/data-state="active"[^>]*role="tabpanel"[^>]*id="[^"]*-content-hot-topics"[^>]*>/g)).toHaveLength(1)
     expect(out).not.toMatch(/data-state="active"[^>]*hidden/)
     expect(out).toContain('role="status"')
     expect(out).toContain('正在加载热点话题')

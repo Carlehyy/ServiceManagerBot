@@ -120,6 +120,8 @@ export interface Dashboard {
   articles: Article[]
   total: number
 }
+export const NEWS_SEARCH_LIMIT = 120
+
 export interface NewsPage {
   legacy: boolean
   items: NewsItem[]

@@ -44,6 +44,7 @@ export function CommunityPage() {
   const [tab, selectTab] = useHashTabs(TAB_IDS, DEFAULT_TAB)
   const practice = useBestPracticesRoute()
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null)
+  const [newsToolbar, setNewsToolbar] = useState<HTMLDivElement | null>(null)
   const directory = ['list', 'mine', 'saved', 'savedFiles', 'materials'].includes(practice.view)
   // 首次进入面板不带动画类；标签一旦变过（点击、后退、侧栏回到默认标签都算），此后进来的面板都播揭示动效。
   const [initialTab] = useState(tab)
@@ -66,8 +67,8 @@ export function CommunityPage() {
       onValueChange={value => selectTab(parseHashTab(`#${value}`, TAB_IDS, DEFAULT_TAB))}
       className="mx-auto w-full min-w-0 max-w-[74rem] gap-4 @container/community"
     >
-      <div className="flex min-w-0 items-center justify-between gap-2">
-        <TabsList aria-label="开放社区模块">
+      <div className={cn('flex min-w-0 items-center gap-2', tab === 'hot-topics' ? 'flex-wrap' : 'justify-between')}>
+        <TabsList aria-label="开放社区模块" className="shrink-0">
           {COMMUNITY_TABS.map(({ id, label, compact, icon: Icon, tone }) => <TabsTrigger key={id} value={id} aria-label={label} className="group/trigger">
             {/* 图标色按模块区分；未选中时略淡，选中后恢复。图标只是装饰，文字已经说明是哪个标签。 */}
             <Icon data-icon="inline-start" aria-hidden="true" className={cn('hidden @min-[25rem]/community:block opacity-70 group-data-[state=active]/trigger:opacity-100', tone)} />
@@ -75,6 +76,7 @@ export function CommunityPage() {
             <span className="@min-[21rem]/community:hidden">{compact}</span>
           </TabsTrigger>)}
         </TabsList>
+        {tab === 'hot-topics' && <div ref={setNewsToolbar} className="contents" />}
         {tab === 'best-practices' && directory && <PracticeActions view={practice.view === 'savedFiles' ? 'saved' : practice.view} />}
         {tab === 'best-practices' && !directory && (
           <div
@@ -86,7 +88,7 @@ export function CommunityPage() {
         )}
       </div>
       <TabsContent value="hot-topics" className={cn(switched && TAB_PANEL_REVEAL)}>
-        <TeamNews />
+        <TeamNews toolbarHost={newsToolbar} />
       </TabsContent>
       <TabsContent value="best-practices" className={cn(switched && TAB_PANEL_REVEAL)}>
         <BestPracticesPanel route={practice} toolbarHost={toolbarHost} />
