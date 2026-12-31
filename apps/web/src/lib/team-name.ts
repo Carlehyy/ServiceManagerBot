@@ -4,16 +4,31 @@ export const DEFAULT_NAME = '服务经理智能团队'
 export const TeamName = createContext(DEFAULT_NAME)
 export const NAME_CHANGED = 'smbot:team-name-changed'
 
+type TeamRequest = { controller: AbortController; pending: Promise<Response> }
+
+/** 仅接管一次，保留中止能力。重新聚焦和改名后不再读取首屏的旧响应。 */
+export function requestTeamName(): TeamRequest {
+  const scope = globalThis as typeof globalThis & { __smbotBootTeam?: TeamRequest }
+  const initial = scope.__smbotBootTeam
+  if (initial) {
+    delete scope.__smbotBootTeam
+    return initial
+  }
+  const controller = new AbortController()
+  return { controller, pending: fetch('/api/auth/team-name', { signal: controller.signal, cache: 'no-store' }) }
+}
+
 export function useTeamName() {
   const [name, setName] = useState('')
   useEffect(() => {
     let request: AbortController | undefined
     const refresh = () => {
       request?.abort()
-      request = new AbortController()
-      const { signal } = request
+      const { controller, pending } = requestTeamName()
+      request = controller
+      const { signal } = controller
       const timeout = window.setTimeout(() => request?.signal === signal && request.abort('timeout'), 5000)
-      fetch('/api/auth/team-name', { signal, cache: 'no-store' })
+      pending
         .then(response => response.ok ? response.json() : null)
         .then(data => {
           if (!signal.aborted) setName(last => typeof data?.name === 'string' && data.name ? data.name : last || DEFAULT_NAME)

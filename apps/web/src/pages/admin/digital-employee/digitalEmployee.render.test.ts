@@ -6,6 +6,7 @@ import { ModelItems, ModelPicker } from './EmployeeTools'
 import { EmployeeCatalogContext } from './useEmployeeCatalog'
 import { createElement } from 'react'
 import { renderToStaticMarkup as render } from 'react-dom/server'
+import { prerender } from 'react-dom/static'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { PresenceContext } from './EmployeeAvatar'
 import { describe, expect, it, vi } from 'vitest'
@@ -21,6 +22,11 @@ import { ConversationView, canReportVisibleMessages, hasVisibleMessageRect, obse
 import type { DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 
 const renderToStaticMarkup = (node: Parameters<typeof render>[0]) => render(createElement(TooltipProvider, null, node))
+// 验证最终的 Markdown 结构时，等 React 加载正文渲染器。同步渲染仍可验证占位内容。
+async function renderWithContent(node: Parameters<typeof render>[0]) {
+  const { prelude } = await prerender(createElement(TooltipProvider, null, node))
+  return new Response(prelude).text()
+}
 const noop = () => {}
 const fsModule = 'node:fs'
 const { readFileSync } = await import(/* @vite-ignore */ fsModule) as { readFileSync: (path: URL, encoding: 'utf8') => string }
@@ -550,8 +556,8 @@ describe('对话区', () => {
   const user = { id: 'u1', conversationId: 'c1', role: 'user' as const, text: '帮我写个脚本', status: 'complete' as const, createdAt: 100 }
   const reply = { id: 'a1', conversationId: 'c1', role: 'assistant' as const, text: '好的，**这是一个脚本**：\n\n```bash\necho hi\n```', status: 'complete' as const, createdAt: 101 }
 
-  it('用户右侧使用 outgoing 主题气泡，助手左侧灰底气泡保留 Markdown 与复制按钮', () => {
-    const html = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [], draft: '' }))
+  it('用户右侧使用 outgoing 主题气泡，助手左侧灰底气泡保留 Markdown 与复制按钮', async () => {
+    const html = await renderWithContent(createElement(ConversationView, { ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [], draft: '' }))
     expect(html).toContain('data-slot="bubble" data-variant="default" data-align="end"')
     expect(html).toContain('data-slot="bubble" data-variant="muted" data-align="start"')
     expect(html).toContain('max-w-[92%] sm:max-w-[80%]')
@@ -979,10 +985,10 @@ describe('对话区', () => {
     expect(html).not.toContain('这个会话只能查看')
   })
 
-  it('六项追问与长代码表格只占消息滚动区，短视口下输入和发送仍由独立 flex 区域承载', () => {
+  it('六项追问与长代码表格只占消息滚动区，短视口下输入和发送仍由独立 flex 区域承载', async () => {
     const pending = Array.from({ length: 6 }, (_, index) => ({ id: `ask-${index}`, questions: [{ id: `q-${index}`, label: `追问 ${index + 1}`, type: 'text' as const }] }))
     const richReply = { ...reply, text: '```ts\nconst veryLong = "代码"\n```\n\n| 名称 | 内容 |\n| --- | --- |\n| 长表格 | 不溢出 |' }
-    const html = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: conversations[0], messages: [user, richReply], asks: pending, notice: null, askHistory: [], draft: '继续输入' }))
+    const html = await renderWithContent(createElement(ConversationView, { ...base, conversation: conversations[0], messages: [user, richReply], asks: pending, notice: null, askHistory: [], draft: '继续输入' }))
     expect(html.match(/data-message-id="ask-/g)).toHaveLength(6)
     expect(html.match(/提交回答/g)).toHaveLength(6)
     expect(html).toContain('overflow-y-auto')

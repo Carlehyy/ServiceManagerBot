@@ -3,8 +3,8 @@ import { IslandDesk } from '@/components/IslandDesk'
 import { island, closeIslandStream } from '@/lib/island'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type AuthRole, type AuthUserView } from '@/lib/api'
-import { DEFAULT_ROUTE, USER_MANAGEMENT_ROUTE, isManagedPath, needsAnchorNotify, normalizeRoute, BEFORE_PAGE_CHANGE, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath, type WorkspaceRedirect } from '@/lib/router'
-import { ROUTE_PAGES, prefetchRoute, prefetchWorkspaceChunks, routeChunks, sidebarChunk } from '@/lib/route-chunks'
+import { isManagedPath, routeLabel, needsAnchorNotify, normalizeRoute, BEFORE_PAGE_CHANGE, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath, type WorkspaceRedirect } from '@/lib/router'
+import { ROUTE_PAGES, routeChunks, sidebarChunk } from '@/lib/route-chunks'
 import { conversationDrafts } from '@/lib/team-chat-drafts'
 import { useChatInbox } from '@/lib/team-chat'
 import type { Tab as ProjectTab } from '@/pages/admin/projects/model'
@@ -13,7 +13,6 @@ import { fetchPendingFeedbackCount } from '@/lib/feedbackApi'
 import { DecisionSlot } from '@/pages/admin/smart-routing/decisionSlot'
 import { SMART_ROUTING_CHANGED_EVENT, getSmartRoutingAttentionCount } from '@/pages/admin/smart-routing/smartRoutingApi'
 import { TeamName, useTeamName } from '@/lib/team-name'
-import { isAdminWorkspaceRoute } from '@/lib/nav'
 import { Login } from '@/pages/Login'
 import { Brand } from '@/components/layout'
 import { MapLauncher } from '@/components/map-launcher'
@@ -78,6 +77,23 @@ function ForcedPasswordGate() {
       </CardHeader>
     </Card>
   </main>
+}
+
+function RouteLoading({ route }: { route: RoutePath }) {
+  const label = '正在加载' + routeLabel(route)
+  if (route === '/map') return <div role="status" aria-label={label} className="flex flex-col gap-4 p-4">
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {[0, 1, 2, 3].map(i => <Skeleton key={i} className="h-60" />)}
+    </div>
+    <div className="grid gap-4 lg:grid-cols-3">
+      <Skeleton className="h-80 lg:col-span-2" />
+      <Skeleton className="h-80" />
+    </div>
+  </div>
+  return <div role="status" aria-label={label} className="flex flex-col gap-4 p-4">
+    <Skeleton className="h-8 w-1/3" />
+    <Skeleton className="h-48" />
+  </div>
 }
 
 const WORKSPACE_REDIRECT_NOTICE = 'workspace-redirect'
@@ -255,21 +271,6 @@ export function App() {
     document.addEventListener('click', onInternalLink)
     return () => document.removeEventListener('click', onInternalLink)
   }, [commitNavigation])
-
-  // 身份确认前就并行下载当前地址对应的页面分包和侧栏分包（见 lib/route-chunks.tsx）：
-  // 已有会话时省掉等登录态的那一轮；需要登录时，正好在用户输入账号期间把登录后要用的代码备好。
-  // 排在登录态检查之前：同一轮提交里先发起下载，再处理登录态。
-  useEffect(() => {
-    if (!island) prefetchWorkspaceChunks(window.location.pathname)
-  }, [])
-
-  // 未登录时补齐登录后的落点：管理员一律回 /admin/users（分包很小）；只有当前停在管理页地址时，
-  // 普通成员登录后才会被送回 /map，这时才值得提前下载它。
-  useEffect(() => {
-    if (!needLogin || island) return
-    prefetchRoute(USER_MANAGEMENT_ROUTE)
-    if (isAdminWorkspaceRoute(route)) prefetchRoute(DEFAULT_ROUTE)
-  }, [needLogin, route])
 
   // 登录态检查与未授权事件必须保留：深链刷新和接口 401 都回到统一登录页。
   useEffect(() => {
@@ -483,7 +484,7 @@ export function App() {
             <div id="admin-main" tabIndex={-1} className={fillsWorkspace ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-y-auto ' + (route === '/todo' ? 'no-scrollbar!' : '[scrollbar-gutter:stable]')}>
               <div className={fitProjectView ? pageLayout + ' h-full' : pageLayout}>
                 {/* 用户管理页要知道当前登录账号：自己所在的一行不给重置密码与停用（规则见 PlatformUsersTable 的 accountActions）。 */}
-                <div key={route} className={fillsWorkspace || fitProjectView ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
+                <div key={route} className={fillsWorkspace || fitProjectView ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<RouteLoading route={route} />}>
                   {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
                     : route === '/todo' ? <ProjectsPage onTabChange={setProjectTab} drafts={chatDrafts} key={user.username} username={user.username} unread={chatUnread} onUnread={setChatUnread} />
                     : route === '/personal-assistant' ? <AssistantSettingsPage username={user.username} />

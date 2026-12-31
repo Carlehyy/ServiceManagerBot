@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AlarmClock, ArrowRight, BellOff } from 'lucide-react'
 import { toast } from 'sonner'
@@ -14,7 +14,7 @@ import { useDecisionPopup, usePopupReceipt, type PopupLease } from './useDecisio
 import { DecisionDialog } from './DecisionReview'
 import { DeliveryDialog, respond, type Delivery } from './DeliveryDialog'
 import { noticeOrder, waitLabel, type Head } from './noticeOrder'
-import { Timeline } from './Workbench'
+import { Spinner } from '@/components/spinner'
 import {
   NOTICE_PREFERENCE_EVENT,
   type NoticePreference,
@@ -23,6 +23,9 @@ import {
   smartRoutingErrorMessage,
   type SmartRoutingAttention,
 } from './smartRoutingApi'
+
+// 通知常驻所有成员页，查看进展时才需要事件中枢的表格和统计。
+const Timeline = lazy(() => import('./Workbench').then(m => ({ default: m.Timeline })))
 
 type Notice = { id: string; urgent: boolean; generation: number | null; item: SmartRoutingAttention }
 type Batch = {
@@ -252,7 +255,9 @@ export function DecisionNotices(props: NoticeSlots & { username: string }) {
         }}
       />
     )
-  if (timeline) return <Timeline id={timeline} close={() => setTimeline('')} refresh={changed} />
+  if (timeline) return <Suspense fallback={<Spinner className="fixed left-1/2 top-1/2" aria-label="正在加载事项进展" />}>
+    <Timeline id={timeline} close={() => setTimeline('')} refresh={changed} />
+  </Suspense>
   const remaining = rows.filter(row => row.key !== opened?.item.id && row.decision)
   async function continueReading() {
     const next = remaining[0]
