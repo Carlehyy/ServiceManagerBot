@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, Copy, Ellipsis } from 'lucide-react'
+import { ChevronDown, ChevronUp, Ellipsis } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { Button } from '@/components/ui/button'
-import { Textarea } from '@/components/ui/textarea'
+import { ProblemAnalysis } from './ProblemAnalysis'
 import { Spinner } from '@/components/ui/spinner'
 import { Badge } from '@/components/reui/badge'
 import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
@@ -15,7 +15,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { root, time, type Overview } from './shared'
+import { Choice, root, time, type Overview } from './shared'
 import type { Insight } from '../../../../../smbot/src/operations/contract'
 
 export function highlights(items: Insight[], all: boolean) {
@@ -35,25 +35,33 @@ type Events = {
   inspect: (id: string) => void
   issue: (id: string) => void
 }
-function Recommendation({ item: i, decide, inspect, issue, busy }: Events & { item: Insight }) {
-  const [expanded, expand] = useState(false)
-  const [manual, setManual] = useState(false)
+function Recommendation({
+  item: i,
+  decide,
+  inspect,
+  issue,
+  busy,
+  days,
+  reload,
+  expanded,
+  expand,
+}: Events & {
+  item: Insight
+  days: number
+  reload: () => void
+  expanded: boolean
+  expand: (v: boolean) => void
+}) {
+  const anchor = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (expanded) anchor.current?.scrollIntoView({ block: 'nearest' })
+  }, [expanded, i.state])
   const waiting = busy === i.id
   const rejected = ['已暂缓', '不适用'].includes(i.state)
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(i.instruction)
-      toast.success('已复制 Codex 任务，包含验收条件和跟踪编号')
-    } catch {
-      setManual(true)
-      expand(true)
-      toast('请从展开的任务中手动复制')
-    }
-  }
   const reason = i.state === '待决定' ? i.priority : i.state
   return (
     <FramePanel className="flex min-w-0 flex-col gap-3 [overflow-wrap:anywhere]">
-      <div className="flex flex-col gap-1">
+      <div ref={anchor} className="flex flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
           <Badge
             variant={
@@ -67,7 +75,7 @@ function Recommendation({ item: i, decide, inspect, issue, busy }: Events & { it
             {reason}
           </Badge>
           <span className="text-xs text-muted-foreground">
-            {i.source} · {i.dimension} · {time(i.latest)}
+            {i.source} · {i.dimension} · {i.recurring ? '共性问题' : '观察线索'} · {time(i.latest)}
           </span>
         </div>
         <h3 className="font-semibold tracking-tight">{i.title}</h3>
@@ -88,25 +96,14 @@ function Recommendation({ item: i, decide, inspect, issue, busy }: Events & { it
         </>
       )}
       <div className="flex flex-wrap items-center gap-1 sm:gap-2">
-        {!rejected && (
-          <Button
-            type="button"
-            size="sm"
-            variant={i.state === '待决定' ? 'default' : 'outline'}
-            onClick={copy}
-          >
-            <Copy data-icon="inline-start" aria-hidden />
-            复制给 Codex
-          </Button>
-        )}
         <Button
           type="button"
           size="sm"
-          variant="outline"
+          variant={expanded || rejected ? 'outline' : 'default'}
           aria-expanded={expanded}
           onClick={() => expand(!expanded)}
         >
-          {expanded ? '收起' : '方案与依据'}
+          {expanded ? '收起' : i.accepted ? '任务书与验证' : '根因与证据'}
           {expanded ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
         </Button>
         {rejected ? (
@@ -140,7 +137,7 @@ function Recommendation({ item: i, decide, inspect, issue, busy }: Events & { it
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={() => decide(i, '确认生效')}>已生效，开始观察</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => decide(i, '确认生效')}>手动登记生效时间</DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => decide(i, '暂缓')}>暂缓 7 天</DropdownMenuItem>
                   {i.state === '已采纳' && (
                     <DropdownMenuItem onSelect={() => decide(i, '恢复')}>撤销采纳</DropdownMenuItem>
@@ -174,31 +171,15 @@ function Recommendation({ item: i, decide, inspect, issue, busy }: Events & { it
                 关联事项
               </Button>
             )}
-            {i.examples.map((e) => (
-              <Button type="button" key={e.key} size="sm" variant="outline" onClick={() => inspect(e.key)}>
-                {e.role} · {time(e.at)}
-              </Button>
-            ))}
           </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="link"
-            className="self-start"
-            onClick={() => setManual(!manual)}
-            aria-expanded={manual}
-          >
-            {manual ? '隐藏任务' : '预览 Codex 任务'}
-          </Button>
-          {manual && (
-            <Textarea
-              aria-label="Codex 任务"
-              className="min-h-64"
-              readOnly
-              value={i.instruction}
-              onFocus={(e) => e.currentTarget.select()}
-            />
-          )}
+          <ProblemAnalysis
+            key={i.revision + '-' + days}
+            item={i}
+            days={days}
+            inspect={inspect}
+            reload={reload}
+            busy={!!busy}
+          />
         </div>
       )}
     </FramePanel>
@@ -224,7 +205,16 @@ export function Briefing({
   const [all, setAll] = useState(false)
   const [hidden, setHidden] = useState(false)
   const [busy, setBusy] = useState('')
-  const sections = highlights(brief.items, all)
+  const [open, setOpen] = useState('')
+  const [filter, setFilter] = useState('全部建议')
+  const [source, setSource] = useState('全部来源')
+  const selected = brief.items.filter(
+    (i) =>
+      (source === '全部来源' || i.source === source) &&
+      (filter === '全部建议' ||
+        (filter === '共性问题' ? i.recurring : filter === '改进跟踪' ? i.accepted : i.urgent)),
+  )
+  const sections = highlights(selected, all)
   const seen = useRef(new Set<string>())
   const notices = brief.items.flatMap((i) => (i.alert ? [i.alert] : []))
   useEffect(() => {
@@ -248,6 +238,10 @@ export function Briefing({
     setBusy(i.id)
     try {
       await api('POST', root + '/advice', { id: i.id, revision: i.revision, days: data.days, action, reason })
+      if (action === '采纳' || action === '确认生效') {
+        setOpen(i.id)
+        setFilter('全部建议')
+      }
       window.dispatchEvent(new Event('operations-changed'))
       toast.success(
         action === '确认生效'
@@ -264,7 +258,13 @@ export function Briefing({
     }
   }
   const render = (item: Insight) => (
-    <Recommendation key={item.id} {...{ item, decide, busy, inspect, issue }} />
+    <Recommendation
+      key={item.id}
+      days={data.days}
+      expanded={open === item.id}
+      expand={(v) => setOpen(v ? item.id : '')}
+      {...{ item, decide, busy, inspect, issue, reload }}
+    />
   )
   const limit = brief.partial
     ? '部分记录不可用'
@@ -292,6 +292,25 @@ export function Briefing({
               : '暂未发现值得新增的改进'
   return (
     <div className="grid min-w-0 gap-4">
+      {!!brief.items.length && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Choice
+            label="建议范围"
+            options={['全部建议', '共性问题', '优先处理', '改进跟踪']}
+            value={filter}
+            change={setFilter}
+          />
+          <Choice
+            label="建议来源"
+            options={['全部来源', '超级助理', '数字员工', '事件中枢']}
+            value={source}
+            change={setSource}
+          />
+          <span className="text-xs text-muted-foreground tabular-nums">
+            当前 {selected.length} 项 · 共性 {selected.filter((i) => i.recurring).length} 项
+          </span>
+        </div>
+      )}
       <Frame spacing="sm" className="min-w-0">
         <FrameHeader>
           <FrameTitle role="heading" aria-level={2}>
@@ -314,7 +333,13 @@ export function Briefing({
         </FrameHeader>
         {!sections.active.length && (
           <FramePanel className="flex flex-col items-start gap-2">
-            <p role="status">{empty}</p>
+            <p role="status">
+              {!selected.length && brief.items.length
+                ? '没有符合筛选条件的建议'
+                : sections.watching.length
+                  ? '已采纳的建议见下方改进跟踪'
+                  : empty}
+            </p>
             {(!a.model || a.paused || a.failed > 0) && (
               <Button type="button" variant="outline" size="sm" onClick={settings}>
                 {!a.model ? '启用 AI 分析' : '查看分析设置'}

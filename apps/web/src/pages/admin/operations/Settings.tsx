@@ -38,6 +38,7 @@ export function Settings({
   useEffect(() => () => controller.current?.abort(), [])
   const current = a.choices.find((m) => m.id === model)
   const [method, setMethod] = useState(a.semantic ? '脱敏语义' : '分类分析')
+  const [groups, setGroups] = useState(a.groups ? '启用脱敏组分析' : '仅本地分组')
   const [history, setHistory] = useState('new')
   const semantic = current?.scope === 'signals' && method === '脱敏语义'
   const eligible = samples.filter((r) => r.eligible).map((r) => r.key)
@@ -104,6 +105,7 @@ export function Settings({
         change={(v) => {
           clear()
           setModel(v)
+          setGroups(v === a.selection && a.groups ? '启用脱敏组分析' : '仅本地分组')
           setMethod(v === a.selection && a.semantic ? '脱敏语义' : '分类分析')
           setHistory('new')
         }}
@@ -124,9 +126,19 @@ export function Settings({
             change={(v) => {
               clear()
               setMethod(v)
+              setGroups('仅本地分组')
               setHistory('new')
             }}
           />
+          {semantic && (
+            <Choice
+              visible
+              label="跨案例分析"
+              value={groups}
+              change={setGroups}
+              options={['仅本地分组', '启用脱敏组分析']}
+            />
+          )}
           {semantic && (eligible.length > 0 || labelled.length > 0) && (
             <Choice
               visible
@@ -157,6 +169,11 @@ export function Settings({
                 ? '不调用模型，保留本地规则和人工复核。'
                 : '暂无可选模型。已保存的平台模型会在这里显示。'}
       </p>
+      {semantic && groups === '启用脱敏组分析' && (
+        <p className="text-sm text-muted-foreground">
+          向所选模型发送最多 8 个案例的脱敏摘要，可能涉及多位成员。每轮最多 1 次，计入每日额度。
+        </p>
+      )}
       {!a.choices.some((m) => m.scope === 'signals') && (
         <a className="text-sm text-primary hover:underline" href="/admin/team/hot-topics">
           前往热点话题配置平台模型
@@ -198,6 +215,7 @@ export function Settings({
             revision,
             model: current?.id ?? null,
             semantic,
+            groups: semantic && groups === '启用脱敏组分析',
             recheck,
             benchmark: recheck && history === 'labelled' ? true : undefined,
             includePending: recheck ? true : undefined,

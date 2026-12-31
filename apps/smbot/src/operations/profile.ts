@@ -1,3 +1,5 @@
+import { consistency } from "./consistency.js"
+import type { Observation } from "./checks.js"
 import { hash, type Sample, type Source } from "./sources.js"
 
 // Persist only a vocabulary, numeric measurements and equality keys. In particular,
@@ -46,7 +48,21 @@ export function profile(sample: Sample, source: Source) {
   const read = lines.filter((x) =>
     /^(read_file|read_document|read_artifact|read_workspace_file|读取文件)\b/.test(x),
   ).length
+  const checks: Observation[] = []
+  const completeList = !hidden && consistency(question, answer, undefined, [], [], checks) === true
   return {
+    format: 3,
+    completeList,
+    directClaim:
+      !!accepted &&
+      reported &&
+      /^(?:该|此|本)?(?:工单|任务|事项)?已(?:经)?(?:成功)?(?:办结|完成|处理完毕|解决)[。！!]*$/.test(
+        text.trim(),
+      ),
+    checks,
+    delegated: receipt.includes("已委派"),
+    attempted: Number(receipt.match(/(\d+) 次运行/)?.[1] ?? 0) > 1,
+    knowledge: lines.some((x) => /^(?:search_knowledge|knowledge_search|search_knowledge_base)\b/.test(x)),
     family: sample.family ?? sample.version,
     thread: sample.thread ? hash(sample.thread) : undefined,
     subject,

@@ -48,7 +48,8 @@ it('shows up to three regular suggestions while keeping critical changes, follow
       visible: true,
     }),
   )
-  expect(html).toContain('复制给 Codex')
+  expect(html).toContain('根因与证据')
+  expect(html).not.toContain('复制给 Codex')
   expect(html).toContain('AI 分析已暂停')
   expect(html).toContain('疑似复发')
   expect(html).not.toMatch(/改善4|改善7|展开后读取完整任务/)

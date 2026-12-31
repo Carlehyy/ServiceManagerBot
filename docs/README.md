@@ -17,7 +17,7 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
-| [平台运行](guides/operations.md) | 现行 | 管理员案例复核、私有模型分析、回归与改进验证 |
+| [平台运行](guides/operations.md) | 现行 | 跨案例发现、根因反证、Codex 任务书、改动验证和单案复核 |
 | `runbook.md` | 现行 | 运行手册：隔离自测、Daemon 接入启用、`access_policy` 迁移、ACP 工作区迁移、知识治理（隔离自测、启用门槛、回退、待核对处置）、现网切换、回滚、Python 回退、Daemon 故障排查 |
 | `configuration.md` | 现行 | 配置文件总览、`SMBOT_*` 环境变量（含知识治理的 WeKnora 接入）、L0–L3 分层与字段清单。第六节起的部署步骤偏 Python 回退版 |
 | `服务经理智能团队使用指南.md` | 现行 | 面向成员的使用指南：添加电脑、答疑、业务命令、知识治理、常见问题 |
@@ -48,7 +48,7 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
-| [平台运行跨案例分析](design/platform-operations.md) | 生产方案评审稿，未落地 | 共性问题与证据、[生产架构与验收](design/platform-operations-production.md)、[跨版本规则复现及 Codex 任务书](design/platform-operations-codex.md) |
+| [平台运行跨案例分析](design/platform-operations.md) | B 阶段设计，已实现范围见[操作指南](guides/operations.md) | 共性问题与证据、[生产架构与验收](design/platform-operations-production.md)、[跨版本规则复现及 Codex 任务书](design/platform-operations-codex.md) |
 | [开放社区自建热点话题](design/community-hot-topics.md) | 首版已开发 | AI HOT 源码分析、公网与全员内网信源、平台模型、精选与热榜、切换和验收 |
 | [日程管理模块产品设计](design/project-management.md) | 一期开发中 | 新手路径、对象联动、权限、项目生命周期、附件、助手执行、操作记录与指标 |
 | [日程管理模块开发计划](design/project-management-plan.md) | 一期开发中 | 四期交付、开发依赖、数据迁移、回退与验收条件 |

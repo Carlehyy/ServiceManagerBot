@@ -1,5 +1,7 @@
+import { investigate, evidencePage, taskBook } from "./investigation.js"
+import { evaluate, freeze, type Watch } from "./effect.js"
 import { z } from "zod"
-import type { Brief, Dimension, Insight, InsightState } from "./contract.js"
+import type { Brief, Dimension, Insight, InsightState, ProblemResponse } from "./contract.js"
 import { cohorts, type Cohort, percentile } from "./cohorts.js"
 import { Conflict, day, type Ledger, type Snapshot } from "./ledger.js"
 import { hash } from "./sources.js"
@@ -18,7 +20,19 @@ export const adviceCommand = z.union([
   decision,
   z.strictObject({ action: z.literal("已读"), alerts: z.array(z.hex().length(64)).min(1).max(1000) }),
 ])
-type Watch = { since: number; version: string; withdrawn?: boolean }
+const proofId = z.string().regex(/^[a-f0-9]{7,40}$/)
+const base = decision.pick({ id: true, revision: true, days: true })
+export const problemCommand = z.discriminatedUnion("action", [
+  base.extend({ action: z.literal("查看"), page: z.int().min(0).max(25000) }),
+  base.extend({ action: z.literal("任务书") }),
+  base.extend({ action: z.literal("复现"), artifact: proofId }),
+  base.extend({ action: z.literal("回归"), artifact: proofId, result: z.enum(["通过", "失败"]) }),
+  base.extend({ action: z.literal("验证通过") }),
+  base.extend({ action: z.literal("拆出"), key: z.hex().length(64) }),
+  base.extend({ action: z.literal("撤销拆出") }),
+])
+type ProblemRequest = z.infer<typeof problemCommand>
+
 interface RecordState {
   action?: "采纳" | "暂缓" | "不适用"
   reason?: string
@@ -26,29 +40,58 @@ interface RecordState {
   count?: number
   seen?: { event: string; count: number }
   watch?: Watch
+  proof?: { artifact: string; basis: string }
+  excludes?: { key: string; signature: string }[]
+  releases?: Watch[]
+  lastCommand?: string
   evaluation?: { key: string; model: string; result?: Synthesis; at: number }
   revision?: number
 }
 type Decision = z.infer<typeof adviceCommand>
 const order: Record<Dimension, number> = { 质量: 32, 需求: 27, 效率: 24, 使用: 6, 性能与成本: 10 }
 const members = (rows: Cohort["cases"]) => new Set(rows.map((r) => r.ref.owner)).size
-const locations: Record<string, string> = {
-  超级助理: "apps/smbot/src/personal-assistant/（任务编排与回复）",
-  数字员工: "apps/smbot/src/admin/digital-employee-store.ts 与 apps/smbot/src/agent/acp/（执行与回执）",
-  事件中枢: "apps/smbot/src/smart-routing/（事件处理与结果回写）",
-}
 const active = (g: Cohort) =>
   g.cases.length >= g.min && !(g.falseAlarm && !g.urgent && g.cases.length < Math.max(g.min, 3))
 const recent = (rows: Cohort["cases"], at: number) => rows.filter((r) => r.ref.at > at)
 const before = (rows: Cohort["cases"], at: number) => rows.filter((r) => r.ref.at <= at)
-function movement(g: Cohort, w: Watch): { state: InsightState; effect: string } {
+function movement(
+  g: Cohort,
+  w: Watch,
+  now: number,
+  partial: boolean,
+): { state: InsightState; effect: string } {
   if (w.withdrawn) return { state: "版本已撤回", effect: "当前运行版本未包含该改动，已停止归因。" }
+  if (!g.opportunity) {
+    const a = evaluate(g, w, now, partial)
+    const prev = a.before,
+      next = a.after
+    const ratio = next.k
+      ? "可比样本中同类问题从 " +
+        (prev.k ? prev.f + "/" + prev.k : "无基线") +
+        " 变为 " +
+        next.f +
+        "/" +
+        next.k
+      : "等待生效后的同类可判定样本"
+    const effect =
+      ratio +
+      (next.unknown ? "，另有 " + next.unknown + " 项结果不明" : "") +
+      "。" +
+      (a.reasons.length ? a.reasons[0] + "。" : "")
+    const state: InsightState = a.repeated
+      ? "疑似复发"
+      : a.verified
+        ? "已验证"
+        : !a.reasons.length
+          ? "待验收"
+          : "观察中"
+    return { state, effect }
+  }
   const started = (row: Cohort["cases"][number]) =>
     g.first.get(g.episodes?.get(row.key)?.[0]?.unit ?? row.unit)!
   const prior = (rows: Cohort["cases"]) => rows.filter((r) => started(r) <= w.since)
   const after = (rows: Cohort["cases"]) => rows.filter((r) => started(r) > w.since)
   const baseline = prior(g.cases)
-  const original = baseline.length + prior(g.controls).length
   const post = after(g.cases)
   const controls = after(g.controls)
   const unknown = after(g.unknown).length
@@ -56,84 +99,50 @@ function movement(g: Cohort, w: Watch): { state: InsightState; effect: string } 
   const waiting = (effect: string) => ({ state: "观察中" as const, effect })
   if (!total)
     return waiting("等待生效后的同类可判定样本" + (unknown ? "，另有 " + unknown + " 项结果不明" : ""))
-  if (g.opportunity) {
-    const describe = (rows: Cohort["cases"]) => {
-      const steps = rows.flatMap((r) => g.episodes?.get(r.key) ?? [r])
-      const repeat = new Map<string, number>()
-      for (const r of rows) repeat.set(r.ref.owner, (repeat.get(r.ref.owner) ?? 0) + 1)
-      const t = percentile(
-        rows.flatMap((r) => (r.elapsed ? [r.elapsed] : [])),
-        0.5,
-      )
-      return (
-        rows.length +
-        " 项，" +
-        members(rows) +
-        " 人，" +
-        (g.episodes ? "额外轮次 " + (steps.length - rows.length) + "，" : "") +
-        (g.dimension === "使用"
-          ? "复用 " +
-            [...repeat.values()].filter((n) => n > 1).length +
-            " 人，有写入或采纳依据 " +
-            rows.filter((r) => ["事务已写入", "明确采纳"].includes(r.status)).length +
-            " 项，"
-          : "") +
-        "返工 " +
-        steps.filter((r) => r.profile.rework).length +
-        " 项" +
-        (t ? "，中位耗时 " + Math.round(t / 1000) + " 秒" : "")
-      )
-    }
-    return waiting(
-      "改动前 " +
-        describe([...baseline, ...prior(g.controls)]) +
-        "。改动后 " +
-        describe([...post, ...controls]) +
-        "。使用量变化不能证明节省工时。",
+  const describe = (rows: Cohort["cases"]) => {
+    const steps = rows.flatMap((r) => g.episodes?.get(r.key) ?? [r])
+    const repeat = new Map<string, number>()
+    for (const r of rows) repeat.set(r.ref.owner, (repeat.get(r.ref.owner) ?? 0) + 1)
+    const t = percentile(
+      rows.flatMap((r) => (r.elapsed ? [r.elapsed] : [])),
+      0.5,
+    )
+    return (
+      rows.length +
+      " 项，" +
+      members(rows) +
+      " 人，" +
+      (g.episodes ? "额外轮次 " + (steps.length - rows.length) + "，" : "") +
+      (g.dimension === "使用"
+        ? "复用 " +
+          [...repeat.values()].filter((n) => n > 1).length +
+          " 人，有写入或采纳依据 " +
+          rows.filter((r) => ["事务已写入", "明确采纳"].includes(r.status)).length +
+          " 项，"
+        : "") +
+      "返工 " +
+      steps.filter((r) => r.profile.rework).length +
+      " 项" +
+      (t ? "，中位耗时 " + Math.round(t / 1000) + " 秒" : "")
     )
   }
-  const ratio =
-    "可比样本中同类问题从 " +
-    baseline.length +
-    "/" +
-    original +
-    " 变为 " +
-    post.length +
-    "/" +
-    total +
-    (unknown ? "，另有 " + unknown + " 项结果不明" : "")
-  if (post.length && (g.urgent || g.dimension === "质量"))
-    return { state: "疑似复发", effect: ratio + "，已保留新案例。" }
-  if (!baseline.length || original < 3 || total < 3) return waiting(ratio + "，样本仍少，继续观察。")
-  const better = post.length * original < baseline.length * total
-  return { state: better ? "有改善迹象" : "未见改善", effect: ratio + "，仅比较已观察到的同类任务。" }
+  return waiting(
+    "改动前 " +
+      describe([...baseline, ...prior(g.controls)]) +
+      "。改动后 " +
+      describe([...post, ...controls]) +
+      "。使用量变化不能证明节省工时。",
+  )
 }
 
-function buildTask(g: Cohort, item: Omit<Insight, "instruction">) {
-  return [
-    "# " + item.id + " · " + item.title,
-    "请在 ServiceManagerBot 中按项目 AGENTS.md 完成以下改进。以下为脱敏的业务分析材料，先在仓库核实原因和已有能力。",
-    "## 现象与依据",
-    item.source + " · " + item.dimension + "。" + item.comparison,
-    item.analysis,
-    ...(item.effect ? ["上次改动的观察结果 " + item.effect] : []),
-    "## 修改范围",
-    "定位线索 " + locations[item.source] + "。请沿调用链确认实际修改点。",
-    item.action,
-    "保留权限及现有正常路径，操作重试不重复写入。若证据指向不同原因，分别处理。",
-    "## 验收",
-    item.test,
-    "以合成数据复现和验证正反例，给出验证结果。不得将成员原文或凭据写入代码、日志和提交。",
-    "## 效果跟踪",
-    "对比生效前后" +
-      g.metric +
-      "。交付时记录回归结果，仅在包含实际修复的提交末尾另起一个段落，原样添加下行标记。",
-    "",
-    "Operations-Fix: " + item.id,
-  ].join("\n")
-}
-
-function itemFor(g: Cohort, record: RecordState, now: number, scoreBoost: number, model?: string) {
+function itemFor(
+  g: Cohort,
+  record: RecordState,
+  now: number,
+  scoreBoost: number,
+  partial: boolean,
+  model?: string,
+) {
   const count = g.cases.length,
     people = members(g.cases)
   const control = g.controls.length,
@@ -147,7 +156,7 @@ function itemFor(g: Cohort, record: RecordState, now: number, scoreBoost: number
   if (g.needsConsensus && !synthesis?.common && !record.watch && !record.action) return
   if (synthesis?.common === false && !g.urgent && !record.watch) return
   const w = record.watch
-  const observed = w ? movement(g, w) : undefined
+  const observed = w ? movement(g, w, now, partial) : undefined
   const grew = count >= Math.max(3, (record.count ?? count) * 2)
   const state: InsightState =
     observed?.state ??
@@ -226,7 +235,9 @@ function itemFor(g: Cohort, record: RecordState, now: number, scoreBoost: number
     : g.action
   const test = synthesis?.common ? synthesis.test + (g.urgent ? g.test : "") : g.test
   const attention =
-    urgent || ["有改善迹象", "未见改善"].includes(state) || (state === "待决定" && (impact || rising || grew))
+    urgent ||
+    ["待验收", "有改善迹象", "未见改善"].includes(state) ||
+    (state === "待决定" && (impact || rising || grew))
   const event = hash([g.id, state, w?.since])
   const unseen = attention && (record.seen?.event !== event || count >= record.seen.count * 2)
   const samples = (rows: Cohort["cases"], role: string) =>
@@ -234,7 +245,13 @@ function itemFor(g: Cohort, record: RecordState, now: number, scoreBoost: number
       .slice(-4)
       .reverse()
       .map((r) => ({ key: r.key, role, at: r.ref.at }))
-  const item: Omit<Insight, "instruction"> = {
+  const recurring =
+    count >= 3 &&
+    (people > 1 || new Set(g.cases.map((r) => Math.floor((r.ref.at + 28800000) / day))).size >= 2)
+  const item: Insight = {
+    recurring,
+    unknown,
+    accepted: record.action === "采纳" || !!w,
     id: g.id,
     source: g.source,
     dimension: g.dimension,
@@ -245,7 +262,7 @@ function itemFor(g: Cohort, record: RecordState, now: number, scoreBoost: number
     priority,
     urgent,
     state,
-    revision: hash([evidence, record.revision, w, analysis, state]),
+    revision: hash([evidence, record.revision, w, analysis, state, partial]),
     affected: count,
     members: people,
     controls: control,
@@ -261,13 +278,14 @@ function itemFor(g: Cohort, record: RecordState, now: number, scoreBoost: number
     examples: [...samples(g.cases, "发现"), ...samples(g.controls, "对照")],
   }
   const score =
+    (recurring ? 18 : 0) +
     order[g.dimension] +
     Math.min(20, people * 3) +
     Math.min(15, count) +
     (rising ? 9 : 0) +
     scoreBoost -
     (g.cost ?? 1) * 3
-  return { score, item: { ...item, instruction: buildTask(g, item) } }
+  return { score, item }
 }
 
 export class Advisor {
@@ -306,11 +324,17 @@ export class Advisor {
       .filter((v): v is string => !!v)
   }
   private all(s: Snapshot, cutoff = 0) {
+    const exclusions = [...this.records()].flatMap(([id, r]) =>
+      r.excludes?.length ? [[id, r.excludes] as const] : [],
+    )
     const window = cutoff ? 7 : 28
     const key = hash([
+      exclusions,
       [...s.entries.values()].map((r) => [
         r.key,
         r.signature,
+        r.ref.at,
+        r.ref.started,
         r.checked,
         r.finding,
         r.issue,
@@ -327,6 +351,17 @@ export class Advisor {
     const saved = this.cache.get(window)
     if (saved?.key === key) return saved.value
     const value = cohorts(s, cutoff)
+    if (exclusions.length) {
+      const index = new Map(exclusions)
+      for (const g of value.groups) {
+        const removed = index.get(g.id)
+        if (removed)
+          g.cases = g.cases.filter(
+            (e) => !removed.some((x) => x.key === e.key && x.signature === e.signature),
+          )
+      }
+      value.groups = value.groups.filter((g) => g.cases.length > 0)
+    }
     this.cache.set(window, { key, value })
     return value
   }
@@ -340,11 +375,14 @@ export class Advisor {
       const fix = this.release?.[g.id]
       if (
         fix &&
+        !s.overflow &&
+        !s.missing.size &&
         (!r.watch || r.watch.version !== fix || r.watch.withdrawn) &&
-        g.cases.some((e) => e.ref.at < this.startup) &&
-        r.watch?.version !== "手动确认"
+        g.cases.some((e) => e.ref.at < this.startup)
       ) {
-        r.watch = { since: this.startup, version: fix }
+        if (r.watch)
+          r.releases = [...(r.releases ?? []), r.watch].filter((w) => w.since >= now - 28 * day).slice(-12)
+        r.watch = { since: this.startup, version: fix, frozen: freeze(g, this.startup) }
         this.persist(g.id, r)
       } else if (this.release && !fix && r.watch && r.watch.version !== "手动确认" && !r.watch.withdrawn) {
         r.watch.withdrawn = true
@@ -363,7 +401,7 @@ export class Advisor {
         this.persist(g.id, r)
       }
     }
-    if (!s.missing.size && !s.protected.size)
+    if (!s.overflow && !s.missing.size && !s.protected.size)
       for (const id of records.keys())
         if (!ids.has(id)) this.ledger.db.prepare("DELETE FROM advice WHERE id=?").run(id)
     this.readyAt = now
@@ -387,7 +425,7 @@ export class Advisor {
       (g) =>
         !saved.get(g.id)?.watch &&
         saved.get(g.id)?.action !== "采纳" &&
-        (active(g) || saved.get(g.id)?.action),
+        (active(g) || saved.get(g.id)?.action || saved.get(g.id)?.excludes?.length),
     )
     entries.push(...all.groups.filter((g) => saved.get(g.id)?.watch || saved.get(g.id)?.action === "采纳"))
     const sanitize = redactor(entries.some((g) => g.signal.startsWith("finding-")) ? this.identities() : [])
@@ -407,6 +445,7 @@ export class Advisor {
           saved.get(g.id) ?? {},
           now,
           Math.max(-6, Math.min(9, weights.get(category(g)) ?? 0)),
+          !!s.missing.size || !!s.protected.size || s.overflow,
           model,
         )
         return result ? [result] : []
@@ -420,7 +459,7 @@ export class Advisor {
       readyAt: this.readyAt,
       total: recent.total,
       covered: recent.covered,
-      partial: !!s.missing.size || s.overflow,
+      partial: !!s.missing.size || !!s.protected.size || s.overflow,
       visits: recent.visits,
     }
   }
@@ -437,16 +476,95 @@ export class Advisor {
       return
     }
     const item = this.brief(s, now, c.days, model).items.find((i) => i.id === c.id)
+    if (item && records.get(c.id)?.lastCommand === hash(c)) return
     if (!item || item.revision !== c.revision) throw new Conflict()
     const r = records.get(c.id) ?? {}
     r.revision = (r.revision ?? 0) + 1
+    r.lastCommand = hash(c)
     r.count = item.affected
     r.reason = c.action === "不适用" ? c.reason : undefined
     r.until = c.action === "暂缓" ? now + 7 * day : undefined
     if (r.watch) throw new Conflict()
-    if (c.action === "确认生效") r.watch = { since: now, version: "手动确认" }
-    else r.action = c.action === "恢复" ? undefined : c.action
+    if (c.action === "确认生效") {
+      const g = this.all(s).groups.find((v) => v.id === c.id)
+      if (!g) throw new Conflict()
+      r.watch = { since: now, version: "手动确认", frozen: freeze(g, now) }
+    } else r.action = c.action === "恢复" ? undefined : c.action
     this.persist(c.id, r)
+  }
+  problem(s: Snapshot, now: number, c: ProblemRequest, model?: string): ProblemResponse {
+    const r = this.records().get(c.id) ?? {}
+    const item = this.brief(s, now, c.days, model).items.find((i) => i.id === c.id)
+    if (!item) throw new Conflict()
+    if (r.lastCommand === hash(c)) return { ok: true }
+    if (item.revision !== c.revision) throw new Conflict()
+    const complete = !s.missing.size && !s.overflow && !s.protected.size
+    const groups = this.all(s, c.days === 7 && !item.accepted ? now - 7 * day : 0).groups
+    const g = groups.find((v) => v.id === c.id)
+    if (!g) throw new Conflict()
+    const proof = r.proof?.basis === basis(g) ? r.proof.artifact : undefined
+    const effect = r.watch ? evaluate(g, r.watch, now, !complete) : undefined
+    if (c.action === "查看") {
+      const diagnosis = investigate(g)
+      return {
+        detail: {
+          diagnosis,
+          proof,
+          effect,
+          complete,
+          excluded: r.excludes?.length ?? 0,
+          releases: r.releases
+            ?.filter((v) => v.since >= now - 28 * day)
+            .map((v) => ({ since: v.since, version: v.version.slice(0, 10), regression: v.regression })),
+          related: groups
+            .filter(
+              (v) =>
+                v.source !== g.source &&
+                v.topic === g.topic &&
+                v.topic !== "同类请求" &&
+                v.signal === g.signal,
+            )
+            .map((v) => ({ source: v.source, id: v.id, count: v.cases.length }))
+            .slice(0, 6),
+          evidence: evidencePage(g, c.page),
+          page: c.page,
+          pages: Math.ceil(diagnosis.total / 12),
+        },
+      }
+    }
+    if (!complete) throw new Conflict()
+    if (c.action === "拆出") {
+      const entry = g.cases.find((e) => e.key === c.key)
+      if (!entry || g.cases.length < 2 || r.watch) throw new Conflict()
+      r.excludes = [...(r.excludes ?? []), { key: entry.key, signature: entry.signature }]
+      r.action = undefined
+      delete r.proof
+    } else if (c.action === "撤销拆出") {
+      if (!r.excludes?.length || r.watch) throw new Conflict()
+      delete r.excludes
+      delete r.proof
+      r.action = undefined
+    } else {
+      if (!item.accepted) throw new Conflict()
+      if (c.action === "任务书") return { instruction: taskBook(g, item.revision, proof) }
+      if (c.action === "复现") {
+        r.proof = { artifact: c.artifact, basis: basis(g) }
+      } else {
+        if (!r.watch || r.watch.withdrawn || !effect) throw new Conflict()
+        if (c.action === "回归") {
+          r.watch.regression = c.result
+          r.watch.artifact = c.artifact
+          delete r.watch.verified
+        } else {
+          if (effect.reasons.length || effect.verified) throw new Conflict()
+          r.watch.verified = effect.fingerprint
+        }
+      }
+    }
+    r.lastCommand = hash(c)
+    r.revision = (r.revision ?? 0) + 1
+    this.persist(c.id, r)
+    return { ok: true }
   }
   prepare(s: Snapshot, model: string, now: number, label: string) {
     const identities = this.identities()

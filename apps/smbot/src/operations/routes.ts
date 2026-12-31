@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { adviceCommand } from "./advisor.js"
+import { adviceCommand, problemCommand } from "./advisor.js"
 import { AnalysisError } from "./diagnosis.js"
 import type { FastifyInstance } from "fastify"
 import { DEFAULT_USER, isSameOriginRequest } from "../admin/auth.js"
@@ -38,6 +38,26 @@ export async function registerOperations(
     return reply.code(503).send({ error: "平台运行数据暂不可用，请稍后重试" })
   })
   app.get(root + "/attention", async () => ops!.attention())
+  app.post(root + "/problems", { bodyLimit: 2048 }, async (req, reply) => {
+    const parsed = problemCommand.safeParse(req.body)
+    if (!parsed.success) return reply.code(400).send({ error: "请核对问题编号、版本和操作" })
+    let allowed = false
+    try {
+      const result = ops!.problem(parsed.data)
+      allowed = true
+      return result
+    } finally {
+      recordAdminAudit({
+        baseDir,
+        operator: DEFAULT_USER,
+        category: "名单与策略",
+        action: "operations-problem",
+        target: "平台运行",
+        scope: [parsed.data.action, parsed.data.id, parsed.data.revision.slice(0, 12)].join(" "),
+        allowed,
+      })
+    }
+  })
   app.post(root + "/advice", { bodyLimit: 70000 }, async (req, reply) => {
     const input = adviceCommand.safeParse(req.body)
     if (!input.success) return reply.code(400).send({ error: "请核对建议和操作" })

@@ -77,6 +77,7 @@ export interface Overview {
   issues: Issue[]
   samples: SampleRow[]
   analysis: {
+    groups: boolean
     semantic: boolean
     model?: string
     choices: { id: string; label: string; scope: "private" | "signals" }[]
@@ -173,6 +174,8 @@ export type InsightState =
   | "有改善迹象"
   | "未见改善"
   | "版本已撤回"
+  | "已验证"
+  | "待验收"
 export interface Insight {
   id: string
   revision: string
@@ -196,7 +199,9 @@ export interface Insight {
   version?: string
   issue?: string
   examples: { key: string; role: string; at: number }[]
-  instruction: string
+  recurring: boolean
+  unknown: number
+  accepted: boolean
   reason?: string
   model?: boolean
 }
@@ -215,4 +220,66 @@ export interface Brief {
     p50?: number
     p90?: number
   }[]
+}
+
+export interface GroupStats {
+  n: number
+  k: number
+  f: number
+  people: number
+  unknown: number
+  rate: number | null
+  coverage: number | null
+  low: number | null
+  high: number | null
+  p90?: number | null
+  rework: number | null
+}
+interface Factor {
+  name: string
+  probe: string
+  supporting: number
+  counter: number
+  unexplained: number
+}
+export interface ProblemDetail {
+  diagnosis: {
+    distribution: GroupStats
+    strongest?: Factor
+    conditions: Factor[]
+    environments: { cases: number; controls: number; unknown: number }[]
+    environmentCount: number
+    hypothesis: string
+    alternative: string
+    experiment: string
+    missing: string[]
+    scope?: string
+    strength: string
+    days: number
+    repairable: boolean
+  }
+  page: number
+  pages: number
+  complete: boolean
+  excluded: number
+  proof?: string
+  evidence: { role: string; key: string; at: number; facts: string[]; condition?: boolean }[]
+  related: { source: string; id: string; count: number }[]
+  releases?: { since: number; version: string; regression?: string }[]
+  effect?: {
+    before: GroupStats
+    after: GroupStats
+    excluded: number
+    interval?: { lo: number; hi: number; delta: number }
+    end: number
+    reasons: string[]
+    verified: boolean
+    artifact?: string
+    regression?: string
+  }
+}
+export interface ProblemResponse {
+  ok?: boolean
+  instruction?: string
+  detail?: ProblemDetail
 }

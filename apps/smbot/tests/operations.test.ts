@@ -256,7 +256,7 @@ it("restricts case access to the reserved admin session and audits only the refe
     req.sessionToken = randomUUID()
   })
   await registerOperations(app, dir, ops, false, () => undefined)
-  for (const route of ["attention", "advice"]) {
+  for (const route of ["attention", "advice", "problems"]) {
     expect(
       (
         await app.inject({
@@ -950,12 +950,13 @@ it("retains independently verified evidence when inference fails and attaches a 
   expect(ops.summary(7).samples[0]?.verdict).toBe("问题")
 })
 
-function evaluator() {
+function evaluator(groups = false) {
   const { news, config, chat } = topics()
   config.write({ ...config.read(), key: randomUUID(), review: "" })
   const f = fixture(undefined, news)
   const a = f.ops.summary(7).analysis
   const settings = {
+    groups,
     action: "设置" as const,
     revision: a.revision,
     model: a.choices[0]!.id,
@@ -1469,8 +1470,10 @@ it("deduplicates notices, respects deferral across restart and resurfaces materi
   event(false, 2)
   await ops.run(false, true)
   const first = ops.summary(7).brief.items[0]!
-  expect(first.instruction).toContain("Operations-Fix: " + first.id)
-  expect(first.instruction).not.toMatch(/trial|请提交工单|工单已办结/)
+  expect(first).not.toHaveProperty("instruction")
+  expect(() => ops.problem({ action: "任务书", days: 7, id: first.id, revision: first.revision })).toThrow(
+    Conflict,
+  )
   expect(ops.attention().count).toBe(1)
   ops.decide({ action: "已读", alerts: [first.alert!] })
   expect(ops.attention().count).toBe(0)
@@ -1521,7 +1524,7 @@ it("watches a running release, not an adoption, and distinguishes quiet, low vol
   event(true)
   install({ [id]: "c".repeat(40) })
   expect(pick()).toMatchObject({
-    state: "有改善迹象",
+    state: "观察中",
     since,
     effect: expect.stringContaining("2/3 变为 0/3"),
   })
@@ -1592,7 +1595,7 @@ const combined = {
   test: "只受理时应显示仍在处理。",
 }
 it("synthesizes multiple redacted findings with a control once under the same quota, never on a read", async () => {
-  const { ops, event, chat, restart } = evaluator()
+  const { ops, event, chat, restart } = evaluator(true)
   event()
   event(false, 2)
   event(true)
@@ -1622,7 +1625,7 @@ it("synthesizes multiple redacted findings with a control once under the same qu
   expect(next.summary(7).brief.items[0]!.model).toBe(true)
 })
 it("discards a synthesis if the source disappears while the model is answering", async () => {
-  const { ops, event, chat, members } = evaluator()
+  const { ops, event, chat, members } = evaluator(true)
   event()
   event(false, 2)
   chat.mockImplementation(async (_cfg, _name, data) => {
@@ -1636,10 +1639,10 @@ it("discards a synthesis if the source disappears while the model is answering",
   expect(chat).toHaveBeenCalledTimes(3)
   const item = ops.summary(7).brief.items[0]!
   expect(item.affected).toBe(1)
-  expect(item.instruction).not.toContain("回执映射")
+  expect(item.action).not.toContain("回执映射")
 })
 it("keeps local evidence on invalid references and does not retry on every timer tick", async () => {
-  const { ops, event, chat } = evaluator()
+  const { ops, event, chat } = evaluator(true)
   event()
   event(false, 2)
   chat.mockImplementation(async (_cfg, _name, data) => ({
@@ -1649,7 +1652,7 @@ it("keeps local evidence on invalid references and does not retry on every timer
   await ops.run(false, true)
   await ops.run(false, true)
   expect(chat).toHaveBeenCalledTimes(3)
-  expect(ops.summary(7).brief.items[0]!.instruction).not.toContain("回执映射")
+  expect(ops.summary(7).brief.items[0]!.action).not.toContain("回执映射")
 })
 
 it("keeps the comparison stable across input order, excludes ambiguous status and does not alert on a small change", async () => {
@@ -1676,7 +1679,7 @@ it("keeps the comparison stable across input order, excludes ambiguous status an
     controls: 1,
     comparison: expect.stringContaining("1 项无法判断"),
   })
-  expect(a.instruction).toEqual(b.instruction)
+  expect(a.comparison).toEqual(b.comparison)
   first.ops.decide({ action: "已读", alerts: [a.alert!] })
   first.event()
   expect(first.ops.attention().count).toBe(0)
@@ -1685,7 +1688,7 @@ it("keeps the comparison stable across input order, excludes ambiguous status an
   expect(first.ops.attention().count).toBe(1)
 })
 it("does not overwrite a review corrected during synthesis or include it after a refresh", async () => {
-  const { ops, event, chat, edit } = evaluator()
+  const { ops, event, chat, edit } = evaluator(true)
   event()
   event(false, 2)
   let corrected = false
@@ -1705,7 +1708,7 @@ it("does not overwrite a review corrected during synthesis or include it after a
   expect(ops.summary(7).issues.some((i) => i.state === "误报")).toBe(true)
 })
 it("requires an explicit common improvement for previously unknown successful work and uses two actual results", async () => {
-  const { ops, turn, chat } = evaluator()
+  const { ops, turn, chat } = evaluator(true)
   turn("complete", "查验第一批物流轨迹", 1, "第一批已签收")
   turn("complete", "请核对包裹的位置", 2, "第二批仍在途")
   turn("complete", "查第三批配送节点", 2, "第三批已抵达")
@@ -1742,4 +1745,112 @@ it("requires an explicit common improvement for previously unknown successful wo
   expect(ops.summary(7).brief.items).toMatchObject([
     { dimension: "效率", model: true, action: expect.stringContaining("物流进展") },
   ])
+})
+
+it("rechecks the entire population before issuing a brief and expires the proof on revision", async () => {
+  const { ops, event, restart, members } = fixture()
+  for (let i = 0; i < 18; i++) event(i % 3 === 2, 1 + (i % 2))
+  await ops.run()
+  let service = ops
+  const pick = () => {
+    const { id, revision } = service.summary(7).brief.items[0]!
+    return { id, revision, days: 7 as const }
+  }
+  const initial = pick()
+  const first = ops.problem({ ...initial, action: "查看", page: 0 }).detail!
+  expect(first).toMatchObject({
+    pages: 2,
+    complete: true,
+    diagnosis: { recurring: true, distribution: { k: 18, f: 12 } },
+  })
+  const key = first.evidence.find((r) => r.role === "发现")!.key
+  const split = { ...initial, action: "拆出" as const, key }
+  ops.problem(split)
+  ops.problem(split)
+  expect(ops.summary(7).brief.items[0]!.affected).toBe(11)
+  expect(() => ops.decide({ ...initial, action: "采纳" })).toThrow(Conflict)
+  ops.problem({ ...pick(), action: "撤销拆出" })
+  ops.decide({ ...pick(), action: "采纳" })
+  const read = () => service.problem({ ...pick(), action: "任务书" }).instruction!
+  expect(read()).toContain("调查任务书")
+  expect(read()).not.toMatch(/Operations-Fix|工单已办结|请提交工单|trial/)
+  const proof = { ...pick(), action: "复现" as const, artifact: "adbcff1" }
+  ops.problem(proof)
+  service = restart()
+  expect(read()).toContain("Operations-Fix: " + initial.id)
+  expect(read()).toContain("adbcff1")
+  const old = pick()
+  event()
+  expect(() => service.problem({ ...old, action: "任务书" })).toThrow(Conflict)
+  expect(read()).not.toContain("Operations-Fix")
+  members.forEach((m) => (m.enabled = false))
+  expect(() => service.problem({ ...old, action: "任务书" })).toThrow(Conflict)
+  expect(service.raw(key)).toBeUndefined()
+})
+it("finds a historical group outside the thousand-case ledger, invalidates on source changes and catches up", async () => {
+  const { ops, turn, visible } = fixture()
+  for (let i = 0; i < 4; i++) turn("complete", "整理周报", (i % 2) + 1, "共 3 项\n1. 第一\n2. 第二")
+  for (let i = 0; i < 1002; i++) turn("complete", "整理会议纪要")
+  await ops.run()
+  const report = () => ops.summary(28).brief
+  const brief = report()
+  expect(brief).toMatchObject({ total: 1006, covered: 1006, partial: false })
+  const old = brief.items.find((i) => i.title.includes("清单总数"))!
+  expect(old).toMatchObject({ affected: 4, members: 2, recurring: true })
+  const key = old.examples[0]!.key
+  expect(ops.raw(key)?.evidence.answer).toContain("第一")
+  turn()
+  expect(report().partial).toBe(true)
+  expect(ops.raw(key)).toBeUndefined()
+  await ops.run()
+  expect(report().total).toBe(1007)
+  visible.length = 0
+  expect(report().covered).toBe(0)
+  expect(ops.raw(key)).toBeUndefined()
+}, 20000)
+it("cannot close on a manual timestamp or insufficient samples and reopens confirmed work after a counterexample", async () => {
+  const { ops, event, tick, now, members } = fixture()
+  for (let i = 3; i <= 10; i++) members.push({ ...members[0]!, username: "person" + i, id: i })
+  for (let i = 0; i < 100; i++) event(i >= 42, (i % 10) + 1)
+  await ops.run()
+  const pick = () => {
+    const { id, revision } = ops.summary(7).brief.items[0]!
+    return { id, revision, days: 7 as const }
+  }
+  ops.decide({ ...pick(), action: "采纳" })
+  ops.decide({ ...pick(), action: "确认生效" })
+  const close = () => ops.problem({ ...pick(), action: "验证通过" })
+  expect(close).toThrow(Conflict)
+  const a = new Advisor(ops.ledger, tick(), { [pick().id]: "e".repeat(40) })
+  a.tick(ops.ledger.reconcile(now()), now())
+  ops.problem({ ...pick(), action: "回归", artifact: "abcd123", result: "通过" })
+  expect(close).toThrow(Conflict)
+  for (let i = 0; i < 100; i++) event(true, (i % 10) + 1)
+  tick(7 * day)
+  expect(ops.summary(7).brief.items[0]?.state).toBe("待验收")
+  close()
+  expect(ops.summary(7).brief.items[0]?.state).toBe("已验证")
+  event()
+  expect(ops.summary(7).brief.items[0]?.state).toBe("疑似复发")
+})
+it("keeps public group synthesis off until separately enabled for this model", async () => {
+  const { ops, event, chat } = evaluator()
+  event()
+  event(false, 2)
+  chat.mockImplementation(async () => ({ result: JSON.stringify(example()), tokens: 1 }))
+  await ops.run(false, true)
+  expect(chat).toHaveBeenCalledTimes(2)
+  expect(ops.summary(7).analysis.groups).toBe(false)
+})
+
+it("compares count errors only to independently countable lists without needing a model", async () => {
+  const { ops, turn } = fixture()
+  turn("complete", "整理周报", 1, "共 3 项\n1. 甲\n2. 乙")
+  turn("complete", "整理周报", 2, "共 2 项\n1. 甲\n2. 乙")
+  turn("complete", "整理周报", 1, "仅列部分，共 3 项\n1. 甲\n2. 乙")
+  turn("complete", "整理周报", 2, "已经发送")
+  await ops.run()
+  const list = ops.summary(7).brief.items.find((i) => i.title.includes("清单总数"))!
+  expect(list).toMatchObject({ affected: 1, controls: 1, unknown: 0 })
+  expect(ops.summary(7).analysis.used).toBe(0)
 })

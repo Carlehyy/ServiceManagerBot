@@ -7,7 +7,17 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { z } from "zod"
 import { AccountCipher } from "../config/account-storage.js"
-import { signatureOf, hash, keyOf, mask, type Ref, type Sample, type Source, Sources, sources } from "./sources.js"
+import {
+  signatureOf,
+  hash,
+  keyOf,
+  mask,
+  type Ref,
+  type Sample,
+  type Source,
+  Sources,
+  sources,
+} from "./sources.js"
 import { rule, type Diagnosis } from "./diagnosis.js"
 
 export const day = 86_400_000
@@ -82,6 +92,7 @@ export const command = z.discriminatedUnion("action", [
     action: z.literal("设置"),
     model: key.nullable().optional(),
     semantic: z.boolean().optional(),
+    groups: z.boolean().optional(),
     includePending: z.boolean().optional(),
     benchmark: z.boolean().optional(),
     recheck: z.array(key).min(1).max(capacity).optional(),
@@ -159,6 +170,9 @@ export class Ledger {
     this.db = new DatabaseSync(join(directory, "operations.sqlite"))
     try {
       this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;
+      CREATE TABLE IF NOT EXISTS operations_refs (k TEXT PRIMARY KEY,at REAL NOT NULL,data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS operations_refs_time ON operations_refs(at DESC);
+      CREATE TABLE IF NOT EXISTS operations_group_model(id INTEGER PRIMARY KEY,model TEXT);
       CREATE TABLE IF NOT EXISTS gaps (start REAL, end REAL);
       CREATE TABLE IF NOT EXISTS records (k TEXT PRIMARY KEY, at REAL NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS reviews (k TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -180,6 +194,10 @@ export class Ledger {
   selection(): string | null | undefined {
     return this.db.prepare("SELECT model FROM selection WHERE id=1").get()?.model as string | null | undefined
   }
+  groups() {
+    const bound = this.db.prepare("SELECT model FROM operations_group_model WHERE id=1").get()?.model
+    return !!bound && this.selection() === bound
+  }
   configure(
     revision: number,
     paused: boolean,
@@ -187,6 +205,7 @@ export class Ledger {
     selected: string | null,
     changed: boolean,
     updates: Entry[] = [],
+    groups = false,
   ) {
     this.db.exec("BEGIN IMMEDIATE")
     try {
@@ -197,6 +216,9 @@ export class Ledger {
         .run(Number(paused), quota, Number(changed), revision)
       if (!result.changes) throw new Conflict()
       this.db.prepare("INSERT OR REPLACE INTO selection VALUES (1,?)").run(selected)
+      this.db
+        .prepare("INSERT OR REPLACE INTO operations_group_model VALUES (1,?)")
+        .run(groups ? selected : null)
       const update = this.db.prepare("UPDATE records SET data=? WHERE k=?")
       for (const row of updates)
         if (!update.run(this.cipher.seal(1, row, true), row.key).changes) throw new Conflict()
@@ -209,6 +231,7 @@ export class Ledger {
   remember(ref: Ref) {
     const key = keyOf(ref)
     const data = this.cipher.seal(1, { key, ref }, true)
+    this.db.prepare("INSERT OR IGNORE INTO operations_refs VALUES(?,?,?)").run(key, ref.at, data)
     this.db.prepare("INSERT OR IGNORE INTO records VALUES(?,?,?)").run(key, ref.at, data)
   }
   // Membership and source existence are rechecked before every disclosure and after inference.
@@ -240,7 +263,14 @@ export class Ledger {
             gaps.some((g) => at >= Number(g.start) && at <= Number(g.end))
           )
             continue
-          const ref = { source, id: String(row.id), uid, at, owner: hash(user.owner) }
+          const ref = {
+            source,
+            id: String(row.id),
+            uid,
+            at,
+            started: row.started ? Number(row.started) : undefined,
+            owner: hash(user.owner),
+          }
           refs.set(keyOf(ref), ref)
         }
       } catch {
@@ -288,7 +318,8 @@ export class Ledger {
       const concealed =
         sample.evidence.question === "（敏感内容已隐藏）" && sample.evidence.answer === "（敏感内容已隐藏）"
       if (previous?.signature === signature) {
-        previous.profile ??= profile(sample, ref.source)
+        if (previous.profile?.format !== 3) previous.profile = profile(sample, ref.source)
+        previous.ref.started = ref.started
         if (concealed) {
           previous.concealed = true
           if (!previous.issue && !previous.manual) {

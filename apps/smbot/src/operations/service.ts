@@ -1,4 +1,5 @@
-import { Advisor, type adviceCommand } from "./advisor.js"
+import { HistoryIndex } from "./history-index.js"
+import { Advisor, type adviceCommand, type problemCommand } from "./advisor.js"
 import type { z } from "zod"
 import { groupInstruction } from "./synthesis.js"
 import { alarming, facts, indicators, verdict, labelRevision, quality, snapshot } from "./quality.js"
@@ -34,7 +35,7 @@ import { redactor } from "./semantic.js"
 import { signatureOf, hash, mask, sources } from "./sources.js"
 
 const today = (now: number) => Math.floor((now + 8 * 3600000) / day)
-const rubric = "语义核验 4.1"
+const rubric = "语义核验 4.2"
 function canRun(r: Entry, s: Snapshot) {
   return r.benchmark ? !!r.label && !!r.ai && !r.concealed && !r.parent : eligible(r, s)
 }
@@ -94,6 +95,7 @@ function needsAnalysis(r: Entry, s: Snapshot, active?: Selection, semantic = fal
   )
 }
 export class Operations {
+  private readonly history: HistoryIndex
   private readonly advisor: Advisor
   private timer?: NodeJS.Timeout
   private active?: AbortController
@@ -108,20 +110,27 @@ export class Operations {
     private readonly platform?: PlatformModels,
     private readonly cloud?: PlatformModels,
   ) {
+    this.history = new HistoryIndex(ledger)
     this.advisor = new Advisor(ledger, now())
+  }
+  private expanded(s = this.ledger.reconcile(this.now())) {
+    return this.history.extend(s, this.now())
+  }
+  problem(c: z.infer<typeof problemCommand>) {
+    return this.advisor.problem(this.expanded(), this.now(), c, this.modelKey())
   }
   private modelKey() {
     const { active, semantic } = this.catalog()
-    return active && (semantic || active.scope === "private")
+    return active && ((semantic && this.ledger.groups()) || active.scope === "private")
       ? (semantic ? "semantic:" : "private:") + active.id
       : undefined
   }
   decide(c: z.infer<typeof adviceCommand>) {
-    this.advisor.decide(this.ledger.reconcile(this.now()), this.now(), c, this.modelKey())
+    this.advisor.decide(this.expanded(), this.now(), c, this.modelKey())
   }
   attention() {
     const now = this.now()
-    const board = this.advisor.brief(this.ledger.reconcile(now), now, 7, this.modelKey())
+    const board = this.advisor.brief(this.expanded(), now, 7, this.modelKey())
     const alerts = board.items.flatMap((i) => (i.alert ? [i.alert] : []))
     return { count: alerts.length, revision: hash(alerts) }
   }
@@ -245,7 +254,7 @@ export class Operations {
     return !!evidence && hash(context) === hash(contextFor(this.ledger.sources, s, next, evidence))
   }
   raw(key: string): Original | undefined {
-    const s = this.ledger.reconcile(this.now())
+    const s = this.expanded()
     const r = s.entries.get(key)
     if (!r) return
     const origin = r.parent ? s.entries.get(r.parent) : r
@@ -358,7 +367,11 @@ export class Operations {
       db.prepare("DELETE FROM searches WHERE date<?").run(today(this.now()) - 28)
       let s = this.ledger.reconcile(this.now())
       this.error = false
-      this.advisor.tick(s, this.now())
+      if (s.overflow) await this.history.refresh(s, this.now(), controller.signal)
+      else this.history.prune(this.now())
+      if (controller.signal.aborted) return
+      if (s.overflow) s = this.ledger.reconcile(this.now())
+      this.advisor.tick(this.expanded(s), this.now())
       const attempted = new Set<string>()
       for (let i = 0; i < 8 && !controller.signal.aborted; i++) {
         const { active, semantic } = this.catalog()
@@ -527,6 +540,7 @@ export class Operations {
       }
       if (!controller.signal.aborted) {
         s = this.ledger.reconcile(this.now())
+        s = this.expanded(s)
         this.advisor.tick(s, this.now())
         const { active } = this.catalog()
         const key = this.modelKey()
@@ -557,7 +571,7 @@ export class Operations {
                 typeof text === "string" &&
                 text.length <= 65536
               )
-                job.commit(this.ledger.reconcile(this.now()), text)
+                job.commit(this.expanded(), text)
             } catch {
               if (!controller.signal.aborted) this.failure = "综合分析未完成，已保留本地分析。"
             }
@@ -652,6 +666,7 @@ export class Operations {
         next ? "semantic:" + selected : selected,
         changed,
         [...updates.values()],
+        next && (c.groups ?? (!changed && this.ledger.groups())),
       )
       this.failure = undefined
       this.active?.abort()
@@ -725,7 +740,7 @@ export class Operations {
       .prepare("SELECT coalesce(sum(n),0) n,coalesce(sum(empty),0) empty FROM searches WHERE date>?")
       .get(today(now) - days)!
     return {
-      brief: this.advisor.brief(s, now, days, this.modelKey()),
+      brief: this.advisor.brief(this.expanded(s), now, days, this.modelKey()),
       since: this.ledger.since,
       days,
       issues,
@@ -778,6 +793,7 @@ export class Operations {
         }
       }),
       analysis: {
+        groups: this.ledger.groups(),
         semantic,
         model: active?.label,
         choices: options.map(({ id, label, scope }) => ({ id, label, scope })),

@@ -10,7 +10,15 @@ import type { z } from "zod"
 
 export const sources = ["超级助理", "数字员工", "事件中枢"] as const
 export type Source = (typeof sources)[number]
-export type Ref = { source: Source; uid: number; owner: string; id: string; at: number; room?: string }
+export type Ref = {
+  source: Source
+  uid: number
+  owner: string
+  id: string
+  at: number
+  started?: number
+  room?: string
+}
 export type Evidence = {
   question: string
   answer: string
@@ -78,16 +86,16 @@ export class Sources {
       JOIN digital_employee_messages u ON u.rowid=a.rowid-1 AND u.conversation_id=c.id AND u.created_at=a.created_at
       WHERE a.role='assistant' AND a.status IN ('complete','failed','interrupted')
       AND u.role='user' AND u.client_message_id IS NOT NULL AND a.created_at>=?
-      ORDER BY a.created_at DESC LIMIT ?`,
+      ORDER BY a.created_at DESC,a.id LIMIT ?`,
         )
         .all(since / 1000, limit)
     if (source === "事件中枢" && this.routing)
       return this.routing
         .prepare(
-          `SELECT owner_id uid,id,updated_at at
+          `SELECT owner_id uid,id,updated_at at,(SELECT min(at) FROM sr_history WHERE item_id=sr_items_alias.id) started
       FROM sr_active_items AS sr_items_alias WHERE updated_at>=?
       AND (SELECT min(at) FROM sr_history WHERE item_id=sr_items_alias.id)>=?
-      ORDER BY updated_at DESC LIMIT ?`,
+      ORDER BY updated_at DESC,id LIMIT ?`,
         )
         .all(since, since, limit)
     return []

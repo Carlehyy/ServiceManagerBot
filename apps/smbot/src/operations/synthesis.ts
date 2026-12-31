@@ -32,16 +32,40 @@ export const groupInstruction = `你是平台运营分析师。仅分析给定�
 export function groupMaterial(g: Cohort, identities: string[], mode: string, label: string) {
   const redact = redactor(identities)
   const sanitize = (s: string) => redact(s).slice(0, 320)
-  const pick = (rows: Cohort["cases"], role: "发现" | "对照") =>
-    rows
-      .filter((r) => r.ai && r.mode === mode && r.aiModel === label)
-      .slice(role === "发现" ? -6 : -2)
-      .map((r) => ({
-        role,
-        goal: sanitize(r.ai!.goal),
-        result: sanitize(r.ai!.result),
-        cause: sanitize(r.ai!.cause),
-      }))
+  const pick = (rows: Cohort["cases"], role: "发现" | "对照") => {
+    const eligible = rows.filter((r) => r.ai && r.mode === mode && r.aiModel === label).reverse()
+    const selected: Cohort["cases"] = []
+    const members = new Set<string>(),
+      versions = new Set<string>(),
+      days = new Set<number>()
+    const max = role === "发现" ? 6 : 2
+    while (selected.length < max) {
+      let best,
+        score = -1
+      for (const r of eligible) {
+        if (selected.includes(r)) continue
+        const weight =
+          Number(!members.has(r.ref.owner)) * 4 +
+          Number(!versions.has(r.environment)) * 2 +
+          Number(!days.has(Math.floor((r.ref.at + 28800000) / 86400000)))
+        if (weight > score) {
+          best = r
+          score = weight
+        }
+      }
+      if (!best) break
+      selected.push(best)
+      members.add(best.ref.owner)
+      versions.add(best.environment)
+      days.add(Math.floor((best.ref.at + 28800000) / 86400000))
+    }
+    return selected.map((r) => ({
+      role,
+      goal: sanitize(r.ai!.goal),
+      result: sanitize(r.ai!.result),
+      cause: sanitize(r.ai!.cause),
+    }))
+  }
   const findings = pick(g.cases, "发现")
   if (findings.length < 2) return
   const data = groupRequest.safeParse({
@@ -91,9 +115,12 @@ export const basis = (g: Cohort) =>
   hash([
     g.id,
     g.reviewKey,
-    ...[g.cases, g.controls].map((rows) =>
+    ...[g.cases, g.controls, g.unknown].map((rows) =>
       rows.map((r) => [
         r.key,
+        r.ref.at,
+        r.ref.started,
+        g.first.get(r.unit),
         g.episodes?.get(r.key)?.map((step) => [step.key, step.signature]),
         r.signature,
         r.checked,

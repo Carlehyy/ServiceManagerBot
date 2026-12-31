@@ -777,6 +777,7 @@ async function main(): Promise<void> {
     const db = smartRouting.store.db
     operationsPreview.seedEvent(db, member.id)
     operationsPreview.seedEvent(db, member.id)
+    if (member2) operationsPreview.seedEvent(db, member2.id)
     operationsPreview.seedEvent(db, member.id, true)
     const examples = [
       ...Array(2).fill(["请导出文档", "当前无法生成文件"]),

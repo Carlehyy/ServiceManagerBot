@@ -93,9 +93,14 @@ export function cohorts(s: Snapshot, cutoff: number) {
         r.ref.at >= cutoff &&
         !["已取消", "已替代", "等待处理", "等待决策", "等待补充"].includes(r.status),
     )
+    .map((r) => {
+      const extra = r.profile.checks?.filter((o) => !r.observations?.some((v) => v.kind === o.kind)) ?? []
+      return extra.length ? ({ ...r, observations: [...(r.observations ?? []), ...extra] } as Row) : r
+    })
     .sort((a, b) => a.ref.at - b.ref.at || a.key.localeCompare(b.key))
   const first = new Map<string, number>()
-  for (const r of s.entries.values()) first.set(r.unit, Math.min(r.ref.at, first.get(r.unit) ?? Infinity))
+  for (const r of s.entries.values())
+    first.set(r.unit, Math.min(r.ref.started ?? r.ref.at, first.get(r.unit) ?? Infinity))
   const revisions = new Map([...s.reviews].map(([id, review]) => [id, review.revision]))
   const visits: Brief["visits"] = []
   const groups: Cohort[] = []
@@ -221,7 +226,11 @@ export function cohorts(s: Snapshot, cutoff: number) {
                   (v.result.startsWith("原会话") === o.result.startsWith("原会话") &&
                     v.result.startsWith("配置") === o.result.startsWith("配置"))),
             ),
-          (r) => r.mode === "脱敏语义" && okay(r),
+          (r) => (o.kind === "清单数量" ? r.profile.completeList : r.mode === "脱敏语义" && okay(r)),
+          (r) =>
+            o.kind !== "清单数量" ||
+            r.profile.completeList ||
+            !!r.observations?.some((v) => v.kind === "清单数量"),
         )
       }
       include(
