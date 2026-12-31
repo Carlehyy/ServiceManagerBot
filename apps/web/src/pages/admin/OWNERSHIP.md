@@ -196,7 +196,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 普通成员从左下角账户菜单「远程控制」下方的「超级助理」或聊天窗的「超级助理设置」（浮窗在「更多操作」，宽屏全屏在左下角）进入 `/personal-assistant`。与用户画像一样，该页不列入侧栏或全局搜索。助手管理和事件中枢的处理设置独立。`assistant/AssistantSettingsPage.tsx` 负责个人偏好及学习管理，由 `assistant/SettingsNavigation.tsx` 定义分区与地址锚点。常规设置、团队私聊、长期记忆、个人技能共用草稿和保存操作。`assistant/GeneralSettings.tsx` 展示名称预览、主备模型和临时只读。`assistant/useSettingsSpace.ts` 负责加载与返回后的版本检查，`assistant/settings.ts` 计算变更分区及保存指令。自主反思、已学技能单独提交，学习效果只读。复用 `/api/personal-assistant` 和原有版本校验。`components/assistant-session.tsx` 按登录账号在设置页与聊天窗之间同步临时只读、保存结果和来源对话跳转。
 
-`components/computer-actions.tsx` 管理输入框「我的电脑」、手动操作、对话操作卡和逐机权限。选择目标后由对话工作区写入草稿，发送后按各台配对的授权执行。新配对在 `users/AcpPairingDialog.tsx` 明示授权，既有电脑可从操作卡一次授权。`users/AcpSetupDialog.tsx` 在本人电脑菜单提供同一权限入口。配对与撤销仍归助手管理，超级助理使用成员会话查询、提交和核对操作。
+`components/computer-actions.tsx` 管理输入框「我的电脑」、手动操作、对话操作卡和逐机权限。操作卡显示环境检查和服务端判定的失败原因，只有成功或服务端明确可修正的结果才触发续办。选择目标后由对话工作区写入草稿，发送后按各台配对的授权执行。新配对在 `users/AcpPairingDialog.tsx` 明示授权，既有电脑可从操作卡一次授权。`users/AcpSetupDialog.tsx` 在本人电脑菜单提供同一权限入口。配对与撤销仍归助手管理，超级助理使用成员会话查询、提交和核对操作。
 
 `components/assistant-artifacts.tsx` 按回复中的文件 ID 显示个人成果和历史版本。`personal-assistant/artifacts.ts` 负责本人版本、归属和请求关联。`components/file-preview/` 提供两个聊天入口共用的卡片、文档预览、只读加载与 PDF 渲染。各业务模块负责生成经授权的预览和下载地址。
 

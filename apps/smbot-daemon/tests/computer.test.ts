@@ -625,3 +625,123 @@ it("整理后复查同一目录读到新清单，不重复执行原命令", asyn
     } finally { await resumed.provider.close?.() }
   } finally { await t.provider.close?.() }
 })
+
+function recoveryFlow(goal = "把出差附件文件夹打包给我下载") {
+  const f = fixture()
+  const { api, who, devices, backend } = f
+  Object.assign(devices[0]!, { assistantControl: true })
+  const ids: string[] = []
+  const resume = () => api.completed(who, ids, api.next(who, ids)!)
+  const open = async () => {
+    const turn = (await api.turn(who, "在「电脑a」电脑上，" + goal, false,
+      new AbortController().signal, "normal", ids.length ? resume() : []))!
+    const call = async (name: string, args: Record<string, string> = {}) => {
+      const tool = turn.provider.tools.find(x => x.name === name)!
+      if (tool.effect === "write") throw Error()
+      return tool.execute(args, [])
+    }
+    return { turn, call }
+  }
+  const run = async (command: string | null, result: Awaited<ReturnType<typeof backend.computer>>) => {
+    const { turn, call } = await open()
+    try {
+      if (command) await call("prepare_command", { command })
+      else await call("inspect_environment")
+      const id = turn.jobs[0]!.id
+      ids.push(id)
+      backend.computer.mockResolvedValueOnce(result)
+      await api.dispatch(who, id)
+      return (await api.control(who, { op: "cards", ids: [id] }) as Card[])[0]!
+    } finally { await turn.provider.close?.() }
+  }
+  return { ...f, run, resume, open }
+}
+
+const absent = { state: "failed", code: 127, output: "sh: zip: command not found" } as const
+
+it("环境检查和纠错都经过真实回执，不重发失败命令，改用可用工具后能交付", async () => {
+  const { run, open, home, backend } = recoveryFlow()
+  const probe = await run(null, { state: "succeeded", code: 0, output: "ditto zip" })
+  expect(probe.probe).toBe(true)
+  expect((await run("zip files.zip a", absent)).repair?.retry).toBe(true)
+  const { turn, call } = await open()
+  try {
+    expect(turn.data).toContain("ditto zip")
+    expect(turn.data).toContain('"retry":true')
+    await call("prepare_command", { command: "  zip files.zip a " })
+    expect(turn.jobs).toHaveLength(0)
+    expect(backend.computer).toHaveBeenCalledTimes(2)
+  } finally { await turn.provider.close?.() }
+  await run("ditto -ck a files.zip", { state: "succeeded", code: 0 })
+  const next = await open()
+  try {
+    const path = join(home, "files.zip")
+    writeFileSync(path, "test")
+    await next.call("download_file", { path })
+    expect(next.turn.jobs[0]?.result?.state).toBe("succeeded")
+  } finally { await next.turn.provider.close?.() }
+})
+
+it("同一目标最多修正两次，兼容 Mac 启动器丢失实际程序时的退出码", async () => {
+  const { run, resume } = recoveryFlow()
+  const missing = { ...absent, code: 126, output: "exec: bin/old/zip: cannot execute: No such file or directory" }
+  expect((await run("zip a.zip a", missing)).repair?.retry).toBe(true)
+  const option = { state: "failed", code: 1, output: "tar: illegal option -- z" } as const
+  expect((await run("tar -z a", option)).repair?.retry).toBe(true)
+  expect((await run("tar -vza a", option)).repair?.retry).toBe(false)
+  expect(resume).toThrow()
+})
+
+it.each([
+  ["复合写入", "touch marker && zip a.zip a", absent],
+  ["重定向", "zip - a > a.zip", absent],
+  ["可能部分执行的查找", "find . -delete -bad", { ...absent, code: 1, output: "find: invalid option" }],
+  ["输出不全", "zip a.zip a", { ...absent, truncated: true }],
+  ["权限拒绝", "zip a.zip a", { ...absent, output: "Permission denied: command not found" }],
+  ["程序不可执行", "zip a.zip a", { ...absent, code: 126, output: "cannot execute: Permission denied" }],
+  ["超时", "zip a.zip a", { ...absent, state: "timeout" }],
+  ["未知", "zip a.zip a", { ...absent, state: "unknown" }],
+  ["普通失败", "zip a.zip a", { ...absent, code: 1, output: "disk full" }],
+] as const)("纠错不越过%s", async (_, command, result) => {
+  const { run, resume } = recoveryFlow()
+  expect((await run(command, result)).repair?.retry).not.toBe(true)
+  expect(resume).toThrow()
+})
+
+it("可修正的失败也不能在授权变更后继续", async () => {
+  const { run, resume, post } = recoveryFlow()
+  await run("zip a.zip a", absent)
+  expect(resume).not.toThrow()
+  await post({ op: "save", policy: await post({ op: "settings", host: "a" }) })
+  expect(resume).toThrow()
+})
+
+it("查询系统盘时可以纠正参数", async () => {
+  const { run, resume } = recoveryFlow("帮我查一下系统盘还剩多少空间")
+  const r = await run("df --output=avail /", { state: "failed", code: 1, output: "df: unrecognized option --output" })
+  expect(r.repair?.retry).toBe(true)
+  expect(resume).not.toThrow()
+})
+
+it("原路径缺失允许重新定位，真正的权限拒绝会阻止后续命令", async () => {
+  const { open, backend, home } = recoveryFlow()
+  const { call, turn } = await open()
+  try {
+    expect(await call("list_directory", { path: join(home, "missing") })).toContain('"retry":true')
+    expect(await call("list_directory", { path: home })).toContain("succeeded")
+    backend.computer.mockResolvedValueOnce({ state: "denied", output: "操作系统拒绝访问，请检查目标电脑的账号和文件访问权限。" })
+    expect(await call("list_directory", { path: join(home, "private") })).toContain('"retry":false')
+    await call("prepare_command", { command: "echo should-not-run" })
+    expect(turn.jobs).toHaveLength(3)
+  } finally { await turn.provider.close?.() }
+})
+
+it("用户指定的命令即使有完全控制也不自动改写", async () => {
+  const { open, run, resume } = recoveryFlow("先执行 zip a.zip a，然后取回压缩包")
+  const { turn } = await open()
+  try {
+    expect(turn.provider.tools.some(t => t.name === "inspect_environment")).toBe(false)
+  } finally { await turn.provider.close?.() }
+  expect((await run("zip a.zip a", absent)).repair).toBeUndefined()
+  expect(resume).toThrow()
+})

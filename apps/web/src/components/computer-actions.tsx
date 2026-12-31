@@ -229,7 +229,10 @@ export function ComputerCards({
   const key = ids.join(',')
   const attempted = useRef<string | undefined>(undefined)
   const complete = useEffectEvent((id: string) => onComplete?.(id))
-  const done = cards?.length === ids.length && cards.every((c, i) => c.id === ids[i] && c.result?.state === 'succeeded')
+  const done = cards?.length === ids.length && cards.every((c, i) =>
+    c.id === ids[i] && (c.repair?.retry || (c.result?.state === 'succeeded' && !c.result.truncated &&
+      (c.action.op !== 'command' || c.result.code === 0))),
+  )
   useEffect(() => {
     if (!ticket || busy || error || readOnly || !done || attempted.current === ticket) return
     attempted.current = ticket
@@ -323,7 +326,7 @@ export function ComputerCards({
                       />
                     )}
                     <span className="font-medium">
-                      {j.device.name} · {label[a.op]}
+                      {j.device.name} · {j.probe ? '环境检查' : label[a.op]}
                       {cards.some((x) => x.device.id !== j.device.id && x.device.name === j.device.name) &&
                         ' · ' + j.device.id}
                     </span>
@@ -344,6 +347,11 @@ export function ComputerCards({
                       权限
                     </Button>
                   </div>
+                  {j.repair && (
+                    <p className="text-sm text-muted-foreground">
+                      {j.repair.retry ? '可自动修正' : '已停止'} · {j.repair.reason}
+                    </p>
+                  )}
                   {a.op === 'command' ? (
                     <>
                       <span className="text-muted-foreground">

@@ -1075,11 +1075,15 @@ export function registerAssistant(
               // verified facts here without trusting the model's other claims.
               if (computerTurn?.flow && result.outcome.goal === "blocked") {
                 const last = computerJobs?.at(-1)
+                const priorStep = previous.at(-1)
                 if (last?.action.op === "download" && last.result?.state === "succeeded" &&
                     last.result.version && last.bytes !== undefined) {
-                  result.text = "文件已取回，请在下方点击「下载原件」。"
+                  result.text = last.attempts
+                    ? "已根据失败原因调整操作并取回文件，修正过程见下方操作卡。请点击「下载原件」。"
+                    : "文件已取回，请在下方点击「下载原件」。"
                   result.outcome = { goal: "fulfilled", effect: "none", evidence: "provider" }
-                } else if (!last && previous.at(-1)?.action.op === "command") {
+                } else if (!last && priorStep?.action.op === "command" && !priorStep.probe &&
+                    priorStep.result?.state === "succeeded" && priorStep.result.code === 0) {
                   result.text = "命令已执行，退出码为 0。请对照下方输出核实任务结果。"
                   result.outcome = { goal: "answered", effect: "none", evidence: "provider" }
                 }
