@@ -15,6 +15,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { AcpError, ACP_ERROR } from "../src/agent/acp/stdio.js"
 import type { ManagedAgent } from "../src/agent/acp/registry.js"
 import { AcpRoutingExecutor, type RoutingExecutor, type RoutingExecutorInput } from "../src/smart-routing/executor.js"
 import type { RoutingEvent, RoutingRule } from "../src/smart-routing/models.js"
@@ -1254,6 +1255,50 @@ it("执行分段计时只记录持续时间，首段输出不触发提前结算�
   expect(prompt).toHaveBeenCalledOnce()
 })
 
+it.each(["释放", "停用", "撤权", "取消", "发送后报忙", "已受理", "启动错误"])("单连接电脑交接只等发送前未受理的忙碌名额：%s", async mode => {
+  const agent = makeAgent(OWNER)
+  const controller = new AbortController()
+  const marks: string[] = []
+  const prompt = vi.fn(async () => {
+    if (mode === "发送后报忙") throw new AcpError(ACP_ERROR.HOST_BUSY)
+    return { stopReason: "end_turn", text: "仅一次" }
+  })
+  const open = vi.fn(() => {
+    if (mode === "启动错误") throw new AcpError(ACP_ERROR.SPAWN_FAILED)
+    if (mode === "已受理") throw new AcpError(ACP_ERROR.HOST_BUSY, true)
+    if (mode !== "发送后报忙" && open.mock.calls.length === 1) throw new AcpError(ACP_ERROR.HOST_BUSY)
+    return { initialize: async () => {}, newSession: async () => "s", prompt, close() {} } as never
+  })
+  const executor = new AcpRoutingExecutor({
+    catalog: () => ({ status: "ready", agents: new Map([[agent.id, { ...agent, offline: mode === "停用" }]]) }), open,
+  })
+  const result = executor.run({ agent, fingerprint: agent.fingerprint, prompt: "合成交接", signal: controller.signal,
+    beforePrompt() { if (mode === "撤权") throw Error("已撤权") }, mark: s => marks.push(s) })
+  if (mode === "取消") controller.abort()
+  if (mode === "释放") {
+    await expect(result).resolves.toEqual({ text: "仅一次" })
+    expect(marks).toEqual(["等待电脑空位","连接","建会话","等待回执"])
+  } else {
+    const expected = { "停用": "助手配置已变化", "撤权": "已撤权", "取消": /abort/i,
+      "发送后报忙": ACP_ERROR.HOST_BUSY, "已受理": ACP_ERROR.HOST_BUSY, "启动错误": ACP_ERROR.SPAWN_FAILED }
+    await expect(result).rejects.toThrow(expected[mode as keyof typeof expected])
+  }
+  expect(open).toHaveBeenCalledTimes(mode === "释放" ? 2 : 1)
+  expect(prompt).toHaveBeenCalledTimes(mode === "释放" || mode === "发送后报忙" ? 1 : 0)
+})
+
+it("单连接电脑持续满载时有限等待并保留明确的忙碌原因", async () => {
+  const agent = makeAgent(OWNER)
+  const open = vi.fn(() => { throw new AcpError(ACP_ERROR.HOST_BUSY) })
+  const executor = new AcpRoutingExecutor({
+    catalog: () => ({ status: "ready", agents: new Map([[agent.id, agent]]) }), open,
+  })
+  await expect(executor.run({ agent, fingerprint: agent.fingerprint, prompt: "不发送", signal: new AbortController().signal }))
+    .rejects.toMatchObject({ code: "agent_busy" })
+  expect(open.mock.calls.length).toBeGreaterThan(1)
+  expect(open.mock.calls.length).toBeLessThan(12)
+}, 10_000)
+
 it.each(["仅模型", "改目录"])("建会话期间核对执行环境，不覆盖本机的模型选择：%s", async mode => {
   const agent = makeAgent(OWNER)
   agent.profile.model = "cached"
@@ -1807,6 +1852,7 @@ it.each(["电脑", "金豆"])("客户回复只依据本人决定和事实写稿�
   expect(prompts[1]).toContain(answer)
   expect(prompts[1]).toMatch(/客户.{0,22}申请.{0,16}获批/u)
   expect(prompts[1]).toMatch(/不承诺.{0,35}无法承诺/u)
+  expect(prompts[1]).toMatch(/比例.{0,20}哪项费用/u)
   const task = projects.access(OWNER).workspace().projects[0]!.tasks[0]!.id
   expect(projects.access(OWNER).versions(task, {}).items).toMatchObject([{ body }])
 })
