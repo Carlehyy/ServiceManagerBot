@@ -1992,3 +1992,41 @@ it("distinguishes invalid synthesis from a scan, persists the warning and refuse
   event()
   expect(() => service.problem({ action: "方案", id, revision, days: 7 })).toThrow(Conflict)
 })
+
+it("separates timed acceptance probes even when the run label is inside a script", async () => {
+  const { ops, turn } = evaluator(true)
+  turn("failed", "执行一条 node 命令，验收临时写入，创建标记文件并用 setTimeout 延迟再写入，完成才回复。")
+  turn("failed", "当前任务为接口验收测试，执行命令后原样回复标记。")
+  turn("complete", "请审核验收报告，解释脚本里 setTimeout 延迟写入标记文件的作用。")
+  const v = ops.summary(7)
+  expect(v.brief.separated).toBe(2)
+  expect(v.analysis.pending).toBe(1)
+  expect(v.samples.find((r) => !r.exercise)?.status).toContain("回复完成")
+})
+
+it("retries invalid scheduled group results once after cooling down and still checks references", async () => {
+  const { ops, event, chat, tick } = evaluator(true)
+  event()
+  event(false, 2)
+  let attempts = 0
+  chat.mockImplementation(async (_cfg, _name, data) => {
+    if (JSON.parse(data).kind !== "group") return { result: JSON.stringify(example("问题")), tokens: 1 }
+    attempts++
+    return {
+      result: JSON.stringify(
+        attempts === 1
+          ? { ...combined, refs: [1, 1] }
+          : { ...combined, analysis: "受理不是终态。\n需验证结果。", refs: ["1", "2"] },
+      ),
+      tokens: 1,
+    }
+  })
+  await ops.run(false, true)
+  tick(60000)
+  await ops.run(false, true)
+  expect(attempts).toBe(1)
+  tick(4 * 60000)
+  await ops.run(false, true)
+  expect(attempts).toBe(2)
+  expect(ops.summary(7).analysis.automation).toMatchObject({ groupUsed: 2, completed: 1, confirmed: 1 })
+})

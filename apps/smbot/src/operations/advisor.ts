@@ -45,7 +45,7 @@ interface RecordState {
   excludes?: { key: string; signature: string }[]
   releases?: Watch[]
   lastCommand?: string
-  evaluation?: { key: string; model: string; result?: Synthesis; at: number }
+  evaluation?: { key: string; model: string; result?: Synthesis; at: number; retry?: boolean }
   revision?: number
 }
 type Decision = z.infer<typeof adviceCommand>
@@ -637,7 +637,7 @@ export class Advisor {
         r.watch ||
         (r.evaluation?.key === basis(g) &&
           r.evaluation.model === model &&
-          (r.evaluation.result || now - r.evaluation.at < day))
+          (r.evaluation.result || now - r.evaluation.at < (r.evaluation.retry ? day : 5 * 60000)))
       )
         continue
       const input = groupMaterial(
@@ -649,7 +649,9 @@ export class Advisor {
       if (!input) continue
       const key = basis(g)
       const revision = r.revision
-      r.evaluation = { model, key, at: now }
+      const previous = r.evaluation
+      const retry = previous?.key === key && previous.model === model && now - previous.at < day
+      r.evaluation = { model, key, at: now, retry }
       this.persist(g.id, r)
       return {
         input,

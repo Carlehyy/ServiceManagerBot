@@ -23,6 +23,20 @@ const file = /文档|文件|附件|表格|word\b|docx?|pdf|excel|xlsx?|pptx?/i
 // Classify explicit run labels only. A request to write an acceptance report,
 // explain load testing or review a test plan is ordinary business traffic.
 function exercise(q: string) {
+  // A timer and a sentinel write paired with an embedded acceptance
+  // instruction identify a probe. Either alone is ordinary work.
+  if (
+    /验收(?!报告|标准|方案|条件|流程|清单)/.test(q) &&
+    /(?:setTimeout|start-sleep|\bsleep\b|等待.{0,6}秒|秒后)/i.test(q) &&
+    /(?:标记文件|标识文件|\b(?:begun|finished)\b|writeFile|appendFile)/i.test(q) &&
+    /命令|脚本|node|powershell|python/i.test(q)
+  )
+    return "验收"
+  if (
+    /(?:接口|云端|自动化|平台|部署|端到端|功能|真机)验收测试/.test(q) &&
+    /执行.{0,12}命令|仅回复|只回复|原样回复/.test(q)
+  )
+    return "验收"
   const label = q.match(
     /^(?:【|\[|「|#|\()?((?:平台|云端|自动化|端到端|真机|隔离|功能|发布|部署|转测|冒烟|联调|合成|模拟|压力|并发|性能|回归|验收|测试|演练|压测|自测|e2e|smoke|regression|load[- ]?test){1,5})(?=$|[\]】」)\s#:_/.\d-])/i,
   )?.[1]
@@ -80,7 +94,7 @@ export function profile(sample: Sample, source: Source) {
   const checks: Observation[] = []
   const completeList = !hidden && consistency(question, answer, undefined, [], [], checks) === true
   return {
-    format: 4,
+    format: 5,
     exercise: exercise(q),
     completeList,
     directClaim:
