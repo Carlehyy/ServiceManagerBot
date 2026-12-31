@@ -8,13 +8,11 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
-import { useState } from 'react'
 import { Trash2 } from 'lucide-react'
 import { AlertDialogContent } from '@/components/dialog-content'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/reui/badge'
 import { Field, FieldLabel } from '@/components/ui/field'
-import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/spinner'
@@ -257,12 +255,11 @@ export function FollowUps({
   )
 }
 
-function LearningReport({ quality }: { quality: Quality }) {
+export function LearningReport({ quality }: { quality: Quality }) {
   const { drafts, repeat, withSkill, withoutSkill, revisions, retrieval, work } = quality
   const rate = (count: Count) => (count.total ? count.direct + ' / ' + count.total : '暂无样本')
   return (
     <section aria-label="学习效果" className="flex min-w-0 flex-col gap-2 text-sm tabular-nums">
-      <h3 className="font-medium">学习效果</h3>
       {repeat.total ? (
         <>
           <div className="flex flex-wrap items-center justify-between gap-1">
@@ -279,7 +276,7 @@ function LearningReport({ quality }: { quality: Quality }) {
           </div>
         </>
       ) : (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           再写一期同类稿件，就能记录首稿是否直接采用。请在请求中写明期次和受众。
         </p>
       )}
@@ -303,7 +300,6 @@ function LearningReport({ quality }: { quality: Quality }) {
           项，中断 {work.interrupted} 项，跟进未保存 {work.missed} 次。
         </p>
       )}
-      <Separator />
     </section>
   )
 }
@@ -341,7 +337,7 @@ function EffectSummary({ item }: { item: PersonalLearning['insights'][number] })
   )
 }
 
-function Experience({
+export function Experience({
   space,
   busy,
   submit,
@@ -349,23 +345,10 @@ function Experience({
 }: Actions & { space: PersonalLearning; open: (room: string) => void }) {
   const update = (change: string, id?: string) => submit('reflection', { update: { change, id } })
   return (
-    <section aria-label="自主反思" className="flex min-w-0 flex-col gap-3">
-      <div className="flex items-center justify-between gap-2">
-        <FieldLabel htmlFor="assistant-reflect">自主反思</FieldLabel>
-        <Switch
-          id="assistant-reflect"
-          checked={space.reflectionEnabled}
-          disabled={busy}
-          onCheckedChange={(v) => update(v ? 'enable' : 'disable')}
-        />
-      </div>
-      <p className="text-xs text-muted-foreground">
-        {space.reflectionEnabled
-          ? '从你的日常要求、纠正和已提交的项目中归纳。两次独立依据后用于同类场景，不会自动执行操作。'
-          : '已停止归纳和使用经验。手动记忆和已学技能仍然可用。'}
-      </p>
-      {space.insights.map((item) => (
+    <section aria-label="归纳的经验" className="flex min-w-0 flex-col gap-3">
+      {space.insights.map((item, index) => (
         <div key={item.id} className="flex min-w-0 flex-col gap-1">
+          {index > 0 && <Separator />}
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-medium">{item.scene}</span>
             <Badge variant={item.active ? 'success-light' : item.effect.reason ? 'warning-light' : 'outline'}>
@@ -403,7 +386,6 @@ function Experience({
           </div>
         </div>
       ))}
-      <Separator />
     </section>
   )
 }
@@ -436,131 +418,131 @@ function MethodStatus({ item }: { item: Method }) {
   return detail ? <p className="text-xs text-muted-foreground">{detail}</p> : null
 }
 
+export type MethodEdit = { id: string; text: string }
+
 export function LearnedMethods({
   space,
   submit,
   busy,
   open,
+  editing,
+  setEditing,
 }: Actions & {
   space: PersonalLearning & { rooms: Conversation[] }
   open: (room: string) => void
+  editing?: MethodEdit
+  setEditing: (value?: MethodEdit) => void
 }) {
-  const [editing, setEditing] = useState<{ id: string; text: string }>()
   return (
-    <>
-      <LearningReport quality={space.quality} />
-      <Experience space={space} busy={busy} submit={submit} open={open} />
-      <section aria-label="已学技能" className="flex min-w-0 flex-col gap-3">
-        <h3 className="text-sm font-medium">已学技能</h3>
-        <p className="text-xs text-muted-foreground">
-          两份独立采用稿使用相同方法后，助理会在同类写作中试用。请选择符合实际的采用方式。
-        </p>
-        {space.learned.map((item) => {
-          const active = item.state === 'trial' || item.state === 'active'
-          const change = (change: string, instructions?: string) => {
-            submit('skill', { id: item.id, update: { change, instructions } })
-            setEditing(undefined)
-          }
-          return (
-            <div key={item.id} className="flex min-w-0 flex-col gap-2">
-              <Separator />
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="wrap-anywhere text-sm font-medium">
-                  {item.topic} · v{item.version}
-                </span>
-                <Badge variant="outline">
-                  {{ internal: '内部', customer: '客户', general: '通用' }[item.audience]}
-                </Badge>
-                <span className="text-xs text-muted-foreground">
-                  {{ draft: '草稿', trial: '试用中', active: '已启用', paused: '已暂停' }[item.state]}
-                </span>
-              </div>
-              <MethodStatus item={item} />
-              {item.results.uses > 0 && (
-                <p className="text-xs tabular-nums text-muted-foreground">
-                  本版使用 {item.results.uses} 次，采用 {item.results.adopted} 次，不采用 {item.results.rejected} 次。
-                  {item.results.corrected > 0 && '自动调整顺序 ' + item.results.corrected + ' 次。'}
-                </p>
-              )}
-              {editing?.id === item.id ? (
-                <Field>
-                  <FieldLabel htmlFor="learned-steps">使用步骤</FieldLabel>
-                  <Textarea
-                    id="learned-steps"
-                    disabled={busy}
-                    maxLength={1024}
-                    value={editing.text}
-                    onChange={(event) => setEditing({ id: item.id, text: event.target.value })}
-                  />
-                  <div className="flex gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={busy || !editing.text.trim()}
-                      onClick={() => change('edit', editing.text)}
-                    >
-                      保存步骤
-                    </Button>
-                    <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(undefined)}>
-                      取消
-                    </Button>
-                  </div>
-                </Field>
-              ) : (
-                <>
-                  <p className="whitespace-pre-wrap wrap-anywhere text-sm">{item.instructions}</p>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {item.sources.map((s, i) => (
-                      <Button
-                        key={s.request}
-                        type="button"
-                        size="sm"
-                        variant="link"
-                        disabled={busy}
-                        title={space.rooms.find((r) => r.id === s.room)?.title}
-                        onClick={() => open(s.room)}
-                      >
-                        来源 {i + 1}
-                      </Button>
-                    ))}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => change(active ? 'pause' : 'activate')}
-                    >
-                      {active ? '暂停' : '启用'}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => setEditing({ id: item.id, text: item.instructions })}
-                    >
-                      编辑
-                    </Button>
-                    {item.reason === 'relearning' && (
-                      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => change('pause')}>
-                        停止重学
-                      </Button>
-                    )}
-                    {item.canRestore && (
-                      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => change('restore')}>
-                        恢复上版
-                      </Button>
-                    )}
-                    <Remove title={'技能「' + item.topic + '」'} busy={busy} remove={() => change('delete')} />
-                  </div>
-                </>
-              )}
+    <section aria-label="已学技能" className="flex min-w-0 flex-col gap-3">
+      <p className="text-sm text-muted-foreground">
+        {!space.learned.length && '还没有已学技能。'}两份独立采用稿使用相同方法后，助理会在同类写作中试用。请选择符合实际的采用方式。
+      </p>
+      {space.learned.map((item) => {
+        const active = item.state === 'trial' || item.state === 'active'
+        const change = (change: string, instructions?: string) => {
+          submit('skill', { id: item.id, update: { change, instructions } })
+          setEditing(undefined)
+        }
+        return (
+          <div key={item.id} className="flex min-w-0 flex-col gap-2">
+            <Separator />
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="wrap-anywhere text-sm font-medium">
+                {item.topic} · v{item.version}
+              </span>
+              <Badge variant="outline">
+                {{ internal: '内部', customer: '客户', general: '通用' }[item.audience]}
+              </Badge>
+              <span className="text-xs text-muted-foreground">
+                {{ draft: '草稿', trial: '试用中', active: '已启用', paused: '已暂停' }[item.state]}
+              </span>
             </div>
-          )
-        })}
-      </section>
-    </>
+            <MethodStatus item={item} />
+            {item.results.uses > 0 && (
+              <p className="text-xs tabular-nums text-muted-foreground">
+                本版使用 {item.results.uses} 次，采用 {item.results.adopted} 次，不采用 {item.results.rejected} 次。
+                {item.results.corrected > 0 && '自动调整顺序 ' + item.results.corrected + ' 次。'}
+              </p>
+            )}
+            {editing?.id === item.id ? (
+              <Field>
+                <FieldLabel htmlFor="learned-steps">使用步骤</FieldLabel>
+                <Textarea
+                  id="learned-steps"
+                  disabled={busy}
+                  maxLength={1024}
+                  value={editing.text}
+                  onChange={(event) => setEditing({ id: item.id, text: event.target.value })}
+                />
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy || !editing.text.trim()}
+                    onClick={() => change('edit', editing.text)}
+                  >
+                    保存步骤
+                  </Button>
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(undefined)}>
+                    取消
+                  </Button>
+                </div>
+              </Field>
+            ) : (
+              <>
+                <p className="whitespace-pre-wrap wrap-anywhere text-sm">{item.instructions}</p>
+                <div className="flex flex-wrap items-center gap-1">
+                  {item.sources.map((s, i) => (
+                    <Button
+                      key={s.request}
+                      type="button"
+                      size="sm"
+                      variant="link"
+                      disabled={busy}
+                      title={space.rooms.find((r) => r.id === s.room)?.title}
+                      onClick={() => open(s.room)}
+                    >
+                      来源 {i + 1}
+                    </Button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => change(active ? 'pause' : 'activate')}
+                  >
+                    {active ? '暂停' : '启用'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => setEditing({ id: item.id, text: item.instructions })}
+                  >
+                    编辑
+                  </Button>
+                  {item.reason === 'relearning' && (
+                    <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => change('pause')}>
+                      停止重学
+                    </Button>
+                  )}
+                  {item.canRestore && (
+                    <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => change('restore')}>
+                      恢复上版
+                    </Button>
+                  )}
+                  <Remove title={'技能「' + item.topic + '」'} busy={busy} remove={() => change('delete')} />
+                </div>
+              </>
+            )}
+          </div>
+        )
+      })}
+    </section>
   )
 }

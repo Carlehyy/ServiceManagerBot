@@ -194,7 +194,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 ### 超级助理
 
-普通成员从左下角账户菜单「远程控制」下方的「超级助理」或聊天窗齿轮进入 `/personal-assistant`。与用户画像一样，该页不列入侧栏或全局搜索。助手管理和事件中枢的处理设置独立。`assistant/AssistantSettingsPage.tsx` 负责个人偏好及学习管理，复用 `/api/personal-assistant` 和原有版本校验。`components/assistant-session.tsx` 按登录账号在设置页与聊天窗之间同步临时只读、保存结果和来源对话跳转。
+普通成员从左下角账户菜单「远程控制」下方的「超级助理」或聊天窗齿轮进入 `/personal-assistant`。与用户画像一样，该页不列入侧栏或全局搜索。助手管理和事件中枢的处理设置独立。`assistant/AssistantSettingsPage.tsx` 负责个人偏好及学习管理，由 `assistant/SettingsNavigation.tsx` 定义分区与地址锚点。常规设置、团队私聊、长期记忆、个人技能共用草稿和保存操作。自主反思、已学技能单独提交，学习效果只读。复用 `/api/personal-assistant` 和原有版本校验。`components/assistant-session.tsx` 按登录账号在设置页与聊天窗之间同步临时只读、保存结果和来源对话跳转。
 
 `components/computer-actions.tsx` 管理输入框「我的电脑」、对话操作卡和逐机权限。`users/AcpSetupDialog.tsx` 在本人电脑菜单提供同一权限入口。配对与撤销仍归助手管理，超级助理使用成员会话查询、提交和核对操作。
 

@@ -374,11 +374,11 @@ export function App() {
   const RoutePage = ROUTE_PAGES[route] ?? DashboardPage
   const isChat = route === '/digital-employee'
   const activeWebTitle = route === '/apps' ? webTitle : ''
-  const fillsWorkspace = isChat || route === '/notes' || Boolean(activeWebTitle)
+  const fillsWorkspace = isChat || route === '/notes' || route === '/personal-assistant' || Boolean(activeWebTitle)
   const fitProjectView = route === '/todo' && ['calendar', 'projects', 'mine', 'members'].includes(section.split('/')[0])
   const pageLayout = fillsWorkspace ? 'h-full min-w-0' : route === '/map'
     ? 'min-h-full w-full min-w-0 bg-background'
-    : `mx-auto w-full min-w-0 ${route === '/models' || route === '/personal-assistant' || route === '/smart-routing' || route === '/knowledge' ? 'max-w-6xl' : 'max-w-[1560px]'} px-4 py-6 sm:px-6 lg:px-8 lg:py-7`
+    : `mx-auto w-full min-w-0 ${route === '/models' || route === '/smart-routing' || route === '/knowledge' ? 'max-w-6xl' : 'max-w-[1560px]'} px-4 py-6 sm:px-6 lg:px-8 lg:py-7`
 
   return <TeamName.Provider value={teamName}><TooltipProvider delayDuration={200}>
       <Toaster position="top-center" />
@@ -436,7 +436,7 @@ export function App() {
               {user.role === 'user' && <MapLauncher key={user.username} route={route} section={route === '/map' ? section : undefined} setSection={setSection} />}
               <ThemeToggle labeled />
             </WorkspaceHeader>
-            {/* 聊天、个人笔记和嵌入网页占满顶栏下方的剩余空间，联系人与消息各自滚动。其他页面仍由 admin-main 滚动。 */}
+            {/* 聊天、个人笔记、超级助理设置和嵌入网页占满顶栏下方的剩余空间，内部各自滚动。其他页面仍由 admin-main 滚动。 */}
             {/* 日程页签共用外层滚动宽度，切换高度不同的内容时保持横向对齐。 */}
             <div id="admin-main" tabIndex={-1} className={fillsWorkspace ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-y-auto ' + (route === '/todo' ? 'no-scrollbar!' : '[scrollbar-gutter:stable]')}>
               <div className={fitProjectView ? pageLayout + ' h-full' : pageLayout}>
