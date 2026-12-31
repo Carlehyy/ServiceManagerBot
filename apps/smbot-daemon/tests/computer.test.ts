@@ -376,3 +376,64 @@ it("只把目标位置中完整引用的本人电脑名当作设备，不把引�
   expect(await tools(prompt)).toContain("list_computers")
   expect(backend.computer).not.toHaveBeenCalled()
 })
+
+it.each([
+  ["在办公电脑二上执行命令 echo 42", "b"],
+  ["在办公电脑二上执行命令 echo 命令结果", "b"],
+  ["在「办公电脑」上执行命令 echo 办公电脑二", "a"],
+  ["在办公电脑上执行命令 echo 办公电脑二", "a"],
+  ["在办公电脑二上运行命令 echo 办公电脑", "b"],
+])("只认明确指定的目标，忽略名称前缀及命令参数中的另一台电脑 %s", async (text, id) => {
+  const { api, devices, who, backend } = fixture()
+  devices[0]!.name = "办公电脑"
+  devices[1]!.name = "办公电脑二"
+  const t = (await api.turn(who, text, false, new AbortController().signal))!
+  try {
+    const tool = t.provider.tools.find(item => item.name === "prepare_command")!
+    if (tool.effect === "write") throw Error()
+    const command = text.slice(text.indexOf("echo"))
+    await expect(tool.execute({ host: id === "a" ? "b" : "a", command }, [])).rejects.toThrow()
+    await tool.execute({ command }, [])
+    await tool.execute({ command }, [])
+    expect(t.jobs.map(j => j.action.host)).toEqual([id])
+    expect(backend.computer).not.toHaveBeenCalled()
+  } finally {
+    await t.provider.close?.()
+  }
+})
+
+it.each(["查看电脑a上次命令的执行结果", "查询电脑a的命令执行状态", "电脑a这条命令执行得怎么样了？"])("询问上次结果不提供新命令预览 %s", async text => {
+  const { api, who } = fixture()
+  const t = (await api.turn(who, text, false, new AbortController().signal))!
+  try {
+    const tools = t.provider.tools.map(item => item.name)
+    expect(tools).toContain("get_command_result")
+    expect(tools).not.toContain("prepare_command")
+    const result = t.provider.tools.find(item => item.name === "get_command_result")!
+    if (result.effect === "write") throw Error()
+    expect(await result.execute({}, [])).toContain("没有可用任务")
+    await expect(result.execute({ host: "b" }, [])).rejects.toThrow()
+  } finally {
+    await t.provider.close?.()
+  }
+})
+
+it.each([
+  "在办公电脑和办公电脑二上执行命令 echo 42",
+  "在「办公电脑」和「办公电脑二」上执行命令 echo 42",
+  "在办公电脑上执行 echo 42，再在办公电脑二上执行 echo 42",
+])("保留分别点名的两台电脑 %s", async text => {
+  const { api, devices, who, backend } = fixture()
+  devices[0]!.name = "办公电脑"
+  devices[1]!.name = "办公电脑二"
+  const t = (await api.turn(who, text, false, new AbortController().signal))!
+  try {
+    const tool = t.provider.tools.find(item => item.name === "prepare_command")!
+    if (tool.effect === "write") throw Error()
+    for (const host of ["a", "b"]) await tool.execute({ host, command: "echo 42" }, [])
+    expect(t.jobs.map(j => j.action.host)).toEqual(["a", "b"])
+    expect(backend.computer).not.toHaveBeenCalled()
+  } finally {
+    await t.provider.close?.()
+  }
+})
