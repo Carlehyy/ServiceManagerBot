@@ -80,6 +80,18 @@ export default defineConfig({
   build: {
     outDir: resolve(root, 'dist/web'),
     emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          // 先保留入口自身的静态依赖，登录页就不会因为共用图标而下载整个工作区图标包。
+          // 其余跨页面复用的图标合并请求，单页专用图标仍随页面加载。
+          groups: [
+            { name: 'app', test: /[\\/]web[\\/]index\.html$/ },
+            { name: 'workspace-icons', test: /[\\/]lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]/, minShareCount: 2 },
+          ],
+        },
+      },
+    },
   },
   server: {
     port: 5173,

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ROUTE_PAGES, chunk, chunkPrefetchInFlight, prefetchRoute, prefetchWorkspaceChunks, routeChunks, sidebarChunk } from './route-chunks'
 import { ROUTE_TABS } from './router'
 // Vite 的 raw 导入：只读接线源码，不执行 App（它会请求登录态）。
+import loginSource from '../pages/Login.tsx?raw'
 import appSource from '../App.tsx?raw'
 import mainSource from '../main.tsx?raw'
 import sidebarSource from '../components/app-sidebar.tsx?raw'
@@ -77,14 +78,25 @@ describe('分包预取', () => {
     expect(map).toHaveBeenCalledTimes(1)
   })
 
-  it('App 挂载时先预取当前地址的分包，再检查登录态；未登录时补齐登录后的落点', () => {
-    const prefetchAt = appSource.indexOf('prefetchWorkspaceChunks(window.location.pathname)')
-    const authAt = appSource.indexOf("api<{ user: AuthUserView }>('GET', '/api/auth/me')")
-    expect(prefetchAt).toBeGreaterThan(0)
-    expect(authAt).toBeGreaterThan(prefetchAt)
-    expect(appSource).toContain('prefetchRoute(USER_MANAGEMENT_ROUTE)')
-    // 运营看板的分包很大：只有停在管理页地址、普通成员登录后会被送回去时才提前下载。
-    expect(appSource).toContain('if (isAdminWorkspaceRoute(route)) prefetchRoute(DEFAULT_ROUTE)')
+  it('登录页开始输入才预取，空闲时不下载两种角色的落地页', () => {
+    expect(appSource).not.toContain('prefetchWorkspaceChunks(')
+    expect(appSource).not.toContain('prefetchRoute(')
+    expect(loginSource).toContain('onInput=')
+    expect(loginSource).toContain('prefetchWorkspaceChunks(')
+  })
+
+  it('省流量、慢速连接和扫码入口不猜测登录后的落点', () => {
+    const map = vi.spyOn(routeChunks['/map'], 'prefetch')
+    const sidebar = vi.spyOn(sidebarChunk, 'prefetch')
+    prefetchWorkspaceChunks('/', { saveData: true })
+    prefetchWorkspaceChunks('/map', { effectiveType: '2g' })
+    prefetchWorkspaceChunks('/', { effectiveType: 'slow-2g' })
+    prefetchWorkspaceChunks('/mobile-login')
+    expect(map).not.toHaveBeenCalled()
+    expect(sidebar).not.toHaveBeenCalled()
+    prefetchWorkspaceChunks('/', { effectiveType: '4g' })
+    expect(map).toHaveBeenCalledTimes(1)
+    expect(sidebar).toHaveBeenCalledTimes(1)
   })
 
   it('分包预取失败时不触发整页刷新，真正加载失败才刷新一次', () => {

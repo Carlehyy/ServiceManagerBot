@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api, ApiError } from './api'
-import { useChatInbox } from './team-chat'
+import { installPageDeparture } from './page-departure'
+import { chatRequest, useChatInbox } from './team-chat'
 
 const unread = vi.fn()
 const failed = vi.fn()
 const result = vi.fn()
 let cleanup: (() => void) | undefined
+let uninstall: () => void
 vi.mock('./api', async original => ({ ...await original<typeof import('./api')>(), api: vi.fn() }))
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
@@ -26,10 +28,12 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('window', Object.assign(new EventTarget(), { setTimeout, clearTimeout }))
   vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }))
+  uninstall = installPageDeparture()
   request.mockResolvedValue({ unread: 3, recent: [] })
 })
 afterEach(() => {
   cleanup?.()
+  uninstall()
   vi.unstubAllGlobals()
   vi.resetAllMocks()
   vi.useRealTimers()
@@ -140,4 +144,71 @@ it('账号变化时清空旧会话并停止轮询', async () => {
   expect(result).toHaveBeenCalledWith(undefined)
   expect(unread).toHaveBeenCalledWith(0)
   expect(request).toHaveBeenCalledOnce()
+})
+
+it('慢跳转在轮询即将到期时开始，页面仍可见也不再请求，进入历史缓存后不会自行恢复', async () => {
+  useChatInbox('self', unread, true)
+  await tick(1900)
+  fire('beforeunload')
+  await tick(4000)
+  expect(request).toHaveBeenCalledOnce()
+  fire('pagehide')
+  await tick(60000)
+  expect(request).toHaveBeenCalledOnce()
+  fire('pageshow')
+  await tick()
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('取消离开后第一次交互恢复会话，后续操作不引入额外轮询', async () => {
+  useChatInbox('self', unread, true)
+  await tick(500)
+  fire('beforeunload')
+  await tick(250)
+  fire('pointerdown')
+  fire('keydown')
+  await tick(50)
+  expect(request).toHaveBeenCalledTimes(2)
+  await tick(1999)
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
+it('离开未完成且浏览器没有触发 pageshow 时，仍会恢复同步', async () => {
+  useChatInbox('self', unread)
+  await tick()
+  fire('beforeunload')
+  await tick(15500)
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('慢跳转中延迟加载完成的团队沟通页不能启动首个请求', async () => {
+  useChatInbox('self', unread)
+  await tick()
+  fire('beforeunload')
+  cleanup?.()
+  fire('pageshow') // The original document's initial load can finish during navigation.
+  useChatInbox('self', unread, true)
+  await tick(2500)
+  expect(request).toHaveBeenCalledOnce()
+  fire('pagehide')
+  fire('pageshow')
+  await tick()
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(request.mock.calls[1]?.[2]).toMatchObject({ details: true })
+})
+
+it.each(['search', 'directory', 'find', 'messages'])('离开后到期的 %s 只在返回后查询，过期查询不重放', async action => {
+  fire('beforeunload')
+  const stale = new AbortController()
+  const first = chatRequest(action, 'self', { q: 'old' }, stale.signal)
+  stale.abort()
+  const latest = chatRequest(action, 'self', { q: 'new' }, new AbortController().signal)
+  await expect(first).rejects.toMatchObject({ name: 'AbortError' })
+  fire('pagehide')
+  await tick(60000)
+  expect(request).not.toHaveBeenCalled()
+  fire('pageshow')
+  await latest
+  expect(request).toHaveBeenCalledOnce()
+  expect(request.mock.calls[0]?.[2]).toMatchObject({ q: 'new' })
 })

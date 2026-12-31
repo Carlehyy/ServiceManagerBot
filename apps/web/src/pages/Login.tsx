@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ArrowUpRight, Eye, EyeOff } from 'lucide-react'
 import { api, ApiError, type AuthUserView } from '@/lib/api'
+import { prefetchWorkspaceChunks } from '@/lib/route-chunks'
 import { island } from '@/lib/island'
 import { LoginShowcase } from './LoginShowcase'
 import { LoginMesh } from './LoginMesh'
@@ -21,6 +22,9 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   const can = !!username.trim() && !!password && !busy
+  const prepareWorkspace = () => {
+    if (!island) prefetchWorkspaceChunks(window.location.pathname)
+  }
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!can) return
@@ -51,7 +55,7 @@ export function Login({ onDone }: { onDone: (u: AuthUserView) => void }) {
         {!island && <LoginMesh />}
         <div className="flex w-full min-w-0 max-w-md flex-col gap-6 sm:px-4">
           {island ? <h1 className="text-xl font-semibold">欢迎回来</h1> : <LoginHeading />}
-          <form id="login-form" onSubmit={submit}>
+          <form id="login-form" onInput={prepareWorkspace} onSubmit={submit}>
             <FieldGroup className="gap-4">
               <Field>
                 <FieldLabel htmlFor="username">账号</FieldLabel>

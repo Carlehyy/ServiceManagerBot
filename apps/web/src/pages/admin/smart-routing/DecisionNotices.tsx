@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AlarmClock, ArrowRight, BellOff } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
+import { isPageDeparting, watchPageDeparture } from '@/lib/page-departure'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/reui/badge'
 import { CardTitle, CardContent, CardFooter } from '@/components/ui/card'
@@ -14,7 +15,7 @@ import { useDecisionPopup, usePopupReceipt, type PopupLease } from './useDecisio
 import { DecisionDialog } from './DecisionReview'
 import { DeliveryDialog, respond, type Delivery } from './DeliveryDialog'
 import { noticeOrder, waitLabel, type Head } from './noticeOrder'
-import { Timeline } from './Workbench'
+import { Spinner } from '@/components/spinner'
 import {
   NOTICE_PREFERENCE_EVENT,
   type NoticePreference,
@@ -23,6 +24,9 @@ import {
   smartRoutingErrorMessage,
   type SmartRoutingAttention,
 } from './smartRoutingApi'
+
+// 通知常驻所有成员页，查看进展时才需要事件中枢的表格和统计。
+const Timeline = lazy(() => import('./Workbench').then(m => ({ default: m.Timeline })))
 
 type Notice = { id: string; urgent: boolean; generation: number | null; item: SmartRoutingAttention }
 type Batch = {
@@ -43,20 +47,19 @@ const path = SMART_ROUTING_PATH + '/notices'
 function useForeground() {
   const [active, setActive] = useState(false)
   useEffect(() => {
-    const take = () => setActive(!document.hidden && document.hasFocus())
+    const take = () => setActive(!isPageDeparting() && !document.hidden && document.hasFocus())
     const release = () => setActive(false)
+    // Stop the feed and its delayed display receipts before WebKit commits navigation.
+    const unwatch = watchPageDeparture(release, take)
     document.addEventListener('visibilitychange', take)
     window.addEventListener('focus', take)
-    window.addEventListener('pageshow', take)
     window.addEventListener('blur', release)
-    window.addEventListener('pagehide', release)
     take()
     return () => {
+      unwatch()
       document.removeEventListener('visibilitychange', take)
       window.removeEventListener('focus', take)
-      window.removeEventListener('pageshow', take)
       window.removeEventListener('blur', release)
-      window.removeEventListener('pagehide', release)
     }
   }, [])
   return active
@@ -72,10 +75,10 @@ function useFeed(username: string, focus: string) {
     let retry: number | undefined
     async function watch(signal: AbortSignal) {
       const endpoint = path + '?' + new URLSearchParams({ username, focus, after: String(after) })
-      while (!signal.aborted) {
+      while (!signal.aborted && !isPageDeparting()) {
         try {
           const snapshot = await api<Batch>('GET', endpoint, undefined, { signal })
-          if (signal.aborted || username !== snapshot.username) return
+          if (signal.aborted || isPageDeparting() || username !== snapshot.username) return
           setBatch(snapshot)
           await api('GET', endpoint + '&since=' + snapshot.version, undefined, {
             signal: AbortSignal.any([signal, AbortSignal.timeout(24000)]),
@@ -95,7 +98,7 @@ function useFeed(username: string, focus: string) {
     function start() {
       clearTimeout(retry)
       request?.abort()
-      if (!active || document.hidden || !document.hasFocus()) {
+      if (!active || isPageDeparting() || document.hidden || !document.hasFocus()) {
         setBatch(undefined)
         return
       }
@@ -207,6 +210,7 @@ export function DecisionNotices(props: NoticeSlots & { username: string }) {
   useEffect(() => {
     if (!visible || !delivery || lastShown.current === delivery.op) return
     const timer = setTimeout(() => {
+      if (isPageDeparting()) return
       lastShown.current = delivery.op
       void respond(delivery.op, 'shown').catch(() => {
         lastShown.current = ''
@@ -219,6 +223,7 @@ export function DecisionNotices(props: NoticeSlots & { username: string }) {
     const key = current.id + ':' + current.generation
     if (lastShown.current === key) return
     const timer = setTimeout(() => {
+      if (isPageDeparting()) return
       lastShown.current = key
       void api('POST', path + '/' + current.id, { action: 'shown', surface, generation: current.generation }).catch(() => {
         lastShown.current = ''
@@ -252,7 +257,9 @@ export function DecisionNotices(props: NoticeSlots & { username: string }) {
         }}
       />
     )
-  if (timeline) return <Timeline id={timeline} close={() => setTimeline('')} refresh={changed} />
+  if (timeline) return <Suspense fallback={<Spinner className="fixed left-1/2 top-1/2" aria-label="正在加载事项进展" />}>
+    <Timeline id={timeline} close={() => setTimeline('')} refresh={changed} />
+  </Suspense>
   const remaining = rows.filter(row => row.key !== opened?.item.id && row.decision)
   async function continueReading() {
     const next = remaining[0]

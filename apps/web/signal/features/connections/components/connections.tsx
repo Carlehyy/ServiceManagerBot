@@ -1,6 +1,8 @@
 "use client"
 
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -10,11 +12,10 @@ import {
 } from "react"
 import { cn } from "cn"
 
+import { Spinner } from "../../../components/ui/spinner"
 import { TooltipProvider } from "../../../components/ui/tooltip"
 
 import { AttentionList } from "./attention-list"
-import { CredentialDialog } from "./connection-dialogs"
-import { ConnectionOverlays } from "./connection-overlays"
 import { type SheetState } from "./connection-sheet"
 import { useConnectionStore } from "./connection-store"
 import {
@@ -24,7 +25,6 @@ import {
 } from "./connections-controls"
 import { ConnectionsHeader } from "./connections-header"
 import {
-  CONNECTIONS,
   linkedOf,
   plural,
   triageOrder,
@@ -33,9 +33,21 @@ import {
   type NewConnectionInput,
   type SheetTab,
 } from "./data"
-import { NewConnectionSheet } from "./new-connection-sheet"
 import { StatCards } from "./stat-cards"
 import { SyncActivity } from "./sync-activity"
+
+// The dashboard can render before the forms, validators and dataset editor.
+const ConnectionOverlays = lazy(() =>
+  import("./connection-overlays").then((m) => ({ default: m.ConnectionOverlays }))
+)
+const NewConnectionSheet = lazy(() =>
+  import("./new-connection-sheet").then((m) => ({ default: m.NewConnectionSheet }))
+)
+const CredentialDialog = lazy(() =>
+  import("./connection-dialogs").then((m) => ({ default: m.CredentialDialog }))
+)
+
+const loading = <Spinner className="fixed left-1/2 top-1/2" aria-label="正在加载连接详情" />
 
 /**
  * `children` takes the place of the block's All Connections grid, under Sync
@@ -72,14 +84,9 @@ export function Connections({
   // A Connections mounted afresh starts on every environment, as it did when
   // the scope was its own state.
   useEffect(() => () => setConnectionsScope("all"), [])
-  // Seeded id + closed: the sheet mounts closed, so its first open animates.
-  const [sheet, setSheet] = useState<SheetState>({
-    connectionId: CONNECTIONS[0].id,
-    open: false,
-    tab: "overview",
-    datasetId: null,
-  })
-  const [newOpen, setNewOpen] = useState(false)
+  // Mount on first use and retain the closed state for exit motion and focus return.
+  const [sheet, setSheet] = useState<SheetState>()
+  const [newOpen, setNewOpen] = useState<boolean>()
   const [credential, setCredential] = useState<{
     id: string | null
     open: boolean
@@ -126,11 +133,11 @@ export function Connections({
 
   const handleSheetChange = useCallback(
     (patch: Partial<SheetState>) =>
-      setSheet((current) => ({ ...current, ...patch })),
+      setSheet((current) => current && { ...current, ...patch }),
     []
   )
   const closeSheet = useCallback(
-    () => setSheet((current) => ({ ...current, open: false })),
+    () => setSheet((current) => current && { ...current, open: false }),
     []
   )
   /** Openers outside the grid take focus back to the element that opened. */
@@ -279,37 +286,49 @@ export function Connections({
     <TooltipProvider>
       {page}
 
-      <ConnectionOverlays
-        connections={triaged}
-        allConnections={store.connections}
-        store={store}
-        sheet={sheet}
-        onSheetChange={handleSheetChange}
-        onCloseSheet={closeSheet}
-        onCredential={openCredential}
-        returnFocusRef={returnFocusRef}
-        onReturnFocusChange={setReturnFocus}
-      />
+      {sheet && (
+        <Suspense fallback={loading}>
+          <ConnectionOverlays
+            connections={triaged}
+            allConnections={store.connections}
+            store={store}
+            sheet={sheet}
+            onSheetChange={handleSheetChange}
+            onCloseSheet={closeSheet}
+            onCredential={openCredential}
+            returnFocusRef={returnFocusRef}
+            onReturnFocusChange={setReturnFocus}
+          />
+        </Suspense>
+      )}
 
-      <NewConnectionSheet
-        open={newOpen}
-        onOpenChange={setNewOpen}
-        takenNames={allNames}
-        counts={counts}
-        onCreate={handleCreate}
-        returnFocusRef={newReturnRef}
-      />
+      {newOpen !== undefined && (
+        <Suspense fallback={loading}>
+          <NewConnectionSheet
+            open={newOpen}
+            onOpenChange={setNewOpen}
+            takenNames={allNames}
+            counts={counts}
+            onCreate={handleCreate}
+            returnFocusRef={newReturnRef}
+          />
+        </Suspense>
+      )}
 
-      <CredentialDialog
-        connection={credentialConnection}
-        open={credential.open}
-        onOpenChange={(open) =>
-          setCredential((current) => ({ ...current, open }))
-        }
-        resolveReturnFocus={resolveCredentialReturn}
-        onRotate={rotateCredential}
-        onRenew={renewAuthorization}
-      />
+      {credential.id !== null && (
+        <Suspense fallback={loading}>
+          <CredentialDialog
+            connection={credentialConnection}
+            open={credential.open}
+            onOpenChange={(open) =>
+              setCredential((current) => ({ ...current, open }))
+            }
+            resolveReturnFocus={resolveCredentialReturn}
+            onRotate={rotateCredential}
+            onRenew={renewAuthorization}
+          />
+        </Suspense>
+      )}
     </TooltipProvider>
   )
 }

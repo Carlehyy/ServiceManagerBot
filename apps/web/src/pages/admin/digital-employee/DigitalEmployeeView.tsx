@@ -7,7 +7,7 @@ import { island } from '@/lib/island'
 import { ChatNoticeSlot, transcriptSpace, type NoticeTarget } from '../smart-routing/ChatNoticeSlot'
 import { type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation, formats } from './employeeExport'
-import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type RefObject } from 'react'
+import { Fragment, lazy, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type RefObject } from 'react'
 import { Quote, GitBranch, Search, ArrowUp, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -29,7 +29,6 @@ import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { EMPLOYEE_MESSAGE_LIMIT } from '../../../../../smbot/src/admin/employee-quick-input-contract'
 import { AskForm } from './AskForm'
-import { AIContent } from '@/components/ai-content/AIContent'
 import { EmployeeAvatar, EmployeeContactAvatar, employeeTone } from './EmployeeAvatar'
 import { isImage, MessageFile } from './MessageFile'
 import type { DigitalEmployeeAgent, DigitalEmployeeAsk, DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
@@ -129,6 +128,9 @@ function ThinkingStatus({ waiting, startedAt }: { waiting: boolean; startedAt: n
   </span>
 }
 
+// 名册与空会话不需要 Markdown、表格和图表解析器。等待模块时只显示 React 转义的文本。
+const AIContent = lazy(() => import('@/components/ai-content/AIContent').then(m => ({ default: m.AIContent })))
+
 /** 助手的一条回复：正文到达前显示等待状态，失败显示原因，被停止时保留停止前已生成的内容。 */
 function AssistantBody({ message, waiting, question }: { question?: string; message: DigitalEmployeeMessage; waiting: boolean }) {
   const shown = message.text
@@ -140,7 +142,9 @@ function AssistantBody({ message, waiting, question }: { question?: string; mess
   if (message.status === 'running') return <Bubble variant="muted" className={MESSAGE_WIDTH}><BubbleContent><ThinkingStatus startedAt={message.createdAt} waiting={waiting} /></BubbleContent></Bubble>
   return <Bubble variant="muted" className={MESSAGE_WIDTH}>
     <BubbleContent>
-      <AIContent text={shown} question={question} />
+      <Suspense fallback={<span className="whitespace-pre-wrap wrap-anywhere">{shown}</span>}>
+        <AIContent text={shown} question={question} />
+      </Suspense>
     </BubbleContent>
   </Bubble>
 }
