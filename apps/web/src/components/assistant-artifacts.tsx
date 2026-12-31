@@ -1,8 +1,9 @@
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { QRCodeCanvas } from 'qrcode.react'
 import { Badge } from '@/components/reui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ArtifactCard } from './file-preview/ArtifactCard'
+import { folderUrl, type FolderPreview } from './assistant-chat/folder'
 import type { AssistantMessage } from './assistant-context'
 
 const FilePreview = lazy(() => import('./file-preview/FilePreview').then(m => ({ default: m.FilePreview })))
@@ -10,7 +11,8 @@ export type Artifact = { id: string; series: string; name: string; version: numb
 type WorkingFile = { name: string; text: string }
 const resource = (id: string) => '/api/personal-assistant?artifact=' + encodeURIComponent(id)
 
-export function ReplyArtifact({ message, items, show }: {
+export function ReplyArtifact({ message, items, show, actions }: {
+  actions?: ReactNode
   message: AssistantMessage; items: Artifact[]; show: (id: string) => void
 }) {
   const content = message.content
@@ -19,7 +21,7 @@ export function ReplyArtifact({ message, items, show }: {
   if (!block) return null
   const item = items.find(i => i.id === block.id)
   if (!item) return <span className="text-xs text-muted-foreground">成果已删除或不可用</span>
-  return <ArtifactCard path={item.name} size={item.size} preview={() => show(item.id)}
+  return <ArtifactCard actions={actions} path={item.name} size={item.size} preview={() => show(item.id)}
     download={resource(item.id) + '&download=1'}>
     <Badge variant="secondary">{item.report ? '个人报告 · Markdown' : '个人工作文件'}</Badge><span>第 {item.version} 版</span>
   </ArtifactCard>
@@ -73,14 +75,17 @@ function LocalPreview({ file, docked, close }: { file: WorkingFile | { name: str
   return source ? <FilePreview path={file.name} docked={docked} url={source} previewUrl={source} close={close} /> : null
 }
 
-export function AssistantPreview({ item, items, file, media, initialPage, docked, choose, close }: {
+export function AssistantPreview({ item, items, file, media, initialPage, docked, choose, close, folder }: {
+  folder?: FolderPreview
   initialPage?: number
   media?: { id: string; name: string }
   item?: Artifact; items: Artifact[]; file?: WorkingFile | { name: string; image: Blob }; docked: boolean; choose: (id: string) => void; close: () => void
 }) {
   const previous = item && items.find(i => i.series === item.series && i.version === item.version - 1)
   return <Suspense fallback={<Skeleton className="min-h-0 flex-1" aria-label="打开预览" />}>
-    {media ? <FilePreview key={media.id + String(initialPage)} initialPage={initialPage} path={media.name} url={'/api/personal-assistant?media=' + encodeURIComponent(media.id)} docked={docked} close={close} />
+    {folder ? <FilePreview key={folderUrl(folder.entry)} path={folder.entry.path} url={folderUrl(folder.entry)}
+      previousUrl={folder.previous && folderUrl(folder.previous) + '&preview=1'} docked={docked} close={close} />
+      : media ? <FilePreview key={media.id + String(initialPage)} initialPage={initialPage} path={media.name} url={'/api/personal-assistant?media=' + encodeURIComponent(media.id)} docked={docked} close={close} />
       : item ? <FilePreview key={item.id} path={item.name} url={resource(item.id)} docked={docked} close={close}
       previousUrl={previous && resource(previous.id) + '&preview=1'}
       versions={items.filter(i => i.series === item.series)} selected={item.id} choose={choose} />

@@ -47,6 +47,8 @@
 
 想保留可下载的文档，可以让超级助理「生成一份周报.md 文件」，再在同一对话中要求修订。点回复下方的[成果卡片](docs/guides/personal-assistant-preview.md#文件成果和历史版本)预览、切换版本或下载。数字员工交付的图片、表格和 PDF 也可以直接打开。
 
+维护者[启用个人目录](docs/guides/configuration.md#超级助理个人目录)后，在「＋ → 工作文件 → 个人目录」上传表格、选择文件夹，对助理说「把工单目录里本月的 CSV 按部门汇总金额，生成月报.csv」。每个普通成员有独立目录，可跨会话下载成果、查看历史版本和还原误删文件。详见[使用与验收](docs/guides/personal-assistant-preview.md#个人目录)。
+
 [了解记忆与技能](docs/guides/personal-assistant-preview.md#主会话记忆和个人技能) · [跨会话跟进](docs/guides/personal-assistant-preview.md#跨对话跟进) · [委派任务](docs/guides/personal-assistant-preview.md#委派与上下文) · [按成员开通试用](docs/guides/configuration.md#超级助理按成员试用)
 
 在账户菜单打开[用户画像](docs/guides/personal-assistant-preview.md#用户画像)，可手动分析近期发言，也可选择自己的模型开启自动分析。数字员工和超级助理的不同会话里出现新的工作习惯时，入口会提醒你查看原文依据。

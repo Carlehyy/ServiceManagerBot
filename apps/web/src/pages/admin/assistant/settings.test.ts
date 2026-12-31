@@ -29,6 +29,17 @@ describe('个人助理设置保存', () => {
     expect(settingsChange(space, { ...draft, assistantName: ' 小金 ' }, true).dirty).toEqual([])
   })
 
+  it('启用目录后打开只读时取消待确认的目录操作，联合保存只提交一次，关闭只读不重做', () => {
+    const enabled = { ...space, folders: true }
+    const draft = settingsFor(enabled, true)
+    expect(settingsChange(enabled, draft, false).command).toEqual({ action: 'cancelFolderPlans', revision: 12 })
+    expect(settingsChange(enabled, { ...draft, assistantName: '小橙' }, false).command)
+      .toMatchObject({ action: 'memory', revision: 12, assistantName: '小橙', cancelFolderPlans: true })
+    expect(settingsChange(enabled, { ...draft, model: 'other' }, false).command)
+      .toMatchObject({ action: 'choose', revision: 12, modelRevision: 3, cancelFolderPlans: true })
+    expect(settingsChange(enabled, { ...draft, readOnly: false }, true).command).toBeNull()
+  })
+
   it.each(['小\u202e金', '小\u2069金', '小\u0001金', '小\u2028金', '名'.repeat(17)])('无效名称 %j 会拦截整份草稿', assistantName => {
     const draft = { ...settingsFor(space, false), assistantName, skill: '周报' }
     expect(settingsChange(space, draft)).toMatchObject({ invalidName: true, command: null, dirty: ['general', 'skill'] })

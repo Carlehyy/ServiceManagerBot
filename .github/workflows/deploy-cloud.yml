@@ -25,6 +25,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Check web UI conventions
         run: npx vitest run apps/web/src/ui-conventions.test.ts
+      - name: Check personal folder isolation on NTFS
+        run: npx vitest run apps/smbot/tests/assistant-folder --testTimeout=90000 --hookTimeout=90000
       - name: Verify task recovery and child cleanup on Windows
         run: npx vitest run apps/smbot-daemon/tests/turn-host.test.ts apps/smbot-daemon/tests/runtime-health.test.ts
       - run: npm run build:daemon

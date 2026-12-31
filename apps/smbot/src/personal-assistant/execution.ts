@@ -19,7 +19,8 @@ export async function executeTurn(
   task?: FollowUp,
   work?: { report: PracticeReport; memberId: number },
 ) {
-  const ordinary = !turn.report && !turn.file && !turn.explicit && !turn.simulateRateLimit
+  const folder = turn.providers.some(p => p.id === "folder")
+  const ordinary = !folder && !turn.report && !turn.file && !turn.explicit && !turn.simulateRateLimit
   const started = performance.now()
   const recall =
     ordinary && index
@@ -45,7 +46,7 @@ export async function executeTurn(
   const skills = [...turn.skills]
   if (method)
     skills.push({ name: method.topic, version: String(method.version), tools: [], instructions: method.instructions })
-  const pureDraft = !!method || (intentOf(turn.text).draft && /起草|草稿|草拟|帮我写/u.test(turn.text))
+  const pureDraft = !!method || (!folder && intentOf(turn.text).draft && /起草|草稿|草拟|帮我写/u.test(turn.text))
   const result = await respond({
     ...turn,
     skills,

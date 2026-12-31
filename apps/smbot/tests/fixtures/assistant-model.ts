@@ -241,6 +241,18 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
       ? JSON.parse(last.content)
       : undefined
   const plugin = () => {
+    // Exercise the real tool loop, including a second model call after listing.
+    if (messages.some((m: {role: string; content: string}) => m.role === "system" && m.content.includes("本轮仅处理本人个人目录"))) {
+      const dir = text.includes("工单") ? "工单" : ""
+      if (text.includes("删除")) return result ? "请核对删除清单。" :
+        { name: "trash_file", args: { path: "清单.csv" } }
+      if (text.includes("资料.pdf")) return result ? "收到选页。" : { name: "read_file", args: { path: "资料.pdf" } }
+      if (!result) return { name: "list_directory", args: { path: dir } }
+      if (/汇总/.test(text) && last.content.includes("entries")) return {
+        name: "summarize_table", args: { paths: ["工单/本月.csv"], groupBy: "部门", sum: "金额", output: "工单/月报.csv" },
+      }
+      return "已核对本次工具返回的数据。"
+    }
     const context = messages.find((m: {role:string})=>m.role==="user").content
     if (text === "故障排查怎么安排？")
       return messages.some((m: {role:string;content:string}) => m.role === "system" && m.content.includes("先复现故障"))

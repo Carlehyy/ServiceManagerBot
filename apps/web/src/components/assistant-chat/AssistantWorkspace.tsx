@@ -29,6 +29,11 @@ import type { Space, WorkspaceProps } from '../personal-assistant'
 import type { PageText } from './documentSelection'
 import { Attachment } from '@/components/uistacks/attachment'
 import { accepted, encodeFile, kind, MediaTray, mediaUrl } from './AssistantFiles'
+import { FolderPanel } from './FolderPanel'
+import { FolderDialog } from './FolderDialog'
+import { SaveCopy, type FolderTools } from './FolderOutputs'
+import { folderUrl, forTurn, leaf, pagedFile, parent, textFile as isTextFile, type FolderAction, type FolderEntry,
+  type FolderLocation, type FolderPreview, type FolderSelection } from './folder'
 import { AssistantComposer } from './AssistantComposer'
 import { AssistantWelcome } from './AssistantWelcome'
 import { AssistantTurn, RunningTurn } from './AssistantTurn'
@@ -88,8 +93,15 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   const [documents, setDocuments] = useState<{ id: string; pages?: PageText[] }[]>([])
   const [readingId, readDocument] = useState('')
   const reading = space?.media?.find(m => m.id === readingId)
-  const file = textFile || documents[0]?.id || ''
+  const [location, navigate] = useState<FolderLocation>({ tab: 'files', path: '' })
+  const [folderAction, editFolder] = useState<FolderAction>()
+  const [folder, setFolder] = useState<FolderSelection>()
+  const [picking, pickFolderPages] = useState(false)
+  const [folderRevision, reloadFolder] = useState(0)
+  const file = folder ? '个人目录' + (folder.entry.path ? ' / ' + folder.entry.path : '') : textFile || documents[0]?.id || ''
   function setFile(name: string) {
+    setFolder(undefined)
+    pickFolderPages(false)
     setTextFile(name)
     setDocuments([])
     readDocument('')
@@ -102,7 +114,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   const [uploading, setUploading] = useState<File>()
   const [failedFile, failFile] = useState<File[]>()
   const selectedMedia = documents.length > 0
-  const contextFile = selectedMedia ? documentContext(documents.map(d => ({
+  const contextFile = folder ? documentContext([{ name: file, pages: folder.pages }]) : selectedMedia ? documentContext(documents.map(d => ({
     name: space?.media?.find(m => m.id === d.id)?.name ?? '', pages: d.pages,
   }))) : space?.files.find(f => f.name === file)
   const [drafts, setDrafts] = useState(() => readDrafts(username))
@@ -132,7 +144,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   const running = task === 'send' || !!space?.run
   const busy = !!task || running || !!uploading
   const current = space?.rooms.find(r => r.id === room)
-  const [preview, setPreview] = useState<{ id?: string; name?: string; room?: string; image?: Blob; media?: string; initialPage?: number }>()
+  const [preview, setPreview] = useState<{ id?: string; name?: string; room?: string; image?: Blob; media?: string; initialPage?: number; folder?: FolderPreview }>()
   const docked = usePreviewDock(full)
   const artifacts = space?.artifacts ?? []
   const activePreview = !minimized && preview?.room === room && (pane === '对话' || pane === '文件')
@@ -141,7 +153,8 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
     : space?.files.find(item => item.name === preview?.name)
   const mediaPreview = activePreview ? space?.media?.find(item => item.id === preview?.media) : undefined
   const previewMedia = (media: string, initialPage?: number) => setPreview({ media, room, initialPage })
-  const showing = !!edition || !!localFile || !!mediaPreview
+  const folderPreview = activePreview && space?.folders ? preview?.folder : undefined
+  const showing = !!edition || !!localFile || !!mediaPreview || !!folderPreview
   const showEdition = (id: string) => { setPane('对话'); setPreview({ id, room }) }
   const draft = drafts.texts.get(current?.id ?? 'new') ?? ''
   function suggest(text: string) {
@@ -178,6 +191,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   const pendingCall = pendingRequest ? space?.pluginCalls?.find(c =>
     c.room === current?.id && c.requestId === pendingRequest && c.effect === 'write') : undefined
   const expiresAt = pendingCall?.status === 'pending' ? pendingCall.time + 600000 : undefined
+  // Plugin approval deadlines use the server's wall-clock timestamp. Recheck it on click after sleep.
   const [, refreshExpiry] = useState(0)
   useEffect(() => {
     if (!expiresAt) return
@@ -336,6 +350,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
         return
       }
       setSpace(next)
+      if (next.folders && (action === 'send' || action === 'decision')) reloadFolder(value => value + 1)
       if (next.projectChanged) window.dispatchEvent(new Event('smbot:projects-changed'))
       if (action === 'send') {
         setRoom(next.rooms[0]?.id)
@@ -375,6 +390,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
     const selected = files[0]
     if (!selected || busy || active.current) return
     failFile(undefined)
+    if (folder) return setError('请先移除本轮个人目录选择，再上传附件')
     if (plugin || following) return setError('请先移除已关联的插件或跟进事项')
     const extensions = accepted.split(',')
     if (files.some(f => !extensions.some(ext => f.name.toLowerCase().endsWith(ext)))) return setError('暂不支持这种文件格式')
@@ -446,6 +462,8 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   }
   function send(message = draft, ordinary = false) {
     if (!space?.model || busy || active.current || !message.trim()) return
+    if (folder && (!space.folders || selectedMedia || textFile || plugin || following))
+      return setError('请移除本轮个人目录选择，再重新选择范围')
     if (failedFile) return setError('请重试或移除上传失败的附件')
     if (documents.some(d => !space.media?.some(m => m.id === d.id))) return setError('附件已失效，请重新选择')
     if (selectedMedia && contextFile && new TextEncoder().encode(contextFile.text).length > 65536)
@@ -462,7 +480,8 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
     setDrafts(previous => ({ ...previous, pending: { ...turn } }))
     const selectedReport = !file && !plugin && !following && edition && /\.md$/i.test(edition.name) &&
       /(?:这份|该|这版|当前|正在看|打开的)(?:[^，。\n]{0,8})(?:报告|简报|周报|纪要|方案)/u.test(message) ? edition.id : undefined
-    void submit('send', { edition: selectedReport, taskId: !file && !plugin ? following?.id : undefined, installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: message, room: turn.room, file: !selectedMedia && file || undefined,
+    void submit('send', { edition: selectedReport, taskId: !file && !plugin ? following?.id : undefined, installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: message, room: turn.room, file: !selectedMedia && !folder && file || undefined,
+      ...(folder && forTurn(folder)),
       documents: selectedMedia ? documents : undefined, model: space.model, modelRevision: space.modelRevision })
   }
 
@@ -487,6 +506,33 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   useEffect(() => {
     if (space && briefRequest) interpretBrief(briefRequest)
   }, [space, briefRequest])
+
+  function chooseEntry(entry: FolderEntry) {
+    if (busy) return
+    if (plugin || following || selectedMedia || textFile || failedFile)
+      return toast.error('请先移除本轮附件、插件或跟进事项')
+    setError('')
+    setPreview(undefined)
+    setFolder({ entry })
+    setPane('对话')
+    requestAnimationFrame(() => composer.current?.focus())
+  }
+
+  function locate(entry: FolderEntry, open = entry.directory) {
+    navigate(open ? { tab: 'folder', path: entry.path }
+      : { tab: 'folder', path: parent(entry.path), locate: entry.path, version: entry.version })
+    changePane('文件')
+  }
+
+  const folders: FolderTools | undefined = space?.folders ? {
+    locate,
+    preview: entry => setPreview({ room, folder: { entry } }),
+    saveAs: !readOnly ? source => editFolder({ op: 'saveAs', path: location.path, source }) : undefined,
+    revise: !busy && !readOnly && !file && !plugin && !following && !draft && !failedFile ? entry => {
+      chooseEntry(entry)
+      suggest('请修订选中的文件，修改要求是')
+    } : undefined,
+  } : undefined
 
   function toggleFull() {
     setMode(full ? 'floating' : 'full')
@@ -554,6 +600,34 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
     </form>}
   </div>}</>
 
+  const attachments = <>
+    <Label htmlFor="private-file">工作文件</Label>
+    <Input id="private-file" type="file" multiple accept={accepted} disabled={busy || !!folder} onChange={e => { if (e.target.files?.length) receive(e.target.files); e.target.value = '' }} />
+    <p className="text-xs text-muted-foreground">图片、PDF、DOCX、XLSX、PPTX 每轮可选 5 份，每次上传共 8 MiB 以内。UTF-8 文本、CSV、TSV、JSON、MD 单独使用，最多 64 KiB。可拖入对话或粘贴截图。</p>
+    {space.media?.map(m => <div key={m.id} className="flex min-w-0 items-center gap-1">
+      <Button type="button" size="sm" className="min-w-0 flex-1 justify-start" disabled={busy || !!plugin || !!following || !!folder}
+        variant={documents.some(d => d.id === m.id) ? 'secondary' : 'ghost'} onClick={() => {
+          if (textFile) return toast.error('请先移除本轮文本文件')
+          if (documents.length >= 5 && !documents.some(d => d.id === m.id)) return toast.error('每轮最多选择五份图片或文档')
+          addMedia([m.id])
+        }}>
+        <span className="truncate">{m.name}</span></Button>
+      <Button type="button" size="icon-sm" variant="ghost" aria-label={'预览 ' + m.name} onClick={() => previewMedia(m.id)}><Eye /></Button>
+      <Button size="icon-sm" variant="ghost" asChild><a href={mediaUrl(m.id) + '&download=1'} download={m.name} aria-label={'下载 ' + m.name}><Download /></a></Button>
+      {folders?.saveAs && <SaveCopy busy={busy} save={folders.saveAs} source={{ source: 'media', id: m.id, name: m.name }} />}
+      <Remove title={m.name} busy={busy} remove={() => void submit('detach', { id: m.id })} />
+    </div>)}
+    {space.files.map(f => <div key={f.name} className="flex items-center gap-1">
+      <Button type="button" size="sm" className="min-w-0 flex-1 justify-start" disabled={busy || !!folder} variant={file === f.name ? 'secondary' : 'ghost'} onClick={() => { if (selectedMedia) return toast.error('请先移除本轮图片或文档'); setFile(f.name); setPane('对话') }}><span className="truncate">{f.name}</span></Button>
+      <Button type="button" size="icon-sm" variant="ghost" aria-label={'预览 ' + f.name} onClick={() => {
+        const latest = artifacts.filter(item => item.name === f.name).at(-1)
+        setPreview(latest ? { id: latest.id, room } : { name: f.name, room })
+      }}><Eye /></Button>
+      <Button type="button" size="icon-sm" variant="ghost" aria-label={'下载' + f.name} onClick={() => download(f)}><Download /></Button>
+      {folders?.saveAs && <SaveCopy busy={busy} save={folders.saveAs} source={{ source: 'file', id: f.name, name: f.name }} />}
+      <Remove title={f.name} busy={busy} remove={() => void submit('remove', { name: f.name })} />
+    </div>)}
+  </>
   const layout = (name: string) => 'min-h-0 min-w-0 flex-col gap-3 ' + (pane === name ? 'flex' : full && name !== '文件' ? 'hidden lg:flex' : 'hidden')
   const back = <div className={full ? 'lg:hidden' : undefined}>
     <Button type="button" size="sm" variant="ghost" onClick={() => changePane('对话')}><ArrowLeft data-icon="inline-start" />返回对话</Button>
@@ -632,14 +706,14 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
                           room={current.id} username={username} full={full} last={last} archived={!!earlier}
                           busy={busy} readOnly={readOnly} resume={resumeComputer}
                           ticket={!busy && last && !minimized && pane === '对话' && space.model ? m.computerNext : undefined}
-                          privateChat={last && !!current.chatPreview} pending={last && !!current.pending}
+                          folderPreview={last && !!current.folderPreview} privateChat={last && !!current.chatPreview} pending={last && !!current.pending}
                           expired={expired()} decide={async accept => {
                             // A background tab may not have received the expiry timer yet.
                             if (accept && readOnly) return
                             if (accept && expired()) return refreshExpiry(n => n + 1)
-                            await submit('decision', { room: current.id, accept })
+                            await submit('decision', { room: current.id, accept, ...(current.folderPreview && { readOnly }) })
                           }}
-                          media={space.media} previewMedia={previewMedia}
+                          media={space.media} previewMedia={previewMedia} folders={folders}
                           choose={!file && !plugin && !following && !draft && !readOnly ? (text, item) => {
                             if (artifacts.some(a => a.series === item.series && a.version > item.version)
                               || !space.files.some(f => f.name === item.name)) return toast.error('请先选择最新版本')
@@ -681,9 +755,25 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
               setDocuments(list => list.map(d => d.id === reading.id ? { id: d.id, pages: pages.length ? pages : undefined } : d))
               readDocument('')
             }} /></Suspense>}
+          {folder && !folder.entry.directory && !running && !isTextFile(folder.entry.path) &&
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <Button type="button" size="sm" variant="ghost" onClick={() => setPreview({ room, folder: { entry: folder.entry } })}>
+                <Eye />预览
+              </Button>
+              {pagedFile(folder.entry.path) && <Button type="button" variant="outline" size="sm" disabled={busy}
+                onClick={() => pickFolderPages(true)}>{folder.pages?.length ? '已选 ' + folder.pages.length + ' 页' : '选择页码'}</Button>}
+              {!folder.pages?.length && <span className="text-xs text-muted-foreground">仅预览，模型未读取原件</span>}
+            </div>}
+          {picking && folder && <Suspense fallback={<Spinner />}><DocumentIntake
+            item={{ id: folder.entry.version, name: leaf(folder.entry.path) }} previous={folder.pages}
+            previewUrl={folderUrl(folder.entry) + '&preview=1'} close={() => pickFolderPages(false)}
+            confirm={pages => {
+              setFolder({ entry: folder.entry, pages: pages.length ? pages : undefined })
+              pickFolderPages(false)
+            }} /></Suspense>}
           <AssistantComposer input={composer} full={full} busy={busy} running={running} readOnly={readOnly}
             model={space.model} name={assistantName} draft={draft} edit={setDraft} send={() => send()} stop={() => void stop()}
-            file={selectedMedia ? '' : file} hasMedia={!!selectedMedia} toggleFiles={() => changePane(pane === '文件' ? '对话' : '文件')} removeFile={() => setFile('')}
+            file={selectedMedia ? '' : file} folder={!!folder} hasMedia={!!selectedMedia} toggleFiles={() => changePane(pane === '文件' ? '对话' : '文件')} removeFile={() => setFile('')}
             computer={() => openComputer(true)} plugins={space.plugins} plugin={plugin} selectPlugin={setPlugin}
             follow={following?.text} removeFollow={() => setFollow(undefined)}
             context={<AssistantContext summary={current?.summary} summarized={current?.summarized}
@@ -696,32 +786,22 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
         </section>
         <section aria-label="工作文件" className={showing && docked ? 'hidden' : layout('文件') + ' overflow-auto' + (full ? ' lg:border-l lg:pl-4' : '')}>
           {back}
-          <Label htmlFor="private-file">工作文件</Label>
-          <Input id="private-file" type="file" multiple accept={accepted} disabled={busy} onChange={e => { if (e.target.files?.length) receive(e.target.files); e.target.value = '' }} />
-          <p className="text-xs text-muted-foreground">图片、PDF、DOCX、XLSX、PPTX 每轮可选 5 份，每次上传共 8 MiB 以内。UTF-8 文本、CSV、TSV、JSON、MD 单独使用，最多 64 KiB。可拖入对话或粘贴截图。</p>
-          {space.media?.map(m => <div key={m.id} className="flex min-w-0 items-center gap-1">
-            <Button type="button" size="sm" className="min-w-0 flex-1 justify-start" disabled={busy || !!plugin || !!following}
-              variant={documents.some(d => d.id === m.id) ? 'secondary' : 'ghost'} onClick={() => {
-                if (textFile) return toast.error('请先移除本轮文本文件')
-                if (documents.length >= 5 && !documents.some(d => d.id === m.id)) return toast.error('每轮最多选择五份图片或文档')
-                addMedia([m.id])
-              }}>
-              <span className="truncate">{m.name}</span></Button>
-            <Button type="button" size="icon-sm" variant="ghost" aria-label={'预览 ' + m.name} onClick={() => previewMedia(m.id)}><Eye /></Button>
-            <Button size="icon-sm" variant="ghost" asChild><a href={mediaUrl(m.id) + '&download=1'} download={m.name} aria-label={'下载 ' + m.name}><Download /></a></Button>
-            <Remove title={m.name} busy={busy} remove={() => void submit('detach', { id: m.id })} />
-          </div>)}
-          {space.files.map(f => <div key={f.name} className="flex items-center gap-1">
-            <Button type="button" size="sm" className="min-w-0 flex-1 justify-start" disabled={busy} variant={file === f.name ? 'secondary' : 'ghost'} onClick={() => { if (selectedMedia) return toast.error('请先移除本轮图片或文档'); setFile(f.name); setPane('对话') }}><span className="truncate">{f.name}</span></Button>
-            <Button type="button" size="icon-sm" variant="ghost" aria-label={'预览 ' + f.name} onClick={() => {
-              const latest = artifacts.filter(item => item.name === f.name).at(-1)
-              setPreview(latest ? { id: latest.id, room } : { name: f.name, room })
-            }}><Eye /></Button>
-            <Button type="button" size="icon-sm" variant="ghost" aria-label={'下载' + f.name} onClick={() => download(f)}><Download /></Button>
-            <Remove title={f.name} busy={busy} remove={() => void submit('remove', { name: f.name })} />
-          </div>)}
+          {folders ? <FolderPanel key={folderRevision} session={{ username, readOnly }} location={location}
+            navigate={navigate} edit={editFolder} select={chooseEntry} busy={busy}
+            preview={value => setPreview({ room, folder: value })} active={pane === '文件' && !minimized}>
+            {attachments}
+          </FolderPanel> : attachments}
         </section>
-        {showing && <AssistantPreview media={mediaPreview} initialPage={preview?.initialPage} item={edition} items={artifacts} file={localFile} docked={docked}
+        {folders && !minimized && folderAction && <FolderDialog session={{ username, readOnly }} action={folderAction} busy={busy}
+          close={() => { editFolder(undefined); reloadFolder(value => value + 1) }} saved={(entry, conflict) => {
+            editFolder(undefined)
+            reloadFolder(value => value + 1)
+            if (conflict) toast.warning('原件已更改，已另存为 ' + entry.path)
+            else toast.success((folderAction.op === 'trash' ? '已移入回收站 ' : '已保存 ') + entry.path)
+            if (folderAction.op === 'trash') navigate({ tab: 'folder', path: location.path })
+            else locate(entry, false)
+          }} />}
+        {showing && <AssistantPreview folder={folderPreview} media={mediaPreview} initialPage={preview?.initialPage} item={edition} items={artifacts} file={localFile} docked={docked}
           choose={id => setPreview({ id, room })} close={() => setPreview(undefined)} />}
       </div>
     </div>

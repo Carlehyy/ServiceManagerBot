@@ -35,6 +35,11 @@ const message = z.strictObject({
   qrCode: z.string().min(1).max(1024).optional(),
   fallbackLabel: z.string().max(512).optional(),
   drill: z.strictObject({ simulated: z.boolean(), primary: z.string().max(512) }).optional(),
+  folderFiles: z.array(z.strictObject({
+    path: z.string().max(480), directory: z.boolean(), size: z.int().nonnegative(),
+    version: z.string().min(1).max(256), modified: z.number(),
+  })).max(20).optional(),
+  folderSteps: z.array(z.string().max(1200)).max(48).optional(),
   calls: z.array(z.string().max(64)).max(48).optional(),
   preference: z.boolean().optional(),
   executor: z.strictObject({ name: z.string().min(1).max(512), shared: z.boolean() }).optional(),

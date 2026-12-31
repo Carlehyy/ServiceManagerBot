@@ -2,7 +2,7 @@ import type { SectionId } from './SettingsNavigation'
 import type { Space } from '@/components/personal-assistant'
 
 type Profile = Pick<Space, 'assistantName' | 'model' | 'fallback' | 'memories' | 'skill' | 'indexing' | 'chatSummaries' | 'chatReplies'>
-type Baseline = Profile & Pick<Space, 'memory' | 'modelRevision' | 'revision'>
+type Baseline = Profile & Pick<Space, 'memory' | 'modelRevision' | 'revision' | 'folders'>
 export type Settings = Profile & { readOnly: boolean }
 
 export function settingsFor(space: Profile, readOnly: boolean): Settings {
@@ -38,9 +38,14 @@ export function settingsChange(space: Baseline, settings: Settings, readOnly = s
   const persistent = dirty.length > 0
   if (settings.readOnly !== readOnly && !dirty.includes('general')) dirty.unshift('general')
   const common = { revision: space.revision, assistantName, skill: settings.skill, indexing, chatReplies, chatSummaries, memories }
-  const command = !persistent || invalid || invalidName || missingModel ? null : changedModel
-    ? { ...common, action: 'choose', model: settings.model, fallback: settings.fallback, modelRevision: space.modelRevision }
-    : { ...common, action: 'memory', memory: memories ? undefined : space.memory }
+  // The temporary preference stays local. Retire pending personal-folder writes atomically with any saved settings.
+  const cancel = space.folders && !readOnly && settings.readOnly
+  const changes = cancel ? { ...common, cancelFolderPlans: true } : common
+  const command = invalid || invalidName || missingModel ? null : !persistent
+    ? cancel ? { action: 'cancelFolderPlans', revision: space.revision } : null
+    : changedModel
+      ? { ...changes, action: 'choose', model: settings.model, fallback: settings.fallback, modelRevision: space.modelRevision }
+      : { ...changes, action: 'memory', memory: memories ? undefined : space.memory }
   return { invalid, invalidName, missingModel, dirty, memorySize, command }
 }
 

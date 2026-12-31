@@ -1,5 +1,6 @@
 import { lazy, useState, Suspense, type ReactNode } from 'react'
 import { Pause, Play, ClipboardList, Copy, FileClock, FolderKanban, Mail, Wrench } from 'lucide-react'
+import { FolderOutputs, SaveCopy, type FolderTools } from './FolderOutputs'
 import { MessageAttachment } from './AssistantFiles'
 import type { Space } from '../personal-assistant'
 import { AssistantProcess, FileChoices } from './AssistantProcess'
@@ -97,13 +98,14 @@ type TurnProps = {
   privateChat: boolean; pending: boolean; expired: boolean; decide: (accept: boolean) => Promise<void>
   submit: (action: string, args: object) => Promise<void>; resume: (ticket: string) => void
   calls?: Call[]; artifacts: Artifact[]; show: (id: string) => void; showImage: (image: Blob) => void
+  folders?: FolderTools; folderPreview?: boolean
   media?: Space['media']; previewMedia?: (id: string, page?: number) => void
   choose?: (text: string, artifact: Artifact) => void
   navigate: () => void; brief: (value: NonNullable<AssistantMessage['references']>['brief']) => void
 }
 
 export function AssistantTurn({ message: m, question, room, username, full, last, archived, busy, readOnly, ticket,
-  privateChat, pending, expired, decide, submit, resume, calls, artifacts, show, showImage, navigate, brief, choose, media, previewMedia }: TurnProps) {
+  privateChat, pending, expired, decide, submit, resume, calls, artifacts, show, showImage, navigate, brief, choose, media, previewMedia, folders, folderPreview }: TurnProps) {
   const [source, showSource] = useState(false)
   const file = artifacts.find(a => a.id === m.content?.blocks?.find(block => block.type === 'file')?.id)
   if (m.role === 'user') return <div className="flex min-w-0 flex-col items-end gap-2">
@@ -111,7 +113,7 @@ export function AssistantTurn({ message: m, question, room, username, full, last
     <Message role="user" className="w-full" content={m.text} />
   </div>
   const plugins = m.requestId ? calls?.filter(c => c.room === room && c.requestId === m.requestId) : undefined
-  const body = privateChat ? <div className="whitespace-pre-wrap wrap-anywhere">{m.text}</div>
+  const body = privateChat || folderPreview ? <div className="whitespace-pre-wrap wrap-anywhere">{m.text}</div>
     : <AssistantMessageBody message={m} question={question} />
   const references = m.references
   const count = references ? references.rows.length + Number(!!references.brief) : 0
@@ -121,9 +123,10 @@ export function AssistantTurn({ message: m, question, room, username, full, last
         <span className="wrap-anywhere">执行助手 · {m.executor.name}</span>
         {m.executor.shared && <Badge variant="outline">共享</Badge>}
       </div>}
-      {!!m.calls?.length && !privateChat && !plugins?.length && <AssistantProcess calls={m.calls} pending={pending} />}
+      {(!!m.calls?.length || !!m.folderSteps?.length) && !privateChat && !plugins?.length &&
+        <AssistantProcess calls={m.calls ?? []} folderSteps={m.folderSteps} pending={pending} />}
       {plugins?.map(row => <AssistantTool key={row.id} row={row} detail />)}
-      {pending ? <AssistantApproval privateChat={privateChat} expired={expired} busy={busy} readOnly={readOnly} decide={decide}>
+      {pending ? <AssistantApproval privateChat={privateChat} expired={expired || !!(folderPreview && !folders)} busy={busy} readOnly={readOnly} decide={decide}>
         <Bubble variant="ghost" className="w-full">{body}</Bubble>
       </AssistantApproval> : file && m.duplicateArtifact && !privateChat ? <>
         <p>已生成 {file.name}，可预览或下载。</p>
@@ -140,7 +143,10 @@ export function AssistantTurn({ message: m, question, room, username, full, last
           <AssistantSources key={m.requestId} references={references} navigate={navigate} open={brief} />
         </Suspense>
       </CitationRow>}
-      {m.content && <ReplyArtifact message={m} items={artifacts} show={show} />}
+      {m.content && <ReplyArtifact message={m} items={artifacts} show={show}
+        actions={file && folders?.saveAs && <SaveCopy busy={busy} save={folders.saveAs}
+          source={{ source: 'artifact', id: file.id, name: file.name }} />} />}
+      {!!m.folderFiles?.length && <FolderOutputs items={m.folderFiles} tools={folders} />}
       {file && choose && last && !archived && !pending && !busy && !privateChat && <FileChoices choose={text => choose(text, file)} />}
       {last && question && <EventLinks question={question} navigate={navigate} />}
       {m.qrCode && <ReplyQr key={m.requestId} value={m.qrCode} show={showImage} />}

@@ -7,6 +7,9 @@ import { existsSync } from "node:fs"
 import { teamChatStore } from "../admin/team-chat.js"
 import { chatReceipt, privateMessage, teamChatProvider } from "./team-chat.js"
 import { ChatDigests } from "./chat-digests.js"
+import { folderRoot, folderApi, folderTarget, folderPages, personalFolderRequest, checkSelection } from "./folder-api.js"
+import { FolderStore } from "./folder-store.js"
+import { folderTurn } from "./folder-tools.js"
 import { turnScope } from "./action-scope.js"
 import { DailyBriefs, briefAction, briefQuery } from "./briefs.js"
 import { assistantAccess, eventBrief } from "./routing.js"
@@ -24,7 +27,7 @@ import {
 } from "./reflection.js"
 import { observe, report, versionReport, canConfirm } from "./quality.js"
 import { executeTurn } from "./execution.js"
-import { space, storedSpace, recover, revision, memory, skill, assistantName } from "./workspace.js"
+import { space, storedSpace, recover, folderRecovery, revision, memory, skill, assistantName } from "./workspace.js"
 import { trainingQueue } from "./training.js"
 import { correctMethod, changeSkill, recordFeedback, skillChange, withdraw } from "./learning.js"
 import { Hindsight, configureIndex } from "./hindsight.js"
@@ -42,7 +45,7 @@ import {
 } from "./harness.js"
 import { AssistantActivity } from "./activity.js"
 import { fitReply, History, room } from "./history.js"
-import { Registry, TurnError, type Extensions, type Provider } from "./registry.js"
+import { Registry, TurnError, type Extensions, type Plan, type Provider } from "./registry.js"
 import { Scheduler } from "./scheduler.js"
 import { estimate } from "./context.js"
 import { memberSkills, connectExtensions } from "./extensions.js"
@@ -93,6 +96,7 @@ const command = z.discriminatedUnion("action", [
   z.strictObject({
     ...mutation,
     action: z.literal("choose"),
+    cancelFolderPlans: z.literal(true).optional(),
     model: z.string().max(80),
     fallback: z.string().min(1).max(80).optional(),
     modelRevision: revision,
@@ -107,6 +111,7 @@ const command = z.discriminatedUnion("action", [
   z.strictObject({
     ...mutation,
     action: z.literal("memory"),
+    cancelFolderPlans: z.literal(true).optional(),
     memory: memory.optional(),
     memories: edits.optional(),
     indexing: z.boolean().optional(),
@@ -125,7 +130,8 @@ const command = z.discriminatedUnion("action", [
   z.strictObject({ ...mutation, action: z.literal("detach"), id: z.uuid() }),
   z.strictObject({ ...mutation, action: z.literal("upload"), file: workspaceFile }),
   z.strictObject({ ...mutation, action: z.literal("remove"), name: fileName }),
-  z.strictObject({ ...mutation, action: z.literal("decision"), room: z.uuid(), accept: z.boolean() }),
+  z.strictObject({ ...mutation, action: z.literal("cancelFolderPlans") }),
+  z.strictObject({ ...mutation, action: z.literal("decision"), readOnly: z.boolean().optional(), room: z.uuid(), accept: z.boolean() }),
   z.strictObject({ ...mutation, action: z.literal("assignment"), room: z.uuid(), accept: z.boolean() }),
   z.strictObject({ ...mutation, action: z.literal("forget"), room: z.uuid() }),
   z.strictObject({
@@ -139,6 +145,8 @@ const command = z.discriminatedUnion("action", [
     readOnly: z.boolean().optional(),
     room: z.uuid().optional(),
     text: z.string().trim().min(1).max(4096),
+    folder: folderTarget.optional(),
+    folderPages: folderPages.optional(),
     documents: z.array(z.strictObject({
       id: z.uuid(),
       pages: z.array(z.strictObject({ page: z.int().positive().max(120), text: z.string().min(1).max(65536) })).min(1).max(120).optional(),
@@ -162,7 +170,9 @@ export function registerAssistant(
   access = assistantAccess("isolated")!,
   observeTurn?: (id: number, room: string, request: string) => void,
   daemon?: Pick<AcpDaemonService, "personalComputers" | "computer">,
+  workspaceRoot?: string,
 ) {
+  const root = folderRoot(workspaceRoot, access.mode)
   const projects = projectAccess(app, auth, runtimeDataPath(baseDir, "projects", access.mode), "超级助理")
   const briefs = routing && new DailyBriefs(routing.store.db, projects,
     id => access.allows(id) ? auth.pluginIdentity(id)?.owner : undefined)
@@ -220,11 +230,11 @@ export function registerAssistant(
   })
   const office = new OfficePreview(false)
   app.addHook("onClose", () => office.close())
-  // Keep the normal chat request limit. Only the upload endpoint accepts large bodies.
-  for (const uploading of [false, true]) app.route({
-    method: uploading ? "POST" : ["GET", "POST"],
-    url: uploading ? path + "/attachments" : path,
-    bodyLimit: uploading ? 12 * 1024 * 1024 : 512 * 1024,
+  // Only endpoints that accept file uploads need large bodies.
+  for (const endpoint of ["", "/attachments", "/folders"]) app.route({
+    method: endpoint === "/attachments" ? "POST" : ["GET", "POST"],
+    url: path + endpoint,
+    bodyLimit: endpoint ? 12 * 1024 * 1024 : 512 * 1024,
     async handler(req, reply) {
       const token = req.sessionToken,
         user = req.authUser
@@ -249,7 +259,19 @@ export function registerAssistant(
       const owner = auth.pluginIdentity?.(id)?.owner
       const artifacts = new Artifacts(directoryPath, id)
       const storage = new AttachmentStore(directoryPath, id)
-      if (uploading !== ((req.body as { action?: unknown } | undefined)?.action === "attach"))
+      const currentSpace = () => {
+        if (!owner || !valid() || auth.pluginIdentity(id)?.owner !== owner) return
+        const d = read(id)
+        return d?.version === 2 && d.owner === owner ? d : undefined
+      }
+      if (endpoint === "/folders") {
+        if (!root || !owner) return deny(403, "个人目录未启用")
+        return folderApi(req, reply, {
+          username: user.username, current: currentSpace, busy: () => busy.has(id),
+          open: () => new FolderStore(root, id, owner), office, artifacts, attachments: storage,
+        })
+      }
+      if ((endpoint === "/attachments") !== ((req.body as { action?: unknown } | undefined)?.action === "attach"))
         return deny(400, "请选择对应的附件操作")
       if (req.method === "GET") {
         const query = req.query as Record<string, unknown>
@@ -363,6 +385,12 @@ export function registerAssistant(
       const sources = new ReplySources(directoryPath, id, owner)
       const history = new History(directoryPath, id)
       const providers: Provider[] = []
+      let store: FolderStore | undefined
+      const personal = () => {
+        if (!root || !owner || !currentSpace()) throw new TurnError("个人目录不可用，请重新打开助手。")
+        return store ??= new FolderStore(root, id, owner)
+      }
+      const receipts = (request: string, plan?: Plan) => folderRecovery(personal, request, plan)
       let qrCode: string | undefined
       let snapshot: ReturnType<NonNullable<Extensions["forMember"]>> | undefined
       try {
@@ -482,6 +510,7 @@ export function registerAssistant(
                 sources: sources.map(({ room, request }) => ({ room, request })),
               }),
             ),
+            folders: !!root && !!owner && d.owner === owner,
             indexing: !!d.index?.enabled,
             indexStatus: hindsight.status(d.index),
             run: active && {
@@ -514,6 +543,7 @@ export function registerAssistant(
               })),
               summarized: cursor?.pages === (room.pages ?? 0) ? cursor.offset : 0,
               ...((pending || plan) && !committing && { pending: true }),
+              ...(plan?.provider === "folder" && !committing && { folderPreview: true }),
               ...(plan?.provider === "team_chat" && !committing && { chatPreview: true }),
             })),
             artifacts: editions.map(({ id, name, series, version, text }) =>
@@ -565,7 +595,7 @@ export function registerAssistant(
           }
           if (!busy.has(id) && (doc.run || doc.rooms.some((r) => r.committing))) {
             recover(doc, history, plan => plan.provider === "team_chat"
-              ? chatReceipt(chat(), id, plan) : projectReceipt(projects(id), plan), owner ? id : undefined)
+              ? chatReceipt(chat(), id, plan) : projectReceipt(projects(id), plan), owner ? id : undefined, receipts)
             rotate(doc, history)
             spaces.write(id, space.parse(doc))
           }
@@ -626,9 +656,20 @@ export function registerAssistant(
           if (state.chatSince !== undefined && owner) chatSince.set(id, { owner, since: state.chatSince, replySince: state.replySince })
           else chatSince.delete(id)
         }
+        if (cmd.action === "cancelFolderPlans" || ("cancelFolderPlans" in cmd && cmd.cancelFolderPlans)) {
+          for (const r of doc.rooms) {
+            if (r.plan?.provider !== "folder") continue
+            const answer = r.messages.at(-1)!
+            settle(answer, r.plan, 0, "cancelled")
+            answer.text = "已开启临时只读，个人目录变更已取消。"
+            delete r.plan
+          }
+        }
         if (cmd.action === "assignment" || cmd.action === "decision") {
           const current = doc.rooms.find((r) => r.id === cmd.room)
           const answer = current?.messages.at(-1)
+          if (current?.plan?.provider === "folder" && (cmd.action !== "decision" ||
+              (cmd.accept && (!root || cmd.readOnly !== false || !currentSpace())))) return conflict()
           if (cmd.action === "assignment" && (current?.plan?.provider.startsWith("pi") || current?.plan?.provider === "team_chat")) return conflict()
           if (!current || current.committing || (!current.pending && !current.plan) || answer?.role !== "assistant")
             return conflict()
@@ -644,8 +685,16 @@ export function registerAssistant(
                   const check = () => {
                     if (!valid() || signal.aborted) throw Error("cancelled")
                   }
-                  await connect(state, signal, check, current.id, plan.provider, answer.requestId)
-                  return new Registry(providers, check, signal).commit(plan, (done, receipt) => {
+                  const approval = plan.provider === "folder" ? folderTurn(personal(), {
+                    text: current.messages.at(-2)!.text, requestId: plan.id, readOnly: false,
+                    check: () => {
+                      check()
+                      if (currentSpace()?.revision !== state.revision) throw new TurnError("账号或会话已变更。")
+                    },
+                  }) : undefined
+                  if (approval) providers.push(approval.provider)
+                  else await connect(state, signal, check, current.id, plan.provider, answer.requestId)
+                  const message = await new Registry(providers, check, signal).commit(plan, (done, receipt) => {
                     current.applied = done
                     status = receipt
                     if (answer.outcome) {
@@ -654,6 +703,11 @@ export function registerAssistant(
                     }
                     save()
                   })
+                  if (approval) {
+                    answer.folderSteps = [...(answer.folderSteps ?? []), ...approval.traces].slice(-48)
+                    answer.folderFiles = approval.files.filter((f, i) => !f.directory && plan.steps[i]?.tool !== "trash_file")
+                  }
+                  return message
                 })
                 projectChanged = plan.provider === "projects"
                 if (projectChanged) status = projectReceipt(projects(id), plan) ? "applied" : "uncertain"
@@ -666,12 +720,19 @@ export function registerAssistant(
                 status = "applied"
               }
             } catch (e) {
-              if (plan) extensions.end?.(id, plan.id, "failed")
+              if (plan && plan.provider !== "folder") extensions.end?.(id, plan.id, "failed")
               status = plan?.provider === "projects" || plan?.provider === "memory" ? "rejected" : "uncertain"
+              if (plan?.provider === "folder") {
+                const saved = receipts(plan.id, plan)
+                Object.assign(answer, saved)
+                current.applied = Math.max(current.applied ?? 0, saved.folderSteps.length)
+                if (current.applied === plan.steps.length) status = "applied"
+              }
               if (plan?.provider === "team_chat") {
                 try { status = chatReceipt(chat(), id, plan) ? "applied" : "rejected" } catch { status = "uncertain" }
               }
-              answer.text = status === "applied" ? "已在「团队沟通」发送私聊。" :
+              answer.text = status === "applied" ? (plan?.provider === "folder"
+                ? "已核对个人目录变更回执。" : "已在「团队沟通」发送私聊。") :
                 e instanceof TurnError
                   ? e.message
                   : e instanceof ProjectError
@@ -683,7 +744,7 @@ export function registerAssistant(
             delete current.applied
             delete current.committing
           } else {
-            if (current.plan) extensions.end?.(id, current.plan.id, "cancelled")
+            if (current.plan && current.plan.provider !== "folder") extensions.end?.(id, current.plan.id, "cancelled")
             settle(answer, current.plan, 0, "cancelled")
             answer.text = current.plan?.provider === "team_chat" ? "已取消，未发送私聊。" : "已取消，未执行变更。"
           }
@@ -813,6 +874,17 @@ export function registerAssistant(
           if (doc.main === cmd.room) doc.main = doc.rooms[0]?.id
         }
         if (cmd.action === "send") {
+          if (!root && (cmd.folder || cmd.folderPages || /个人目录/u.test(cmd.text)))
+            return deny(403, "个人目录未启用，未转交其他工具。")
+          const folderMode = !!cmd.folder || !!cmd.folderPages || (!!root && personalFolderRequest(cmd.text))
+          if (folderMode) {
+            if (!cmd.requestId || (cmd.folderPages && !cmd.folder)) return deny(400, "请刷新后重新选择个人目录文件")
+            if (cmd.file || cmd.documents || cmd.edition || selected || cmd.taskId || cmd.resumeComputer || cmd.simulateRateLimit ||
+                /电脑|配对设备|数字员工|委派|委托|插件|脚本|执行命令|终端|PowerShell|\bbash\b/iu.test(cmd.text))
+              return deny(409, "请单独指定个人目录任务，电脑、插件、委派和附件请分开发送。")
+            const source = personal()
+            if (cmd.folder) checkSelection(source, cmd.folder, cmd.folderPages)
+          }
           const config = catalog(id)
           const available = choices(config)
           const model = available.find((m) => m.id === cmd.model)
@@ -850,7 +922,7 @@ export function registerAssistant(
             try { previous = computers.completed(computerMember, ids, cmd.requestId) }
             catch { return deny(409, "原步骤尚未成功、结果不完整或授权已变化，已暂停。请核对操作卡。") }
           }
-          const isolated = cmd.readOnly && !file && !selected
+          const isolated = !folderMode && cmd.readOnly && !file && !selected
           if (cmd.simulateRateLimit && (!isolated || !cmd.requestId || cmd.room || !fallback))
             return deny(422, "请配置备用模型后，在无附件、无插件的新只读对话中发起限流演练。")
           // The ordinary next turn gets a receipt only. Its routing and context
@@ -867,7 +939,7 @@ export function registerAssistant(
           const continuation = state.tasks?.find((t) => cmd.taskId === t.id && !t.done)
           if (cmd.taskId && (!continuation || selected || file || cmd.simulateRateLimit)) return conflict()
           if (current.plan) {
-            extensions.end?.(id, current.plan.id, "cancelled")
+            if (current.plan.provider !== "folder") extensions.end?.(id, current.plan.id, "cancelled")
             supersede(current.messages.at(-1))
           }
           if (cmd.requestId) {
@@ -876,7 +948,10 @@ export function registerAssistant(
             rotate(state, history, current.id)
             if (Buffer.byteLength(JSON.stringify(state)) > 1472 * 1024)
               throw new TurnError("空间已满，请先整理文件或对话。")
-            state.run = { id: requestId, binding, room: current.id, text: cmd.text }
+            // A completed chat ID may have rolled out of the small conversation ledger.
+            // Do not allow a stale retry to start a second model run or a different plan.
+            if (folderMode) personal().reserveTurn(requestId, binding)
+            state.run = { id: requestId, binding, room: current.id, text: cmd.text, folder: folderMode || undefined }
             save()
             // A resumed turn may finish without producing another card.
             // Consume the ticket after saving the in-flight request for replay.
@@ -909,7 +984,7 @@ export function registerAssistant(
               const implied =
                 !cmd.resumeComputer && !state.reflectionOff && !cmd.taskId && !prior?.outcome?.feedback ? naturalFeedback(cmd.text) : undefined
               if (
-                owner &&
+                !folderMode && owner &&
                 !file &&
                 !selected &&
                 !cmd.readOnly &&
@@ -946,7 +1021,7 @@ export function registerAssistant(
                 return
               }
               const { main, reminder: todo } =
-                !file && !selected && !cmd.readOnly && !cmd.simulateRateLimit
+                !folderMode && !file && !selected && !cmd.readOnly && !cmd.simulateRateLimit
                   ? splitRequest(cmd.text)
                   : { main: cmd.text, reminder: undefined }
               if (todo && !main) {
@@ -967,14 +1042,22 @@ export function registerAssistant(
                 return
               }
               const scope = turnScope(main, current.messages)
-              const computerTurn = computerMember && !file && !cmd.edition && !selected && !todo && !continuation &&
+              const folder = folderMode ? folderTurn(personal(), {
+                text: main, folder: cmd.folder, folderPages: cmd.folderPages, requestId,
+                readOnly: !!cmd.readOnly || scope !== "normal",
+                check: () => {
+                  check()
+                  if (currentSpace()?.revision !== state.revision) throw new TurnError("账号或会话已变更。")
+                },
+              }) : undefined
+              const computerTurn = !folder && computerMember && !file && !cmd.edition && !selected && !todo && !continuation &&
                 !cmd.simulateRateLimit && (scope === "normal" || scope === "read")
                 ? await computers?.turn({ ...computerMember, valid: () => !signal.aborted && computerMember.valid() },
                     main, !!cmd.readOnly, signal, scope, previous)
                 : undefined
               if (cmd.resumeComputer && !computerTurn?.flow) throw new TurnError("无法核实原任务，请重新指定电脑。")
-              const canDeliver = !computerTurn && scope === "normal" && !intentOf(main).mutation && !cmd.readOnly && !selected && !todo && !continuation && !cmd.simulateRateLimit
-              const readingReport = !computerTurn && (scope === "normal" || scope === "read") && !file && !selected && !continuation && !todo && !cmd.simulateRateLimit
+              const canDeliver = !folder && !computerTurn && scope === "normal" && !intentOf(main).mutation && !cmd.readOnly && !selected && !todo && !continuation && !cmd.simulateRateLimit
+              const readingReport = !folder && !computerTurn && (scope === "normal" || scope === "read") && !file && !selected && !continuation && !todo && !cmd.simulateRateLimit
               const focused = readingReport && cmd.edition
                 ? artifacts.list(state).find(f => f.room === current.id && f.id === cmd.edition && /\.md$/i.test(f.name)) : undefined
               if (cmd.edition && readingReport && !focused) throw new TurnError("所选报告已不可用，请重新打开。")
@@ -986,7 +1069,10 @@ export function registerAssistant(
               const context = base ?? focused ?? (readingReport && !report ? artifacts.report(state, current.id, main) : undefined)
               const input = file ?? (context && { name: context.name, text: context.text })
               const delivery = report ? undefined : base ? "revision" : canDeliver && deliveryRequested(main) ? "new" : undefined
-              if (scope !== "none" && !input && !cmd.simulateRateLimit) {
+              if (folder) {
+                if (scope === "none") throw new TurnError("本轮已禁用工具，未访问个人目录。")
+                providers.push(folder.provider)
+              } else if (scope !== "none" && !input && !cmd.simulateRateLimit) {
                 if (computerTurn) providers.push(computerTurn.provider)
                 else if (report) providers.push(await projectProvider(projects(id), check, signal, sources.capture))
                 else await connect(state, signal, check, current.id, undefined, requestId)
@@ -1002,11 +1088,11 @@ export function registerAssistant(
                   roomId: current.id,
                   scope: computerTurn?.scope ?? scope,
                   computerData: computerTurn?.data,
-                  explicit: !!selected || !!computerTurn,
+                  explicit: !!folder || !!selected || !!computerTurn,
                   httpAliases: snapshot?.extensions.httpAliases,
                   providers,
-                  delegates: computerTurn || report || input || selected || cmd.simulateRateLimit ? [] : roster(),
-                  skills: computerTurn ? [computerTurn.skill] : report || input || cmd.simulateRateLimit ? [] : skills(state),
+                  delegates: folder || computerTurn || report || input || selected || cmd.simulateRateLimit ? [] : roster(),
+                  skills: computerTurn ? [computerTurn.skill] : folder || report || input || cmd.simulateRateLimit ? [] : skills(state),
                   report,
                   readOnly: report || (!!context && !base) || !!cmd.readOnly || !!todo,
                   summary: current.summary ?? "",
@@ -1021,7 +1107,7 @@ export function registerAssistant(
                   switched: (label) => switched.set(id, label),
                   ...history.workingSet(current),
                   text: main,
-                  eventBrief: !computerTurn && scope !== "none" && routing && !selected && !input && !continuation && !cmd.simulateRateLimit
+                  eventBrief: !folder && !computerTurn && scope !== "none" && routing && !selected && !input && !continuation && !cmd.simulateRateLimit
                     ? (briefs && briefQuery(briefs, id, main, sources.capture)) ?? eventBrief(routing, projects(id), id, main) : undefined,
                   file: input,
                   delivery,
@@ -1029,13 +1115,20 @@ export function registerAssistant(
                   check,
                   previewFetch,
                 },
-                owner ? hindsight : undefined,
+                owner && !folder ? hindsight : undefined,
                 continuation,
                 { report: practices(state), memberId: id },
               )
               await scheduler.checkpoint(id, requestId, signal)
               scheduler.finishSteps(id)
               check()
+              if (folder && !result.plan) {
+                const saved = folder.finish()
+                if (saved) {
+                  result.text = saved.text
+                  result.outcome = { goal: "fulfilled", effect: "applied", evidence: "provider" }
+                }
+              }
               if (cmd.simulateRateLimit && !result.fallbackLabel)
                 throw new TurnError("本轮未完成模型演练，请用简单的只读问题重试。")
               // Publish only a verified read-only answer. Incomplete output or
@@ -1065,7 +1158,7 @@ export function registerAssistant(
                   result.outcome.followUpError = error.message
                 }
               }
-              if (owner && !input && !selected && !cmd.readOnly && !todo && !cmd.simulateRateLimit && !continuation) {
+              if (!folder && owner && !input && !selected && !cmd.readOnly && !todo && !cmd.simulateRateLimit && !continuation) {
                 if (prior?.requestId && result.outcome.evidence === "reply" && !result.calls.length)
                   followUpEffect(state, current.id, prior.requestId, main)
                 trackDelivery(state, current.id, requestId, result.deliveries, result)
@@ -1108,6 +1201,8 @@ export function registerAssistant(
                 role: "assistant" as const,
                 requestId,
                 calls: result.calls,
+                folderSteps: folder?.traces.slice(-48),
+                folderFiles: folder?.files.filter(f => !f.directory),
                 computerJobs: previous.length || computerJobs?.length
                   ? [...previous, ...(computerJobs ?? [])].map(j => j.id) : undefined,
                 drill:
@@ -1122,7 +1217,7 @@ export function registerAssistant(
                 executor,
                 usage: result.usage,
               }
-              if (owner && !input && !selected && !cmd.readOnly && !todo && !cmd.simulateRateLimit && !continuation) {
+              if (!folder && owner && !input && !selected && !cmd.readOnly && !todo && !cmd.simulateRateLimit && !continuation) {
                 const cue = reflectTurn(state, current, main, answer)
                 if (cue && prior?.outcome) correctMethod(state, prior.outcome, cue)
               }
@@ -1176,7 +1271,8 @@ export function registerAssistant(
               } else {
                 failed.messages.push(
                   { role: "user", text: cmd.text, attachments: attached?.map(m => m.id), excerpts: excerpts?.length ? excerpts : undefined },
-                  { role: "assistant", text: reason, requestId, outcome: interrupted },
+                  { role: "assistant", text: reason, requestId, outcome: interrupted,
+                    ...(persisted.run.folder ? receipts(requestId) : {}) },
                 )
               }
               if (!previous) persisted.rooms.unshift(failed)
@@ -1232,6 +1328,7 @@ export function registerAssistant(
         if (error instanceof TurnError) return deny(422, error.message)
         throw error
       } finally {
+        store?.close()
         if (!reading && !replay) {
           traces.delete(id)
           executing.delete(id)

@@ -3,6 +3,7 @@ import { assignment } from "./practice-trials.js"
 import { createHash, randomUUID } from "node:crypto"
 import { z } from "zod"
 import { TurnError, type Plan } from "./registry.js"
+import type { FolderTarget } from "./folder-contract.js"
 
 // A processed request is a deduplication key, never evidence of task success.
 // The assistant message and this checkpoint are committed together.
@@ -42,6 +43,8 @@ export const interrupted: Outcome = { goal: "interrupted", effect: "none", evide
 export const delegated: Outcome = { goal: "blocked", effect: "uncertain", evidence: "delegate" }
 
 export function requestBinding(cmd: {
+  folder?: FolderTarget
+  folderPages?: { page: number; text: string }[]
   documents?: { id: string; pages?: { page: number; text: string }[] }[]
   resumeComputer?: true
   text: string
@@ -70,6 +73,8 @@ export function requestBinding(cmd: {
         ...(cmd.documents ? ["documents", cmd.documents] : []),
         ...(cmd.edition ? [cmd.edition] : []),
         ...(cmd.resumeComputer ? ["resume-computer"] : []),
+        ...(cmd.folder ? ["folder", cmd.folder.path, cmd.folder.version] : []),
+        ...(cmd.folderPages ? ["folder-pages", cmd.folderPages.map(p => [p.page, p.text])] : []),
       ]),
     )
     .digest("hex")
@@ -136,6 +141,8 @@ export function verifyReply(
     generated?: unknown
     calls: string[]
     blocked?: boolean
+    folder?: boolean
+    folderWrite?: boolean
   },
 ): Answer & { outcome: Outcome } {
   if (result.plan)
@@ -151,6 +158,15 @@ export function verifyReply(
       },
     }
   if (result.delegate) return { text: "尚未确认委派结果，请先核实执行情况。", outcome: { ...delegated } }
+  // A tool call may only have staged a change. Only a receipt returned by
+  // folderTurn.finish() or a confirmed plan can supersede this reply.
+  if (result.folder) {
+    const claim = /(?:已|成功|完成).{0,16}(?:创建|新增|新建|删除|移入|保存|修改|编辑|写入|更新|替换|生成|导出|复制|移动|重命名|改名|恢复|还原)|(?:创建|删除|保存|修改|写入|生成|导出|复制|移动|重命名|恢复)(?:了|成功|完成)|可(?:以)?(?:点击)?下载|\b(?:created|saved|deleted|renamed|moved|restored|exported)\b/iu
+    const clarification = /[?？]|请(?:确认|提供|指定|明确|选择|先|核对)|无法|不能|未能|未找到/u.test(result.text)
+    if (claim.test(result.text) || ((!result.calls.length || result.folderWrite) && !clarification))
+      return { text: "没有可核实的文件操作回执，本轮未提交变更。请核对文件和操作范围。", outcome: { goal: "blocked", effect: "none", evidence: "none" } }
+    return { text: result.text, outcome: { goal: "answered", effect: "none", evidence: "reply" } }
+  }
   const intent = intentOf(request)
   // A model asking for confirmation cannot produce a usable decision.
   if (intent.mutation && !result.blocked && /(?:请|需要|等待|待)(?:您|你)?确认(?:后|是否|执行|提交|变更)|是否(?:确认)?(?:执行|提交)(?:[？?]|以上|该|此)/u.test(result.text))

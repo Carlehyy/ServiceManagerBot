@@ -1,3 +1,5 @@
+import type { FolderStore } from "./folder-store.js"
+import type { FolderEntry } from "./folder-contract.js"
 import { mediaEntry } from "./attachments.js"
 import { practices } from "./practices.js"
 import { insights, reflectReceipt } from "./reflection.js"
@@ -32,7 +34,7 @@ export const space = z.strictObject({
   skill: skill.optional(),
   main: z.uuid().optional(),
   run: z
-    .strictObject({ id: z.uuid(), binding: z.hex().length(64).optional(), room: z.uuid(), text: z.string().max(4096) })
+    .strictObject({ id: z.uuid(), folder: z.literal(true).optional(), binding: z.hex().length(64).optional(), room: z.uuid(), text: z.string().max(4096) })
     .optional(),
   index: indexState.optional(),
   samples: sampleWindow.optional(),
@@ -58,8 +60,26 @@ export const storedSpace = z.discriminatedUnion("version", [
 
 export type Workspace = z.infer<typeof space>
 
+// Inspect only the recorded prefix. An unknown receipt must never restart a write.
+export function folderRecovery(open: () => FolderStore, request: string, plan?: Plan) {
+  const folderFiles: FolderEntry[] = []
+  const folderSteps: string[] = []
+  try {
+    const store = open()
+    for (let i = 0; i < (plan?.steps.length ?? 20); i++) {
+      const result = store.receipt(request + ":" + i)
+      if (!result) break
+      const removed = plan?.steps[i]?.tool === "trash_file"
+      if (!removed && !result.entry.directory) folderFiles.push(result.entry)
+      folderSteps.push((removed ? "已移入回收站 " : result.conflict ? "已另存冲突副本 " : "已保存 ") + result.entry.path)
+    }
+  } catch { /* Keep only verifiable items. */ }
+  return { folderFiles, folderSteps }
+}
+
 // Rehydrate facts from checkpoints only. This function has no executor.
-export function recover(doc: Workspace, history: History, receipt: (plan: Plan) => boolean, memberId?:number) {
+export function recover(doc: Workspace, history: History, receipt: (plan: Plan) => boolean, memberId?: number,
+  folders?: (request: string, plan?: Plan) => ReturnType<typeof folderRecovery>) {
   if (doc.run) {
     const run = doc.run
     let current = doc.rooms.find((r) => r.id === run.room)
@@ -69,7 +89,8 @@ export function recover(doc: Workspace, history: History, receipt: (plan: Plan) 
     }
     current.messages.push(
       { role: "user", text: run.text },
-      { role: "assistant", requestId: run.id, outcome: interrupted, text: "任务已中断，未自动重试。" },
+      { role: "assistant", requestId: run.id, outcome: interrupted, text: "任务已中断，未自动重试。",
+        ...(run.folder ? folders?.(run.id) : {}) },
     )
     delete current.plan
     delete current.pending
@@ -80,9 +101,17 @@ export function recover(doc: Workspace, history: History, receipt: (plan: Plan) 
   for (const r of doc.rooms)
     if (r.committing) {
       const answer = r.messages.at(-1)!
-      const done = r.applied ?? 0
+      let done = r.applied ?? 0
       let status: Receipt = "uncertain"
-      if (r.plan?.provider === "team_chat") {
+      if (r.plan?.provider === "folder") {
+        const recorded = folders?.(r.plan.id, r.plan)
+        if (recorded) {
+          Object.assign(answer, recorded)
+          done = Math.max(done, recorded.folderSteps.length)
+        }
+        if (done === r.plan.steps.length) status = "applied"
+        answer.text = "已确认完成 " + done + " 项个人目录变更。已中断，请核对目录，未自动重试。"
+      } else if (r.plan?.provider === "team_chat") {
         status = receipt(r.plan) ? "applied" : "rejected"
         answer.text = status === "applied" ? "已在「团队沟通」发送私聊。" : "私聊未发送。"
       } else if (r.plan?.provider === "projects") {

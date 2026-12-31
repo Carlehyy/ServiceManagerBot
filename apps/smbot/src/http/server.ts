@@ -334,7 +334,8 @@ export async function startServers(opts: HttpOptions) {
     // A shared pilot has the member's own workspace and projects. Development plugins stay isolated.
     if (access?.mode === "shared") await instance.register(async child => {
       registerAssistant(child, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates,
-        {}, new Hindsight(undefined), smartRouting, access, operations?.assistant, acpDaemon)
+        {}, new Hindsight(undefined), smartRouting, access, operations?.assistant, acpDaemon,
+        (admin.env ?? process.env).SMBOT_ASSISTANT_WORKSPACE_ROOT)
     })
     if (admin.dataMode === "isolated") await instance.register(async child => {
       const env = admin.env ?? process.env
@@ -347,7 +348,8 @@ export async function startServers(opts: HttpOptions) {
       registerPlugins(child, auth, admin.baseDir, plugins)
       await child.register(async assistant => {
         registerAssistant(assistant, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates,
-          pluginExtensions(plugins, opts.assistantExtensions), new Hindsight(hindsightConfig(env)), smartRouting, access, operations?.assistant, acpDaemon)
+          pluginExtensions(plugins, opts.assistantExtensions), new Hindsight(hindsightConfig(env)), smartRouting, access, operations?.assistant, acpDaemon,
+          env.SMBOT_ASSISTANT_WORKSPACE_ROOT)
       })
     })
   })

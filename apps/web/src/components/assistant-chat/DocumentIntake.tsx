@@ -11,7 +11,8 @@ import { workspaceRead } from '../file-preview/workspaceRead'
 import { mediaUrl } from './AssistantFiles'
 import { selectPages, type PageText } from './documentSelection'
 
-export default function DocumentIntake({ item, previous, close, confirm }: {
+export default function DocumentIntake({ item, previous, close, confirm, previewUrl }: {
+  previewUrl?: string
   item: { id: string; name: string }; previous?: PageText[]
   close: () => void; confirm: (pages: PageText[]) => void
 }) {
@@ -27,7 +28,7 @@ export default function DocumentIntake({ item, previous, close, confirm }: {
     let destroy: (() => Promise<void>) | undefined
     async function read() {
       fail('')
-      const [lib, response] = await Promise.all([loadRenderer(), workspaceRead(mediaUrl(item.id) + '&preview=1',signal)])
+      const [lib, response] = await Promise.all([loadRenderer(), workspaceRead(previewUrl ?? mediaUrl(item.id) + '&preview=1',signal)])
       const data = await response.arrayBuffer()
       signal.throwIfAborted()
       const task = lib.getDocument({ data, useSystemFonts: true })
@@ -62,7 +63,7 @@ export default function DocumentIntake({ item, previous, close, confirm }: {
       destroy = undefined
     })
     return () => { controller.abort(); void destroy?.().catch(() => {}); destroy = undefined }
-  }, [item.id, attempt])
+  }, [item.id, attempt, previewUrl])
   const picked = selectPages(input, pages)
   const kb = new TextEncoder().encode(picked.map(p => p.text).join('\n')).length / 1024
   return <Dialog open onOpenChange={open => { if (!open) close() }}>

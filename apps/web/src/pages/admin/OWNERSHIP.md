@@ -200,6 +200,8 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 `components/assistant-artifacts.tsx` 按回复中的文件 ID 显示个人成果和历史版本。`personal-assistant/artifacts.ts` 负责本人版本、归属和请求关联。`components/file-preview/` 提供两个聊天入口共用的卡片、文档预览、只读加载与 PDF 渲染。各业务模块负责生成经授权的预览和下载地址。
 
+`components/assistant-chat/AssistantWorkspace.tsx` 管理「＋ → 工作文件」和全屏文件栏。服务端开启个人目录后，`FolderPanel.tsx` 在原附件旁提供个人目录、历史版本和回收站，`FolderDialog.tsx` 负责新建、上传、整理、编辑、移入回收站与还原。旧加密文件只在成员明确另存时生成独立副本。`folder.ts` 向 `/api/personal-assistant/folders` 提交相对路径和版本，聊天可选一个文件或目录，文档复用 `DocumentIntake.tsx` 选页。`AssistantTurn.tsx` 显示执行过程和单次变更确认，`FolderOutputs.tsx` 按版本预览、下载和定位成果。开启临时只读时设置页一并取消个人目录待确认计划。
+
 `components/personal-assistant.tsx` 展示团队私聊的纯文本确认预览，通过助理状态接收本人未读摘要并跳转原会话。`personal-assistant/team-chat.ts` 负责按本人点名查私聊及准备发送，`chat-digests.ts` 按收件人设置和新消息编号分批概括，摘要不写入助理对话。另行开启「自动拟回复」后，同一次模型调用可参考该会话近期文字。`personal-assistant/chat-style.ts` 按会话筛选本人输入和已发送的改稿，统计个人表达习惯。`components/assistant-chat-replies.tsx` 展示摘要与可编辑草稿，核对原发件人后确认或丢弃。新消息使双方的旧稿失效，已读只清理摘要。
 
 `components/ai-content/DataChart.tsx` 在两种聊天中展示数值图表。`assistant-sources.tsx` 接收服务端按会话和请求核对的项目、任务及简报引用。项目链接仍进入日程管理，事项决策沿用 `Timeline`，事件成果版本进入原任务。个人报告通过 `file-preview/FilePreview.tsx` 导出选定版次，沿用数字员工的 PDF 排版器和本地字库。

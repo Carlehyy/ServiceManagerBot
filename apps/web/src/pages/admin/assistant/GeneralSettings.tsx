@@ -34,12 +34,13 @@ function ModelDetails() {
 }
 
 type GeneralProps = PreferencesProps & {
+  folders?: boolean
   models: Space['models']
   readOnly: boolean
   onConfigure: () => void
 }
 
-export function GeneralSettings({ settings, setSettings, busy, models, readOnly, onConfigure }: GeneralProps) {
+export function GeneralSettings({ settings, setSettings, busy, models, readOnly, onConfigure, folders }: GeneralProps) {
   const { assistantName, model, fallback } = settings
   const invalid = invalidAssistantName(assistantName)
   const status = settings.readOnly === readOnly ? (readOnly ? '已开启' : '已关闭')
@@ -119,7 +120,9 @@ export function GeneralSettings({ settings, setSettings, busy, models, readOnly,
               <FieldLabel htmlFor="assistant-read-only">临时只读</FieldLabel>
               <Badge variant="outline">仅本次</Badge>
             </div>
-            <FieldDescription>允许查询，暂停写入、委派和脚本执行。待确认的操作只能查看或取消。</FieldDescription>
+            <FieldDescription>允许查询，暂停写入、委派和脚本执行。{folders
+              ? '开启时取消个人目录的待确认变更，其他待确认操作只能查看或取消。'
+              : '待确认的操作只能查看或取消。'}</FieldDescription>
           </div>
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
             <span role="status" className="text-sm text-muted-foreground">{status}</span>

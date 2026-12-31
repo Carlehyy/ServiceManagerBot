@@ -32,7 +32,7 @@ export function rotate(doc: Workspace, history: History, keep?: string, budget =
   let size = Buffer.byteLength(JSON.stringify(doc))
   for (let i = doc.rooms.length - 1; i > 0 && (doc.rooms.length > batch || size > budget); i--) {
     const r = doc.rooms[i]!
-    if (pinned.has(r.id) || r.committing || r.plan?.provider === "memory") continue
+    if (pinned.has(r.id) || r.committing || r.plan?.provider === "memory" || r.plan?.provider === "folder") continue
     history.archive(r)
     doc.rooms.splice(i, 1)
     doc.archive ??= []

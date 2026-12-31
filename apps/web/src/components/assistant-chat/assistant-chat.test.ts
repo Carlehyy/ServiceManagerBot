@@ -43,6 +43,26 @@ describe('超级助理消息与操作', () => {
     expect(turn({ message: { role: 'user', text: '**原文**\n<b>内容</b>' } })).toContain('**原文**\n&lt;b&gt;内容&lt;/b&gt;')
   })
 
+  it('个人目录核对原文，功能关闭时旧计划只能取消', () => {
+    const proposal = {
+      message: { ...message, text: '移入回收站\n**工单**.csv', folderSteps: ['核对路径', '核对版本'] },
+      folderPreview: true, pending: true,
+    }
+    const html = turn({ ...proposal, folders: { preview: noop, locate: noop } })
+    expect(html).toContain('移入回收站\n**工单**.csv')
+    expect(html).toContain('执行过程 · 2 步')
+    expect(html).toContain('确认执行')
+    expect(turn(proposal)).toContain('取消变更')
+    expect(turn(proposal)).not.toContain('确认执行')
+  })
+
+  it('选择个人目录时关闭电脑与插件入口，可单独移除范围', () => {
+    const html = composer({ folder: true, file: '个人目录 / 工单', draft: '核对@' })
+    expect(html).toContain('移除范围 个人目录 / 工单')
+    expect(html).not.toMatch(/指定插件|选择插件/)
+    expect(button(html, '我的电脑')).toContain('disabled=')
+  })
+
   it('待确认变更仅允许单次决定，失效后只能取消，历史回复不重复显示确认', () => {
     const html = turn({ pending: true })
     expect(html).toContain('确认执行')

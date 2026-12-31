@@ -729,8 +729,11 @@ async function main(): Promise<void> {
       ports,
       startedAt: new Date(),
       ...(news ? { news } : {}),
-      env: ASSISTANT_MODE && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ACP_PREVIEW_HINDSIGHT_URL ?? "")
-        ? { SMBOT_HINDSIGHT_URL: process.env.ACP_PREVIEW_HINDSIGHT_URL, SMBOT_HINDSIGHT_MODE: "recall" } : {},
+      env: {
+        ...(ASSISTANT_MODE ? { SMBOT_ASSISTANT_WORKSPACE_ROOT: path.join(baseDir, "test-folders") } : {}),
+        ...(ASSISTANT_MODE && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ACP_PREVIEW_HINDSIGHT_URL ?? "")
+        ? { SMBOT_HINDSIGHT_URL: process.env.ACP_PREVIEW_HINDSIGHT_URL, SMBOT_HINDSIGHT_MODE: "recall" } : {}),
+      },
       auth,
       hostDiagnostics: false,
       ...(smartRouting ? { smartRouting } : {}),

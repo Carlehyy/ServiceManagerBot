@@ -6,6 +6,8 @@ export type AssistantMessage = {
   excerpts?: { id: string; pages: number[] }[]
   duplicateArtifact?: boolean
   calls?: string[]
+  folderSteps?: string[]
+  folderFiles?: import('../../../smbot/src/personal-assistant/folder-contract').FolderEntry[]
   computerJobs?:string[]
   computerNext?:string
   qrCode?:string

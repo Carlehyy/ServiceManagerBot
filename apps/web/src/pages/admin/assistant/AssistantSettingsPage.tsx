@@ -155,7 +155,7 @@ function SettingsEditor({ username, section }: { username: string; section: Sect
             {section !== 'memory' && <a href="#memory" className="underline underline-offset-4">返回长期记忆</a>}
           </p>}
         </header>
-        {section === 'general' && <GeneralSettings {...preferences} models={space.models} readOnly={readOnly} onConfigure={onConfigure} />}
+        {section === 'general' && <GeneralSettings {...preferences} folders={space.folders} models={space.models} readOnly={readOnly} onConfigure={onConfigure} />}
         {section === 'chat' && <ChatSettings {...preferences} />}
         {section === 'memory' && <MemorySettings {...preferences} invalid={invalid} memorySize={memorySize} indexStatus={space.indexStatus} />}
         {section === 'skill' && <SkillSettings {...preferences} />}

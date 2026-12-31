@@ -1,21 +1,21 @@
 import type { RefObject, ReactNode } from 'react'
-import { AtSign, FileText, ListChecks, Monitor } from 'lucide-react'
+import { AtSign, FileText, FolderOpen, ListChecks, Monitor } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/reui/badge'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { PromptComposerDocked, type DockedAttachment } from '@/components/uistacks/prompt-composer-docked'
 import type { Space } from '../personal-assistant'
 
-export function AssistantComposer({ input, full, busy, running, readOnly, model, name, draft, edit, send, stop, file,
+export function AssistantComposer({ input, full, busy, running, readOnly, model, name, draft, edit, send, stop, file, folder,
   toggleFiles, removeFile, hasMedia, computer, plugins = [], plugin, selectPlugin, follow, removeFollow, context }: {
   input: RefObject<HTMLTextAreaElement | null>; full: boolean; busy: boolean; running: boolean; readOnly: boolean
   model: string; name: string; draft: string; edit: (text: string) => void; send: () => void; stop: () => void
-  hasMedia?: boolean; file: string; toggleFiles: () => void; removeFile: () => void; computer: () => void
+  folder?: boolean; hasMedia?: boolean; file: string; toggleFiles: () => void; removeFile: () => void; computer: () => void
   plugins: Space['plugins']; plugin: string; selectPlugin: (id: string) => void
   follow?: string; removeFollow: () => void; context: ReactNode
 }) {
   const attachments: DockedAttachment[] = []
-  if (file) attachments.push({ id: 'file', name: file, icon: <FileText />, removeLabel: '移除附件' + file })
+  if (file) attachments.push({ id: 'file', name: file, icon: folder ? <FolderOpen /> : <FileText />, removeLabel: (folder ? '移除范围 ' : '移除附件') + file })
   else if (plugin) attachments.push({ id: 'plugin', name: plugins.find(p => p.id === plugin)?.name ?? '插件已失效', icon: <AtSign />, removeLabel: '移除插件' })
   else if (follow) attachments.push({ id: 'follow', name: '跟进 · ' + follow, icon: <ListChecks />, removeLabel: '取消关联' })
 
@@ -42,7 +42,7 @@ export function AssistantComposer({ input, full, busy, running, readOnly, model,
       }}
       onSubmit={send} onStop={stop} onAttach={toggleFiles} trailing={context}
       tools={<>
-        <Button type="button" variant="ghost" size="sm" aria-label="我的电脑" title="我的电脑" onClick={computer}>
+        <Button type="button" variant="ghost" size="sm" aria-label="我的电脑" title={folder ? "请先移除个人目录选择" : "我的电脑"} disabled={folder} onClick={computer}>
           <Monitor /><span className="hidden @[400px]/bar:inline">我的电脑</span>
         </Button>
         {available && <DropdownMenu>

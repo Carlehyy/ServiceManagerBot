@@ -1,0 +1,219 @@
+import { createHmac, randomUUID } from "node:crypto"
+import { lstatSync, mkdirSync, readdirSync } from "node:fs"
+import { extname, join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { AccountCipher } from "../config/account-storage.js"
+import type { FolderEntry, FolderResult } from "./folder-contract.js"
+import { changed, denied, digest, directory, fold, identity, MiB, type Item } from "./folder-store-fs.js"
+import { winFiles } from "./folder-store-win.js"
+import { TurnError } from "./registry.js"
+
+type Receipt = { binding: string; result: string | null }
+const schema = `
+  CREATE TABLE members (member INTEGER PRIMARY KEY, owner TEXT NOT NULL, slot TEXT UNIQUE NOT NULL, roots TEXT NOT NULL) STRICT;
+  CREATE TABLE keycheck (member INTEGER PRIMARY KEY, marker TEXT NOT NULL) STRICT;
+  CREATE TABLE requests (member INTEGER NOT NULL, request TEXT NOT NULL, binding TEXT NOT NULL, result TEXT,
+    PRIMARY KEY(member,request)) STRICT;
+  CREATE TABLE refs (member INTEGER NOT NULL, version TEXT NOT NULL, path TEXT NOT NULL, digest TEXT,
+    PRIMARY KEY(member,version)) STRICT;
+  CREATE TABLE snapshots (member INTEGER NOT NULL, version TEXT NOT NULL, path TEXT NOT NULL, object TEXT NOT NULL,
+    series TEXT NOT NULL, modified INTEGER NOT NULL, size INTEGER NOT NULL, body TEXT NOT NULL,
+    PRIMARY KEY(member,version)) STRICT;
+  CREATE INDEX snapshot_object ON snapshots(member, object);
+  CREATE INDEX snapshot_series ON snapshots(member, series);
+  CREATE TABLE bin (member INTEGER NOT NULL, version TEXT NOT NULL, path TEXT NOT NULL, slot TEXT NOT NULL,
+    stamp TEXT, directory INTEGER NOT NULL, size INTEGER NOT NULL, bytes INTEGER NOT NULL, modified INTEGER NOT NULL,
+    PRIMARY KEY(member, version)) STRICT;
+  PRAGMA user_version=1;`
+
+function open(root: string) {
+  const file = join(root, "index.sqlite")
+  const info = lstatSync(file, { throwIfNoEntry: false })
+  // Do not adopt a detached originals tree if its index was lost.
+  if (info ? !info.isFile() || info.nlink !== 1 || !info.size : readdirSync(root).length) denied()
+  // Existing SQLite connections share writes. Check this entry for reparse
+  // points while allowing the database to remain open in other requests.
+  if (info) winFiles()?.pin(file, false, false, true).release()
+  const db = new DatabaseSync(file, { allowExtension: false })
+  try {
+    db.exec("PRAGMA synchronous=FULL")
+    if (!info) db.exec("BEGIN;" + schema + "COMMIT;")
+    if (db.prepare("PRAGMA user_version").get()?.user_version !== 1) denied()
+    return db
+  } catch (error) { db.close(); throw error }
+}
+
+export class FolderIndex {
+  readonly slot: string
+  readonly originals: string
+  readonly staging: string
+  readonly bin: string
+  readonly db: DatabaseSync
+  private readonly cipher: AccountCipher
+  private readonly roots: string
+  private readonly indexId: string
+
+  constructor(private root: string, readonly member: number, private owner: string) {
+    this.db = open(root)
+    try {
+      this.indexId = identity(lstatSync(join(root, "index.sqlite"), { bigint: true }))
+      const row = this.account()
+      if (row && row.owner !== this.owner) denied()
+      this.slot = row ? String(row.slot) : randomUUID()
+      if (!/^[a-f0-9-]{36}$/.test(this.slot)) denied()
+      this.originals = join(root, "originals", this.slot)
+      this.staging = join(root, "staging", this.slot)
+      this.bin = join(root, "trash", this.slot)
+      const keyDir = join(root, "versions")
+      this.cipher = new AccountCipher(keyDir, "assistant-attachment")
+      if (!row) {
+        for (const part of ["originals", "staging", "trash", "versions"]) directory(join(root, part), () => {}, true)
+        for (const dir of [this.originals, this.staging, this.bin])
+          directory(join(dir, ".."), () => mkdirSync(dir, { mode: 0o700 }))
+      }
+      this.roots = this.fingerprint()
+      if (!row)
+        this.db.prepare("INSERT INTO members VALUES(?,?,?,?)").run(member, owner, this.slot, this.roots)
+      else if (row.roots !== this.roots) denied()
+    } catch (error) { this.db.close(); throw error }
+  }
+
+  private account() { return this.db.prepare("SELECT * FROM members WHERE member=?").get(this.member) }
+  private fingerprint() {
+    return [this.originals, this.staging, this.bin, join(this.root, "versions")]
+      .map(dir => directory(dir, () => identity(lstatSync(dir, { bigint: true })))).join(":")
+  }
+
+  guarded<T>(fn: () => T): T {
+    const versions = join(this.root, "versions")
+    return directory(versions, () => {
+      const index = lstatSync(join(this.root, "index.sqlite"), { bigint: true })
+      const row = this.account()
+      if (!index.isFile() || index.nlink !== 1n || identity(index) !== this.indexId ||
+          !row || row.owner !== this.owner || row.slot !== this.slot || row.roots !== this.roots ||
+          this.fingerprint() !== this.roots) denied()
+      const key = join(versions, "master.key")
+      const st = lstatSync(key, { throwIfNoEntry: false })
+      if (st && (!st.isFile() || st.nlink !== 1)) denied()
+      const pin = st && winFiles()?.pin(key, false, false)
+      try { return fn() } finally { pin?.release() }
+    })
+  }
+
+  // Each operation is durable before touching an original. Never replay an
+  // interrupted write, even if the web receipt or its conversation was lost.
+  receipt(request: string, binding?: string): FolderResult | undefined {
+    if (typeof request !== "string" || !/^[\w:.-]{1,128}$/.test(request)) throw new TurnError("操作编号无效。")
+    const row = this.db.prepare("SELECT binding,result FROM requests WHERE member=? AND request=?")
+      .get(this.member, request) as Receipt | undefined
+    if (!row) return
+    if (binding && row.binding !== binding) throw new TurnError("该编号已用于其他操作，请刷新后再试。")
+    if (request.startsWith("turn:")) throw new TurnError("此请求已登记，请查看原会话，未重复执行。")
+    if (!row.result) throw new TurnError("上一次操作未能确认，请核对个人目录，未自动重试。")
+    const result = JSON.parse(row.result)
+    if (result.error) throw new TurnError(result.error)
+    return result
+  }
+
+  begin(request: string, binding: string) {
+    this.db.prepare("INSERT INTO requests(member, request, binding) VALUES(?,?,?)").run(this.member, request, binding)
+  }
+  done(request: string, result: FolderResult | {error: string}) {
+    this.db.prepare("UPDATE requests SET result=? WHERE member=? AND request=? AND result IS NULL")
+      .run(JSON.stringify(result), this.member, request)
+  }
+
+  remember(item: Item, bytes?: Buffer) {
+    const { path, version } = item.entry
+    const hash = bytes ? digest(bytes) : null
+    const row = this.db.prepare("SELECT path,digest FROM refs WHERE member=? AND version=?").get(this.member, version)
+    if (!row) this.db.prepare("INSERT INTO refs VALUES(?,?,?,?)").run(this.member, version, path, hash)
+    else if (row.path !== path || hash && row.digest && row.digest !== hash) changed()
+    else if (!row.digest && hash) this.db.prepare("UPDATE refs SET digest=? WHERE member=? AND version=?")
+      .run(hash, this.member, version)
+  }
+
+  known(path: string, version: string) {
+    return !!this.db.prepare("SELECT 1 FROM refs WHERE member=? AND version=? AND path=?").get(this.member, version, path)
+  }
+
+  series(item: Item): string {
+    const id = identity(item.stat)
+    const row = this.db.prepare("SELECT series FROM snapshots WHERE member=? AND object=? ORDER BY rowid DESC LIMIT 1")
+      .get(this.member, id)
+    return row ? String(row.series) : digest(this.slot + id)
+  }
+
+  // A rename preserves history but an old message reference must only work
+  // with its own path. Derive a separate reference at the new name.
+  private historyRows(item: Item) {
+    const { path } = item.entry
+    return this.db.prepare("SELECT version,path,size,modified FROM snapshots WHERE member=? AND series=? AND version<>? ORDER BY rowid DESC")
+      .all(this.member, this.series(item), item.entry.version)
+      .filter(row => fold(extname(path)) === fold(extname(String(row.path))))
+      .map(row => ({
+        row,
+        version: row.path === path ? String(row.version) :
+          createHmac("sha256", this.slot).update(JSON.stringify([path, row.version])).digest("hex"),
+      }))
+  }
+
+  history(item: Item): FolderEntry[] {
+    return this.historyRows(item).map(({ row, version }) => ({
+      path: item.entry.path, version, size: Number(row.size), modified: Number(row.modified), directory: false,
+    }))
+  }
+
+  reserve(size: number) {
+    const row = this.db.prepare("SELECT sum(size) AS bytes, count(*) AS n FROM snapshots WHERE member=?").get(this.member)!
+    if (Number(row.bytes) + size > 256 * MiB || Number(row.n) >= 16384)
+      throw new TurnError("个人目录版本空间不足，未修改原件。")
+    // Before publishing a file, prove the original snapshot key is present
+    // and usable. An empty key directory beside existing history is not new.
+    const marker = this.db.prepare("SELECT marker FROM keycheck WHERE member=?").get(this.member)
+    if (marker) {
+      if (this.cipher.open(this.member, String(marker.marker)) !== this.slot) denied()
+    } else {
+      const fresh = !this.db.prepare("SELECT 1 FROM keycheck LIMIT 1").get() && !row.n
+      const sealed = this.cipher.seal(this.member, this.slot, fresh)
+      this.db.prepare("INSERT INTO keycheck VALUES(?,?)").run(this.member, sealed)
+    }
+  }
+
+  // The same cipher as attachments, with a separate master key. Keep each
+  // authenticated piece below AccountCipher's document limit.
+  capture(item: Item, bytes: Buffer, series = this.series(item)) {
+    const { version, path, modified, size } = item.entry
+    this.remember(item, bytes)
+    if (this.db.prepare("SELECT 1 FROM snapshots WHERE member=? AND version=?").get(this.member, version)) {
+      if (!this.snapshot(path, version)?.equals(bytes)) denied()
+      return
+    }
+    this.reserve(size)
+    const parts = []
+    for (let i = 0; i === 0 || i < bytes.length; i += MiB)
+      parts.push(this.cipher.seal(this.member,
+        { version, i, part: bytes.subarray(i, i + MiB).toString("base64") }, false))
+    this.db.prepare("INSERT INTO snapshots VALUES(?,?,?,?,?,?,?,?)")
+      .run(this.member, version, path, identity(item.stat), series, modified, size, JSON.stringify(parts))
+  }
+
+  snapshot(path: string, version: string, current?: Item) {
+    const select = this.db.prepare("SELECT size,body FROM snapshots WHERE member=? AND version=? AND path=?")
+    let row = select.get(this.member, version, path)
+    if (!row && current && !current.entry.directory) {
+      const alias = this.historyRows(current).find(entry => entry.version === version)
+      if (!alias) return
+      version = String(alias.row.version)
+      row = select.get(this.member, version, alias.row.path!)
+    }
+    if (!row) return
+    const bytes = Buffer.concat(JSON.parse(String(row.body)).map((part: string, n: number) => {
+      const payload = this.cipher.open(this.member, part) as { version: string; i: number; part: string }
+      if (payload.version !== version || payload.i !== n * MiB) denied()
+      return Buffer.from(payload.part, "base64")
+    }))
+    if (bytes.length !== row.size) denied()
+    return bytes
+  }
+}

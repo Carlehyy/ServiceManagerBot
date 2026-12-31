@@ -24,7 +24,7 @@ type Args = Step["args"]
 type Proposal = Pick<Step, "preview" | "target" | "binding"> & { feedback?: string }
 export type Tool = Spec &
   (
-    | { effect: "read" | "exclusive"; execute: (args: Args, prior: readonly Step[]) => Promise<string> }
+    | { effect: "read" | "exclusive" | "stage"; execute: (args: Args, prior: readonly Step[]) => Promise<string> }
     | { effect: "write"; propose: (args: Args, prior: readonly Step[], original?: Step) => Proposal }
   )
 export type Provider = {
@@ -74,6 +74,7 @@ export function preview(plan: Plan) {
 export class Registry {
   private entries = new Map<string, { tool: Tool; provider: Provider }>()
   private pending?: Plan
+  private staged = false
   private exclusive = false
   private httpProvider?: string
   private count = 0
@@ -151,7 +152,13 @@ export class Registry {
       this.httpProvider = provider.id
     }
     const args = step.shape.args.parse(input)
+    // A folder turn has only one commit point: either finalization or approval.
+    if (tool.effect === "stage") {
+      if (provider.id !== "folder" || this.pending) throw new TurnError("请分开发送直接保存和需确认的操作。")
+      this.staged = true
+    }
     if (tool.effect === "write") {
+      if (this.staged) throw new TurnError("请分开发送直接保存和需确认的操作。")
       const plan = this.pending ?? {
         id: randomUUID(),
         provider: provider.id,
