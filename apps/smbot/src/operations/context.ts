@@ -1,7 +1,7 @@
 import { deliveryFacts, turnFacts, factSet } from "./facts.js"
 import { versionCheck, checkTiming, inspectDelivery, type Observation } from "./checks.js"
 import { day, type Entry, type Snapshot } from "./ledger.js"
-import { hash, type Evidence, type Sources } from "./sources.js"
+import { signatureOf, hash, type Evidence, type Sources } from "./sources.js"
 import { type Context, redactor } from "./semantic.js"
 
 // Associate explicit references only. The current summary may have changed after
@@ -89,7 +89,7 @@ export function contextFor(sources: Sources, s: Snapshot, r: Entry, e: Evidence)
     const cid = conversation?.get(id)?.conversation_id
     const get = (x: Entry) => {
       const sample = read(x.ref, member.owner)
-      if (sample && hash(sample) === x.signature) return sample.evidence
+      if (sample && signatureOf(sample) === x.signature) return sample.evidence
     }
     const similar: Entry[] = [r]
     const template = (t: string) =>

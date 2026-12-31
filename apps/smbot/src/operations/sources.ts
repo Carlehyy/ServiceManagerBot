@@ -21,11 +21,15 @@ export type Sample = {
   evidence: Evidence
   status: string
   signal?: string
+  family?: string
+  thread?: string
   version: string
   task?: string
   elapsed?: number
 }
 export const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex")
+// Keep the original ledger signature when enriching the local index on upgrade.
+export const signatureOf = ({ family, thread, ...sample }: Sample) => hash(sample)
 export const keyOf = (r: Ref) => hash([r.source, r.owner, r.uid, r.room, r.id])
 export const mask = (s: string) =>
   sensitiveText.test(s) ||
@@ -58,7 +62,10 @@ export class Sources {
       this.auth
         .listUsers()
         .filter((u) => u.role === "user" && u.enabled && !u.mustChangePassword)
-        .map((u) => [u.id, { owner: JSON.stringify([u.username, u.createdAt]), created: Date.parse(u.createdAt) }]),
+        .map((u) => [
+          u.id,
+          { owner: JSON.stringify([u.username, u.createdAt]), created: Date.parse(u.createdAt) },
+        ]),
     )
   }
   // Only index original turns. A copied branch has no client_message_id.
@@ -177,6 +184,8 @@ export class Sources {
         return {
           status,
           signal,
+          family: hash([o?.skillId, a.executor?.name]),
+          thread: ref.room,
           version: hash([o?.skillId, o?.skillVersion, a.executor?.name]),
           task: o?.taskId ?? o?.planId,
           evidence: evidence(q.text, a.text, receipt, a.calls?.join(" → ")),
@@ -185,7 +194,7 @@ export class Sources {
       if (source === "数字员工") {
         const row = this.digital
           .prepare(
-            `SELECT a.status,a.steps,a.elapsed_ms,a.content answer,u.content question,c.agent_id
+            `SELECT a.status,a.steps,a.elapsed_ms,a.content answer,u.content question,c.agent_id,c.id thread
           FROM digital_employee_messages a JOIN digital_employee_conversations c ON c.id=a.conversation_id
           JOIN digital_employee_messages u ON u.rowid=a.rowid-1 AND u.conversation_id=c.id AND u.created_at=a.created_at
           WHERE a.id=? AND c.owner_id=? AND a.role='assistant' AND u.role='user' AND u.client_message_id IS NOT NULL
@@ -213,6 +222,7 @@ export class Sources {
           status: signal ?? "回复完成，结果待核实",
           signal,
           elapsed,
+          thread: String(row.thread),
           version: hash(row.agent_id),
           evidence: evidence(
             String(row.question),
@@ -222,7 +232,9 @@ export class Sources {
           ),
         }
       }
-      const row = this.routing?.prepare("SELECT * FROM sr_active_items WHERE id=? AND owner_id=?").get(id, uid)
+      const row = this.routing
+        ?.prepare("SELECT * FROM sr_active_items WHERE id=? AND owner_id=?")
+        .get(id, uid)
       if (!row || !this.routing) return
       const trail = this.routing
         .prepare(`SELECT kind,text,at FROM sr_history WHERE item_id=? ORDER BY seq DESC LIMIT 100`)
@@ -230,7 +242,9 @@ export class Sources {
         .reverse()
       const status = String(row.status)
       const writeback = this.routing
-        .prepare("SELECT state,outcome,evidence FROM sr_task_ops WHERE item=? AND owner=? ORDER BY rowid DESC LIMIT 1")
+        .prepare(
+          "SELECT state,outcome,evidence FROM sr_task_ops WHERE item=? AND owner=? ORDER BY rowid DESC LIMIT 1",
+        )
         .get(id, uid)
       const task = writeback
         ? " · 任务回写 " + writeback.state + " · 结果 " + (writeback.outcome ?? "待定")
@@ -252,12 +266,15 @@ export class Sources {
             } as Record<string, string>
           )[status] ?? status,
         signal: ["failed", "blocked"].includes(status) ? "目标受阻" : undefined,
+        family: hash(row.rule_id),
         version: hash([row.rule_id, row.revision]),
         evidence: evidence(
           String(row.title),
           String(row.summary ?? ""),
           `状态 ${status} · ${row.event_count} 次投递 · ${attempts} 次运行 · 规则版本 ${row.revision}${task}`,
-          trail.map((t) => new Date(Number(t.at)).toISOString() + " " + t.kind + " " + mask(String(t.text))).join("\n"),
+          trail
+            .map((t) => new Date(Number(t.at)).toISOString() + " " + t.kind + " " + mask(String(t.text)))
+            .join("\n"),
         ),
       }
     }

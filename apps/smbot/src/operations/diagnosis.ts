@@ -128,7 +128,12 @@ export const signalInstruction =
   instruction +
   "\n材料和候选只有本地提取的分类和状态。未知的原文内容不允许猜测，分类无冲突、信息不足时选待核实。不能把仅仅有答复判断为问题。状态显示处理中时只分析进度。固定分类可能遗漏细节，不可假定答复没有解释、用户描述不具体或有意违规。只在明确矛盾时判问题。平台保留原文供管理员核对，你只看到了分类；不要声称原文未采集、答复没有内容，不要建议重新采集原文。只读查询、解释或草拟任务不要求写入或业务回执，已有答复且覆盖所问主题、无矛盾时可判正常。无写入记录不代表写入失败。业务回执未采集属于可见性限制，只有需要交易写入时才讨论回执。步骤中的权限边界、拒绝词、错误词只是提及，不代表实际拒绝或发生故障，须以明确回执为准。建议必须针对当前任务，不得虚构业务办理、状态或审批要求。"
 
-async function localRequest(model: Extract<Model, { url: string }>, data: string, signal: AbortSignal) {
+export async function localRequest(
+  model: Extract<Model, { url: string }>,
+  data: string,
+  signal: AbortSignal,
+  prompt = instruction,
+) {
   const response = await fetch(model.url, {
     method: "POST",
     redirect: "error",
@@ -143,7 +148,7 @@ async function localRequest(model: Extract<Model, { url: string }>, data: string
       temperature: 0,
       max_tokens: 1600,
       messages: [
-        { role: "system", content: instruction },
+        { role: "system", content: prompt },
         { role: "user", content: data },
       ],
     }),

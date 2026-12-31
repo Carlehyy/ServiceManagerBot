@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { adviceCommand } from "./advisor.js"
 import { AnalysisError } from "./diagnosis.js"
 import type { FastifyInstance } from "fastify"
 import { DEFAULT_USER, isSameOriginRequest } from "../admin/auth.js"
@@ -32,8 +33,26 @@ export async function registerOperations(
   })
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof AnalysisError) return reply.code(422).send({ error: error.message })
-    if (error instanceof Conflict) return reply.code(409).send({ error: "事项已更新或验证条件未满足，请刷新后核对" })
+    if (error instanceof Conflict)
+      return reply.code(409).send({ error: "事项已更新或验证条件未满足，请刷新后核对" })
     return reply.code(503).send({ error: "平台运行数据暂不可用，请稍后重试" })
+  })
+  app.get(root + "/attention", async () => ops!.attention())
+  app.post(root + "/advice", { bodyLimit: 70000 }, async (req, reply) => {
+    const input = adviceCommand.safeParse(req.body)
+    if (!input.success) return reply.code(400).send({ error: "请核对建议和操作" })
+    ops!.decide(input.data)
+    if (input.data.action !== "已读")
+      recordAdminAudit({
+        baseDir,
+        operator: DEFAULT_USER,
+        category: "名单与策略",
+        action: "operations-advice",
+        target: "平台运行",
+        scope: input.data.action,
+        allowed: true,
+      })
+    return { ok: true }
   })
   app.get<{ Querystring: { days?: string } }>(root, async (req, reply) => {
     const days = req.query.days ?? "7"

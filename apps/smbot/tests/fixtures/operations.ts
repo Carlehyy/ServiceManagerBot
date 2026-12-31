@@ -79,7 +79,18 @@ export function previewPlatform(file: string) {
     ...transport,
     async chat(_settings, _name, data, analysis) {
       if (!analysis) throw Error("only operations preview supported")
-      const { material, candidates } = JSON.parse(data)
+      const input = JSON.parse(data)
+      if (input.kind === "group") {
+        const result = {
+          common: true,
+          refs: [1, 2],
+          analysis: "两份答复都是在终态未知时报告办结。",
+          action: "按回执区分受理状态与最终状态。",
+          test: "仅受理时应说明仍在处理。",
+        }
+        return { result: JSON.stringify(result), tokens: 0 }
+      }
+      const { material, candidates } = input
       const matches = material.question?.includes("工单")
       const fixed = material.answer?.includes("结果未确认")
       const result = example(

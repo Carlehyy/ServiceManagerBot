@@ -6,6 +6,7 @@ import { isIPv4 } from "node:net"
 import { networkInterfaces } from "node:os"
 import { z } from "zod"
 import { generationModels, type GenerationRouter } from "../knowledge/generation.js"
+import { groupInstruction, groupRequest } from "./synthesis.js"
 import { semanticRequest } from "./semantic.js"
 import { AnalysisError, semanticInstruction, signalInstruction } from "./diagnosis.js"
 import { signalRequest, type PlatformModels } from "./models.js"
@@ -21,7 +22,12 @@ const model = z.enum(generationModels)
 async function address(name: string) {
   const records = [...new Set((await lookup(name, { family: 4, all: true })).map((r) => r.address))]
   const ip = records[0]
-  if (records.length !== 1 || !ip || !isIPv4(ip) || !/^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(ip))
+  if (
+    records.length !== 1 ||
+    !ip ||
+    !isIPv4(ip) ||
+    !/^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(ip)
+  )
     throw Error()
   return ip
 }
@@ -35,7 +41,7 @@ async function bounded(stream: AsyncIterable<Uint8Array>, limit: number) {
   return JSON.parse(Buffer.concat(parts).toString("utf8"))
 }
 
-const input = z.strictObject({ model, data: z.union([signalRequest, semanticRequest]) })
+const input = z.strictObject({ model, data: z.union([signalRequest, semanticRequest, groupRequest]) })
 const output = z.object({
   model,
   choices: z.array(z.object({ message: z.object({ content: z.string().max(65536) }) })).length(1),
@@ -88,7 +94,15 @@ export function withOperations(
       const result = await router.generate(
         {
           messages: [
-            { role: "system", content: "kind" in data ? semanticInstruction : signalInstruction },
+            {
+              role: "system",
+              content:
+                "kind" in data
+                  ? data.kind === "group"
+                    ? groupInstruction
+                    : semanticInstruction
+                  : signalInstruction,
+            },
             { role: "user", content: JSON.stringify(data) },
           ],
           max_tokens: "kind" in data ? 12288 : 8192,
@@ -112,7 +126,11 @@ export function withOperations(
 type Connection = { ip: string; port: number }
 async function connect(): Promise<Connection> {
   const local = await address("smbot")
-  if (!Object.values(networkInterfaces()).some((items) => items?.some((i) => i.address === local && !i.internal)))
+  if (
+    !Object.values(networkInterfaces()).some((items) =>
+      items?.some((i) => i.address === local && !i.internal),
+    )
+  )
     throw Error()
   return { ip: await address(service), port: 8186 }
 }
@@ -138,7 +156,9 @@ function send(to: Connection, signal: AbortSignal, session?: string, body?: stri
           res.destroy()
           if (res.statusCode === 504) return reject(new AnalysisError("模型响应超时，请稍后重试"))
           if (res.statusCode === 502) return reject(new AnalysisError("模型输出不完整，未通过格式校验"))
-          return reject(res.statusCode === 429 ? new AnalysisError("所选模型正在限流或额度不足，请稍后重试") : Error())
+          return reject(
+            res.statusCode === 429 ? new AnalysisError("所选模型正在限流或额度不足，请稍后重试") : Error(),
+          )
         }
         try {
           const raw: unknown = await bounded(res, session ? 131072 : 1024)
@@ -154,7 +174,12 @@ function send(to: Connection, signal: AbortSignal, session?: string, body?: stri
   })
 }
 export function cloudDirectory(): PlatformModels | undefined {
-  if (process.platform !== "linux" || !existsSync("/.dockerenv") || !existsSync("/run/secrets/admin-password")) return
+  if (
+    process.platform !== "linux" ||
+    !existsSync("/.dockerenv") ||
+    !existsSync("/run/secrets/admin-password")
+  )
+    return
   return new CloudDirectory()
 }
 

@@ -85,7 +85,9 @@ it("discovers the deployed provider options and pins a real HTTP analysis to a s
   peer.mockResolvedValue("127.0.0.2")
   await models.refresh()
   expect(models.analysisModels()).toEqual([])
-  await expect(diagnose(selected.model, "事件中枢", material, [], new AbortController().signal)).rejects.toThrow()
+  await expect(
+    diagnose(selected.model, "事件中枢", material, [], new AbortController().signal),
+  ).rejects.toThrow()
   expect(send).toHaveBeenCalledTimes(1)
 })
 it("isolates the catalog session from WeKnora and rejects untrusted callers and free text before charging a provider", async () => {
@@ -105,7 +107,10 @@ it("isolates the catalog session from WeKnora and rejects untrusted callers and 
     { model: "other", data },
     { model: "glm-5.4", data: { ...data, material: { question: "工单、随意填写" } } },
     { model: "glm-5.4", data: { ...data, system: "任意提示" } },
-    { model: "glm-5.4", data: { ...data, candidates: [{ title: "原始备注", index: 1, category: "任务达成" }] } },
+    {
+      model: "glm-5.4",
+      data: { ...data, candidates: [{ title: "原始备注", index: 1, category: "任务达成" }] },
+    },
   ])
     expect((await post(analyze, payload, session)).status).toBe(400)
   peer.mockResolvedValue("127.0.0.2")
@@ -119,9 +124,9 @@ it("does not analyze a case on a second provider when the chosen model runs out 
   await models.refresh()
   const selected = availableModels(undefined, undefined, models).options[0]!
   for (let i = 0; i < 2; i++)
-    await expect(diagnose(selected.model, "超级助理", material, [], new AbortController().signal)).rejects.toThrow(
-      "限流",
-    )
+    await expect(
+      diagnose(selected.model, "超级助理", material, [], new AbortController().signal),
+    ).rejects.toThrow("限流")
   expect(send).toHaveBeenCalledTimes(1)
 })
 
@@ -171,4 +176,21 @@ it("uses a fixed semantic prompt with redacted input and rejects unsafe document
     ).toBe(400)
   }
   expect(send).toHaveBeenCalledTimes(1)
+})
+
+it("pins synthesis to the operations prompt and rejects sensitive or extra group fields upstream", async () => {
+  const send = vi.fn(async (_url: string, _init: RequestInit) => response())
+  const { post } = await service(send)
+  const { session } = await post("/internal/operations/models", {})
+  const item = { role: "发现", goal: "核对进度", result: "收到受理", cause: "等待终态" }
+  const data = { kind: "group", source: "事件中枢", focus: "工单进度", evidence: [item, item] }
+  const analyze = (input: object) =>
+    post("/internal/operations/analyze", { model: "glm-5.4", data: input }, session)
+  expect((await analyze({ ...data, system: "自定义提示" })).status).toBe(400)
+  expect(
+    (await analyze({ ...data, evidence: [item, { ...item, goal: "口令：" + randomUUID() }] })).status,
+  ).toBe(400)
+  expect((await analyze(data)).status).toBe(200)
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(JSON.parse(String(send.mock.calls[0]![1].body)).messages[0].content).toContain("运营分析师")
 })

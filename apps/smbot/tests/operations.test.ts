@@ -11,6 +11,7 @@ import { ModelStorage } from "../src/model-config/storage.js"
 import { Sources } from "../src/operations/sources.js"
 import { Ledger, Conflict, command, day } from "../src/operations/ledger.js"
 import { signals, signalRequest } from "../src/operations/models.js"
+import { Advisor } from "../src/operations/advisor.js"
 import { Operations } from "../src/operations/service.js"
 import { semanticData } from "../src/operations/semantic.js"
 import { registerOperations } from "../src/operations/routes.js"
@@ -255,6 +256,16 @@ it("restricts case access to the reserved admin session and audits only the refe
     req.sessionToken = randomUUID()
   })
   await registerOperations(app, dir, ops, false, () => undefined)
+  for (const route of ["attention", "advice"]) {
+    expect(
+      (
+        await app.inject({
+          url: "/api/admin/operations/" + route,
+          method: route === "attention" ? "GET" : "POST",
+        })
+      ).statusCode,
+    ).toBe(403)
+  }
   const url = "/api/admin/operations/cases/" + key
   expect((await app.inject({ url })).statusCode).toBe(403)
   const trial = {
@@ -1437,4 +1448,298 @@ it("does not mistake a partial ranked list for a total or assume a report receip
       .samples.reverse()
       .map((x) => x.verdict),
   ).toEqual(["正常", "正常"])
+})
+
+it("builds a cross-task recommendation before the admin visits, even without a model", async () => {
+  const { ops, event, restart } = fixture()
+  event()
+  event(false, 2)
+  event(true)
+  await ops.run()
+  const board = restart().summary(7).brief
+  expect(board.readyAt).toBeTruthy()
+  expect(board.items).toHaveLength(1)
+  expect(board.items[0]).toMatchObject({ affected: 2, members: 2, controls: 1, urgent: true })
+  expect(board.items[0]!.action).toContain("受理")
+})
+
+it("deduplicates notices, respects deferral across restart and resurfaces material growth, not a refresh", async () => {
+  const { ops, event, restart, tick } = fixture()
+  event()
+  event(false, 2)
+  await ops.run(false, true)
+  const first = ops.summary(7).brief.items[0]!
+  expect(first.instruction).toContain("Operations-Fix: " + first.id)
+  expect(first.instruction).not.toMatch(/trial|请提交工单|工单已办结/)
+  expect(ops.attention().count).toBe(1)
+  ops.decide({ action: "已读", alerts: [first.alert!] })
+  expect(ops.attention().count).toBe(0)
+  ops.decide({ action: "暂缓", id: first.id, revision: first.revision, days: 7 })
+  expect(() => ops.decide({ action: "采纳", id: first.id, revision: first.revision, days: 7 })).toThrow(
+    Conflict,
+  )
+  event()
+  const next = restart()
+  await next.run(false, true)
+  expect(next.summary(7).brief.items[0]).toMatchObject({ state: "已暂缓", urgent: false })
+  expect(next.attention().count).toBe(0)
+  event()
+  const fresh = next.summary(7).brief.items[0]!
+  expect(fresh).toMatchObject({ state: "待决定", affected: 4, urgent: true })
+  expect(next.attention().count).toBe(1)
+  next.decide({ action: "不适用", id: fresh.id, revision: fresh.revision, days: 7, reason: "已有方案" })
+  expect(next.summary(7).brief.items[0]).toMatchObject({ state: "不适用", reason: "已有方案" })
+  tick(29 * day)
+  await next.run()
+  expect(next.summary(28).brief.items).toEqual([])
+  expect(next.ledger.db.prepare("select count(*) n from advice").get()?.n).toBe(0)
+})
+
+it("watches a running release, not an adoption, and distinguishes quiet, low volume, improvement, recurrence and rollback", async () => {
+  const { ops, event, tick, now, routing } = fixture()
+  event()
+  event(false, 2)
+  event(true)
+  await ops.run()
+  const pick = () => ops.summary(7).brief.items[0]!
+  const { id, revision } = pick()
+  ops.decide({ action: "采纳", days: 7, id, revision })
+  expect(pick().state).toBe("已采纳")
+  expect(pick().since).toBeUndefined()
+  const install = (release: Record<string, string>) => {
+    const advisor = new Advisor(ops.ledger, tick(), release)
+    advisor.tick(ops.ledger.reconcile(now()), now())
+  }
+  install({ [id]: "c".repeat(40) })
+  const since = pick().since
+  expect(pick()).toMatchObject({ state: "观察中", effect: expect.stringContaining("等待") })
+  const next = event(true)
+  routing.db.prepare("update sr_items set revision='2' where id=?").run(next)
+  expect(pick().effect).toContain("0/1")
+  event(true)
+  expect(pick().state).toBe("观察中")
+  event(true)
+  install({ [id]: "c".repeat(40) })
+  expect(pick()).toMatchObject({
+    state: "有改善迹象",
+    since,
+    effect: expect.stringContaining("2/3 变为 0/3"),
+  })
+  event()
+  expect(pick()).toMatchObject({ state: "疑似复发", urgent: true })
+  install({})
+  expect(pick().state).toBe("版本已撤回")
+  install({ [id]: "d".repeat(40) })
+  expect(pick()).toMatchObject({ state: "观察中", version: "dddddddddd" })
+})
+
+it("separates file gaps, legitimate denials, successful workflows, reuse and slow executions without complaints", async () => {
+  const { ops, turn, digital, members, tick } = fixture()
+  tick(6 * day)
+  turn("complete", "帮忙导出一份文档", 1, "无法直接提供文档")
+  turn("complete", "生成可下载的表格", 2, "当前无法生成附件")
+  turn("complete", "生成文档", 1, "没有权限，无法提供")
+  for (const uid of [1, 2, 1]) {
+    const c = turn("complete", "整理周报进展", uid, "进展已整理")
+    tick()
+    const t = digital.startTurn(c.id, "把周报风险、待办汇总一下", randomUUID())
+    if (t.kind !== "started") throw Error()
+    digital.finishRun(c.id, t.replyMessage.id, "整理好了", "complete")
+  }
+  for (const uid of [1, 1, 2, 2]) {
+    const c = turn("complete", "查看会议纪要", uid)
+    digital.db
+      .prepare(
+        "UPDATE digital_employee_messages SET elapsed_ms=? WHERE conversation_id=? AND role='assistant'",
+      )
+      .run(uid === 1 ? 10000 : 20000, c.id)
+  }
+  const slow = turn("complete", "查看会议纪要")
+  digital.db
+    .prepare(
+      "UPDATE digital_employee_messages SET elapsed_ms=150000 WHERE conversation_id=? AND role='assistant'",
+    )
+    .run(slow.id)
+  await ops.run(false, true)
+  const board = ops.summary(7).brief
+  expect(board.items.find((i) => i.dimension === "需求")).toMatchObject({
+    affected: 2,
+    members: 2,
+    action: expect.stringContaining("归档"),
+  })
+  expect(board.items.find((i) => i.dimension === "效率")).toMatchObject({
+    affected: 3,
+    action: expect.stringContaining("风险"),
+  })
+  expect(board.items.find((i) => i.dimension === "使用")).toMatchObject({ affected: 5, members: 2 })
+  expect(board.items.find((i) => i.dimension === "性能与成本")).toMatchObject({ affected: 1, controls: 4 })
+  expect(board.visits[0]).toMatchObject({ p50: 20000, p90: 150000, repeat: 2 })
+  const workflow = board.items.find((i) => i.dimension === "效率")!
+  ops.decide({ action: "确认生效", days: 7, id: workflow.id, revision: workflow.revision })
+  turn("complete", "请生成周报", 2, "周报已整理")
+  const tracked = ops.summary(7).brief.items.find((i) => i.id === workflow.id)!
+  expect(tracked.effect).toMatch(/额外轮次 3.*额外轮次 0/)
+  expect(tracked.state).toBe("观察中")
+  members[1]!.enabled = false
+  expect(ops.summary(7).brief.items.some((i) => i.dimension === "需求")).toBe(false)
+})
+
+const combined = {
+  common: true,
+  refs: [1, 2],
+  analysis: "两个答复把受理当成办结，对照正确保留了处理状态。",
+  action: "在回执映射处分别处理终态与受理。",
+  test: "只受理时应显示仍在处理。",
+}
+it("synthesizes multiple redacted findings with a control once under the same quota, never on a read", async () => {
+  const { ops, event, chat, restart } = evaluator()
+  event()
+  event(false, 2)
+  event(true)
+  chat.mockImplementation(async (_cfg, _name, data) => {
+    const input = JSON.parse(data)
+    if (input.kind === "group") return { result: JSON.stringify(combined), tokens: 1 }
+    return {
+      result: JSON.stringify(example(input.material.answer.includes("待核实") ? "正常" : "问题")),
+      tokens: 1,
+    }
+  })
+  await ops.run(false, true)
+  const last = JSON.parse(chat.mock.calls.at(-1)![2])
+  expect(last).toMatchObject({
+    kind: "group",
+    evidence: [{ role: "发现" }, { role: "发现" }, { role: "对照" }],
+  })
+  expect(JSON.stringify(last)).not.toMatch(/trial|请提交工单|工单已办结/)
+  expect(ops.summary(7).brief.items[0]).toMatchObject({
+    model: true,
+    action: expect.stringContaining("回执映射"),
+  })
+  const next = restart()
+  await next.run(false, true)
+  expect(next.summary(7).analysis.used).toBe(4)
+  expect(chat).toHaveBeenCalledTimes(4)
+  expect(next.summary(7).brief.items[0]!.model).toBe(true)
+})
+it("discards a synthesis if the source disappears while the model is answering", async () => {
+  const { ops, event, chat, members } = evaluator()
+  event()
+  event(false, 2)
+  chat.mockImplementation(async (_cfg, _name, data) => {
+    if (JSON.parse(data).kind === "group") {
+      members[1]!.enabled = false
+      return { result: JSON.stringify(combined), tokens: 1 }
+    }
+    return { result: JSON.stringify(example()), tokens: 1 }
+  })
+  await ops.run(false, true)
+  expect(chat).toHaveBeenCalledTimes(3)
+  const item = ops.summary(7).brief.items[0]!
+  expect(item.affected).toBe(1)
+  expect(item.instruction).not.toContain("回执映射")
+})
+it("keeps local evidence on invalid references and does not retry on every timer tick", async () => {
+  const { ops, event, chat } = evaluator()
+  event()
+  event(false, 2)
+  chat.mockImplementation(async (_cfg, _name, data) => ({
+    result: JSON.stringify(JSON.parse(data).kind === "group" ? { ...combined, refs: [1, 1] } : example()),
+    tokens: 1,
+  }))
+  await ops.run(false, true)
+  await ops.run(false, true)
+  expect(chat).toHaveBeenCalledTimes(3)
+  expect(ops.summary(7).brief.items[0]!.instruction).not.toContain("回执映射")
+})
+
+it("keeps the comparison stable across input order, excludes ambiguous status and does not alert on a small change", async () => {
+  const first = fixture()
+  const second = fixture()
+  for (const f of [first, second]) {
+    if (f === first) f.event(true)
+    f.event()
+    f.event(false, 2)
+    f.event()
+    if (f === second) f.event(true)
+    const unclear = f.event()
+    f.routing.db.prepare("update sr_items set summary='已完成提交' where id=?").run(unclear)
+    f.routing.db
+      .prepare("update sr_history set text='已完成提交' where item_id=? and text='工单已办结'")
+      .run(unclear)
+    await f.ops.run(false, true)
+  }
+  const a = first.ops.summary(7).brief.items[0]!
+  const b = second.ops.summary(7).brief.items[0]!
+  expect(a).toMatchObject({
+    affected: 3,
+    members: 2,
+    controls: 1,
+    comparison: expect.stringContaining("1 项无法判断"),
+  })
+  expect(a.instruction).toEqual(b.instruction)
+  first.ops.decide({ action: "已读", alerts: [a.alert!] })
+  first.event()
+  expect(first.ops.attention().count).toBe(0)
+  first.event()
+  first.event()
+  expect(first.ops.attention().count).toBe(1)
+})
+it("does not overwrite a review corrected during synthesis or include it after a refresh", async () => {
+  const { ops, event, chat, edit } = evaluator()
+  event()
+  event(false, 2)
+  let corrected = false
+  chat.mockImplementation(async (_cfg, _name, data) => {
+    const input = JSON.parse(data)
+    if (input.kind === "group") {
+      edit(ops.summary(7).issues[0]!.id, "误报")
+      corrected = true
+      return { result: JSON.stringify(combined), tokens: 1 }
+    }
+    return { result: JSON.stringify(example("问题", input.candidates?.length ? 1 : 0)), tokens: 1 }
+  })
+  await ops.run(false, true)
+  expect(corrected).toBe(true)
+  const items = ops.summary(7).brief.items
+  expect(items.every((i) => !i.model && i.affected < 2)).toBe(true)
+  expect(ops.summary(7).issues.some((i) => i.state === "误报")).toBe(true)
+})
+it("requires an explicit common improvement for previously unknown successful work and uses two actual results", async () => {
+  const { ops, turn, chat } = evaluator()
+  turn("complete", "查验第一批物流轨迹", 1, "第一批已签收")
+  turn("complete", "请核对包裹的位置", 2, "第二批仍在途")
+  turn("complete", "查第三批配送节点", 2, "第三批已抵达")
+  let evidence: unknown
+  chat.mockImplementation(async (_cfg, _name, data) => {
+    const input = JSON.parse(data)
+    if (input.kind === "group") {
+      evidence = input.evidence
+      return {
+        result: JSON.stringify({
+          ...combined,
+          analysis: "都按批次查看物流流转节点，批次各不相同。",
+          action: "增加多批次物流进展汇总入口。",
+          test: "输入两个批次，分别展示签收与在途。",
+        }),
+        tokens: 1,
+      }
+    }
+    return {
+      result: JSON.stringify({
+        ...example("正常"),
+        scene: "物流进度",
+        goal: "查看物流节点",
+        result: input.material.answer,
+        cause: "逐批查看",
+      }),
+      tokens: 1,
+    }
+  })
+  await ops.run()
+  expect(ops.summary(7).brief.items).toHaveLength(0)
+  await ops.run(false, true)
+  expect(evidence).toHaveLength(3)
+  expect(ops.summary(7).brief.items).toMatchObject([
+    { dimension: "效率", model: true, action: expect.stringContaining("物流进展") },
+  ])
 })

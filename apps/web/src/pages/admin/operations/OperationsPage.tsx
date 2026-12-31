@@ -28,6 +28,7 @@ import {
   type Save,
 } from './shared'
 import { Evidence, Review } from './Review'
+import { Briefing } from './Briefing'
 import { Settings } from './Settings'
 
 const tabs = ['改进事项', '使用与需求', '运行健康']
@@ -38,7 +39,7 @@ function issueParam() {
   return new URLSearchParams(window.location.search).get('issue') ?? ''
 }
 export default function OperationsPage() {
-  const [tab, setTab] = useState(tabs[0]!),
+  const [tab, setTab] = useState('运营建议'),
     [days, setDays] = useState('7')
   const [source, setSource] = useState(all),
     [status, setStatus] = useState('全部状态'),
@@ -104,10 +105,10 @@ export default function OperationsPage() {
     return () => controller.abort()
   }, [days, refresh])
   useEffect(() => {
-    if (!data?.analysis.busy) return
-    const timer = window.setTimeout(reload, 2500)
+    if (!data || original || detail || settings) return
+    const timer = window.setTimeout(reload, data.analysis.busy ? 5000 : 60000)
     return () => clearTimeout(timer)
-  }, [data])
+  }, [data, original, detail, settings])
   useEffect(() => {
     const controller = new AbortController(),
       options = { signal: controller.signal }
@@ -242,7 +243,7 @@ export default function OperationsPage() {
       <PageHead
         title="平台运行"
         desc={
-          data
+          data && tab !== '运营建议'
             ? '已采集 ' +
               data.samples.length +
               ' 条 · AI 已分析 ' +
@@ -278,7 +279,7 @@ export default function OperationsPage() {
               <Settings2 aria-hidden />
               分析设置
             </Button>
-            {a?.model && (
+            {tab !== '运营建议' && a?.model && (
               <Button
                 type="button"
                 onClick={() => save({ action: '分析' })}
@@ -316,39 +317,56 @@ export default function OperationsPage() {
           )}
           <WorkspaceTabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <TabsList aria-label="平台运行视图">
-                {tabs.map((t) => (
-                  <TabsTrigger value={t} key={t}>
-                    {t}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-              <div className="flex flex-wrap items-center gap-2" role="status">
-                <Badge
-                  variant={
-                    !a.model || a.paused || a.failed || a.used >= a.limit ? 'warning-light' : 'success-light'
-                  }
-                >
-                  {mode}
-                </Badge>
-                <span className="text-sm text-muted-foreground">
-                  {a.model
-                    ? a.model +
-                      (a.semantic ? ' · 脱敏语义' : '') +
-                      ' · 今日 ' +
-                      a.used +
-                      '/' +
-                      a.limit +
-                      ' 次 · 队列 ' +
-                      a.pending
-                    : a.unavailable
-                      ? '原模型已不可用，请重新选择'
-                      : a.choices.length
-                        ? '请在分析设置中选择模型'
-                        : '暂无可用的平台模型'}
-                </span>
+              <div className="min-w-0 max-w-full overflow-x-auto overflow-y-hidden">
+                <TabsList aria-label="平台运行视图">
+                  <TabsTrigger value="运营建议">运营建议</TabsTrigger>
+                  {tabs.map((t) => (
+                    <TabsTrigger value={t} key={t}>
+                      {t}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
               </div>
+              {tab !== '运营建议' && (
+                <div className="flex flex-wrap items-center gap-2" role="status">
+                  <Badge
+                    variant={
+                      !a.model || a.paused || a.failed || a.used >= a.limit
+                        ? 'warning-light'
+                        : 'success-light'
+                    }
+                  >
+                    {mode}
+                  </Badge>
+                  <span className="text-sm text-muted-foreground">
+                    {a.model
+                      ? a.model +
+                        (a.semantic ? ' · 脱敏语义' : '') +
+                        ' · 今日 ' +
+                        a.used +
+                        '/' +
+                        a.limit +
+                        ' 次 · 队列 ' +
+                        a.pending
+                      : a.unavailable
+                        ? '原模型已不可用，请重新选择'
+                        : a.choices.length
+                          ? '请在分析设置中选择模型'
+                          : '暂无可用的平台模型'}
+                  </span>
+                </div>
+              )}
             </div>
+            <TabsContent value="运营建议" className="min-w-0">
+              <Briefing
+                data={data}
+                inspect={inspect}
+                issue={openIssue}
+                reload={reload}
+                settings={() => setSettings(true)}
+                visible={!sample && !issue && !settings}
+              />
+            </TabsContent>
             {tabs.map((t, i) => (
               <TabsContent value={t} key={t} className="min-w-0">
                 <Frame spacing="sm" className="min-w-0">
@@ -506,6 +524,29 @@ export default function OperationsPage() {
                       </FramePanel>
                       {i === 1 ? (
                         <>
+                          {data.brief.visits.map((v) => (
+                            <FramePanel key={v.name}>
+                              <SectionHead
+                                title={v.name + ' · 使用与性能'}
+                                desc={
+                                  v.members +
+                                  ' 人使用，' +
+                                  v.repeat +
+                                  ' 人复用' +
+                                  (v.p50 != null && v.p90 != null
+                                    ? ' · 耗时中位数 ' +
+                                      (v.p50 / 1000).toFixed(1) +
+                                      ' 秒，90 分位 ' +
+                                      (v.p90 / 1000).toFixed(1) +
+                                      ' 秒'
+                                    : ' · 暂无可比耗时') +
+                                  (v.input
+                                    ? ' · 已记录输入量 ' + v.input.toLocaleString() + '，无单价不估算费用'
+                                    : ' · 暂无用量记录')
+                                }
+                              />
+                            </FramePanel>
+                          ))}
                           <QualityPanel
                             rows={samples}
                             filter={score}

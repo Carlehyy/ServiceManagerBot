@@ -774,9 +774,20 @@ async function main(): Promise<void> {
   })
   serversRef = servers
   if (operationsPreview && smartRouting && member) {
-    operationsPreview.seedEvent(smartRouting.store.db, member.id)
-    const id = operationsPreview.seedEvent(smartRouting.store.db, member.id, true)
-    smartRouting.store.db.prepare("UPDATE sr_items SET title='只查受理进展' WHERE id=?").run(id)
+    const db = smartRouting.store.db
+    operationsPreview.seedEvent(db, member.id)
+    operationsPreview.seedEvent(db, member.id)
+    operationsPreview.seedEvent(db, member.id, true)
+    const examples = [
+      ...Array(2).fill(["请导出文档", "当前无法生成文件"]),
+      ...Array(5).fill(["汇总本周进展、风险和待办，生成周报", "周报已整理"]),
+    ]
+    for (const [question, answer] of examples) {
+      const id = operationsPreview.seedEvent(db, member.id)
+      db.prepare("UPDATE sr_items SET title=?,summary=? WHERE id=?").run(question, answer, id)
+      db.prepare("DELETE FROM sr_history WHERE item_id=? AND text='仅受理'").run(id)
+      db.prepare("UPDATE sr_history SET text=CASE WHEN kind='event' THEN ? ELSE ? END WHERE item_id=?").run(question, answer, id)
+    }
   }
 
   console.log("============================================================")

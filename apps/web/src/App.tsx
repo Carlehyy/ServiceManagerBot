@@ -101,6 +101,8 @@ export function App() {
   const [feedbackMounted, setFeedbackMounted] = useState(false)
   // 管理员侧栏的待处理反馈计数；平台用户不显示，非管理员一律保持 0。
   const [pendingFeedback, setPendingFeedback] = useState(0)
+  const [importantChanges, setImportantChanges] = useState(0)
+  const lastNotice = useRef('')
   const [chatUnread, setChatUnread] = useState(0)
   // 平台用户侧栏的事件中枢待办计数：只有需要本人处理的事项才计数，助手顺利完成的不打扰。
   const [workspaceNoticeSlot, setWorkspaceNoticeSlot] = useState<HTMLDivElement | null>(null)
@@ -311,6 +313,42 @@ export function App() {
     setUser(nextUser)
   }
 
+  useEffect(() => {
+    if (user?.role !== 'admin' || user.mustChangePassword) {
+      setImportantChanges(0)
+      lastNotice.current = ''
+      return
+    }
+    let current = 0
+    const load = async () => {
+      const request = ++current
+      try {
+        const { count, revision } = await api<{ count: number; revision: string }>('GET', '/api/admin/operations/attention')
+        if (current !== request) return
+        setImportantChanges(count)
+        if (!count || currentLocation().pathname === '/admin/operations') {
+          toast.dismiss('operations-attention')
+          return
+        }
+        if (revision === lastNotice.current) return
+        lastNotice.current = revision
+        toast('平台运行有 ' + count + ' 项重要变化', {
+          id: 'operations-attention',
+          action: { label: '查看', onClick: () => navigate('/admin/operations') },
+        })
+      } catch { /* 服务停用或暂不可用时不打扰管理员 */ }
+    }
+    void load()
+    const timer = window.setInterval(load, 60_000)
+    window.addEventListener('operations-changed', load)
+    return () => {
+      current++
+      toast.dismiss('operations-attention')
+      window.clearInterval(timer)
+      window.removeEventListener('operations-changed', load)
+    }
+  }, [user, navigate])
+
   // 管理员侧栏的待处理计数：进入工作区、切换页面时拉一次，每 60 秒兜底一次；管理员页改完状态会广播事件立即刷新。
   useEffect(() => {
     if (!user || user.role !== 'admin' || user.mustChangePassword) {
@@ -410,7 +448,7 @@ export function App() {
               section={section}
               navigate={navigate}
               role={user.role}
-              badges={{ '/admin/feedback': pendingFeedback, '/smart-routing': pendingRouting, '/todo': chatUnread }}
+              badges={{ '/admin/feedback': pendingFeedback, '/admin/operations': importantChanges, '/smart-routing': pendingRouting, '/todo': chatUnread }}
               account={<AccountMenu
                 user={user}
                 onProfile={trigger => { setDialogTrigger(trigger); setProfileOpen(true) }}

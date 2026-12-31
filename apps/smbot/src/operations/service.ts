@@ -1,3 +1,6 @@
+import { Advisor, type adviceCommand } from "./advisor.js"
+import type { z } from "zod"
+import { groupInstruction } from "./synthesis.js"
 import { alarming, facts, indicators, verdict, labelRevision, quality, snapshot } from "./quality.js"
 import { ruleFinding } from "./checks.js"
 import { assess, automatic, eligible, recordChecks } from "./assessment.js"
@@ -17,11 +20,18 @@ import {
   type Snapshot,
 } from "./ledger.js"
 import { availableModels, type Selection, type PlatformModels } from "./models.js"
-import { AnalysisError, diagnose, failureMessage, type Candidate, type Model } from "./diagnosis.js"
+import {
+  AnalysisError,
+  diagnose,
+  localRequest,
+  failureMessage,
+  type Candidate,
+  type Model,
+} from "./diagnosis.js"
 import { mainFinding, related, review } from "./review.js"
 import { contextFor } from "./context.js"
 import { redactor } from "./semantic.js"
-import { hash, mask, sources } from "./sources.js"
+import { signatureOf, hash, mask, sources } from "./sources.js"
 
 const today = (now: number) => Math.floor((now + 8 * 3600000) / day)
 const rubric = "语义核验 4.1"
@@ -84,6 +94,7 @@ function needsAnalysis(r: Entry, s: Snapshot, active?: Selection, semantic = fal
   )
 }
 export class Operations {
+  private readonly advisor: Advisor
   private timer?: NodeJS.Timeout
   private active?: AbortController
   private stopped = false
@@ -96,7 +107,24 @@ export class Operations {
     readonly now = Date.now,
     private readonly platform?: PlatformModels,
     private readonly cloud?: PlatformModels,
-  ) {}
+  ) {
+    this.advisor = new Advisor(ledger, now())
+  }
+  private modelKey() {
+    const { active, semantic } = this.catalog()
+    return active && (semantic || active.scope === "private")
+      ? (semantic ? "semantic:" : "private:") + active.id
+      : undefined
+  }
+  decide(c: z.infer<typeof adviceCommand>) {
+    this.advisor.decide(this.ledger.reconcile(this.now()), this.now(), c, this.modelKey())
+  }
+  attention() {
+    const now = this.now()
+    const board = this.advisor.brief(this.ledger.reconcile(now), now, 7, this.modelKey())
+    const alerts = board.items.flatMap((i) => (i.alert ? [i.alert] : []))
+    return { count: alerts.length, revision: hash(alerts) }
+  }
   private catalog() {
     const { options, catalogError } = availableModels(this.model, this.platform, this.cloud)
     const stored = this.ledger.selection()
@@ -163,8 +191,12 @@ export class Operations {
   }
   start() {
     const tick = () => {
-      if (this.cloud?.refresh) void this.cloud.refresh().then(() => this.run())
-      else void this.run()
+      if (this.cloud?.refresh)
+        void this.cloud
+          .refresh()
+          .catch(() => undefined)
+          .then(() => this.run(false, true))
+      else void this.run(false, true)
     }
     this.timer = setInterval(tick, 60000).unref()
     tick()
@@ -203,7 +235,7 @@ export class Operations {
     const user = this.ledger.sources.auth.pluginIdentity(r.ref.uid)
     if (!user) return
     const sample = this.ledger.sources.reader()(r.ref, user.owner)
-    if (sample && hash(sample) === r.signature) return sample.evidence
+    if (sample && signatureOf(sample) === r.signature) return sample.evidence
   }
   private valid(s: Snapshot, entry: Entry, context?: ReturnType<typeof contextFor>) {
     const next = s.entries.get(entry.key)
@@ -317,7 +349,7 @@ export class Operations {
     const subset = pool.filter((e) => e.ref.source === strata[Math.floor(index / 4) % strata.length])
     return subset[randomInt(subset.length)]
   }
-  async run(manual = false) {
+  async run(manual = false, scheduled = false) {
     if (this.stopped || this.active) return
     const controller = (this.active = new AbortController())
     try {
@@ -326,6 +358,7 @@ export class Operations {
       db.prepare("DELETE FROM searches WHERE date<?").run(today(this.now()) - 28)
       let s = this.ledger.reconcile(this.now())
       this.error = false
+      this.advisor.tick(s, this.now())
       const attempted = new Set<string>()
       for (let i = 0; i < 8 && !controller.signal.aborted; i++) {
         const { active, semantic } = this.catalog()
@@ -492,6 +525,45 @@ export class Operations {
         db.prepare("UPDATE settings SET last=? WHERE id=1").run(this.now())
         await yieldTurn()
       }
+      if (!controller.signal.aborted) {
+        s = this.ledger.reconcile(this.now())
+        this.advisor.tick(s, this.now())
+        const { active } = this.catalog()
+        const key = this.modelKey()
+        const settings = this.ledger.settings()
+        // At most one synthesis per scheduled cycle. No inference on page reads.
+        if (
+          scheduled &&
+          !this.error &&
+          active &&
+          key &&
+          !settings.paused &&
+          this.used() < Number(settings.quota) &&
+          !s.missing.size
+        ) {
+          const job = this.advisor.prepare(s, key, this.now(), active.label)
+          if (job) {
+            this.charge()
+            const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(145000)])
+            const data = JSON.stringify(job.input)
+            try {
+              const text =
+                "infer" in active.model
+                  ? await active.model.infer(groupInstruction, data, signal)
+                  : await localRequest(active.model, data, signal, groupInstruction)
+              if (
+                !signal.aborted &&
+                this.current(active, Number(settings.revision)) &&
+                typeof text === "string" &&
+                text.length <= 65536
+              )
+                job.commit(this.ledger.reconcile(this.now()), text)
+            } catch {
+              if (!controller.signal.aborted) this.failure = "综合分析未完成，已保留本地分析。"
+            }
+          }
+        }
+      }
     } catch {
       this.error = true
     } finally {
@@ -653,6 +725,7 @@ export class Operations {
       .prepare("SELECT coalesce(sum(n),0) n,coalesce(sum(empty),0) empty FROM searches WHERE date>?")
       .get(today(now) - days)!
     return {
+      brief: this.advisor.brief(s, now, days, this.modelKey()),
       since: this.ledger.since,
       days,
       issues,

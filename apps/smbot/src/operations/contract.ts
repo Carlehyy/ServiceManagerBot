@@ -71,6 +71,7 @@ export interface SampleRow extends CaseRef {
   elapsed?: number
 }
 export interface Overview {
+  brief: Brief
   since: number
   days: number
   issues: Issue[]
@@ -159,4 +160,59 @@ export interface Original {
   status: string
   analysis?: Finding
   evidence: { question: string; answer: string; receipt: string; steps?: string }
+}
+
+export type Dimension = "质量" | "需求" | "效率" | "使用" | "性能与成本"
+export type InsightState =
+  | "待决定"
+  | "已采纳"
+  | "已暂缓"
+  | "不适用"
+  | "观察中"
+  | "疑似复发"
+  | "有改善迹象"
+  | "未见改善"
+  | "版本已撤回"
+export interface Insight {
+  id: string
+  revision: string
+  source: string
+  dimension: Dimension
+  title: string
+  analysis: string
+  action: string
+  test: string
+  priority: string
+  urgent: boolean
+  alert?: string
+  state: InsightState
+  affected: number
+  controls: number
+  members: number
+  latest: number
+  comparison: string
+  effect?: string
+  since?: number
+  version?: string
+  issue?: string
+  examples: { key: string; role: string; at: number }[]
+  instruction: string
+  reason?: string
+  model?: boolean
+}
+export interface Brief {
+  items: Insight[]
+  readyAt: number
+  total: number
+  covered: number
+  partial: boolean
+  visits: {
+    name: string
+    tasks: number
+    members: number
+    repeat: number
+    input: number
+    p50?: number
+    p90?: number
+  }[]
 }

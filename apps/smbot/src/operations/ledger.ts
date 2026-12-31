@@ -1,3 +1,4 @@
+import { profile, type Profile } from "./profile.js"
 import { labeling, type Label, type snapshot } from "./quality.js"
 import type { Attempt, Audit } from "./contract.js"
 import { randomUUID } from "node:crypto"
@@ -6,7 +7,7 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { z } from "zod"
 import { AccountCipher } from "../config/account-storage.js"
-import { hash, keyOf, mask, type Ref, type Sample, type Source, Sources, sources } from "./sources.js"
+import { signatureOf, hash, keyOf, mask, type Ref, type Sample, type Source, Sources, sources } from "./sources.js"
 import { rule, type Diagnosis } from "./diagnosis.js"
 
 export const day = 86_400_000
@@ -20,6 +21,7 @@ export interface Review {
   events: { at: number; action: string; note: string }[]
 }
 export interface Entry {
+  profile?: Profile
   key: string
   ref: Ref
   signature: string
@@ -282,10 +284,11 @@ export class Ledger {
         if (previous) unavailable.add(key)
         continue
       }
-      const signature = hash(sample)
+      const signature = signatureOf(sample)
       const concealed =
         sample.evidence.question === "（敏感内容已隐藏）" && sample.evidence.answer === "（敏感内容已隐藏）"
       if (previous?.signature === signature) {
+        previous.profile ??= profile(sample, ref.source)
         if (concealed) {
           previous.concealed = true
           if (!previous.issue && !previous.manual) {
@@ -307,6 +310,7 @@ export class Ledger {
       const r: Entry = {
         key,
         ref,
+        profile: profile(sample, ref.source),
         status: sample.status,
         concealed: concealed || undefined,
         signal: sample.signal,

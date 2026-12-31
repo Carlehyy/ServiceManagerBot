@@ -78,6 +78,7 @@ jobs:
             target=cloud-patch
           fi
           : "${ISLAND_KEY:?Missing desktop signing key}"
+          node scripts/operations-release.mjs
           island_build=$(git rev-list --count HEAD -- apps/island)
           test "$island_build" -gt 0
           docker buildx build --target "$target" --platform linux/amd64 --push \
