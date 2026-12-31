@@ -340,20 +340,20 @@ function transcriptStamp(seconds: number): string {
  * 助手回答前被问过的问题连答案一起带上。运行中的回复、失败的占位文案和中断提示不是助手说过的话，不带；
  * 没有任何可带的正文时返回空串。
  */
-export function conversationBlocks(
+export function transcriptEntries(
   conversation: { title: string },
   agent: { name: string } | null,
   messages: readonly DigitalEmployeeMessage[],
   askHistory: readonly DigitalEmployeeAsk[] = [],
-): string[] {
+): { text: string; question?: string }[] {
   const stamp = (seconds: number) => (transcriptStamp(seconds) ? `[${transcriptStamp(seconds)}] ` : '')
-  const blocks: string[] = []
-  for (const message of messages) {
+  const blocks: { text: string; question?: string }[] = []
+  for (const [index, message] of messages.entries()) {
     const text = message.text.trim()
     if (!text) continue
     if (message.role === 'user') {
       if (message.status !== 'complete') continue
-      blocks.push(`${stamp(message.createdAt)}我：\n${text}`)
+      blocks.push({ text: `${stamp(message.createdAt)}我：\n${text}` })
       continue
     }
     if (message.role !== 'assistant' || message.status === 'running' || message.status === 'failed') continue
@@ -367,10 +367,17 @@ export function conversationBlocks(
       text,
       ...(message.status === 'interrupted' ? ['（以上为停止前已生成的内容）'] : []),
     ]
-    blocks.push(lines.join('\n'))
+    // Pair before filtering. Skipped system and failed messages must not
+    // accidentally join a chart to the input of another turn.
+    const previous = messages[index - 1]
+    blocks.push({ text: lines.join('\n'), question: previous?.role === 'user' ? previous.text : undefined })
   }
   if (!blocks.length) return []
-  return [`# ${agent?.name ?? '助手'} · ${conversation.title.trim() || '新会话'}`, ...blocks]
+  return [{ text: `# ${agent?.name ?? '助手'} · ${conversation.title.trim() || '新会话'}` }, ...blocks]
+}
+
+export function conversationBlocks(...args: Parameters<typeof transcriptEntries>): string[] {
+  return transcriptEntries(...args).map(entry => entry.text)
 }
 
 export function buildConversationTranscript(...args: Parameters<typeof conversationBlocks>): string {

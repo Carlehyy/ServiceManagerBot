@@ -15,7 +15,7 @@ type FileData = z.infer<typeof workspaceFile>
 const edition = workspaceFile.extend({
   id: z.uuid(), series: z.uuid(), room: z.uuid(), request: z.uuid(), version: z.int().positive(),
 })
-type Edition = z.infer<typeof edition>
+export type Edition = z.infer<typeof edition>
 const catalog = z.strictObject({
   version: z.literal(1), owner: z.string().optional(), items: z.array(edition).max(512),
   pending: z.strictObject({ revision: z.int().nonnegative(), item: edition }).optional(),
@@ -121,12 +121,14 @@ export class Artifacts {
     if (items.length >= 512 || Buffer.byteLength(JSON.stringify(stage)) > 1900 * 1024)
       throw new TurnError("成果空间已满，请先整理工作文件。")
     this.storage.write(this.member, stage)
+    return id
   }
 
   // Also prune on upload, before a previously deleted name can be reused.
   reconcile(doc: Workspace) {
     const items = this.load(doc)
     this.storage.write(this.member, { version: 1, owner: doc.owner, items })
+    return items
   }
 }
 

@@ -412,7 +412,8 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
           onSuggestion={(text: string) => { void stream.sendMessage(text) }}
         />
       </div>
-      {deliveries?.preview && <DeliveryPreview desk={deliveries} docked={wide} />}
+      {deliveries?.preview && <DeliveryPreview desk={deliveries} docked={wide}
+        locate={id => setJump({ id, conversationId: deliveries.cid })} />}
     </EmployeeColumns>
     </PresenceContext.Provider>
     {settings.confirmation}
