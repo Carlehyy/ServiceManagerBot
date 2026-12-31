@@ -698,7 +698,7 @@ it.each(["减免10%", "下周五交付", "减免300元", "1 月 8 日"])("模拟
   w.store.saveAssistant(OWNER, draft)
   await settle(w.store, w.runtime.ingest(OWNER, sample).id)
   expect(prompts).toHaveLength(4)
-  expect(w.store.listAttention(OWNER, 1).items[0]?.options).toEqual(result.options)
+  expect(w.store.listAttention(OWNER, 1).items[0]).toMatchObject({reanalyze:true, options:[]})
 })
 
 it("策略优化拒绝无效回复，模型返回多余权限字段时不写回", async () => {
@@ -880,7 +880,10 @@ it("三类来源各十条合成输入重复三轮，按预设回执核实分诊�
   const w=world({projects,personal:()=>({id:"@personal",name:"助理",fingerprint:"f",async infer(prompt){
     calls++
     if(!prompt.startsWith("智能路由超级助手"))return done("内部草稿")()
-    const plan=action==="ask"?{action,reason:"涉及用户承诺",options:["只核实","暂缓"]}:
+    const plan=action==="ask"?{action,reason:"涉及用户承诺",brief:{
+      question:"先核实还是暂缓？",whyYou:"对外承诺和费用需本人决定",recommendation:"先核实",recommended:0,
+      evidenceIds:["F1"],options:["只核实","暂缓"].map(label=>({label,benefit:"避免错误承诺",tradeoff:"等待核实",scope:"仅内部"}))
+    }}:
       action==="ignore"?{action,reason:"常规通知"}:{action,reason:"内部分析",instruction:"仅整理",...(action==="delegate"?{agentId:actor.id}:{})}
     return {text:JSON.stringify(plan)}
   }})})
@@ -1605,23 +1608,23 @@ it("推理升级受补试预算限制，紧急标志独立，统计按本人、�
 })
 
 it.each(["限流","遗漏代价"])("内部方案比较遇到%s，保留本人决定边界且只发一次请示", async scenario => {
-  const seen: Array<boolean | undefined> = []
+  const seen: Array<number | undefined> = []
   const ask = (cost:string) => JSON.stringify({
     action:"ask", reason:"请复核发布窗口",
     brief:{
-      question:"选择哪个安排？", whyYou:"资源取舍", recommendation:"先核对窗口", recommended:0, evidenceIds:["F1"],
+      question:"选择哪个安排？", whyYou:"资源取舍", recommendation:"原时限已过，先核对窗口和回归进度", recommended:0, evidenceIds:["F1"],
       options:["单独发版","随常规版本"].map(label=>({label, benefit:"完成修复", tradeoff:cost, scope:"回归通过后安排"})),
     },
   })
   const w=world({personal:()=>({
     id:"@personal", name:"助理", fingerprint:"active",
     async infer(_prompt,_signal,_topic,_mode,metrics) {
-      seen.push(metrics?.profile?.comparison)
+      seen.push(metrics?.profile?.tier)
       if(scenario==="限流") throw InferenceError.http(429)
       return { text: ask(seen.length===1?"占用资源":"占用资源，其他项目顺延") }
     },
     fallback:{id:"backup", async infer(_prompt,_signal,_topic,_mode,metrics) {
-      seen.push(metrics?.profile?.comparison)
+      seen.push(metrics?.profile?.tier)
       return {text:ask("其他项目顺延")}
     }},
   })})
@@ -1630,11 +1633,48 @@ it.each(["限流","遗漏代价"])("内部方案比较遇到%s，保留本人决
   const {id}=w.runtime.ingest(OWNER,{ ...event(),title:"发版计划",
     body:"昨天 15:00 前请本人决定，单独发版会占用资源，其他项目顺延。也可以随常规版本，仅限内部决策。" })
   expect((await settle(w.store,id))?.status).toBe("completed")
-  expect(seen).toEqual([true,scenario==="限流"])
+  expect(seen).toEqual([3,3])
   expect(w.store.pendingCount(OWNER)).toBe(1)
   const card=w.store.listAttention(OWNER,1).items[0]!
   expect(card.summary).toContain("已过")
   expect(card.brief?.evidence[0]?.quote).toContain("占用资源")
   expect(card.brief?.options.every(o=>o.scope.includes("不授权执行或外发。须先复核窗口"))).toBe(true)
   expect(w.executor.calls).toHaveLength(0)
+})
+
+it.each(["升级","语义纠正","连续失败","撤销授权"] as const)("主模型限流后按首次有效分析分配剩余预算：%s", async scenario=>{
+  const attempts: Array<number|undefined>=[]
+  let revoked=false
+  let calls=0
+  const w=world({personal:()=>({
+    id:"@personal", name:"助理",fingerprint:"active",
+    async infer(_p,_s,_t,_m,metrics){attempts.push(metrics?.profile?.tier);throw InferenceError.http(429)},
+    fallback:revoked?undefined:{id:"second", async infer(_p,_s,_t,_m,metrics){
+      attempts.push(metrics?.profile?.tier)
+      if (scenario==="撤销授权") revoked=true
+      if (++calls===1 || scenario==="连续失败")
+        return {text: scenario==="升级"?'{"action":"escalate","reasons":["complex"]}':'{"action":"ignore","reason":"不处理"}'}
+      return {text:JSON.stringify({action:"ask",reason:"计划待决定",brief:{
+        question:"选哪个时段？",whyYou:"名额有限",recommendation:"先核实时间",recommended:0,evidenceIds:["F1"],
+        options:["上午","下午"].map(label=>({label,benefit:"有名额",tradeoff:"需核对",scope:"仅记录意向"}))
+      }})}
+    }},
+  })})
+  enable(w,[])
+  w.store.saveAssistant(OWNER,{...w.store.assistant(OWNER),enabled:true,agentId:"@personal"})
+  const run=await settle(w.store,w.runtime.ingest(OWNER,{...event(),body:"请本人决定，上午还是下午参加培训。"}).id)
+  expect(attempts).toEqual(scenario==="撤销授权"?[2,2]:[2,2,3])
+  expect(w.executor.calls).toHaveLength(0)
+  const card=w.store.listAttention(OWNER,1).items[0]
+  if(scenario==="连续失败"){
+    expect(run?.status).toBe("failed")
+    expect(card).toMatchObject({reanalyze:true,options:[]})
+    expect(card?.summary).toContain("未通过核验")
+  }else if(scenario==="撤销授权"){
+    expect(run?.status).toBe("failed")
+    expect(card?.brief).toBeUndefined()
+  }else{
+    expect(run?.status).toBe("completed")
+    expect(card?.brief?.evidence[0]?.quote).toContain("培训")
+  }
 })

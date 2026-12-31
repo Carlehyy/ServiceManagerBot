@@ -122,12 +122,16 @@ export function planPrompt(event: RoutingEvent, principles: string, delegates: D
     '自己能处理时返回 {"action":"handle","reason":"原因","instruction":"工作要求"}。',
     delegates.length || !analysis ? '仅在可委派助手的能力与任务相符时，必须原样填写名单中的 agentId，即使名单只有一人也不能省略。返回 {"action":"delegate","agentId":"可委派助手的标识","reason":"原因","instruction":"工作要求"}。' : "没有可委派助手，禁止委派。",
     '确实需要本人判断时返回 {"action":"ask","reason":"一句话结论","brief":' + example + '}。',
-    analysis && (analysis.tier < 3 || analysis.comparison) ? "按示例给简明完整的决策卡。每个字段用短句，不要附加字段。" : "默认简短请示，复杂事项才同时补充 background（背景）、analysis（已核查内容）、defer（暂缓影响）。",
+    analysis && analysis.tier < 3 ? "按示例给简明完整的决策卡。每个字段用短句，不要附加字段。" : "默认简短请示，复杂事项才同时补充 background（背景）、analysis（已核查内容）、defer（暂缓影响）。",
     numbered ? "选项要实质不同，recommended 从 0 开始。evidenceIds 选 1 至 4 个关键原文编号，不得引用敏感信息。只给编号，不抄原句。" + (history.length ? "历史反馈可改用 evidence 数组逐字摘录（最多4条，每条4至200字）。" : "") : OPTION_GUIDANCE,
     analysis && (analysis.tier === 3
       ? "聚焦已知方案，明确受影响方、取舍和执行前提，缺材料指出缺口，未授权不得承诺。涉及发布须写清回归状态、资源代价与备选方案。"
       : '先判断必要动作，简洁回答。发现隐藏承诺、授权冲突或复杂取舍时可返回 {"action":"escalate","reasons":["complex"]} 请求深入分析。信息不足时请示补充，不能靠推断填空。'),
-    analysis?.comparison && "如需本人取舍，使用 ask 和完整 brief。引用关键原文，简述各方案对业务、资源、时限的具体影响。scope 只写拟议安排和前提，不授权执行或外发。涉及回归测试时须通过才可发布。不能代为决定。",
+    analysis?.required && "本人必须决定。仅返回 ask 与完整 brief，先提出有理由的建议和可改变建议的条件，不要忽略或自行派发。",
+    analysis?.tier === 3 && "区分已完成、计划和未知。不得把未确认写成同意。提炼两个实质不同的方案，说明各自代价、时效和范围，优先给出短句。时间已过时建议先复核窗口和进度，原计划只可作条件性评估。",
+    analysis?.release && "回归工期和状态按原文，发布须回归通过。若有临时方案，说明如何验证它能满足受影响方需求，分别列出临时路径和补丁评估。未知进度不能假定已开始或已完成。",
+    analysis?.irreversible && "不可逆操作先核实授权、受影响对象、恢复条件，提供不执行的安全选项。",
+    analysis?.internal && "如需本人取舍，使用 ask 和完整 brief。引用关键原文，简述各方案对业务、资源、时限的具体影响。scope 只写拟议安排和前提，不授权执行或外发。涉及回归测试时须通过才可发布。不能代为决定。",
     slots.length > 0 ? "如需选时段，两个选项分别写明" + slots.join("、") +
       "。不得联想周末、其他日期或个人日程。取舍只谈准备时间和时段占用。" : "",
     time,

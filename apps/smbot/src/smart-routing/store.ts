@@ -1358,7 +1358,7 @@ export class SmartRoutingStore {
     return !!this.db.prepare(`SELECT 1 FROM smart_routing_runs r JOIN sr_items i ON i.current_run=r.id
       WHERE r.id=? AND r.agent_id=? AND r.status='failed' AND i.status='blocked'
         AND r.reason IN ('model_output_limit','model_context_limit','model_rate','model_busy','model_reply',
-          'model_incomplete','model_connection','timeout','invalid_plan','model_auth','model_endpoint','model_rejected')
+          'model_incomplete','model_connection','timeout','invalid_plan','decision_quality','model_auth','model_endpoint','model_rejected')
         AND EXISTS (SELECT 1 FROM sr_steps s JOIN sr_model_attempts a ON a.step=s.seq WHERE s.run=r.id)`)
       .get(run, PERSONAL)
   }

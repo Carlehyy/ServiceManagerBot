@@ -133,6 +133,7 @@ export const REASONS = {
   key_revoked: "接入密钥已失效",
   routing_disabled: "智能路由已暂停，未执行",
   rule_changed: "规则已修改，本次未执行",
+  decision_quality: "决策依据或授权范围未通过核验，未执行。请核实原文、补充条件或重新分析",
   invalid_plan: "超级助理未给出有效方案，已停止派发，请补充要求或关闭事项",
   assistant_changed: "超级助理设置或授权已变化，已停止派发",
   legacy_rule: "旧语义规则已停用，请核对个人工作原则",

@@ -37,7 +37,7 @@ afterEach(async () => {
 })
 
 // Use the actual worker and adapter, replacing only the upstream service.
-function start(first: () => Response, second = () => stream(), baseDir?: string) {
+function start(first: () => Response, second = () => stream(), baseDir?: string, sample = event) {
   const store = new SmartRoutingStore(null)
   const transport = vi.fn<typeof fetch>().mockImplementationOnce(async () => first()).mockImplementation(async () => second())
   runtime = createSmartRoutingRuntime(store, {
@@ -54,8 +54,8 @@ function start(first: () => Response, second = () => stream(), baseDir?: string)
   })
   store.saveEnabled(1, true, store.settings(1).revision)
   store.saveAssistant(1, { ...store.assistant(1), agentId: "@personal", enabled: true })
-  const { id } = runtime.ingest(1, event)
-  expect(runtime.ingest(1, event)).toMatchObject({ id, replayed: true })
+  const { id } = runtime.ingest(1, sample)
+  expect(runtime.ingest(1, sample)).toMatchObject({ id, replayed: true })
   const finish = async (recovering=false) => {
     await vi.waitFor(() => expect(store.getRun(1, id)?.finishedAt).toBeTruthy(), { timeout: 18000 })
     expect(store.listRuns(1, 1).total).toBe(1)
@@ -247,3 +247,52 @@ it.each([
     expect(catalog.read(1)).toEqual(config)
   } finally {rmSync(dir,{recursive:true,force:true})}
 },20000)
+
+it.each([
+  [false, false, ["medium", "low", "high"]],
+  [true, false, ["low", "medium", "high"]],
+  [false, true, ["medium", "low", "low"]],
+] as const)("主模型限流后备用首答遗漏必决项，反向=%s 手动=%s", async (reverse, manual, efforts) => {
+  const dir = mkdtempSync(join(tmpdir(), "routing-effort-"))
+  try {
+    seedAssistantModel(dir, 1)
+    const catalog = new ModelStorage(runtimeDataPath(dir, "modelConfig", "isolated"))
+    const config = documentSchema.parse(catalog.read(1))
+    const provider = config.providers[0]!
+    config.providers = [["api.minimaxi.com", "MiniMax-M4"], ["open.bigmodel.cn", "glm-5.4"]].map(([host, name]) => ({
+      ...provider, name: name!, id: randomUUID(), endpoint: "https://" + host + "/v1",
+      models: [{ ...provider.models[0]!, preferred: name === "MiniMax-M4", name: name!, reasoning: manual && name === "glm-5.4" ? "low" : "auto" }],
+    }))
+    catalog.write(1, config)
+    const models = choices(config)
+    const primary = models.find(m => m.m.name === (reverse ? "glm-5.4" : "MiniMax-M4"))!
+    const backup = models.find(m => m.id !== primary.id)!
+    new ModelStorage(runtimeDataPath(dir, "personalAssistant", "isolated")).write(1, {
+      version: 2, revision: 1, modelRevision: 1, owner: "member", model: primary.id,
+      fallback: backup.id, memory: "", rooms: [], files: [],
+    })
+    let calls = 0
+    const {finish, transport, store} = start(() => new Response(null, {status:429}),
+      () => ++calls === 1 || manual ? stream(JSON.stringify({action:"ignore",reason:"无需办理"})) : stream(JSON.stringify({
+        action:"ask", reason:"请确认培训时间", brief:{
+          question:"选择哪个时段？", whyYou:"取决于本人日程", recommendation:"建议先核实上午的日程", recommended:0,
+          options:["上午","下午"].map(label=>({label,benefit:"保留名额",tradeoff:"占用时间",scope:"仅记录偏好"})),
+          evidenceIds:["F1"],
+        },
+      })),
+      dir, {...event, title:"请本人决定上午还是下午参加培训"})
+    await finish()
+    const requests = transport.mock.calls.map(([,init]) => JSON.parse(String(init?.body)))
+    expect(requests.map(q => q.model)).toEqual([primary.m.name, backup.m.name, backup.m.name])
+    expect(requests.map(q => q.reasoning_effort)).toEqual(efforts)
+    const card = store.listAttention(1, 1).items[0]!
+    if (manual) expect(card).toMatchObject({ reanalyze: true, options: [] })
+    else {
+      expect(card.brief?.options).toHaveLength(2)
+      expect(card.brief?.unverified).toBe(false)
+    }
+    expect(catalog.read(1)).toEqual(config)
+  } finally {
+    rmSync(dir, {recursive:true, force:true})
+  }
+}, 24000)

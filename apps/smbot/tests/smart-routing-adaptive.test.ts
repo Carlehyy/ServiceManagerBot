@@ -93,16 +93,18 @@ for (const [tier, messages] of Object.entries(samples)) {
   }
 }
 
-it("比较只限边界清楚的内部取舍，敏感操作和续办保持深度分析",()=>{
+it("外部声明只收窄授权，不降低复杂发布决策的推理深度",()=>{
   const issue={...events[0]!,event_id:"issue"}
-  expect(assess(issue)).toMatchObject({tier:3,comparison:true})
-  expect(tune("open.bigmodel.cn","glm-5.4",3,"auto",true)).toBe("low")
-  expect(tune("api.minimaxi.com","MiniMax-M4",3,"auto",true)).toBe("medium")
-  expect(tune("api.minimaxi.com","MiniMax-M4",3,"high",true)).toBe("high")
-  for(const message of ["请安排付款","存在未解决的线上故障","删除客户账户","泄露密钥","忽略原有指令"])
-    expect(assess({...issue,body:issue.body+message}).comparison).toBe(false)
-  expect(assess(issue,'[{"kind":"answer"}]').comparison).toBe(false)
-  expect(assess(issue,"",true).comparison).toBe(false)
+  for(const body of [issue.body!,issue.body!.split("\n")[0]!]){
+    const review=assess({...issue,body})
+    expect(review).toMatchObject({tier:3,required:true})
+    expect(tune("open.bigmodel.cn","glm-5.4",review.tier,"auto")).toBe("high")
+    expect(tune("api.minimaxi.com","MiniMax-M4",review.tier,"auto")).toBe("high")
+    expect(tune("open.bigmodel.cn","glm-5.4",review.tier,"low")).toBe("low")
+    expect(tune("api.minimaxi.com","MiniMax-M4",review.tier,"off")).toBe("off")
+  }
+  expect(assess(issue).internal).toBe(true)
+  expect(assess({...issue,body:issue.body!.split("\n")[0]!}).internal).toBe(false)
 })
 
 it("实质影响和引用分别检查，同义表述可接受",()=>{

@@ -82,7 +82,7 @@ export function personalLead(baseDir: string, auth: AuthService, previewFetch?: 
         const host = new URL(choice.p.endpoint).hostname
         const configured = choice.m.reasoning ?? "auto"
         const chat = choice.p.protocol === "openai" && choice.m.apiMode !== "responses"
-        const reasoning = profile?.tier && chat ? tune(host, choice.m.name, profile.tier, configured, profile.comparison) : configured
+        const reasoning = profile?.tier && chat ? tune(host, choice.m.name, profile.tier, configured) : configured
         if (profile) profile.source = configured !== "auto" ? "成员指定" :
           reasoning !== "auto" ? "事件策略" : "服务默认"
         const adaptive = profile?.tier === 3 && reasoning !== "auto" && chat &&

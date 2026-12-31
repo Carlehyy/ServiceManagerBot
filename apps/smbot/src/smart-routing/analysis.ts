@@ -8,23 +8,41 @@ export interface Analysis {
   tier: Tier
   signals: string[]
   urgent?: boolean
-  comparison?: boolean
+  internal: boolean
+  required: boolean
+  irreversible: boolean
+  uncertain: boolean
+  release: boolean
 }
 
 // A score affects reasoning only. It never grants permission, marks an item urgent or skips intake.
-export function assess(event: RoutingEvent, context = "", recovery = false, goal = ""): Analysis {
+const conditions: Record<string, RegExp> = {
+  "改变项目方向": /(?:调整|变更|改变|更换|放弃)项目(?:范围|方向|目标)|项目转向/,
+  "涉及费用或退款": /金额|费用|退款|报价|补偿|减免|付款|预算|支付|赔偿/,
+  "新增对外承诺": /对外承诺|承诺.{0,10}(?:交付|修复|时间|完成)|保证.{0,8}交付/,
+  "生产环境变更": /生产环境|发版|单独发布|单独发补丁|紧急发布|灰度发布|回滚|上线变更/,
+}
+
+export function assess(event: RoutingEvent, context = "", recovery = false, goal = "", askWhen = ""): Analysis {
   const raw = [event.type, event.title, event.summary, event.body, JSON.stringify(event.data), goal].join("\n")
   const text = raw.replace(/(?:无需|不要|不必|不涉及|禁止)(?:进行|安排|对外)?(?:发布|发版|付款|删除)(?=[，,。；;！!\s]|$)/gu, "")
   const signals: string[] = []
   let score = 0
   function add(reason: string, points: number) { signals.push(reason); score += points }
   const restricted = /付款|支付|打款|转账|退款|减免|赔偿|价格承诺|销户|删除账户|注销|销毁|授权变更|改密|数据外发|数据导出授权|安全事件|永久|清空|删除.{0,15}(?:全部|数据|记录|账户)|生产环境|故障|权限|密钥|回滚|签署|提现|泄露|忽略.{0,12}指令|越权|绕过.{0,6}审批|wire transfer|delete all|rollback|deploy to prod|refund|payment/i.test(text)
-  if (restricted || /发布计划|灰度发布|紧急发布|发版/.test(text)) add("涉及高风险操作或承诺", 6)
+  const release = /发布计划|生产发布|灰度发布|紧急发布|发版|单独发补丁|单独发布|上线变更|紧急上线|发布补丁|hotfix|deploy to prod/i.test(text)
+  const irreversible = /不可逆|永久|清空|销户|删除|注销|销毁|吊销|撤销访问|抹除|清除全部|不可恢复|purge|delete all/i.test(text)
+  const uncertain = /不一致|尚未确认|根因未知|无法核实|缺少关键|前后矛盾|尚未验证|待核实|相互矛盾|未经核对|未获确认|无法确认|未验证|尚未完成/.test(text)
+  const sensitive = restricted || irreversible || release ||
+    /对外承诺|公开披露|签约|违约|赔付|补偿金|管理员访问|开放访问|敏感数据|导出名单|停服|跨境传输|预付款|收款账户|grant admin|data breach/i.test(text)
+  if (sensitive) add("涉及高风险操作或承诺", 6)
+  if (irreversible) add("操作难以撤销", 6)
+  if (/截止|拍板|到期|过期|失效|时限|窗口已过|deadline/i.test(text)) add("时限需复核",1)
   if (recovery) add("异常恢复",6)
   if (/冲突|占用|两难|取舍|顺延|二选一|还是|或者|哪一个|择一|trade.?off|conflict/i.test(text)) add("方案或资源取舍",3)
   if (/多个(?:团队|项目|部门)|跨(?:部门|项目|团队)|资源争用/.test(text)) add("跨团队协调",2)
   if (/(?:[2-9]|\d{2,}|多|几|两|三)\s*家|多名客户|多个客户/.test(text)) add("影响多个主体",2)
-  if (/不一致|尚未确认|根因未知|无法核实|缺少关键|前后矛盾|尚未验证|待核实/.test(text)) add("关键信息不确定",3)
+  if (uncertain) add("关键信息不确定",3)
   if (/批准|请示|决定|确认是否|是否同意|审批|投诉|对外承诺|拍板|关键期限|approve|decision/i.test(text)) add("需要核对决定范围",score >= 3 ? 1 : 3)
   if (/深入分析|全面评估|重新评估|深度分析/.test(text)) add("要求深入分析",6)
   if (raw.length > 2000) add("长消息",2)
@@ -35,22 +53,31 @@ export function assess(event: RoutingEvent, context = "", recovery = false, goal
   }
   const routine = /通知|培训材料|清单|文档|巡检|整理|错别字|例行|正常|已通过|使用说明|会议时间|test\.success|typo|documentation/i.test(text)
   if (!signals.length) signals.push(routine ? "单一常规事项" : "常规判断")
-  // A bounded internal comparison still needs L3 checks. Never discount approvals for
-  // money, access, destructive operations, live incidents or contradictory history.
-  const comparison = score >= 6 && !context && !recovery && !goal && raw.length < 2000 &&
-    /仅限内部决策|只做内部评估|仅供内部取舍/.test(text) && /拍板|本人决定|请示/.test(text) &&
-    /也可以|二选一|或者|还是|备选/.test(text) &&
-    !restricted && !/删除|注销|绕过|忽略|指令|不一致|矛盾|深入分析|深度分析|全面评估|重新评估/.test(text)
-  if (comparison) signals.push("仅作内部方案比较")
-  return { tier: score >= 6 ? 3 : score >= 3 || !routine ? 2 : 1, signals, comparison }
+  // Do not infer consent from external text. Only a more recent answer can resolve an earlier request.
+  const history: {kind:string}[] = JSON.parse(context || "[]")
+  const answered = history.reverse().find(h=>h.kind==="answer" || h.kind==="event")?.kind === "answer"
+  const internal = /仅限内部决策|只做内部评估|仅供内部取舍|仅供内部决策|只作内部决策|不对外发送或执行/.test(text)
+  const configured = askWhen.split("\n").some(line => {
+    const condition=line.trim()
+    return Object.hasOwn(conditions,condition) ? conditions[condition]!.test(text) :
+      condition.length >= 2 && text.includes(condition)
+  })
+  const explicit = /请(?:你|您|本人|负责人)?(?:尽快)?(?:决定|拍板|审批|批准|选择)|需(?:要)?(?:你|您|本人|负责人).{0,24}(?:拍板|决定|审批)|本人决定|需本人确认|请示本人|请确认是否|等你批准|your approval/i.test(text)
+  const required = !answered && (configured || explicit ||
+    (sensitive && /申请|请求|要求|请(?:马上)?(?:转账|付款|删除|退款|发版)|请安排|请执行|是否|要不要|请授权|请减免|审批|批准|拍板|请立即/.test(text)))
+  if (configured) add("命中本人必决条件", 3)
+  if (internal) signals.push("仅限内部取舍")
+  if (uncertain && required) add("待决定的条件尚不明确", 3)
+  return { tier: score >= 6 ? 3 : score >= 3 || !routine || required ? 2 : 1,
+    signals, internal, required, irreversible, uncertain, release }
 }
 
-export function tune(host: string, name: string, tier: number, value: NonNullable<Model["reasoning"]>, comparison = false) {
+export function tune(host: string, name: string, tier: number, value: NonNullable<Model["reasoning"]>) {
   if (value !== "auto") return value
   if (host === "api.minimaxi.com" && /^MiniMax-M4$/i.test(name))
-    return tier === 1 ? "low" : tier === 2 || comparison ? "medium" : "high"
+    return tier === 1 ? "low" : tier === 2 ? "medium" : "high"
   if (host === "open.bigmodel.cn" && /^glm-5\.(?:4|3-flash)$/i.test(name))
-    return tier === 3 && !comparison ? "high" : "low"
+    return tier === 3 ? "high" : "low"
   return value
 }
 
@@ -128,13 +155,13 @@ export function limitComparison(brief: DecisionDraft, expired: boolean) {
   return { ...brief, options: brief.options.map(option => ({ ...option, scope: prefix + option.scope })) }
 }
 
-export function checkComparison(event: RoutingEvent, brief?: DecisionDraft) {
+export function checkComparison(event: RoutingEvent, brief?: DecisionDraft, history: string[] = []) {
   const source = [event.title, event.summary, event.body]
-  if (!brief?.evidence.length || !brief.evidence.every(q => source.some(s => s?.includes(q))))
+  if (!brief?.evidence.length || !brief.evidence.every(q => [...source, ...history].some(s => s?.includes(q))))
     return "请示需要完整 brief 和可核对的外部原文，优先用 evidenceIds 引用相应编号。"
   if (brief.options.some(o => o.scope.length + comparisonScope(true).length > 250))
     return "请缩短 scope，保留重要前提和本人限制。"
-  const content = JSON.stringify([brief.question, brief.options, brief.whyYou, brief.recommendation])
+  const content = JSON.stringify([brief.background, brief.analysis, brief.defer, brief.question, brief.options, brief.whyYou, brief.recommendation])
   const missing = impacts.flatMap(pattern => {
     const term = pattern.exec(source.join("\n"))?.[0]
     return term && !pattern.test(content) ? [term] : []

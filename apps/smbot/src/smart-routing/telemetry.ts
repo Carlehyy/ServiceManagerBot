@@ -6,7 +6,7 @@ const ms = z.int().nonnegative().optional()
 const trace = z.object({
   phase: z.enum(["plan", "recover", "execute"]),
   tier: z.int().min(1).max(3).optional(),
-  signals: z.array(z.string().max(40)).max(16).optional(),
+  signals: z.array(z.string().max(40)).max(24).optional(),
   urgent: z.boolean().optional(),
   comparison: z.boolean().optional(),
   source: z.enum(["成员指定", "事件策略", "服务默认"]).optional(),

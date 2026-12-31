@@ -231,6 +231,49 @@ try {
         a.token,
         202,
       )
+    if (process.argv.includes('--quality')) {
+      for (const valid of [false, true]) {
+        const id = 'quality-' + valid
+        const body = '请本人决定是否发版。完整回归还需 4 小时。仅限内部决策。'
+        const previewDecision = {
+          question: '是否评估发版？', whyYou: '需要本人选择窗口。', recommended: 0,
+          recommendation: valid ? '先复核窗口，完整回归通过后再评估发布。' : '完整回归已经通过。',
+          evidence: ['完整回归还需 4 小时。'],
+          options: [
+            { label: '评估补丁', benefit: '提前准备', tradeoff: '完整回归还需 4 小时', scope: '回归通过后再讨论' },
+            { label: '暂缓', benefit: '保留窗口', tradeoff: '修复较晚', scope: '仅内部核对' },
+          ],
+        }
+        const accepted = await call('POST', '/api/smart-routing/ingest', {
+          source: 'github', type: 'created', title: '内部安排发版' + id, body,
+          event_id: id, thread_id: id, data: { previewDecision },
+        }, a.token, 202)
+        const detail = await wait(async () => {
+          const d = await get(sr + '/events/' + accepted.eventRef)
+          return d.decision && d
+        })
+        assert(!detail.task)
+        await open('#runs/event/' + accepted.eventRef)
+        const record = page.getByRole('dialog').first()
+        await record.getByText(/L3.*复杂/).first().waitFor()
+        await record.getByRole('button', { name: '查看事项与决定' }).first().click()
+        for (const reload of [false, true]) {
+          if (reload) await page.reload()
+          const review = page.getByRole('dialog').first()
+          if (valid) {
+            await review.getByRole('radio').first().waitFor()
+            assert(await review.getByRole('button', { name: '确认决定' }).isDisabled())
+          } else {
+            await review.getByRole('button', { name: '重新分析' }).waitFor()
+          }
+          assert.equal(await review.getByRole('radio').count(), valid ? 2 : 0)
+          assert.equal(await review.getByRole('radio', { checked: true }).count(), 0)
+        }
+      }
+      assert.deepEqual(errors, [])
+      console.log('contradiction -> assistance; separate release -> pending verified options; reload PASS')
+      return
+    }
     if (process.argv.includes('--recovery')) {
       const limited = await sendOne('preview-limit-case')
       const detail = () => get(sr + '/events/' + limited.eventRef)

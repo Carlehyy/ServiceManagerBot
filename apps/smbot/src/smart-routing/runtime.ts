@@ -6,7 +6,8 @@
  * - needed：普通完成不打扰，只在助手明确需要你处理、运行失败或排队超时时生成一条待办。
  * 首版没有任何出站消息：结果与待办都只在站内，助手不能借自动事件对外发言。
  */
-import { assess, checkComparison, limitComparison, missingTimeChoice, deadlineNote, escalation, evidenceMap, restoreEvidence, type Analysis } from "./analysis.js"
+import { reviewDecision } from "./quality.js"
+import { assess, limitComparison, deadlineNote, escalation, evidenceMap, restoreEvidence, type Analysis } from "./analysis.js"
 import { z } from "zod"
 import { setTimeout as delay } from "node:timers/promises"
 import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
@@ -346,7 +347,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
   }
 
   // Only the personal model is tool-free. A retry must never replay a delegated action.
-  async function inferPersonal(run: Pick<PendingRun, "event" | "phase" | "context" | "rule"> & { id?: string }, agent: PersonalLead,
+  async function inferPersonal(run: Pick<PendingRun, "event" | "phase" | "context" | "rule" | "receivedAt"> & { id?: string }, agent: PersonalLead,
     prompt: string, signal: AbortSignal, principles: string, authorize: () => Worker, allowDraft = false, analysis?: Analysis) {
     const history: Array<{ kind: string; text: string }> = JSON.parse(run.context || "[]")
     const source = [run.event.title, run.event.body, run.event.summary, JSON.stringify(run.event.data),
@@ -363,25 +364,23 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     const fragments = analysis ? evidenceMap(run.event) : undefined
     return inferToolFree(agent, prompt + constraint, signal, authorize, {
       id: run.id, phase: run.phase, topic: run.event.title, analysis,
-      review(text, last) {
+      review(text, last, level) {
+        const strict = !!level && (level.required || level.internal || level.tier === 3)
         if (fragments) {
           try { text = restoreEvidence(text, fragments) }
-          catch { return { correction: "\n原文编号无效，只能选择本次实际存在的编号，不要同时提供 evidence 和 evidenceIds。" } }
+          catch { return { quality: strict, correction: "\n原文编号无效，只能选择本次实际存在的编号，不要同时提供 evidence 和 evidenceIds。" } }
         }
         const draft = allowDraft ? readReceipt(text) : null
         if (allowDraft && (!last || run.id)) {
           if (draft?.status === "completed" && (!draft.evidence || draft.options))
             return { correction: "\n完成草稿必须提供可核对的业务依据。仅填写 status、summary、evidence。若资料不足请按原协议请示。" }
         }
-        if (run.phase !== "execute" && draft?.status !== "completed" && planNeedsRetry(text)) return last && !run.id ? { text } : { correction: retryPlan }
-        if (analysis && !run.context) {
+        if (run.phase !== "execute" && draft?.status !== "completed" && planNeedsRetry(text)) return last && !run.id ? { text } : { correction: retryPlan, quality: level?.required || level?.internal }
+        if (level && draft?.status !== "completed") {
           const plan = readPlan(text)
-          if (plan?.action === "ask") {
-            if (plan.brief && missingTimeChoice(run.event, plan.brief))
-              return { correction: "\n请在不同选项中逐字保留原文中的两个完整候选时段，不能删减或另选时间。" }
-            const issue = analysis.comparison && checkComparison(run.event, plan.brief)
-            if (issue) return { correction: "\n" + issue }
-          }
+          const now = options.now?.() ?? Date.now()
+          const issue = plan && reviewDecision(run.event, level, plan, deadlineNote(run.event, run.receivedAt ?? now, now), run.context)
+          if (issue) return { correction: "\n复核未通过：" + issue + "。逐项重新核查，保留其他重要约束。", quality: true }
         }
         if (run.phase === "execute" && (!last || run.id)) {
           const receipt = readReceipt(text)
@@ -390,6 +389,8 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
         }
         const unsupported = facts(text).filter(t => !allowed.has(t))
         if (!unsupported.length) return { text }
+        if (strict)
+          return { correction: "\n删除无依据的时间、金额或比例：" + dataLine([...new Set(unsupported)].slice(0, 8)), quality: true }
         if (!last) return { correction: "\n上轮有无依据的时间、金额或比例，请删去推断，改为先核实或提请审批，重新按协议输出。" +
           (analysis ? "删去这些无依据的表达：" + dataLine([...new Set(unsupported)].slice(0, 8)) : "") }
         return { text: run.phase === "execute"
@@ -404,8 +405,10 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
   // The current member must still have the same primary and fallback
   // before any event data can be passed to the secondary model.
   async function inferToolFree(agent: PersonalLead, prompt: string, signal: AbortSignal, authorize: () => Worker,
-    job: { id?: string; phase: PendingRun["phase"] | "draft" | "clarify"; topic: string; analysis?: Analysis; review?: (text: string, last: boolean) => { text: string } | { correction: string } }) {
+    job: { id?: string; phase: PendingRun["phase"] | "draft" | "clarify"; topic: string; analysis?: Analysis; review?: (text: string, last: boolean, level?: Analysis) => { text: string } | { correction: string; quality?: boolean } }) {
     let analysis = job.analysis
+    let receivedReply = false
+    let qualityFailure = false
     let correction = ""
     let retryMode: "truncated" | "compact" | undefined
     let switched: "fallback_rate" | "fallback_busy" | "fallback_recovery" | undefined
@@ -426,7 +429,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       const timeout = job.id && remaining ? AbortSignal.timeout(Math.max(1, Math.floor((end - started) / (remaining + 1)))) : undefined
       const bounded = timeout ? AbortSignal.any([signal, timeout]) : signal
       const metrics: AttemptMetrics = job.id && job.phase !== "draft" && job.phase !== "clarify" ? { profile: { phase: job.phase,
-        tier: analysis?.tier, comparison: analysis?.comparison && (ordinal === 1 || (ordinal === 2 && switched === "fallback_rate")), signals: analysis?.signals, urgent: analysis?.urgent } } : {}
+        tier: analysis?.tier, comparison: analysis?.internal, signals: analysis?.signals, urgent: analysis?.urgent } } : {}
       let returned: number | undefined
       const row = job.id && store.db.prepare(`INSERT INTO sr_model_attempts(step,ordinal,role,started)
         SELECT seq,?,?,? FROM sr_steps WHERE run=? AND kind='开始办理' RETURNING step`)
@@ -446,20 +449,24 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
         returned = Date.now()
         bounded.throwIfAborted()
         select()
-        if (analysis && (analysis.tier < 3 || analysis.comparison) && ordinal === 1 && escalation(result.text)) {
+        const firstReply = !receivedReply
+        receivedReply = true
+        if (analysis && firstReply && remaining && analysis.tier < 3 && escalation(result.text)) {
           record("升级分析")
-          analysis = { ...analysis, comparison: false, tier: 3, signals: [...analysis.signals, "模型请求深入分析"] }
+          analysis = { ...analysis, tier: 3, signals: [...analysis.signals, "模型请求深入分析"] }
           correction = "\n本轮已升级，核对约束、相互冲突的目标和审批边界。不要再次升级，依据不足请示本人。"
           continue
         }
-        const reviewed = job.review?.(result.text, !remaining || !!switched) ?? result
+        const reviewed = job.review?.(result.text, !remaining || (!!switched && !analysis), analysis) ?? result
         if ("text" in reviewed) {
           if (switched && job.id) store.recordFallback(job.id, switched)
           record("完成")
           return reviewed
         }
         fix = reviewed.correction
-        failure = new RoutingError(422, "invalid_plan", REASONS.invalid_plan)
+        qualityFailure ||= !!reviewed.quality
+        const reason = qualityFailure ? "decision_quality" : "invalid_plan"
+        failure = new RoutingError(422, reason, REASONS[reason])
       } catch (error) {
         failure = error
       }
@@ -470,14 +477,20 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
         (!!job.id && ["timeout", "model_context_limit", "model_reply"].includes(code))
       const fallback = !signal.aborted && remaining && !switched && agent.fallback &&
         (unavailable || (job.id && recoverable && ordinal === 2))
-      const retry = !signal.aborted && !switched && ordinal === 1 && recoverable
-      record(fallback ? "切换备用" : retry ? "补试" : "停止", code)
+      // A rate-limited primary produced no proposal. Give its backup the unused
+      // correction slot only for a returned plan, never for another transport retry.
+      const retry = !signal.aborted && !!remaining &&
+        ((!switched && ordinal === 1 && recoverable) || (!!switched && !!analysis && !!fix))
+      const upgrade = analysis && fix && (fallback || retry) && analysis.tier !== 3
+      if (analysis && upgrade)
+        analysis = { ...analysis, tier: 3, signals: [...analysis.signals, "方案未通过核验"] }
+      record(fallback ? "切换备用" : upgrade ? "升级分析" : retry ? "补试" : "停止", code)
       log("智能路由", `运行 ${job.id ?? "preview"} 阶段=${job.phase} 次数=${ordinal} 耗时=${Date.now() - started}ms 原因=${code}`)
       signal.throwIfAborted()
       if (fallback) {
         switched = code === "model_rate" ? "fallback_rate" : code === "model_busy" ? "fallback_busy" : "fallback_recovery"
         retryMode = job.id ? "compact" : undefined
-        correction = job.id ? "\n精简回答，只返回所选动作必需的完整 JSON，保留事实依据与本人限制。" : ""
+        correction = fix ?? (job.id ? "\n精简回答，只返回所选动作必需的完整 JSON，保留事实依据与本人限制。" : "")
       } else if (!retry) {
         if (timeout?.aborted) throw new RoutingError(504, "timeout", REASONS.timeout)
         throw failure
@@ -528,7 +541,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
         ? dataLine({ original: run.rule?.instruction, completion: run.rule?.completion, lastTask: run.instruction })
         : ""
     const analysis = "infer" in agent ? {
-      ...assess(run.event, run.context, recovery, run.rule?.instruction), urgent: run.attention === "urgent",
+      ...assess(run.event, run.context, recovery, run.rule?.instruction, profile.askWhen), urgent: run.attention === "urgent",
     } : undefined
     const now = options.now?.() ?? Date.now()
     const time = analysis ? deadlineNote(run.event, run.receivedAt ?? now, now) : ""
@@ -566,7 +579,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
         if (plan.brief.recommendation.length + reminder.length <= 180)
           plan.brief.recommendation = reminder + plan.brief.recommendation
       }
-      const brief = analysis?.comparison && plan.brief ? limitComparison(plan.brief, !!note) : plan.brief
+      const brief = analysis?.internal && plan.brief ? limitComparison(plan.brief, !!note) : plan.brief
       return store.planResult(run, note + plan.reason, undefined, plan.options, brief)
     }
     const target = plan.action === "handle" ? agent : delegates.find(d => d.agentId === plan.agentId)!
