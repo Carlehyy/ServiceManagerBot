@@ -24,6 +24,7 @@ import {
 import { availableModels, type Selection, type PlatformModels } from "./models.js"
 import {
   AnalysisError,
+  CitationError,
   diagnose,
   localRequest,
   failureMessage,
@@ -80,6 +81,9 @@ function candidates(s: Snapshot, r: Entry, semantic: boolean) {
   }
   return result
 }
+// Keep the third failure recoverable, including existing ledgers. Bound
+// further spend even when a provider deterministically rejects the input.
+const retryMinutes = [1, 2, 30, 120, 480, 1440]
 const signalVersion = 2
 function needsAnalysis(r: Entry, s: Snapshot, active?: Selection, semantic = false) {
   if (r.concealed || r.parent || (r.profile?.exercise && !r.recheck)) return false
@@ -105,6 +109,7 @@ export class Operations {
   private stopped = false
   private error = false
   private failure?: string
+  private waiting?: { key: string; reason: string }
   constructor(
     readonly ledger: Ledger,
     readonly model?: Model,
@@ -152,21 +157,18 @@ export class Operations {
   }
   private health(s: Snapshot, now: number, readyAt: number) {
     const { selection, active, semantic } = this.catalog()
-    const pending = [...s.entries.values()].filter(
-      (r) => needsAnalysis(r, s, active, semantic) && r.tries < 3,
-    ).length
-    const stopped = [...s.entries.values()].filter(
-      (r) => !r.parent && !r.profile?.exercise && r.tries >= 3,
-    ).length
+    const pending = [...s.entries.values()].filter((r) => needsAnalysis(r, s, active, semantic))
+    const key = this.modelKey()
     const stalled = !this.active && now - Math.max(readyAt, this.started) > 5 * 60000
     return this.automation.report(
       now,
-      this.modelKey(),
-      pending,
+      key,
+      pending.length,
       !!selection && !active,
       semantic,
       stalled,
-      stopped,
+      pending.some((r) => r.tries >= 3),
+      key && this.waiting?.key === key ? this.waiting.reason : undefined,
     )
   }
   private catalog() {
@@ -366,13 +368,18 @@ export class Operations {
     semantic: boolean,
     attempted: Set<string>,
     focus: Set<string>,
+    recover: boolean,
   ) {
-    const pending = [...s.entries.values()].filter(
+    const due = [...s.entries.values()].filter(
       (r) =>
         !attempted.has(r.key) &&
         needsAnalysis(r, s, active, semantic) &&
-        (manual || (r.tries < 3 && (r.retry ?? 0) <= this.now())),
+        (manual || (r.retry ?? 0) <= this.now()),
     )
+    const pending = manual ? due : due.filter((e) => e.tries < 3)
+    // Recover at most one overdue case per timer tick, after fresh work.
+    if (recover && !pending.length)
+      return due.sort((a, b) => (a.retry ?? 0) - (b.retry ?? 0) || a.ref.at - b.ref.at)[0]
     // Finish the explicitly selected cohort first, oldest evidence first.
     const requested = pending
       .filter((e) => e.recheck)
@@ -403,7 +410,11 @@ export class Operations {
     const b = this.automation.budget(now, true)
     if (b.used >= b.limit || b.groupUsed >= b.groupLimit) return false
     const job = this.advisor.prepare(s, key, now, active.label)
-    if (!job) return false
+    if (job.idle) {
+      this.waiting = { key, reason: job.idle }
+      return false
+    }
+    this.waiting = undefined
     const id = this.automation.charge(now, key)!
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(145000)])
     const data = JSON.stringify(job.input)
@@ -458,14 +469,16 @@ export class Operations {
           ? this.advisor.priorities(this.expanded(s), this.now(), key, label)
           : new Set<string>()
       const attempted = new Set<string>()
+      let recover = scheduled && !manual
       for (let i = 0; i < 8 && !controller.signal.aborted; i++) {
         const { active, semantic } = this.catalog()
         if (!active) break
         const settings = this.ledger.settings(),
           used = this.singles()
         if (settings.paused || used === undefined) break
-        const entry = this.queue(s, used, manual, active, semantic, attempted, focus)
+        const entry = this.queue(s, used, manual, active, semantic, attempted, focus, recover)
         if (!entry) break
+        if (entry.tries >= 3) recover = false
         const evidence = this.evidence(entry)
         if (!evidence) break
         const context = semantic ? contextFor(this.ledger.sources, s, entry, evidence) : undefined
@@ -489,15 +502,18 @@ export class Operations {
         ).catch((error) => {
           if (!controller.signal.aborted) {
             this.failure = failureMessage(error)
-            attempt.status = this.failure.includes("格式")
-              ? "格式错误"
-              : this.failure.includes("引用")
-                ? "引用无效"
-                : this.failure.includes("超时")
-                  ? "超时"
-                  : /受限|限流/.test(this.failure)
-                    ? "限流"
-                    : "调用失败"
+            attempt.status =
+              error instanceof CitationError
+                ? error.reason
+                : this.failure.includes("格式")
+                  ? "格式错误"
+                  : this.failure.includes("引用")
+                    ? "引用无效"
+                    : this.failure.includes("超时")
+                      ? "超时"
+                      : /受限|限流/.test(this.failure)
+                        ? "限流"
+                        : "调用失败"
           }
           return undefined
         })
@@ -529,8 +545,8 @@ export class Operations {
             attach(s, r, this.now())
             recordChecks(s, r, context.observations, this.now())
           }
-          r.retry = this.now() + 60000 * 2 ** r.tries
-          r.tries = Math.min(3, r.tries + 1)
+          r.tries = Math.min(retryMinutes.length, r.tries + 1)
+          r.retry = this.now() + 60000 * retryMinutes[r.tries - 1]!
           this.ledger.save(s)
           this.error = true
           if (!semantic || attempt.status === "限流" || attempt.status === "调用失败") break
@@ -719,6 +735,7 @@ export class Operations {
         [...updates.values()],
         next && (c.groups ?? (!changed && this.ledger.groups())),
       )
+      this.waiting = undefined
       this.failure = undefined
       this.active?.abort()
       return
@@ -863,9 +880,11 @@ export class Operations {
         busy: !!this.active,
         error: this.error,
         overflow: s.overflow,
-        pending: entries.filter((r) => needsAnalysis(r, s, active, semantic) && r.tries < 3).length,
+        pending: entries.filter((r) => needsAnalysis(r, s, active, semantic)).length,
         failed: entries.filter((r) => !r.profile?.exercise && r.tries > 0).length,
-        skipped: entries.filter((r) => !r.profile?.exercise && r.tries >= 3).length,
+        skipped: entries.filter(
+          (r) => !r.profile?.exercise && r.tries >= 3 && !needsAnalysis(r, s, active, semantic),
+        ).length,
         spot: rows.filter((r) => !r.profile?.exercise && !r.signal && r.checked).length,
       },
     }

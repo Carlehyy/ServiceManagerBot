@@ -194,3 +194,27 @@ it("pins synthesis to the operations prompt and rejects sensitive or extra group
   expect(send).toHaveBeenCalledTimes(1)
   expect(JSON.parse(String(send.mock.calls[0]![1].body)).messages[0].content).toContain("运营分析师")
 })
+
+it("builds the cloud citation template from visible material and rejects concealed references", async () => {
+  const send = vi.fn(async (_url: string, _init: RequestInit) => response())
+  const { models } = await service(send)
+  await models.refresh()
+  const selected = availableModels(undefined, undefined, models).options[1]!
+  const hidden = "（敏感内容已隐藏）"
+  for (const answer of [hidden, hidden.normalize("NFKC")]) {
+    await expect(
+      diagnose(
+        selected.model,
+        "数字员工",
+        { question: "输出摘要", answer, receipt: "执行结束" },
+        [],
+        new AbortController().signal,
+        { identities: [] },
+      ),
+    ).rejects.toThrow("引用")
+    const body = JSON.parse(String(send.mock.calls.at(-1)![1].body))
+    expect(body.messages[0].content).toContain('"refs":["question","receipt"]')
+    expect(body.messages[0].content).not.toContain('"refs":["question","answer"]')
+    expect(JSON.parse(body.messages[1].content).material.answer).toBe("")
+  }
+})

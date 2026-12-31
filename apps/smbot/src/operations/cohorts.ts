@@ -539,6 +539,66 @@ export function cohorts(s: Snapshot, cutoff: number) {
   }
 }
 
+// A failure in one topic can share a remedy with just one of several
+// failures in another. Partition by both the execution signal and the
+// diagnosis. Keep the original topics and require independent AI agreement.
+function comparisons(groups: Cohort[], existing: Cohort[], pinned: Set<string>) {
+  const reserved = new Set(
+    existing.filter((g) => pinned.has(g.id)).flatMap((g) => g.cases.map((r) => r.unit)),
+  )
+  const buckets = new Map<string, { parts: Set<Cohort>; rows: Row[] }>()
+  for (const g of groups) {
+    if (g.signal !== "failed" || g.falseAlarm) continue
+    for (const r of g.cases) {
+      if (
+        reserved.has(r.unit) ||
+        r.manual ||
+        !r.ai ||
+        !r.finding ||
+        !["问题", "疑似问题"].includes(r.finding.verdict) ||
+        !["问题", "疑似问题"].includes(r.ai.verdict)
+      )
+        continue
+      const scope = hash(["compare", g.source, r.signal, r.finding.category])
+      const bucket = buckets.get(scope) ?? { parts: new Set<Cohort>(), rows: [] }
+      bucket.parts.add(g)
+      bucket.rows.push(r)
+      buckets.set(scope, bucket)
+    }
+  }
+  const result: Cohort[] = []
+  for (const [scope, bucket] of buckets) {
+    const cases = unique(bucket.rows)
+    const id = "OPS-" + scope.slice(0, 16).toUpperCase()
+    const parts = [...bucket.parts]
+    const units = new Set(cases.map((r) => r.unit))
+    if (
+      !pinned.has(id) &&
+      (cases.length < 2 ||
+        parts.length < 2 ||
+        existing.some((g) => g.cases.length === cases.length && g.cases.every((r) => units.has(r.unit))))
+    )
+      continue
+    const signal = cases[0]!.signal!
+    const unknown = unique(parts.flatMap((g) => g.unknown)).filter((r) => !units.has(r.unit))
+    for (const r of unknown) units.add(r.unit)
+    result.push({
+      ...parts[0]!,
+      id,
+      scope,
+      scopes: parts.length,
+      topic: signal,
+      title: "核对不同任务的" + signal + "是否可用同一改动解决",
+      needsConsensus: true,
+      reviewKey: hash(parts.map((g) => [g.id, g.reviewKey]).sort()),
+      cases,
+      controls: unique(parts.flatMap((g) => g.controls)).filter((r) => !units.has(r.unit)),
+      unknown,
+    })
+  }
+  return result
+}
+
 // Combine only deterministic contracts with the same fix. Keep measured
 // baselines, model-only findings, and previously managed topics independent.
 export function consolidate(groups: Cohort[], pinned: Set<string>) {
@@ -593,7 +653,7 @@ export function consolidate(groups: Cohort[], pinned: Set<string>) {
       controls: lane("controls"),
     })
   }
-  return result
+  return [...result, ...comparisons(groups, result, pinned)]
 }
 
 // A clean reply in a new topic has no failing cohort of its own. Compare

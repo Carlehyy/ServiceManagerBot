@@ -62,7 +62,7 @@ function fixture(model?: ReturnType<typeof privateModel>, platform?: NewsService
   })
   const event = (ok = false, uid = 1) => seedEvent(routing.db, uid, ok, tick())
   const turn = (
-    status: "complete" | "failed" = "complete",
+    status: "complete" | "failed" | "interrupted" = "complete",
     question = "提交工单",
     uid = 1,
     answer = "已完成",
@@ -2164,4 +2164,118 @@ it("tracks a correct list from a new topic after release without crediting unrel
   turn("complete", "整理文档", 1, "共 3 项\n1. 甲\n2. 乙")
   install({})
   expect(current()).toMatchObject({ state: "疑似复发", since })
+})
+
+it("recovers concealed-answer citation failures after cooldown without replaying business actions", async () => {
+  const { ops, turn, chat, tick, restart } = evaluator(true)
+  turn("complete", "给出一行简短结果", 1, "口令为" + randomUUID())
+  turn("complete", "核对导出结果", 2, "口令为" + randomUUID())
+  chat.mockResolvedValue({ result: JSON.stringify(example()), tokens: 1 })
+  for (const delay of [0, 60000, 120000]) {
+    tick(delay)
+    await ops.run(false, true)
+  }
+  expect(chat).toHaveBeenCalledTimes(6)
+  const service = restart()
+  tick(29 * 60000)
+  await service.run(false, true)
+  expect(chat).toHaveBeenCalledTimes(6)
+  expect(service.summary(7).analysis).toMatchObject({ pending: 2, failed: 2, skipped: 0 })
+  const valid = { ...example(), verdict: "待核实", refs: ["question", "receipt"] }
+  chat.mockResolvedValue({ result: JSON.stringify(valid), tokens: 1 })
+  tick(60000)
+  await service.run(false, true)
+  expect(service.summary(7).analysis.failed).toBe(1)
+  tick(60000)
+  await service.run(false, true)
+  const v = service.summary(7)
+  expect(v.analysis).toMatchObject({ failed: 0, pending: 0, used: 8 })
+  expect(v.analysis.automation.warning).toBeUndefined()
+  for (const r of v.samples) {
+    const c = service.raw(r.key)!
+    expect(c.evidence.answer).toBe("（敏感内容已隐藏）")
+    expect(c.analysis).toMatchObject({ verdict: "待核实", refs: valid.refs })
+    expect(c.attempts?.map((a) => a.status)).toEqual([
+      "引用不可见字段",
+      "引用不可见字段",
+      "引用不可见字段",
+      "成功",
+    ])
+  }
+  expect(v.brief.items).toHaveLength(0)
+  await service.run(false, true)
+  expect(chat).toHaveBeenCalledTimes(8)
+})
+
+it("compares interrupted tasks across scenes once, and only surfaces an agreed common fix", async () => {
+  const { ops, turn, chat, tick, restart } = evaluator(true)
+  turn("interrupted", "核对会议日程", 1, "执行中断")
+  turn("interrupted", "整理周报", 2, "执行中断")
+  turn("interrupted", "【回归测试】整理文件", 2, "执行中断")
+  turn("interrupted", "查询仓库进度", 2, "无权限，禁止执行")
+  const groups: string[] = []
+  chat.mockImplementation(async (_cfg, _name, data) => {
+    const input = JSON.parse(data)
+    if (input.kind === "group") {
+      groups.push(data)
+      return { result: JSON.stringify({ ...combined, common: false, refs: [] }), tokens: 1 }
+    }
+    const scene = input.material.question
+    return { result: JSON.stringify({ ...example(), scene, title: scene + "中断", goal: scene }), tokens: 1 }
+  })
+  await ops.run(false, true)
+  expect(groups).toHaveLength(1)
+  expect(
+    JSON.parse(groups[0]!)
+      .evidence.map((e: { goal: string }) => e.goal)
+      .sort(),
+  ).toEqual(["整理周报", "核对会议日程"])
+  const service = restart()
+  tick(60000)
+  await service.run(false, true)
+  expect(groups).toHaveLength(1)
+  const v = service.summary(7)
+  expect(v.analysis.automation).toMatchObject({
+    completed: 1,
+    confirmed: 0,
+    status: expect.stringContaining("等待新证据"),
+  })
+  expect(v.brief.items.every((i) => !i.model)).toBe(true)
+  turn("interrupted", "生成知识摘要", 1, "执行中断")
+  chat.mockImplementation(async (_cfg, _name, data) => ({
+    result: JSON.stringify(
+      JSON.parse(data).kind === "group" ? combined : { ...example(), scene: "知识摘要" },
+    ),
+    tokens: 1,
+  }))
+  await service.run(false, true)
+  expect(service.summary(7).analysis.automation).toMatchObject({ completed: 2, confirmed: 1 })
+  expect(service.summary(7).brief.items.filter((i) => i.model)).toHaveLength(1)
+})
+
+it("finds the matching subset across mixed topics without replacing the original judgment", async () => {
+  const { ops, turn, chat, tick } = evaluator(true)
+  const comparisons: string[][] = []
+  chat.mockImplementation(async (_cfg, _name, data) => {
+    const input = JSON.parse(data)
+    if (input.kind === "group") {
+      comparisons.push(input.evidence.map((e: { goal: string }) => e.goal).sort())
+      return { result: JSON.stringify({ ...combined, common: false, refs: [] }), tokens: 1 }
+    }
+    const goal = input.material.question
+    const category = goal.includes("选择") ? "执行过程" : "任务达成"
+    return { result: JSON.stringify({ ...example(), category, goal, title: goal + "中断" }), tokens: 1 }
+  })
+  turn("interrupted", "选择目录", 1, "执行中断")
+  turn("interrupted", "核对目录", 2, "执行中断")
+  await ops.run(false, true)
+  expect(comparisons).toEqual([["核对目录", "选择目录"]])
+  tick(60000)
+  turn("interrupted", "核对项目进度", 2, "执行中断")
+  await ops.run(false, true)
+  expect(comparisons[1]).toEqual(["核对目录", "核对项目进度"])
+  tick(60000)
+  await ops.run(false, true)
+  expect(comparisons).toHaveLength(2)
+  expect(ops.summary(7).analysis.automation).toMatchObject({ completed: 2, confirmed: 0 })
 })

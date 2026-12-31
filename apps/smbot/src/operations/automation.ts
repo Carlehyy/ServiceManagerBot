@@ -59,7 +59,8 @@ export class Automation {
     unavailable: boolean,
     semantic: boolean,
     stalled: boolean,
-    stopped: number,
+    recovering: boolean,
+    waiting?: string,
   ): Overview["analysis"]["automation"] {
     const { db } = this.ledger
     const config = this.ledger.settings()
@@ -93,13 +94,13 @@ export class Automation {
     else if (stalled) warning = "后台扫描已停滞，请检查平台运行服务。"
     else if (key && /失败|中断/.test(status) && now - Number(last?.at) < day)
       warning = "跨案例 AI " + status + "，保留本地建议。平台会继续检查其他主题。"
-    else if (stopped && !pending) warning = "有单案连续失败，平台已停止重试，请检查模型服务。"
     else if (key && !groupLimit) warning = "每日上限过低，请至少设为 2 次以预留综合分析额度。"
     else if (pending && (singleUsed >= singleLimit || used >= limit))
       warning =
         "单案额度已用完，排队任务将在北京时间零点后继续。" +
         (key && groupUsed < groupLimit && used < limit ? "跨案例额度仍可用。" : "")
     else if (key && groupUsed >= groupLimit) warning = "今日跨案例额度已用完，明天自动继续。"
+    else if (recovering) warning = "有单案连续失败，平台会在冷却后自动重试。"
     else if (semantic && !key) warning = "跨案例 AI 未开启，目前仅对单案进行 AI 分析。"
     const event = warning
       ? hash(["analysis", warning, config.revision, warning.includes("额度") ? today(now) : null])
@@ -113,7 +114,7 @@ export class Automation {
       completed: Number(count.completed),
       confirmed: Number(count.confirmed),
       lastGroup,
-      status,
+      status: waiting && !warning && !config.paused ? waiting : status,
       warning,
       alert: event !== seen ? event : undefined,
     }
