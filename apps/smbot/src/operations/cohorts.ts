@@ -1,3 +1,4 @@
+import { uncertain } from "./traffic.js"
 import { ruleFinding, type Observation } from "./checks.js"
 import type { Brief, Dimension } from "./contract.js"
 import type { Entry, Snapshot } from "./ledger.js"
@@ -84,15 +85,16 @@ const stepsOf = (rows: Row[]) => {
 }
 
 export function cohorts(s: Snapshot, cutoff: number) {
-  const available = [...s.entries.values()]
+  const window = [...s.entries.values()].filter((r) => !r.parent && r.ref.at >= cutoff)
+  const candidates = window.filter((r) => !r.profile?.exercise)
+  const concealed = candidates.filter((r) => !r.profile || r.concealed || r.profile.hidden).length
+  const available = candidates
     .filter(
       (r): r is Row =>
         !!r.profile &&
-        !r.profile.exercise &&
-        !r.parent &&
         !r.concealed &&
         !r.profile.hidden &&
-        r.ref.at >= cutoff &&
+        r.profile.failure !== "已确认停止" &&
         !["已取消", "已替代", "等待处理", "等待决策", "等待补充"].includes(r.status),
     )
     .map((r) => {
@@ -102,7 +104,8 @@ export function cohorts(s: Snapshot, cutoff: number) {
     .sort((a, b) => a.ref.at - b.ref.at || a.key.localeCompare(b.key))
   const first = new Map<string, number>()
   for (const r of s.entries.values())
-    first.set(r.unit, Math.min(r.ref.started ?? r.ref.at, first.get(r.unit) ?? Infinity))
+    if (!r.parent && !r.profile?.exercise)
+      first.set(r.unit, Math.min(r.ref.started ?? r.ref.at, first.get(r.unit) ?? Infinity))
   const revisions = new Map([...s.reviews].map(([id, review]) => [id, review.revision]))
   const visits: Brief["visits"] = []
   const groups: Cohort[] = []
@@ -149,31 +152,51 @@ export function cohorts(s: Snapshot, cutoff: number) {
       ) => {
         const eligible = population.filter((r) => relevant(r) && !r.superseded)
         const matching = eligible.filter((r) => !r.positive && matches(r))
-        const cases = unique(matching.filter((r) => !disabled(s, r)))
+        const found = unique(matching.filter((r) => !disabled(s, r)))
+        if (!found.length) return
         const failing = new Set(matching.map((r) => r.unit))
         const rest = unique(eligible.filter((r) => !failing.has(r.unit) && !disabled(s, r)))
         const controls = rest.filter((r) => r.positive || control(r))
         const unknown = rest.filter((r) => !r.positive && !control(r))
-        if (!cases.length) return
-        groups.push({
-          ...rule,
-          id: "OPS-" + hash([source, scope, signal]).slice(0, 16).toUpperCase(),
-          source,
-          topic: object,
-          reviewKey: hash(
-            [...cases, ...controls]
-              .flatMap((r) => [r.issue, ...(r.observations ?? []).map((o) => o.issue)])
-              .filter((id): id is string => !!id)
-              .map((id) => [id, revisions.get(id)]),
-          ),
-          cases,
-          controls,
-          unknown,
-          scope,
-          signal,
-          first,
-          falseAlarm: matching.some((r) => r.issue && s.reviews.get(r.issue)?.state === "误报"),
-        })
+        // Do not infer a shared failure from a generic error status or a common topic.
+        const execution = signal === "failed" || signal === "check-任务未达成执行"
+        const layout = signal === "check-回复格式"
+        const mechanism = (r: Row) =>
+          execution ? (r.profile.failure ?? "阶段未知") : layout ? (r.profile.layout ?? "其他") : ""
+        const parts = new Map<string, Row[]>()
+        for (const r of found) {
+          const kind = mechanism(r)
+          const part = parts.get(kind) ?? []
+          part.push(r)
+          parts.set(kind, part)
+        }
+        for (const [kind, cases] of parts) {
+          const distinct = kind ? signal + "-" + kind : signal
+          const comparable = (r: Row) => !layout || r.profile.layout === kind
+          const peers = controls.filter(comparable)
+          groups.push({
+            ...rule,
+            title: kind ? kind + " · " + rule.title : rule.title,
+            id: "OPS-" + hash([source, scope, distinct]).slice(0, 16).toUpperCase(),
+            source,
+            topic: object,
+            reviewKey: hash(
+              [...cases, ...peers]
+                .flatMap((r) => [r.issue, ...(r.observations ?? []).map((o) => o.issue)])
+                .filter((id): id is string => !!id)
+                .map((id) => [id, revisions.get(id)]),
+            ),
+            cases,
+            controls: peers,
+            unknown: unknown.filter(comparable),
+            scope,
+            signal: distinct,
+            first,
+            falseAlarm: matching.some(
+              (r) => mechanism(r) === kind && r.issue && s.reviews.get(r.issue)?.state === "误报",
+            ),
+          })
+        }
       }
       include(
         "receipt",
@@ -229,11 +252,24 @@ export function cohorts(s: Snapshot, cutoff: number) {
                   (v.result.startsWith("原会话") === o.result.startsWith("原会话") &&
                     v.result.startsWith("配置") === o.result.startsWith("配置"))),
             ),
-          (r) => (o.kind === "清单数量" ? r.profile.completeList : r.mode === "脱敏语义" && okay(r)),
           (r) =>
-            o.kind !== "清单数量" ||
-            r.profile.completeList ||
-            !!r.observations?.some((v) => v.kind === "清单数量"),
+            o.kind === "清单数量"
+              ? r.profile.completeList
+              : !r.signal &&
+                r.mode === "脱敏语义" &&
+                okay(r) &&
+                (key !== "任务未达成配置" || r.status === "处理结束"),
+          (r) =>
+            !!r.observations?.some((v) => v.kind === o.kind) ||
+            (o.kind === "清单数量"
+              ? r.profile.completeList
+              : o.kind === "交稿版次"
+                ? r.profile.versionQuery
+                : o.kind === "回复格式"
+                  ? r.profile.replyContract
+                  : key === "任务未达成配置"
+                    ? r.profile.changedExecution
+                    : true),
         )
       }
       include(
@@ -481,6 +517,7 @@ export function cohorts(s: Snapshot, cutoff: number) {
       const other = pool.filter(
         (r) =>
           r.finding &&
+          !["执行失败", "执行中断", "目标受阻"].includes(r.signal ?? "") &&
           ["问题", "疑似问题"].includes(r.finding.verdict) &&
           !r.profile.accepted &&
           !r.profile.gap &&
@@ -532,10 +569,14 @@ export function cohorts(s: Snapshot, cutoff: number) {
     visits,
     available,
     covered: available.length,
-    total: [...s.entries.values()].filter((r) => !r.parent && !r.profile?.exercise && r.ref.at >= cutoff)
-      .length,
-    separated: [...s.entries.values()].filter((r) => !r.parent && r.profile?.exercise && r.ref.at >= cutoff)
-      .length,
+    total: candidates.length,
+    concealed,
+    inactive: candidates.length - available.length - concealed,
+    analyzed: available.filter((r) => !!r.ai && !!r.checked).length,
+    firstAt: available[0]?.ref.at,
+    lastAt: available.at(-1)?.ref.at,
+    uncertain: window.filter((r) => r.profile?.exercise === uncertain).length,
+    separated: window.filter((r) => r.profile?.exercise && r.profile.exercise !== uncertain).length,
   }
 }
 
@@ -548,7 +589,7 @@ function comparisons(groups: Cohort[], existing: Cohort[], pinned: Set<string>) 
   )
   const buckets = new Map<string, { parts: Set<Cohort>; rows: Row[] }>()
   for (const g of groups) {
-    if (g.signal !== "failed" || g.falseAlarm) continue
+    if (!g.signal.startsWith("failed-") || g.falseAlarm) continue
     for (const r of g.cases) {
       if (
         reserved.has(r.unit) ||
@@ -559,7 +600,7 @@ function comparisons(groups: Cohort[], existing: Cohort[], pinned: Set<string>) 
         !["问题", "疑似问题"].includes(r.ai.verdict)
       )
         continue
-      const scope = hash(["compare", g.source, r.signal, r.finding.category])
+      const scope = hash(["compare", g.source, r.signal, r.profile.failure, r.finding.category])
       const bucket = buckets.get(scope) ?? { parts: new Set<Cohort>(), rows: [] }
       bucket.parts.add(g)
       bucket.rows.push(r)
@@ -605,9 +646,10 @@ export function consolidate(groups: Cohort[], pinned: Set<string>) {
   const result: Cohort[] = []
   const buckets = new Map<string, Cohort[]>()
   for (const g of groups) {
-    const contract = g.signal.startsWith("check-") && g.signal !== "check-耗时异常"
-    const shared = ["file-gap", "failed", "rework"].includes(g.signal) && g.cases.length >= g.min
-    if (pinned.has(g.id) || !(contract || shared) || g.falseAlarm) {
+    const contract =
+      ["check-清单数量", "check-交稿版次", "check-任务未达成配置"].includes(g.signal) ||
+      g.signal.startsWith("check-回复格式-")
+    if (pinned.has(g.id) || !contract || g.falseAlarm) {
       result.push(g)
       continue
     }
@@ -635,16 +677,6 @@ export function consolidate(groups: Cohort[], pinned: Set<string>) {
       id: "OPS-" + scope.slice(0, 16).toUpperCase(),
       scope,
       scopes: parts.length,
-      title:
-        topics.length > 1
-          ? ((
-              {
-                "file-gap": "多类请求未交付可下载的文件",
-                failed: "多类任务执行失败，需保留可恢复的进度",
-                rework: "多类任务反复返工，保留已确认的要求",
-              } as Record<string, string>
-            )[first.signal] ?? first.title)
-          : first.title,
       topic:
         topics.length === 1 ? first.topic : topics.slice(0, 4).join("、") + (topics.length > 4 ? "等" : ""),
       reviewKey: hash(parts.map((g) => [g.id, g.reviewKey]).sort(([a], [b]) => a!.localeCompare(b!))),
@@ -664,7 +696,7 @@ export function observeContract(g: Cohort, rows: Row[], since: number, s: Snapsh
   const relevant =
     g.signal === "check-清单数量"
       ? "completeList"
-      : g.signal === "check-回复格式"
+      : g.signal.startsWith("check-回复格式-")
         ? "replyContract"
         : g.signal === "check-交稿版次"
           ? "versionQuery"
@@ -681,10 +713,14 @@ export function observeContract(g: Cohort, rows: Row[], since: number, s: Snapsh
       r.ref.source !== g.source ||
       existing(r) ||
       !r.profile[relevant] ||
+      (relevant === "replyContract" && g.signal !== "check-回复格式-" + r.profile.layout) ||
       seen.has(r.unit) ||
       disabled(s, r) ||
       r.observations?.some(
-        (o) => "check-" + o.kind === g.signal || (relevant === "changedExecution" && o.kind === "任务未达成"),
+        (o) =>
+          (relevant === "replyContract" && o.kind === "回复格式") ||
+          "check-" + o.kind === g.signal ||
+          (relevant === "changedExecution" && o.kind === "任务未达成"),
       )
     )
       continue

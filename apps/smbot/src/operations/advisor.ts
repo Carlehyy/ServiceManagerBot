@@ -1,5 +1,5 @@
 import { investigate, evidencePage, taskBook } from "./investigation.js"
-import { evaluate, freeze, type Watch } from "./effect.js"
+import { evaluate, freeze, recurrence, type Watch } from "./effect.js"
 import { z } from "zod"
 import type { Brief, Dimension, Insight, InsightState, ProblemResponse } from "./contract.js"
 import { consolidate, observeContract, cohorts, type Cohort, percentile } from "./cohorts.js"
@@ -148,6 +148,7 @@ function grounded(g: Cohort, result?: Synthesis): Synthesis | undefined {
     const closed = g.cases.filter((r) => r.status === "已关闭").length
     return {
       ...result,
+      strategy: "恢复执行",
       analysis:
         "共同点是执行受阻后没有完成回执。" +
         (closed ? "其中 " + closed + " 项已关闭跟进，关闭不代表已完成。" : "") +
@@ -161,14 +162,26 @@ function grounded(g: Cohort, result?: Synthesis): Synthesis | undefined {
   if (g.signal === "check-清单数量")
     return {
       ...result,
+      strategy: "格式校验",
       analysis: "多条回复的声明总数和可见明细不一致。需先区分完整清单、分组小计和只展示部分示例。" + limits,
       action:
         "在最终排版后按同一口径清点完整条目，数字不符时只更正对应总数。保留分组小计，部分示例不用于反推总体。",
       test: "合成清单声明 3 项，实际完整列出 2 项，应提示并改为 2 项。若明确写明只展示 2 项示例，则保留原总数。增删明细后再次核对。",
     }
-  if (!compared && /对照|正常组|正常案例|成功案例/.test(result.analysis))
-    return { ...result, analysis: g.explanation + limits }
-  return result
+  const prose = [result.analysis, result.action, result.test].join(" ")
+  if (
+    (!compared && /对照|正常组|正常案例|成功案例|成功组/.test(prose)) ||
+    /已证实|根因(?:就是|确定|已|为)|证明了?|必然导致|唯一原因|确定由|自动重派|自动重新派发/.test(prose)
+  )
+    return {
+      common: true,
+      compared,
+      strategy: g.signal === "receipt" ? "状态回写" : undefined,
+      analysis: g.explanation + limits,
+      action: g.action,
+      test: g.test,
+    }
+  return { ...result, analysis: "模型假设：" + result.analysis + limits }
 }
 
 function itemFor(
@@ -194,7 +207,8 @@ function itemFor(
   if (synthesis?.common === false && !g.urgent && !record.watch) return
   const w = record.watch
   const observed = w ? movement(g, w, now, partial) : undefined
-  const grew = count >= Math.max(3, (record.count ?? count) * 2)
+  const { recurring, independent } = recurrence(g)
+  const grew = independent >= Math.max(3, (record.count ?? count) * 2)
   const state: InsightState =
     observed?.state ??
     (record.action === "采纳"
@@ -206,9 +220,9 @@ function itemFor(
           : "待决定")
   const previous = before(g.cases, now - 3 * day).filter((r) => r.ref.at > now - 6 * day).length
   const current = recent(g.cases, now - 3 * day).length
-  const rising = current >= 3 && current >= 2 * previous
+  const rising = recurring && current >= 3 && current >= 2 * previous
   const urgent = state === "疑似复发" || state === "版本已撤回" || (!!g.urgent && state === "待决定")
-  const impact = people >= 3 && count >= 5
+  const impact = people >= 3 && independent >= 5
   const priority =
     state === "疑似复发"
       ? "改动后再次出现"
@@ -224,7 +238,7 @@ function itemFor(
                 ? "跨成员出现"
                 : count > 1
                   ? "重复出现"
-                  : "有明确核验依据"
+                  : "单例待复核"
   const comparison =
     g.signal === "receipt"
       ? "可核对的 " +
@@ -263,6 +277,7 @@ function itemFor(
   const input = g.cases.reduce((sum, r) => sum + r.profile.input, 0)
   const versions = new Set([...g.cases, ...g.controls].map((r) => r.environment)).size
   const analysis =
+    (partial ? "来源尚未覆盖完整，以下仅为可见记录。" : "") +
     (synthesis?.common ? (g.urgent ? g.explanation : "") + synthesis.analysis : g.explanation) +
     contrast +
     (versions > 1 ? "包含 " + versions + " 个执行版本，留意版本差异。" : "") +
@@ -273,7 +288,7 @@ function itemFor(
   const test = synthesis?.common ? synthesis.test + (g.urgent ? g.test : "") : g.test
   const attention =
     urgent ||
-    (state === "待决定" && !!synthesis?.common) ||
+    (state === "待决定" && recurring && !!synthesis?.common) ||
     ["待验收", "有改善迹象", "未见改善"].includes(state) ||
     (state === "待决定" && (impact || rising || grew))
   const event = hash([g.id, state, w?.since, ...(synthesis?.common ? ["AI"] : [])])
@@ -283,11 +298,9 @@ function itemFor(
       .slice(-4)
       .reverse()
       .map((r) => ({ key: r.key, role, at: r.ref.at }))
-  const recurring =
-    count >= 3 &&
-    (people > 1 || new Set(g.cases.map((r) => Math.floor((r.ref.at + 28800000) / day))).size >= 2)
   const item: Insight = {
     recurring,
+    independent,
     scopes: g.scopes,
     unknown,
     accepted: record.action === "采纳" || !!w,
@@ -327,11 +340,11 @@ function itemFor(
     examples: [...samples(g.cases, "发现"), ...samples(g.controls, "对照")],
   }
   const score =
-    (synthesis?.common ? 28 : 0) +
-    (recurring ? 18 : 0) +
+    (synthesis?.common && recurring ? 8 : 0) +
+    (recurring ? 32 : 0) +
     order[g.dimension] +
     Math.min(20, people * 3) +
-    Math.min(15, count) +
+    Math.min(15, independent) +
     (rising ? 9 : 0) +
     scoreBoost -
     (g.cost ?? 1) * 3
@@ -441,7 +454,6 @@ export class Advisor {
   }
   tick(s: Snapshot, now: number) {
     const { groups } = this.all(s)
-    const recent = new Map(this.all(s, now - 7 * day).groups.map((g) => [g.id, g]))
     const records = this.records()
     const ids = new Set(groups.map((g) => g.id))
     for (const g of groups) {
@@ -474,8 +486,7 @@ export class Advisor {
         r.watch = { since: earlier.at, version: "手动确认" }
         this.persist(g.id, r)
       }
-      const week = recent.get(g.id)
-      if (r.evaluation && r.evaluation.key !== basis(g) && (!week || r.evaluation.key !== basis(week))) {
+      if (r.evaluation && r.evaluation.key !== basis(g)) {
         delete r.evaluation
         this.persist(g.id, r)
       }
@@ -533,12 +544,26 @@ export class Advisor {
         (a, b) =>
           Number(b.item.urgent) - Number(a.item.urgent) || b.score - a.score || b.item.latest - a.item.latest,
       )
+    const evaluated = entries.flatMap((g) => {
+      const evaluation = saved.get(g.id)?.evaluation
+      return evaluation && evaluation.model === model && evaluation.key === basis(g) && evaluation.result
+        ? [evaluation.result]
+        : []
+    })
     return {
+      evaluated: evaluated.length,
+      rejected: evaluated.filter((e) => !e.common).length,
       items: items.map((v) => v.item),
       readyAt: this.readyAt,
       total: recent.total,
       covered: recent.covered,
       separated: recent.separated,
+      uncertain: recent.uncertain,
+      inactive: recent.inactive,
+      concealed: recent.concealed,
+      analyzed: recent.analyzed,
+      firstAt: recent.firstAt,
+      lastAt: recent.lastAt,
       partial: !!s.missing.size || !!s.protected.size || s.overflow,
       visits: recent.visits,
     }
@@ -615,7 +640,7 @@ export class Advisor {
     if (!complete) throw new Conflict()
     const direction = {
       confirmed: !!item.model,
-      strategy: item.model ? r.evaluation?.result?.strategy : undefined,
+      strategy: item.model ? grounded(g, r.evaluation?.result)?.strategy : undefined,
     }
     if (c.action === "方案") {
       if (item.state !== "待决定") throw new Conflict()
@@ -660,7 +685,7 @@ export class Advisor {
     const records = this.records()
     const focus = new Set<string>()
     const mode = model.startsWith("semantic:") ? "脱敏语义" : "私有分析"
-    for (const g of this.all(s, now - 7 * day).groups) {
+    for (const g of this.all(s).groups) {
       const r = records.get(g.id)
       if (!active(g) || g.cases.length < 2 || r?.watch || r?.action) continue
       const known = g.cases.filter((e) => e.ai && e.aiModel === label && e.mode === mode).length
@@ -672,14 +697,9 @@ export class Advisor {
   prepare(s: Snapshot, model: string, now: number, label: string) {
     const identities = this.identities()
     const records = this.records()
-    const week = new Map(
-      this.all(s, now - 7 * day)
-        .groups.filter((g) => active(g) && g.cases.length >= 2)
-        .map((g) => [g.id, g]),
-    )
+    // A weekly subset cannot stand in for the complete 28-day evidence.
     const candidates = this.all(s)
-      .groups.map((g) => week.get(g.id) ?? g)
-      .filter(active)
+      .groups.filter((g) => g.cases.length >= 2 && active(g))
       .sort(
         (a, b) =>
           Number(!!b.urgent) - Number(!!a.urgent) ||
@@ -725,9 +745,7 @@ export class Advisor {
         idle: undefined,
         input,
         commit: (next: Snapshot, text: string) => {
-          const updated = this.all(next, week.has(g.id) ? now - 7 * day : 0).groups.find(
-            (item) => item.id === g.id,
-          )
+          const updated = this.all(next).groups.find((item) => item.id === g.id)
           const current = this.records().get(g.id)
           if (
             !updated ||

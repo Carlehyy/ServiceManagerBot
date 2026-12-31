@@ -57,6 +57,7 @@ export interface Quality {
 }
 export interface SampleRow extends CaseRef {
   exercise?: string
+  exerciseReason?: string
   verdict?: string
   mode?: string
   requested?: boolean
@@ -225,13 +226,22 @@ export interface Insight {
   issue?: string
   examples: { key: string; role: string; at: number }[]
   recurring: boolean
+  independent: number
   unknown: number
   accepted: boolean
   reason?: string
   model?: boolean
 }
 export interface Brief {
+  evaluated: number
+  rejected: number
   separated: number
+  uncertain: number
+  concealed: number
+  inactive: number
+  analyzed: number
+  firstAt?: number
+  lastAt?: number
   items: Insight[]
   readyAt: number
   total: number
@@ -275,6 +285,9 @@ export interface ProblemDetail {
     conditions: Factor[]
     environments: { cases: number; controls: number; unknown: number }[]
     environmentCount: number
+    matched: number
+    matchedControls: number
+    independent: number
     hypothesis: string
     alternative: string
     experiment: string

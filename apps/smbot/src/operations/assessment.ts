@@ -8,7 +8,18 @@ export function automatic(v: Review) {
   return v.state === "待复核" && !v.change && !v.feedback && v.events.every((x) => x.action === "来源更新")
 }
 export function eligible(r: Entry, s: Snapshot, includePending = true) {
-  if (!r.checked || !r.ai || r.concealed || r.parent || r.manual || r.positive) return false
+  if (
+    r.profile?.exercise ||
+    r.profile?.failure === "已确认停止" ||
+    r.profile?.hidden ||
+    !r.checked ||
+    !r.ai ||
+    r.concealed ||
+    r.parent ||
+    r.manual ||
+    r.positive
+  )
+    return false
   return [r, ...(r.extras ?? [])].every((e) => {
     if (!e.issue) return !e.parent
     const v = s.reviews.get(e.issue)

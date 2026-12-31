@@ -792,6 +792,8 @@ async function main(): Promise<void> {
     if (member2) operationsPreview.seedEvent(db, member2.id)
     operationsPreview.seedEvent(db, member.id, true)
     const examples = [
+      ["【验收】查看任务进度", "已返回进度"],
+      ["查询指定事项状态", "冒烟测试通过"],
       ...Array(2).fill(["请导出文档", "当前无法生成文件"]),
       ...Array(5).fill(["汇总本周进展、风险和待办，生成周报", "周报已整理"]),
     ]
