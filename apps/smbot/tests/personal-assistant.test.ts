@@ -1515,3 +1515,42 @@ it("a login reset revokes old sessions but preserves account data, damaged data 
   writeFileSync(file, "bad")
   expect((await openSpace()).statusCode).toBe(503)
 })
+
+it("同一对话仅列出电脑后可明确请求写入命令，临时只读、禁止及含糊追问仍不能准备命令", async () => {
+  const pilot = Fastify()
+  onTestFinished(() => pilot.close())
+  pilot.addHook("onRequest", async req => {
+    req.sessionToken = req.headers.cookie?.slice(SESSION_COOKIE.length + 1) ?? null
+    req.authUser = auth.userBySession(req.sessionToken)
+  })
+  const dir = path.join(baseDir, "computer-chat")
+  seedAssistantModel(dir, ownerId)
+  const model = vi.fn(assistantPreviewFetch)
+  const computer = vi.fn()
+  registerAssistant(pilot, dir, auth, model, undefined, {}, undefined, undefined, undefined, undefined, {
+    personalComputers: () => [{ id: "h123", name: "测试甲", os: "macos", state: "online", pairing: "test", generation: 1 }],
+    computer,
+  })
+  const request = async (payload: object) => {
+    const response = await pilot.inject({ method: "POST", url, headers: { cookie: owner }, payload: { username: "t00900011", ...payload } })
+    expect(response.statusCode).toBe(200)
+    return response.json()
+  }
+  let view = await request({ action: "open" })
+  const ask = async (text: string, readOnly = false) => {
+    model.mockClear()
+    view = await request({ ...send(view), room: view.rooms[0]?.id, text, readOnly, requestId: randomUUID() })
+    const body = JSON.parse(String(model.mock.calls.at(-1)?.[1]?.body))
+    return (body.tools ?? []).map((t: { function: { name: string } }) => t.function.name)
+  }
+  const command = "在「测试甲」电脑上执行命令 echo OK > result.txt"
+  expect(await ask("仅列出我的电脑")).toContain("list_computers")
+  expect(await ask(command)).toEqual(["prepare_command"])
+  expect(await ask("仅列出我的电脑")).not.toContain("prepare_command")
+  expect(await ask("在测试甲电脑上按上面执行")).not.toContain("prepare_command")
+  expect(await ask(command, true)).not.toContain("prepare_command")
+  expect(await ask("在测试甲电脑上不要执行命令 echo OK")).not.toContain("prepare_command")
+  expect(await ask("查看测试甲电脑的命令执行结果")).not.toContain("prepare_command")
+  expect(await ask(command)).toEqual(["prepare_command"])
+  expect(computer).not.toHaveBeenCalled()
+})

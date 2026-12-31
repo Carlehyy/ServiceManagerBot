@@ -149,7 +149,7 @@ export function registerAssistant(
   routing?: SmartRoutingRuntime | null,
   access = assistantAccess("isolated")!,
   observeTurn?: (id: number, room: string, request: string) => void,
-  daemon?: AcpDaemonService,
+  daemon?: Pick<AcpDaemonService, "personalComputers" | "computer">,
 ) {
   const projects = projectAccess(app, auth, runtimeDataPath(baseDir, "projects", access.mode), "超级助理")
   const briefs = routing && new DailyBriefs(routing.store.db, projects,
@@ -853,7 +853,7 @@ export function registerAssistant(
               const computerTurn = computerMember && !file && !cmd.edition && !selected && !todo && !continuation &&
                 !cmd.simulateRateLimit && (scope === "normal" || scope === "read")
                 ? await computers?.turn({ ...computerMember, valid: () => !signal.aborted && computerMember.valid() },
-                    main, !!cmd.readOnly || scope === "read", signal)
+                    main, !!cmd.readOnly, signal, scope)
                 : undefined
               const canDeliver = !computerTurn && scope === "normal" && !intentOf(main).mutation && !cmd.readOnly && !selected && !todo && !continuation && !cmd.simulateRateLimit
               const readingReport = !computerTurn && (scope === "normal" || scope === "read") && !cmd.file && !selected && !continuation && !todo && !cmd.simulateRateLimit
@@ -878,7 +878,7 @@ export function registerAssistant(
                 state,
                 {
                   roomId: current.id,
-                  scope,
+                  scope: computerTurn?.scope ?? scope,
                   explicit: !!selected || !!computerTurn,
                   httpAliases: snapshot?.extensions.httpAliases,
                   providers,
