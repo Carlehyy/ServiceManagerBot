@@ -179,19 +179,23 @@ export function evaluate(g: Population, w: Watch, now: number, partial = false) 
     g.signal.startsWith("input-")
   )
     reasons.push("抽样、动态阈值或使用机会仅作观察，不能据此认定修复")
-  if (now < end) reasons.push("尚未满 7 天")
-  if (a.k < 30 || b.k < 30 || a.people < 5 || b.people < 5) reasons.push("每侧需 30 个可判任务及 5 位成员")
-  if (
-    (a.coverage ?? 0) < 0.9 ||
-    (b.coverage ?? 0) < 0.9 ||
-    Math.abs((a.coverage ?? 0) - (b.coverage ?? 0)) > 0.0500001
-  )
-    reasons.push("覆盖不足 90% 或相差超过 5 个百分点")
-  if (
-    (b.rework ?? 0) > (a.rework ?? 0) + 0.05 ||
-    (a.p90 && (!b.p90 || b.p90 > a.p90 * 1.2 || b.timed / b.n + 0.05 < a.timed / a.n))
-  )
-    reasons.push("返工、耗时或耗时可见性恶化")
+  if (!b.n) {
+    reasons.push(now < end ? "平台将自动跟踪同类新任务" : "观察期内没有同类新任务")
+  } else if (a.n) {
+    if (now < end) reasons.push("尚未满 7 天")
+    if (a.k < 30 || b.k < 30 || a.people < 5 || b.people < 5) reasons.push("每侧需 30 个可判任务及 5 位成员")
+    if (
+      (a.coverage ?? 0) < 0.9 ||
+      (b.coverage ?? 0) < 0.9 ||
+      Math.abs((a.coverage ?? 0) - (b.coverage ?? 0)) > 0.0500001
+    )
+      reasons.push("覆盖不足 90% 或相差超过 5 个百分点")
+    if (
+      (b.rework ?? 0) > (a.rework ?? 0) + 0.05 ||
+      (a.p90 && (!b.p90 || b.p90 > a.p90 * 1.2 || b.timed / b.n + 0.05 < a.timed / a.n))
+    )
+      reasons.push("返工、耗时或耗时可见性恶化")
+  }
   if (w.regression !== "通过" || !w.artifact)
     reasons.push(w.regression === "失败" ? "隔离回归失败" : "缺少旧版失败、新版通过和反例通过的回归记录")
   if (repeated) reasons.push("改后出现同类问题，请复核新证据")

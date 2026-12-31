@@ -98,3 +98,17 @@ it("excludes pre-release retries, prevents a tiny or slower sample passing and c
   for (const signal of ["finding-x", "check-任务未达成", "input-xyz", "latency-x"])
     expect(evaluate({ ...g, signal }, w, since + 9 * day).reasons.join("")).toContain("抽样")
 })
+
+it("区分尚无新任务和已有新任务缺少耗时记录，不在空窗口报告恶化", () => {
+  const { g, w, add, read } = group()
+  const active = evaluate(g, w, since + day)
+  expect(active.after.n).toBe(0)
+  expect(active.reasons.join("")).not.toMatch(/恶化|覆盖不足/)
+  expect(active.reasons.join("")).toContain("自动跟踪")
+  expect(read().reasons.join("")).toContain("观察期内没有同类新任务")
+  expect(read()).toMatchObject({ verified: false, repeated: false })
+  expect(evaluate(g, { ...w, regression: "失败" }, since + day).reasons.join("")).toContain("回归失败")
+  add(50, day, "controls")
+  for (const row of g.controls) if (row.ref.at > since) row.elapsed = undefined
+  expect(read().reasons.join("")).toContain("耗时")
+})

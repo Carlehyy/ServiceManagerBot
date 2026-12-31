@@ -73,7 +73,9 @@ function movement(
         next.f +
         "/" +
         next.k
-      : "等待生效后的同类可判定样本"
+      : now < a.end
+        ? "等待生效后的同类可判定样本"
+        : "观察期结束，缺少可判定样本"
     const effect =
       ratio +
       (next.unknown ? "，另有 " + next.unknown + " 项结果不明" : "") +
