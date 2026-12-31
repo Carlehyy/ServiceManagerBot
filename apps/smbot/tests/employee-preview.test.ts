@@ -1,3 +1,4 @@
+import { strToU8, zipSync } from "fflate"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -38,6 +39,35 @@ cp document.docx document.pdf
     expect(dirs).toHaveLength(4)
     expect(new Set(dirs).size).toBe(4)
     expect(dirs.some(dir => existsSync(dir))).toBe(false)
+  } finally {
+    await office.close()
+    vi.unstubAllEnvs()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(process.platform === "win32")("超级助理在隐藏表、打印范围和大表上保留工作簿分页，短表仍整页预览", async () => {
+  const root = await mkdtemp(join(tmpdir(), "assistant-worksheet-"))
+  const executable = join(root, "soffice")
+  const office = new OfficePreview(false)
+  try {
+    // Return the actual export format requested by the converter.
+    await writeFile(executable, '#!/bin/sh\nset -e\nwhile [ "$1" != "--convert-to" ]; do shift; done\nprintf %s "$2" > document.pdf\n', { mode: 0o700 })
+    vi.stubEnv("SMBOT_SOFFICE", executable)
+    const exportFormat = async (extra = "", setup = "", dimension = "A1:F8", fit = true) => {
+      const bytes = zipSync({
+        "xl/workbook.xml": strToU8('<workbook><sheets><sheet name="Report"/>' + extra + '</sheets></workbook>'),
+        "xl/worksheets/sheet1.xml": strToU8('<worksheet><dimension ref="' + dimension + '"/>' + setup + '</worksheet>'),
+      })
+      return (await office.convert(Buffer.from(bytes), "xlsx", fit)).toString()
+    }
+    expect(await exportFormat()).toContain("SinglePageSheets")
+    for (const state of ["hidden", "veryHidden"])
+      expect(await exportFormat('<sheet name="Data" state="' + state + '"/>')).toBe("pdf")
+    expect(await exportFormat("", '<pageSetup fitToWidth="1"/>')).toBe("pdf")
+    expect(await exportFormat("", "", "A1:B800")).toBe("pdf")
+    expect(await exportFormat("", "", "A1:C3", false)).toBe("pdf")
+    expect((await office.convert(Buffer.from("invalid"), "xlsx", true)).toString()).toBe("pdf")
   } finally {
     await office.close()
     vi.unstubAllEnvs()

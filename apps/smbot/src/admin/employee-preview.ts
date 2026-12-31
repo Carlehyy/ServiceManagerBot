@@ -1,3 +1,4 @@
+import { unzipSync } from "fflate"
 import { existsSync } from "node:fs"
 import { execFile, spawn } from "node:child_process"
 import { lstat, mkdtemp, readFile, readdir, readlink, rm, stat, unlink, writeFile } from "node:fs/promises"
@@ -154,12 +155,30 @@ export class OfficePreview {
   }
 }
 
+// SinglePageSheets also exports hidden sheets and ignores print ranges. Request it only
+// for a short, single worksheet without layout restrictions. Use Calc's normal PDF
+// export when the workbook cannot be inspected or needs its own print settings.
+export function fitWorksheet(data: Buffer): boolean {
+  try {
+    const files = unzipSync(data, { filter: f => {
+      if (!/^xl\/(workbook|worksheets\/sheet\d+)\.xml$/i.test(f.name)) return false
+      if (f.originalSize > 256 * 1024 || (f.name.toLowerCase().startsWith("xl/worksheets/") && f.name !== "xl/worksheets/sheet1.xml")) throw Error()
+      return true
+    } })
+    const book = Buffer.from(files["xl/workbook.xml"] ?? []).toString()
+    const sheet = Buffer.from(files["xl/worksheets/sheet1.xml"] ?? []).toString()
+    return (book.match(/<sheet\s/g) ?? []).length === 1 && !/hidden|print_area|&#/i.test(book)
+      && !/hidden|<pageSetup\b|<rowBreaks|<colBreaks/i.test(sheet)
+      && /<dimension\s+ref=["'](?:[A-P]\d{1,2}:)?[A-P]\d{1,2}["']/.test(sheet)
+  } catch { return false }
+}
+
 async function convertOffice(data: Buffer, ext: string, profile: Awaited<ReturnType<typeof createProfile>>, fitSheet: boolean) {
   const { dir, executable, args, env } = profile
   try {
     const input = join(dir, "document." + ext)
     await writeFile(input, data, { mode: 0o600 })
-    const format = fitSheet && ext === "xlsx" ? 'pdf:calc_pdf_Export:{"SinglePageSheets":{"type":"boolean","value":"true"}}' : "pdf"
+    const format = fitSheet && ext === "xlsx" && fitWorksheet(data) ? 'pdf:calc_pdf_Export:{"SinglePageSheets":{"type":"boolean","value":"true"}}' : "pdf"
     await run(executable, [...args, "--convert-to", format, "--outdir", dir, input],
       { cwd: dir, timeout: 45000, windowsHide: true, maxBuffer: 65536, env })
     const output = join(dir, "document.pdf")

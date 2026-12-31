@@ -318,6 +318,25 @@ try {
     await log.getByText('离线模型收到 2 张图像。').waitFor()
     await atEnd()
     console.log('PASS repeated clipboard names and multi-image message')
+    if (process.env.ASSISTANT_OFFICE_SAMPLES) {
+      const files = [['docx', 'wordprocessingml.document'], ['xlsx', 'spreadsheetml.sheet'], ['pptx', 'presentationml.presentation']]
+        .map(([ext, suffix]) => ({ subtype: 'vnd.openxmlformats-officedocument.' + suffix,
+          data: readFileSync(join(process.env.ASSISTANT_OFFICE_SAMPLES, 'sample.' + ext)).toString('base64') }))
+      await prompt.evaluate((el, files) => {
+        const data = new DataTransfer()
+        for (const {subtype, data: bytes} of files)
+          data.items.add(new File([Uint8Array.from(atob(bytes), c => c.charCodeAt(0))], 'clipboard.' + subtype, { type: 'application/' + subtype }))
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+      }, files)
+      for (const ext of ['docx', 'xlsx', 'pptx']) await button('移除附件clipboard.' + ext, assistant).waitFor()
+      await assistant.getByText(/将向当前模型发送 3 张图像/).waitFor({timeout:60000})
+      await send('逐份检查三份办公附件第一页的图像')
+      await log.getByText('离线模型收到 3 张图像。').waitFor({timeout:60000})
+      const sources = log.getByLabel('本轮图像来源').last()
+      for (const ext of ['docx', 'xlsx', 'pptx'])
+        await button('clipboard.' + ext + ' 第 1 页', sources).waitFor()
+      console.log('PASS paste of original Office files, one visual page per file and three sources')
+    }
     console.log('PASS batch upload, refresh, historical attachment, stop from paused state')
     console.log('PASS page selection and sources, multiple attachments, pause/resume and version diff')
     assert.deepEqual(errors,[])

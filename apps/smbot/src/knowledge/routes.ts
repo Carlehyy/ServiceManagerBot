@@ -1,5 +1,6 @@
 import { isLibraryCategory } from "./category.js"
 import { OfficePreview } from "../admin/employee-preview.js"
+export { fitWorksheet } from "../admin/employee-preview.js"
 import { validMetadata, type QualityCommand } from "./quality.js"
 import type { WikiAction } from "./wiki.js"
 import { isUtf8 } from "node:buffer"
@@ -198,22 +199,6 @@ function officeArchive(data: Buffer, ext: string) {
   } catch { return false }
 }
 
-// Fit a short table horizontally. Keep Calc pagination for large workbooks and print areas.
-export function fitWorksheet(data: Buffer): boolean {
-  try {
-    const files = unzipSync(data, { filter: f => {
-      if (!/^xl\/(workbook|worksheets\/sheet\d+)\.xml$/i.test(f.name)) return false
-      if (f.originalSize > 256 * 1024 || (f.name.toLowerCase().startsWith("xl/worksheets/") && f.name !== "xl/worksheets/sheet1.xml")) throw Error()
-      return true
-    } })
-    const book = Buffer.from(files["xl/workbook.xml"] ?? []).toString()
-    const sheet = Buffer.from(files["xl/worksheets/sheet1.xml"] ?? []).toString()
-    return (book.match(/<sheet\s/g) ?? []).length === 1 && !/hidden|print_area|&#/i.test(book)
-      && !/hidden|<pageSetup\b|<rowBreaks|<colBreaks/i.test(sheet)
-      && /<dimension\s+ref=["'](?:[A-P]\d{1,2}:)?[A-P]\d{1,2}["']/.test(sheet)
-  } catch { return false }
-}
-
 function validateUpload(filename: string, value: unknown): Buffer {
   if (!Buffer.isBuffer(value) || value.length === 0) return badFile()
   if (value.length > UPLOAD_BYTES) throw new KnowledgeError("file_too_large")
@@ -408,7 +393,7 @@ export async function registerKnowledgeRoutes(app: FastifyInstance, deps: Deps) 
       validateUpload(name, data)
       const ext = name.split(".").pop()!.toLowerCase()
       if (ext === "pdf") return data
-      try { return await office.convert(data, ext, ext === "xlsx" && fitWorksheet(data)) }
+      try { return await office.convert(data, ext, ext === "xlsx") }
       catch (error) {
         throw new KnowledgeError(error instanceof Error && error.message.includes("正在转换其他文档") ? "busy" : "preview_failed")
       }

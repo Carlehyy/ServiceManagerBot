@@ -13,16 +13,27 @@ export const imageFile = (name: string) => /\.(jpe?g|webp|png)$/i.test(name)
 export const kind = (name: string): FileKind => imageFile(name) ? 'png' : /\.xlsx$/i.test(name) ? 'xls'
   : /\.pdf$/i.test(name) ? 'pdf' : /\.csv$/i.test(name) ? 'csv' : /\.json$/i.test(name) ? 'json' : 'doc'
 
-// Browsers often name every pasted screenshot image.png. Keep existing files immutable.
+// Some browsers synthesize "clipboard.<MIME subtype>" when a paste loses the
+// source name. Only normalize matching browser names. The server checks the bytes.
+const officeSuffixes = new Map([
+  ['vnd.openxmlformats-officedocument.wordprocessingml.document', 'docx'],
+  ['vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'xlsx'],
+  ['vnd.openxmlformats-officedocument.presentationml.presentation', 'pptx'],
+])
+
 export function pastedFiles(files: File[], existing: Media[]) {
   const used = new Set(existing.map(m => m.name.toLowerCase()))
   return files.map(file => {
-    if (!imageFile(file.name)) return file
-    let name = file.name
+    const subtype = file.type.split('/')[1] ?? ''
+    const ext = officeSuffixes.get(subtype)
+    const inferred = ext && file.type === 'application/' + subtype && file.name.toLowerCase() === 'clipboard.' + subtype
+    const base = inferred ? 'clipboard.' + ext : file.name
+    if (!imageFile(base) && !/\.(?:pdf|docx|xlsx|pptx)$/i.test(base)) return file
+    let name = base
     for (let n = 2; used.has(name.toLowerCase()); n++)
-      name = file.name.replace(/\.[^.]+$/, ext => '-' + n + ext)
+      name = base.replace(/\.[^.]+$/, ext => '-' + n + ext)
     used.add(name.toLowerCase())
-    return name === file.name ? file : new File([file], name, { type: file.type })
+    return name === file.name ? file : new File([file], name, { type: file.type, lastModified: file.lastModified })
   })
 }
 
