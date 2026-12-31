@@ -234,6 +234,7 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
   const text = typeof content === "string" ? content : content[0].text
   if (result && text === "演示工具处理过程") await delay(3800, undefined, { signal: init?.signal ?? undefined })
   if (text === "模拟慢回复") await delay(5000, undefined, { signal: init?.signal ?? undefined })
+  if (text === "模拟断连" && model === "离线演示") throw Object.assign(Error("reset"), { code: "ECONNRESET" })
   if (text === "模拟限流" && model === "离线演示") return new Response(null, { status: 429 })
   const batch = text.match(/^把我负责的逾期任务进度更新为(\d+)%$/)
   const rows =

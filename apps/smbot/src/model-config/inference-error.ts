@@ -32,8 +32,10 @@ export class InferenceError extends Error {
 
   static transport(error: unknown) {
     if (error instanceof InferenceError) return error
-    const code = (error as NodeJS.ErrnoException | undefined)?.code
-    if (code && ["ECONNRESET", "ECONNREFUSED", "EPIPE", "ETIMEDOUT", "EAI_AGAIN", "ERR_STREAM_PREMATURE_CLOSE"].includes(code))
+    const cause = (error as Error | undefined)?.cause
+    const code = (error as NodeJS.ErrnoException | undefined)?.code ?? (cause as NodeJS.ErrnoException | undefined)?.code
+    if (code && ["ECONNRESET", "ECONNREFUSED", "EPIPE", "ETIMEDOUT", "EAI_AGAIN", "ERR_STREAM_PREMATURE_CLOSE",
+      "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(code))
       return new InferenceError("model_connection")
     return new InferenceError("model_endpoint")
   }

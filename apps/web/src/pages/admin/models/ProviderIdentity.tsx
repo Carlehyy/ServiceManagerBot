@@ -16,6 +16,8 @@ export function ProviderLogo({ provider, large }: { provider: Draft; large?: boo
 export function ProviderStatus({ provider }: { provider?: PublicProvider }) {
   const label = configurationStatus(provider)
   if (label === '未配置') return <Badge variant="outline" className="text-muted-foreground"><CircleDashed />{label}</Badge>
+  if (provider?.registrationOnly && label !== '已停用' && label !== '模型均已停用')
+    return <Badge variant="outline">仅登记，云端对话不可用</Badge>
   if (label === '已配置') return <Badge variant="success-light"><CircleCheck /><span className="text-foreground">{label}</span></Badge>
   if (label === '已停用' || label === '模型均已停用') return <Badge variant="warning-light"><CirclePause />{label}</Badge>
   return <Badge variant="warning-light"><KeyRound />{label}</Badge>

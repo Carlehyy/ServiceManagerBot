@@ -1,15 +1,22 @@
 import { randomUUID } from "node:crypto"
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify"
 import { changeSchema, documentSchema, probeSchema, type Document, type Snapshot } from "./contract.js"
-import { budgetError } from "./parameters.js"
+import { supportedEndpoint } from "./endpoint.js"
+import { unchangedSelections } from "./selection.js"
+import { budgetError, thinkingError } from "./parameters.js"
 import { ModelStorage } from "./storage.js"
 import { listModels, probeModel } from "./probe.js"
+
+function registrationOnly(p: { kind: string; protocol: string; endpoint: string }) {
+  return p.kind === "chat" && (p.protocol === "native" || !supportedEndpoint(p.endpoint))
+}
 
 function view({ revision, providers }: Document): Snapshot {
   return {
     revision,
     providers: providers.map(({ apiKey, engineId, ...p }) => ({
       ...p,
+      registrationOnly: registrationOnly(p) || undefined,
       hasKey: !!apiKey,
       hasEngineId: !!engineId,
     })),
@@ -62,7 +69,8 @@ export function registerModelRoutes(app: FastifyInstance, directory: string) {
   app.put("/api/models", { bodyLimit: 65536 }, async (req, reply) => {
     const state = load(req, reply)
     if (!state) return reply
-    const { doc, owner } = state
+    const { doc: original, owner } = state
+    const doc = structuredClone(original)
     const command = changeSchema.safeParse(req.body)
     if (!command.success) return invalid(reply)
     const c = command.data
@@ -73,7 +81,7 @@ export function registerModelRoutes(app: FastifyInstance, directory: string) {
     if (c.action === "save") {
       const p = c.provider
       for (const m of p.models) {
-        const error = budgetError(m)
+        const error = budgetError(m) ?? (p.kind === "chat" && thinkingError(p, m))
         if (error) return reject(reply, 400, error)
       }
       if (old && old.kind !== p.kind) return invalid(reply)
@@ -93,7 +101,7 @@ export function registerModelRoutes(app: FastifyInstance, directory: string) {
       // Editing cannot take another provider's preferred slot.
       for (const m of p.models) {
         m.preferred =
-          p.enabled &&
+          p.enabled && !registrationOnly(p) &&
           m.enabled !== false &&
           !!old?.models.some((prev) => prev.slot === m.slot && prev.name === m.name && prev.preferred)
       }
@@ -111,9 +119,12 @@ export function registerModelRoutes(app: FastifyInstance, directory: string) {
       const selected = old?.models.find((m) => m.slot === c.slot && m.name === c.name)
       if (!old?.enabled || !selected || selected.enabled === false) return invalid(reply)
       const prefer = !selected.preferred
+      if (prefer && registrationOnly(old))
+        return reject(reply, 400, "此服务仅可登记，对话首选须使用支持的公网 HTTPS 接口")
       for (const p of doc.providers)
         for (const m of p.models) if (m.slot === c.slot) m.preferred = prefer && m === selected
     }
+    doc.unchangedSince = unchangedSelections(original, doc.providers)
     doc.revision++
     const next = documentSchema.safeParse(doc)
     if (!next.success) return invalid(reply)
@@ -136,6 +147,11 @@ export function registerModelRoutes(app: FastifyInstance, directory: string) {
     if (input.id && !old) return reject(reply, 404, "配置不存在")
     if (old && old.apiKey && input.apiKey === undefined && !sameTarget(old, input)) return changed(reply)
     if (input.action === "test" && !input.model) return invalid(reply)
+    if (input.kind === "chat" && input.model && input.action === "test") {
+      const model = { ...input, name: input.model, preferred: false, slot: "chat" as const }
+      const error = budgetError(model) ?? thinkingError(input, model)
+      if (error) return reject(reply, 400, error)
+    }
     const now = Date.now()
     const recent = (attempts.get(owner) ?? []).filter((t) => now - t < 60000)
     if (recent.length >= 10) return reject(reply, 429, "测试过于频繁，请稍后重试")
