@@ -1226,7 +1226,8 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   /** 本轮收尾写库：失败时只记日志。runPrompt 必须正常结束，否则会留下没有人消费的 rejection。 */
   function settleRun(store: DigitalEmployeeStore, conversationId: string, messageId: string, status: "complete" | "failed" | "interrupted", content: string): void {
     try {
-      store.finishRun(conversationId, messageId, content, status)
+      const reply = status === "complete" ? store.finalReply(conversationId, messageId, content) : content
+      store.finishRun(conversationId, messageId, reply, status)
     } catch (error) {
       log("数字员工", `会话 ${conversationId} 本轮收尾写库失败，运行态将在取消或重启时收敛: ${errorText(error)}`)
     }

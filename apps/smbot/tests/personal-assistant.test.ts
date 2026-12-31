@@ -1569,7 +1569,7 @@ it("binds immutable files to completed replies and prevents rebinding after dele
 
 it("publishes personal report revisions only for the selected room and reads the selected edition on follow-up", async () => {
   const start = (await openSpace()).json()
-  const make = { ...send(start), text: "生成一份数据分析报告", requestId: randomUUID() }
+  const make = { ...send(start, "数据.csv"), text: "生成一份数据分析报告", requestId: randomUUID() }
   const result = await post(make)
   expect(result.statusCode).toBe(200)
   const first = result.json()
@@ -1584,6 +1584,18 @@ it("publishes personal report revisions only for the selected room and reads the
   const updated = (await post(revise)).json()
   expect(updated.artifacts.at(-1)).toMatchObject({ series: edition.series, version: 2 })
   expect(updated.files.at(-1).text).toContain("合计 100 件")
+  const resource = (id: string, cookie = owner, query = "source=1") =>
+    app.inject({ url: url + "?artifact=" + id + "&" + query, headers: { cookie } })
+  const source = (await resource(edition.id)).json()
+  expect(source).toMatchObject({ question: make.text, origin: { room }, file: { name: "数据.csv" } })
+  expect(first.rooms[0].messages[source.origin.index]).toMatchObject({ role: "user", text: make.text })
+  expect((await resource(edition.id, owner, "input=1&preview=1")).body).toBe("1,2,3")
+  expect([403,404]).toContain((await resource(edition.id, other)).statusCode)
+  expect([403,404]).toContain((await resource(edition.id, other, "input=1&preview=1")).statusCode)
+  expect((await resource(edition.id, owner, "source=1&before=9999")).statusCode).toBe(400)
+  expect((await resource(updated.artifacts.at(-1).id)).json()).toMatchObject({
+    question: revise.text, origin: { room }, file: { name: edition.name, edition: edition.id, version: 1 },
+  })
   expect((await post(revise)).json().artifacts).toEqual(updated.artifacts)
   expect((await post({ ...revise, edition: updated.artifacts.at(-1).id })).statusCode).toBe(409)
   const stale = await post({ ...revise, revision: updated.revision, requestId: randomUUID() })

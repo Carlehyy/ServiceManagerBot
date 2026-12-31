@@ -53,9 +53,9 @@ export class ReplySources {
 
   // Recheck visibility on every view, including archived pages. One current
   // snapshot for the whole response, no cached project names or task text.
-  reader(workspace: () => ProjectWorkspace) {
+  reader(workspace: () => ProjectWorkspace, unavailable?: () => void) {
     const byRequest = new Map<string, Entry>()
-    try { for (const item of this.load()) byRequest.set(item.request, item) } catch { /* fail closed */ }
+    try { for (const item of this.load()) byRequest.set(item.request, item) } catch { unavailable?.() }
     let projects: Map<string, ProjectWorkspace["projects"][number]> | undefined
     const today = projectDay()
     return (room: string, request: string) => {
@@ -63,7 +63,7 @@ export class ReplySources {
       if (!item || item.room !== room) return
       if (item.targets.length && !projects) {
         try { projects = new Map(workspace().projects.map(p => [p.id, p])) }
-        catch { projects = new Map(); return }
+        catch { projects = new Map(); unavailable?.(); return }
       }
       const rows = item.targets.flatMap(({ projectId, taskId }) => {
         const p = projects?.get(projectId)
@@ -80,6 +80,7 @@ export class ReplySources {
           reason: blocked ? task?.reason?.slice(0, 240) : undefined,
         }]
       })
+      if (rows.length < item.targets.length) unavailable?.()
       return rows.length || item.brief ? { rows, brief: item.brief } : undefined
     }
   }

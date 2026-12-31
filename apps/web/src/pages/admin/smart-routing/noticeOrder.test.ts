@@ -1,7 +1,23 @@
 import { expect, it } from 'vitest'
 import { noticeOrder, noticeSummary, waitLabel } from './noticeOrder'
+import { noticeTarget } from './decisionSlot'
 import { ruleSamples, previewRule } from './smartRoutingFlow'
 import { eventQuery } from '../../../../../smbot/src/smart-routing/eventQuery'
+
+it('团队沟通不向工作区或底部回退，打开超级助理时只在助理内显示提醒', () => {
+  const footer = {} as HTMLElement
+  const employee = {} as HTMLElement
+  const assistant = {} as HTMLElement
+  const chat = { inTeamChat: true, slot: null, workspaceSlot: null, footerSlot: footer }
+  expect(noticeTarget(chat)).toBeNull()
+  expect(noticeTarget({ ...chat, workspaceSlot: employee })).toBeNull()
+  expect(noticeTarget({ ...chat, slot: assistant })).toBe(assistant)
+  const workspace = { ...chat, inTeamChat: false }
+  expect(noticeTarget(workspace)).toBe(footer)
+  expect(noticeTarget({ ...workspace, workspaceSlot: employee })).toBe(employee)
+  expect(noticeTarget({ ...workspace, slot: assistant, workspaceSlot: employee })).toBe(assistant)
+  expect(noticeTarget({ ...workspace, footerSlot: null })).toBeNull()
+})
 
 it('首条立刻出现，同批可查全部标题，紧急优先，旧的已读卡靠后', () => {
   const queue = Array.from({ length: 12 }, (_, i) => ({

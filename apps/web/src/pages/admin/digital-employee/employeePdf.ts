@@ -35,15 +35,17 @@ function unpackFont(bytes: Uint8Array) {
   return result
 }
 
-export function transcriptPdf(title: string, blocks: string[]) {
+type PdfEntry = { text: string; question?: string }
+
+export function transcriptPdf(title: string, blocks: PdfEntry[]) {
   return createPdf(title, blocks)
 }
 
-export function reportPdf(title: string, markdown: string) {
-  return createPdf(title, [markdown], true)
+export function reportPdf(title: string, markdown: string, evidence?: { question?: string; summary: string }) {
+  return createPdf(title, [{ text: markdown, question: evidence?.question }], true, evidence?.summary)
 }
 
-async function createPdf(title: string, blocks: string[], report = false) {
+async function createPdf(title: string, blocks: PdfEntry[], report = false, summary?: string) {
   const response = await fetch(fontUrl)
   if (!response.ok) throw Error('font')
   const pdf = await PDFDocument.create()
@@ -179,14 +181,15 @@ async function createPdf(title: string, blocks: string[], report = false) {
     y -= 5
   }
   if (report) {
-    for (const block of printBlocks(blocks[0])) await render(block)
+    for (const block of printBlocks(blocks[0].text, blocks[0].question)) await render(block)
+    if (summary) await render({ kind: 'quote', text: '报告来源 · ' + summary })
   } else {
-    await render({ kind: 'title', text: blocks[0].replace(/^# /, '') })
-    for (const message of blocks.slice(1)) {
+    await render({ kind: 'title', text: blocks[0].text.replace(/^# /, '') })
+    for (const { text: message, question } of blocks.slice(1)) {
       const split = message.indexOf('\n')
       await render({ kind: 'speaker', text: message.slice(0, split) })
       const content = message.slice(split + 1)
-      for (const block of printBlocks(content)) await render(block)
+      for (const block of printBlocks(content, question)) await render(block)
     }
   }
   const pages = pdf.getPages()

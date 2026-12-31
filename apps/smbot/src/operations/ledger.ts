@@ -325,7 +325,7 @@ export class Ledger {
       const concealed =
         sample.evidence.question === "（敏感内容已隐藏）" && sample.evidence.answer === "（敏感内容已隐藏）"
       if (previous?.signature === signature) {
-        if (previous.profile?.format !== 5) previous.profile = profile(sample, ref.source)
+        if (previous.profile?.format !== 6) previous.profile = profile(sample, ref.source)
         previous.ref.started = ref.started
         if (concealed) {
           previous.concealed = true

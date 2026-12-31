@@ -1,4 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { api } from '@/lib/api'
+import type { Evidence, EvidenceAccess } from './file-preview/reportEvidence'
 import { QRCodeCanvas } from 'qrcode.react'
 import { Badge } from '@/components/reui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -75,7 +77,18 @@ function LocalPreview({ file, docked, close }: { file: WorkingFile | { name: str
   return source ? <FilePreview path={file.name} docked={docked} url={source} previewUrl={source} close={close} /> : null
 }
 
-export function AssistantPreview({ item, items, file, media, initialPage, docked, choose, close, folder }: {
+async function readSources(url: string, signal: AbortSignal) {
+  let before = 1025
+  for (;;) {
+    const page = before === 1025 ? '' : '&before=' + before
+    const result = await api<Evidence>('GET', url + '&source=1' + page, undefined, { signal })
+    if (!result.next || result.next >= before) return result
+    before = result.next
+  }
+}
+
+export function AssistantPreview({ item, items, file, media, initialPage, docked, choose, close, folder, actions }: {
+  actions?: Omit<EvidenceAccess, 'load'>
   folder?: FolderPreview
   initialPage?: number
   media?: { id: string; name: string }
@@ -86,7 +99,7 @@ export function AssistantPreview({ item, items, file, media, initialPage, docked
     {folder ? <FilePreview key={folderUrl(folder.entry)} path={folder.entry.path} url={folderUrl(folder.entry)}
       previousUrl={folder.previous && folderUrl(folder.previous) + '&preview=1'} docked={docked} close={close} />
       : media ? <FilePreview key={media.id + String(initialPage)} initialPage={initialPage} path={media.name} url={'/api/personal-assistant?media=' + encodeURIComponent(media.id)} docked={docked} close={close} />
-      : item ? <FilePreview key={item.id} path={item.name} url={resource(item.id)} docked={docked} close={close}
+      : item ? <FilePreview key={item.series} evidence={{ ...actions, load: signal => readSources(resource(item.id), signal) }} path={item.name} url={resource(item.id)} docked={docked} close={close}
       previousUrl={previous && resource(previous.id) + '&preview=1'}
       versions={items.filter(i => i.series === item.series)} selected={item.id} choose={choose} />
       : file && <LocalPreview key={file.name} file={file} docked={docked} close={close} />}

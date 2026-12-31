@@ -1068,7 +1068,7 @@ it("交付只给本人，修改沿用任务，版本与正文、依据分离，�
   w.store.delivery(OWNER,op,"open")
   w.store.delivery(OWNER,op,"revise","精简为一行")
   const { eventBrief } = await import("../src/personal-assistant/routing.js")
-  const report = () => JSON.parse(eventBrief(w.runtime, access, OWNER, "事件中枢「待跟进」进度如何")!).事项[0]
+  const report = () => JSON.parse(String(eventBrief(w.runtime, access, OWNER, "事件中枢「待跟进」进度如何"))).事项[0]
   expect(report()).toMatchObject({ 最新已交稿: "V1", 本轮状态: "等待办理" })
   expect(report().本人决定).toContain("精简为一行")
   expect(()=>w.store.delivery(OWNER,op,"revise","重复提交")).toThrow()
@@ -1809,4 +1809,152 @@ it.each(["电脑", "金豆"])("客户回复只依据本人决定和事实写稿�
   expect(prompts[1]).toMatch(/不承诺.{0,35}无法承诺/u)
   const task = projects.access(OWNER).workspace().projects[0]!.tasks[0]!.id
   expect(projects.access(OWNER).versions(task, {}).items).toMatchObject([{ body }])
+})
+
+describe("事件交付复核", () => {
+  it.each(["恢复", "关闭"])(
+    "OPS-8E464F8F572D79AE 原环境变化时不得登记新写入，保留原回执，授权恢复后由本人确认一次：%s",
+    async (mode) => {
+      const agent = makeAgent(OWNER)
+      const projects = tracking()
+      const w = world({
+        projects,
+        agents: [agent],
+        behavior: async ({ prompt }) =>
+          prompt.includes('"kind":"answer"')
+            ? {
+                text: JSON.stringify({
+                  status: "completed",
+                  summary: "核实中。",
+                  evidence: "申请已收到，仍需核实",
+                }),
+              }
+            : needsAttention(),
+      })
+      enable(w, [rule()])
+      const first = w.runtime.ingest(OWNER, event())
+      await settle(w.store, first.id)
+      w.store.flush(projects)
+      const original = w.store.listAttention(OWNER, 1).items[0]!
+      const ops = () =>
+        w.store.db
+          .prepare("SELECT run FROM sr_task_ops WHERE owner=?")
+          .all(OWNER)
+          .map((r) => r.run)
+      const before = ops()
+      agent.nodeGeneration++
+      agent.fingerprint = "another"
+      w.runtime.answer(OWNER, original.id, "核对后起草")
+      const blocked = w.store.listAttention(OWNER, 1).items[0]!
+      expect(blocked.itemId).toBe(original.itemId)
+      expect(ops()).toEqual(before)
+      expect(blocked.summary).toContain("原电脑")
+      expect(w.executor.calls).toHaveLength(1)
+      expect(() => w.runtime.answer(OTHER, blocked.id, "继续")).toThrow()
+      expect(
+        w.store.items
+          .detail(OWNER, original.itemId!)
+          .history.some((h) => String(h.text).includes("需要选值班人")),
+      ).toBe(true)
+      agent.nodeGeneration--
+      agent.fingerprint = "fp-" + OWNER
+      if (mode === "关闭") {
+        const row = w.store.items.list(OWNER, 1).items[0]!
+        w.store.closeItem(OWNER, String(row.id), Number(row.updatedAt))
+        expect(() => w.runtime.answer(OWNER, blocked.id, "继续")).toThrow()
+        expect(w.runtime.ingest(OWNER, event()).replayed).toBe(true)
+        w.store.settle(first.id, { status: "completed", summary: "迟到结果", options: [] })
+        expect(w.store.items.list(OWNER, 1, "closed").total).toBe(1)
+        expect(w.executor.calls).toHaveLength(1)
+        expect(ops()).toEqual(before)
+      } else {
+        w.runtime.answer(OWNER, blocked.id, "核实未执行，继续")
+        w.runtime.answer(OWNER, blocked.id, "核实未执行，继续")
+        await vi.waitFor(() => expect(w.store.notices(OWNER).delivered).toHaveLength(1))
+        expect(w.executor.calls).toHaveLength(2)
+        expect(projects.access(OWNER).workspace().projects[0]!.tasks).toHaveLength(1)
+      }
+    },
+  )
+
+  it("OPS-503B284720F9A60E 交稿版次查询逐项核对实时任务，修改中保留已交版次，拒绝同号歧义或无权限", async () => {
+    const projects = tracking()
+    const access = projects.access(OWNER)
+    const w = world({
+      projects,
+      behavior: async () => ({
+        text: JSON.stringify({ status: "completed", summary: "提纲", evidence: "已核实原始范围" }),
+      }),
+    })
+    enable(w, [rule({ goal: "follow", completion: "附范围" })])
+    const submit = async (num: string) => {
+      const receipt = w.runtime.ingest(OWNER, { ...event(randomUUID()), title: "跟进 #" + num })
+      await settle(w.store, receipt.id)
+      w.store.flush(projects)
+      return receipt.id
+    }
+    const one = await submit("12")
+    await submit("123")
+    w.store.delivery(OWNER, one, "revise", "压缩正文")
+    const second = w.store.nextAccepted([])!
+    w.runtime.ingest(OWNER, { ...event("ignored-revision"), source: "empty" })
+    await settle(w.store, second.id)
+    w.store.flush(projects)
+    const read = (question: string, uid = OWNER) => {
+      const result = eventBrief(w.runtime, projects.access(uid), uid, question)
+      return typeof result === "function" ? result() : result
+    }
+    const q = "#12、#123 最新交稿分别是第几版？"
+    const lookup = eventBrief(w.runtime, access, OWNER, q)
+    w.store.delivery(OWNER, second.id, "revise", "调整顺序")
+    const { respond, choices } = await import("../src/personal-assistant/agent.js")
+    const model = choices({
+      version: 1,
+      revision: 1,
+      providers: [
+        {
+          name: "Fixture",
+          id: randomUUID(),
+          endpoint: "https://fixture.invalid/v1",
+          protocol: "openai",
+          enabled: true,
+          kind: "chat",
+          apiKey: "",
+          engineId: "",
+          models: [{ slot: "chat", name: "fake", preferred: true }],
+        },
+      ],
+    })[0]!
+    const answer = (signal: AbortSignal, check = () => {}) =>
+      respond({
+        text: q,
+        eventBrief: lookup,
+        history: [],
+        summary: "",
+        memory: "",
+        providers: [],
+        skills: [],
+        delegates: [],
+        model,
+        readOnly: true,
+        signal,
+        check,
+        previewFetch: async () => {
+          throw Error("unexpected inference")
+        },
+      })
+    const { text: result } = await answer(AbortSignal.timeout(5000))
+    await expect(answer(AbortSignal.abort())).rejects.toThrow()
+    await expect(
+      answer(AbortSignal.timeout(5000), () => {
+        throw Error("revoked")
+      }),
+    ).rejects.toThrow("revoked")
+    expect(result).toMatch(/#12 .*V2.*修改.*\n#123 .*V1/)
+    expect(result).not.toContain("未交稿")
+    expect(read(q, OTHER)).not.toMatch(/V[12]/)
+    expect(read("不需要版本号，只查询 #12 工作事项进度")).not.toContain("最新交稿为")
+    await submit("123")
+    expect(read("#123 的交稿版本号是多少？")).toContain("无法核实")
+  })
 })

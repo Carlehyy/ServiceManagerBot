@@ -79,6 +79,9 @@ it('attributes a comparison only when each category, series, value and unit matc
   const data = multi()!
   const input = '画分组柱状图：一月 计划 12件 实际 10件；二月 计划 18件 实际 19件'
   expect(chartSource(data, input)).toBe('数据点来自本轮输入')
+  const markdown = '```smbot-chart\n' + JSON.stringify(data) + '\n```'
+  expect(printBlocks(markdown, input)[0]).toMatchObject({ text: expect.stringContaining('数据点来自本轮输入') })
+  expect(printBlocks(markdown, '这一版请再修订')[0]).toMatchObject({ text: expect.stringContaining('数据未核实') })
   expect(chartSource(data, input.replace('12件', '12.0件'))).toBe('数据点来自本轮输入')
   const misleading = multi({ unit: '0件', points: [{ label: '一月', values: [1, 2] }] })!
   expect(chartSource(misleading, '一月 计划 10件 实际 20件')).toContain('未核实')

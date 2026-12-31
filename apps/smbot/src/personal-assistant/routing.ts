@@ -1,3 +1,4 @@
+import { draftReferences } from "../reply-contracts.js"
 import { tune } from "../smart-routing/analysis.js"
 import { events } from "../smart-routing/ledger.js"
 import {eventQuery} from "../smart-routing/eventQuery.js"
@@ -19,7 +20,7 @@ import { storedSpace } from "./workspace.js"
 export interface AssistantAccess {
   mode: DataMode
   allows: (id: number) => boolean
-  folderPilot?: { id: string; allows: (id: number, owner: string) => boolean }
+  folderPilot?: { id: string; fingerprint: string; allows: (id: number, owner: string) => boolean }
 }
 
 // Shared mode has no implicit enrollment. A malformed rollout list grants nothing.
@@ -122,8 +123,58 @@ const roundStatus = new Map([
   ["decision", "等待本人决定"], ["blocked", "办理受阻"], ["completed", "本轮已处理"], ["closed", "已关闭"],
 ])
 
+// A version question can be answered directly from owner-visible records.
+// Resolve at reply time, never from recalled chat or a previous turn's summary.
+function versionLookup(runtime: SmartRoutingRuntime, projects: Projects, owner: number, question: string) {
+  const refs = draftReferences(question)
+  if (!refs) return
+  return () => {
+    const db = runtime.store.db
+    const now = Date.now()
+    try {
+      const find = db.prepare(
+        "SELECT id,title,status FROM sr_active_items WHERE owner_id=? AND replace(replace(title,'＃','#'),' ','') LIKE ? LIMIT 51",
+      )
+      const revision = db.prepare(`SELECT kind FROM sr_steps
+        WHERE owner=? AND item=? AND kind='本人要求修改' AND at<=?
+          AND NOT EXISTS(SELECT 1 FROM sr_deliveries WHERE owner=? AND item=? AND created>sr_steps.at AND created<=?) LIMIT 1`)
+      return refs
+        .map((n) => {
+          const unknown = "#" + n + " 无法核实交稿版次，请到工作事项核对。"
+          const candidates = find.all(owner, "%#" + n + "%")
+          if (candidates.length > 50) return unknown
+          const exact = new RegExp("#\\s*" + n + "(?!\\d)")
+          const rows = candidates.filter((row) => exact.test(String(row.title).normalize("NFKC")))
+          if (rows.length !== 1) return unknown
+          const row = rows[0]!
+          const item = String(row.id)
+          const version = projects.versionAt(item, now)
+          if (version === undefined) return unknown
+          const headline = version ? "最新交稿为 V" + version : "任务已建，尚无交稿记录"
+          const revising =
+            version && row.status !== "completed" && revision.get(owner, item, now, owner, item, now)
+          const state = roundStatus.get(String(row.status))
+          return (
+            "#" +
+            n +
+            " " +
+            headline +
+            (revising ? "，之后有修改要求，尚无更新稿" : "") +
+            (row.status !== "completed" && state ? "，" + state : "") +
+            "。"
+          )
+        })
+        .join("\n")
+    } catch {
+      return "无法核实当前交稿版次，请到工作事项核对。"
+    }
+  }
+}
+
 // Read a bounded snapshot at execution time, after any queued turn. Never forward webhook bodies.
 export function eventBrief(runtime: SmartRoutingRuntime, projects: Projects, id: number, question: string) {
+  const versions = versionLookup(runtime, projects, id, question)
+  if (versions) return versions
   const query=eventQuery(question)
   if(!query)return
   try {

@@ -260,7 +260,8 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     if (agent.offline) return { reason: "agent_disabled" }
     if (run.fingerprint && !matches(agent, run.fingerprint)) return { reason: "agent_changed" }
     const state = options.presence?.([agent.host])?.[agent.host.id]?.state
-    return state === "offline" || state === "revoked" ? { reason: "agent_host_offline" } : { agent }
+    if (state === "revoked") return { reason: "host_revoked" }
+    return state === "offline" ? { reason: "agent_host_offline" } : { agent }
   }
 
   const retryPlan = "\n上轮格式无效，请重新输出单个合法 JSON，正文中的引号用中文引号。委派必须原样填写名单内的 agentId。"
@@ -694,7 +695,10 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     catch { invalid = "assistant_changed" }
     if (invalid) return store.cancelRun(run.id, invalid)
     const usable = usableAgent(run)
-    if ("reason" in usable && usable.reason === "key_revoked") return store.cancelRun(run.id, usable.reason)
+    // Registration itself can create, reopen or update a project task. A revoked
+    // identity or changed binding must stop before that write, also on resume.
+    if ("reason" in usable && usable.reason !== "agent_host_offline" && usable.reason !== "personal_unavailable")
+      return store.cancelRun(run.id, usable.reason)
     if (options.projects) {
       try {
         // An explicit writing request from the owner is work, even when the

@@ -24,9 +24,9 @@ export function formatJson(text: string) {
   return output
 }
 
-export const DocumentText = memo(function DocumentText({ name, text }: { name: string; text: string }) {
+export const DocumentText = memo(function DocumentText({ name, text, question }: { name: string; text: string; question?: string }) {
   if (!text) return <p className="text-sm text-muted-foreground">文件为空</p>
-  if (text.length <= 131072 && /\.(md|markdown)$/i.test(name)) return <AIContent text={text} />
+  if (text.length <= 131072 && /\.(md|markdown)$/i.test(name)) return <AIContent text={text} question={question} />
   if (/\.json$/i.test(name)) return <SourceCode source={formatJson(text)} language="json" />
   if (/\.(csv|tsv)$/i.test(name)) {
     const { data, errors } = Papa.parse<string[]>(text, {

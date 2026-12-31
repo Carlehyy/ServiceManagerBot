@@ -2086,3 +2086,45 @@ it("derives count checks from enumerated items instead of a contradictory model 
   expect(i.analysis).not.toContain("成功对照")
   expect(i.test).not.toContain("输出三项")
 })
+
+it("tracks a correct list from a new topic after release without crediting unrelated replies, probes or a stale test", async () => {
+  const { ops, turn, tick, now } = fixture()
+  turn("complete", "周报风险", 1, "共 3 项\n1. 甲\n2. 乙")
+  await ops.run()
+  const id = "OPS-403CD68723026187"
+  const fix = "a".repeat(40),
+    artifact = "b".repeat(40)
+  const install = (proof: Record<string, string>) => {
+    const a = new Advisor(ops.ledger, tick(), { [id]: fix }, proof)
+    a.tick(ops.ledger.reconcile(now()), now())
+    return a
+  }
+  const current = () => ops.summary(7).brief.items.find((i) => i.id === id)!
+  const detail = () =>
+    ops.problem({ action: "查看", id, revision: current().revision, days: 7, page: 0 }).detail!.effect!
+  install({ [id]: artifact })
+  const since = current().since
+  expect(current()).toMatchObject({ state: "观察中", version: fix.slice(0, 10) })
+  expect(detail()).toMatchObject({ before: { f: 1 }, after: { n: 0 } })
+  turn("complete", "统计会议纪要行动", 1, "共 2 项\n1. 甲\n2. 乙")
+  turn("complete", "【验收】统计清单", 1, "共 2 项\n1. a\n2. b")
+  turn("complete", "周报风险", 1, "收到")
+  turn("complete", "会议纪要", 2, "共 3 项，只列部分示例\n1. 甲\n2. 乙")
+  install({})
+  expect(detail().after).toMatchObject({ n: 1, k: 1, f: 0 })
+  expect(current().since).toBe(since)
+  expect(detail()).toMatchObject({ regression: "通过", artifact })
+  ops.problem({
+    action: "回归",
+    id,
+    revision: current().revision,
+    days: 7,
+    result: "失败",
+    artifact: "c".repeat(40),
+  })
+  install({ [id]: artifact })
+  expect(detail().regression).toBe("失败")
+  turn("complete", "整理文档", 1, "共 3 项\n1. 甲\n2. 乙")
+  install({})
+  expect(current()).toMatchObject({ state: "疑似复发", since })
+})

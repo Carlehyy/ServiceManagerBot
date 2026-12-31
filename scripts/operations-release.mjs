@@ -20,7 +20,17 @@ for (let i = 0; i + 1 < commits.length; i += 2) {
   }
 }
 const fixes = Object.fromEntries([...map].filter(([, sha]) => sha))
+const [tested, ...ids] = (process.env.SMBOT_VERIFIED_REGRESSIONS ?? "").split(",")
+const verified =
+  tested && tested === commits[0].trim()
+    ? Object.fromEntries(ids.filter((id) => Object.hasOwn(fixes, id)).map((id) => [id, tested]))
+    : {}
 const module =
-  "export const operationsRelease: Record<string, string> | undefined = " + JSON.stringify(fixes) + "\n"
+  "export const operationsRelease: Record<string, string> | undefined = " +
+  JSON.stringify(fixes) +
+  "\n" +
+  "export const operationsRegression: Record<string, string> = " +
+  JSON.stringify(verified) +
+  "\n"
 if (process.argv.includes("--print")) process.stdout.write(module)
 else writeFileSync("apps/smbot/src/operations/release-info.ts", module)
