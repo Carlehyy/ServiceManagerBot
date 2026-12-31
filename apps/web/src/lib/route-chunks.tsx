@@ -54,6 +54,7 @@ export const routeChunks = {
   '/digital-employee': chunk(() => import('@/pages/admin/digital-employee/DigitalEmployeePage').then(m => ({ default: m.DigitalEmployeePage }))),
   '/todo': chunk(() => import('@/pages/admin/projects/ProjectsPage')),
   '/notes': chunk(() => import('@/pages/admin/notes/NotesPage')),
+  '/personal-assistant': chunk(() => import('@/pages/admin/assistant/AssistantSettingsPage')),
   '/user-portrait': chunk(() => import('@/pages/admin/portrait/PortraitPage')),
   '/community': chunk(() => import('@/pages/admin/community/CommunityPage').then(m => ({ default: m.CommunityPage }))),
   '/knowledge': chunk(() => import('@/pages/admin/knowledge/KnowledgePage').then(m => ({ default: m.KnowledgePage }))),

@@ -7,6 +7,18 @@ const at = (url: string) => {
 }
 
 describe('管理后台最小路由', () => {
+  it('超级助理设置在成员工作区可直达、刷新和返回，管理员不能进入', () => {
+    const settings = at('/personal-assistant')
+    expect(resolveNav(settings, at('/todo'), 'user')).toMatchObject({ type: 'push', route: settings.pathname })
+    expect(resolveAuthorizedLocation(settings, 'user').url).toBe(settings.pathname)
+    expect(resolveNav(settings, settings, 'user').type).toBe('unchanged')
+    expect(resolveAuthorizedLocation(settings, 'admin')).toMatchObject({
+      url: '/admin/users', redirect: { requiredRole: 'user', requestedUrl: settings.pathname },
+    })
+    expect(routeLabel('/personal-assistant')).toBe('超级助理设置')
+    expect(ADMIN_TABS.map(([path]) => path)).not.toContain(settings.pathname)
+  })
+
   it('画像仅从成员账户菜单进入，刷新可恢复，管理员深链回账号管理', () => {
     expect(normalizeRoute('/user-portrait', 'user')).toBe('/user-portrait')
     expect(normalizeRoute('/user-portrait', 'admin')).toBe('/admin/users')

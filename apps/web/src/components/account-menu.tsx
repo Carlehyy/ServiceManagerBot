@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { AudioLines, Fingerprint, Smartphone, Ellipsis, KeyRound, LogOut, MessageSquareText, UserRound } from 'lucide-react'
+import { AudioLines, Cat, Fingerprint, Smartphone, Ellipsis, KeyRound, LogOut, MessageSquareText, UserRound } from 'lucide-react'
 import { AUTH_ROLE_LABELS, type AuthUserView } from '@/lib/api'
 import { Badge } from '@/components/reui/badge'
 import { AccountAvatar } from './account-avatar'
@@ -18,7 +18,7 @@ import {
  * 页面左下角的账户入口：头像与显示名单行排列，角色保留在菜单内。
  * 触发器是侧栏菜单按钮，必须渲染在 SidebarProvider 里；桌面向右对齐底边，窄屏在抽屉内向上展开。
  */
-export function AccountMenu({ user, discovery, onProfile, onPassword, onFeedback, onIsland, onPortrait, onRemote, onLogout }: {
+export function AccountMenu({ user, discovery, onProfile, onPassword, onFeedback, onIsland, onPortrait, onRemote, onAssistant, onLogout }: {
   user: AuthUserView
   onProfile: (trigger: HTMLButtonElement | null) => void
   onPassword: (trigger: HTMLButtonElement | null) => void
@@ -27,6 +27,7 @@ export function AccountMenu({ user, discovery, onProfile, onPassword, onFeedback
   discovery?: boolean
   onPortrait: () => void
   onRemote: (trigger: HTMLButtonElement | null) => void
+  onAssistant: () => void
   onLogout: () => void
 }) {
   const { isMobile, setOpenMobile } = useSidebar()
@@ -93,6 +94,10 @@ export function AccountMenu({ user, discovery, onProfile, onPassword, onFeedback
           suppressNextMenuFocusRef.current = true
           onRemote(triggerRef.current)
         }}><Smartphone />远程控制</DropdownMenuItem>}
+        {user.role === 'user' && <DropdownMenuItem onSelect={() => {
+          if (isMobile) setOpenMobile(false)
+          onAssistant()
+        }}><Cat />超级助理</DropdownMenuItem>}
       </DropdownMenuGroup>
       <DropdownMenuSeparator />
       <DropdownMenuGroup>

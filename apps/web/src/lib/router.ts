@@ -48,7 +48,10 @@ export const USER_MANAGEMENT_TABS = [
 ] as const
 
 // 仅由普通成员的账户菜单打开，不进入平台侧栏或搜索。
-const ACCOUNT_TABS = [['/user-portrait', '用户画像']] as const
+const ACCOUNT_TABS = [
+  ['/user-portrait', '用户画像'],
+  ['/personal-assistant', '超级助理设置'],
+] as const
 
 export type PlatformRoutePath = (typeof ADMIN_TABS)[number][0] | (typeof ACCOUNT_TABS)[number][0]
 export type UserManagementRoutePath = (typeof USER_MANAGEMENT_TABS)[number][0]

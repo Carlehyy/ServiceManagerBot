@@ -1,5 +1,6 @@
 import {
   Activity,
+  Cat,
   BookOpen,
   Flame,
   FolderOpen,
@@ -47,6 +48,7 @@ export const ROUTE_ICONS: Record<RoutePath, LucideIcon> = {
   '/todo': ListTodo,
   '/notes': NotebookPen,
   '/user-portrait': Fingerprint,
+  '/personal-assistant': Cat,
   '/community': Megaphone,
   '/knowledge': BookOpen,
   '/apps': Blocks,

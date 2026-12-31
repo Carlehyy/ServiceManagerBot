@@ -546,7 +546,7 @@ describe('应用外壳', () => {
 
   it('账户入口显示显示名，未设置时回退登录名', () => {
     const account = (user: { username: string; displayName?: string; role: 'admin' | 'user' }) => renderToStaticMarkup(createElement(SidebarProvider, null,
-      createElement(AccountMenu, { user: { mustChangePassword: false, ...user }, onProfile: () => {}, onPassword: () => {}, onFeedback: () => {}, onIsland: () => {}, onPortrait: () => {}, onRemote: () => {}, onLogout: () => {} })
+      createElement(AccountMenu, { user: { mustChangePassword: false, ...user }, onProfile: () => {}, onPassword: () => {}, onFeedback: () => {}, onIsland: () => {}, onPortrait: () => {}, onRemote: () => {}, onAssistant: () => {}, onLogout: () => {} })
     ))
     expect(account({ username: 'admin', displayName: '值班同事', role: 'admin' })).toContain('aria-label="账户菜单，值班同事"')
     expect(account({ username: 'admin', role: 'admin' })).toContain('aria-label="账户菜单，admin"')
@@ -566,7 +566,7 @@ describe('应用外壳', () => {
     const entry = (role: 'admin' | 'user') => renderToStaticMarkup(createElement(SidebarProvider, null,
       createElement(AccountMenu, {
         user: { username: 'wx100001', displayName: '张三', role, mustChangePassword: false },
-        onProfile: () => {}, onPassword: () => {}, onFeedback: () => {}, onIsland: () => {}, onPortrait: () => {}, onRemote: () => {}, onLogout: () => {},
+        onProfile: () => {}, onPassword: () => {}, onFeedback: () => {}, onIsland: () => {}, onPortrait: () => {}, onRemote: () => {}, onAssistant: () => {}, onLogout: () => {},
       })
     ))
     for (const role of ['admin', 'user'] as const) {

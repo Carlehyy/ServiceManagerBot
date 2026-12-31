@@ -23,6 +23,7 @@ import { CurrentAvatar } from '@/components/account-avatar'
 import { MOBILE_LOGIN, mobileDestination } from '@/lib/mobile-access'
 import { MobileNavigation } from '@/components/mobile-navigation'
 import { usePortraitStatus } from '@/lib/portrait-status'
+import { AssistantSessionProvider } from '@/components/assistant-session'
 import { AccountMenu } from '@/components/account-menu'
 import { ProfileDialog } from '@/components/profile-dialog'
 import { ChangePasswordDialog } from '@/components/ChangePasswordDialog'
@@ -45,6 +46,7 @@ const FeedbackDialog = lazy(() => import('@/components/FeedbackDialog').then(m =
 const AppSidebar = sidebarChunk.Component
 const DashboardPage = routeChunks['/map'].Component
 const DigitalEmployeePage = routeChunks['/digital-employee'].Component
+const AssistantSettingsPage = routeChunks['/personal-assistant'].Component
 const PortraitPage = routeChunks['/user-portrait'].Component
 const NotesPage = routeChunks['/notes'].Component
 const ProjectsPage = routeChunks['/todo'].Component
@@ -376,7 +378,7 @@ export function App() {
   const fitProjectView = route === '/todo' && ['calendar', 'projects', 'mine', 'members'].includes(section.split('/')[0])
   const pageLayout = fillsWorkspace ? 'h-full min-w-0' : route === '/map'
     ? 'min-h-full w-full min-w-0 bg-background'
-    : `mx-auto w-full min-w-0 ${route === '/models' || route === '/smart-routing' || route === '/knowledge' ? 'max-w-6xl' : 'max-w-[1560px]'} px-4 py-6 sm:px-6 lg:px-8 lg:py-7`
+    : `mx-auto w-full min-w-0 ${route === '/models' || route === '/personal-assistant' || route === '/smart-routing' || route === '/knowledge' ? 'max-w-6xl' : 'max-w-[1560px]'} px-4 py-6 sm:px-6 lg:px-8 lg:py-7`
 
   return <TeamName.Provider value={teamName}><TooltipProvider delayDuration={200}>
       <Toaster position="top-center" />
@@ -397,6 +399,7 @@ export function App() {
         </Suspense>}
         <Button asChild className="fixed left-3 top-3 z-[100] -translate-y-20 focus:translate-y-0"><a href="#admin-main">跳到主要内容</a></Button>
         <DecisionSlot.Provider value={setDecisionSlot}>
+        <AssistantSessionProvider key={user.username}>
         <WorkspaceShell>
           {/* 个人信息（账户菜单）在页面左下角；触发元素同时交给改密、用户信息与意见反馈三个弹窗，关闭后焦点回到这里。 */}
           <Suspense fallback={<Skeleton role="status" aria-label="正在加载导航" className="hidden w-(--sidebar-width) shrink-0 md:block" />}>
@@ -414,6 +417,7 @@ export function App() {
                 onPassword={trigger => { setDialogTrigger(trigger); setPwdOpen(true) }}
                 discovery={portrait?.unread}
                 onPortrait={() => navigate('/user-portrait')}
+                onAssistant={() => navigate('/personal-assistant')}
                 onRemote={trigger => { setDialogTrigger(trigger); setRemoteOpen(true) }}
                 onIsland={trigger => { setDialogTrigger(trigger); setIslandOpen(true) }}
                 onFeedback={trigger => {
@@ -440,6 +444,7 @@ export function App() {
                 <div key={route} className={fillsWorkspace || fitProjectView ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
                   {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
                     : route === '/todo' ? <ProjectsPage noticeSlot={setWorkspaceNoticeSlot} drafts={chatDrafts} key={user.username} username={user.username} unread={chatUnread} onUnread={setChatUnread} />
+                    : route === '/personal-assistant' ? <AssistantSettingsPage username={user.username} />
                     : route === '/user-portrait' ? <PortraitPage revision={portrait?.revision} key={user.username} username={user.username} onModels={() => navigate('/models')} />
                     : route === '/notes' ? <NotesPage key={user.username} username={user.username} />
                     : route === '/integrations' ? <IntegrationsPage key={user.username} username={user.username} />
@@ -453,6 +458,7 @@ export function App() {
             {user.role === 'user' && <MobileNavigation route={route} navigate={navigate} unread={chatUnread} />}
           </SidebarInset>
         </WorkspaceShell>
+        </AssistantSessionProvider>
         {user.role === 'user' && <Suspense fallback={null}><DecisionNotices key={user.username} username={user.username}
           slot={decisionSlot} workspaceSlot={workspaceNoticeSlot} footerSlot={footerNoticeSlot} /></Suspense>}
         </DecisionSlot.Provider>

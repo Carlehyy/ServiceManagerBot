@@ -39,14 +39,14 @@ describe('账户菜单', () => {
       discovery,
       onProfile: () => {},
       onPassword: () => {},
-      onFeedback: () => {}, onIsland: () => {}, onPortrait: () => {}, onRemote: () => {},
+      onFeedback: () => {}, onIsland: () => {}, onPortrait: () => {}, onRemote: () => {}, onAssistant: () => {},
       onLogout: () => {},
     }),
   ))
 
-  it('仅普通用户在灵动岛屿下方看到用户画像和远程控制', () => {
-    expect(html('user')).toMatch(/灵动岛屿.*用户画像.*远程控制.*退出登录/)
-    expect(html('admin')).not.toMatch(/用户画像|远程控制/)
+  it('仅普通成员在远程控制之后、退出登录之前看到超级助理', () => {
+    expect(html('user')).toMatch(/灵动岛屿.*用户画像.*远程控制.*超级助理.*退出登录/)
+    expect(html('admin')).not.toMatch(/用户画像|远程控制|超级助理/)
   })
 
   it('只有有新发现的普通成员能看到入口和菜单提醒', () => {

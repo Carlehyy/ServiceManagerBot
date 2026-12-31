@@ -138,7 +138,7 @@ export function AppSidebar({ route, section = '', navigate, account, badges, rol
   badges?: Readonly<Partial<Record<RoutePath, number>>>
 }) {
   const adminWorkspace = isAdminWorkspaceRoute(route)
-  const assistant = usePersonalAssistant(!adminWorkspace && role === 'user' ? member : undefined)
+  const assistant = usePersonalAssistant(!adminWorkspace && role === 'user' ? member : undefined, () => navigate('/personal-assistant'))
   const [searchOpen, setSearchOpen] = useState(false)
   const { isMobile, setOpenMobile, open, setOpen } = useSidebar()
   return <>

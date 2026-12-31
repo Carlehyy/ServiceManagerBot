@@ -14,26 +14,24 @@ import { AssistantBriefsDrawer } from '@/components/assistant-briefs-drawer'
 import { type Activity, AssistantLauncher, assistantState, DEFAULT_ASSISTANT_NAME } from '@/components/assistant-launcher'
 import { useAssistantEntrance, useAssistantWindow, type LaunchOrigin, type WindowMode } from '@/components/assistant-window'
 import { AssistantMessageBody, ConversationList, type Conversation } from './assistant-conversation'
-import { Switch } from '@/components/ui/switch'
+import { AssistantSession } from './assistant-session'
 import { useSidebar } from '@/components/ui/sidebar'
 import { AssistantContext, type AssistantMessage, type ContextBase } from '@/components/assistant-context'
 import { DialogContent } from '@/components/dialog-content'
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowUp, ChevronRight, ChevronUp, Copy, Download, Eye, FolderOpen, History, Maximize2, Minimize2, Minus, Plus, Settings, Square, SquarePen, X, type LucideIcon } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Badge } from '@/components/reui/badge'
-import { FollowUps, LearnedMethods, Outcome, Remove, type PersonalLearning } from './assistant-learning'
+import { FollowUps, Outcome, Remove, type PersonalLearning } from './assistant-learning'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
 import { copyContent } from './ai-content/actions'
 import {
   MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem,
@@ -56,7 +54,7 @@ const AssistantItems = lazy(() => import('./assistant-items').then(m => ({ defau
 const url = '/api/personal-assistant'
 type Run = { id: string; state: 'queued' | 'running'; text?: string; room?: string }
 type Status = { chatNotices?: ChatNotice[]; routingCount?: number; pluginCalls?:Call[]; activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor']; fallbackLabel?: string }
-type Space = PersonalLearning & {
+export type Space = PersonalLearning & {
   chatSummaries: boolean
   chatReplies: boolean
   plugins?:{id:string;name:string}[]
@@ -114,7 +112,9 @@ const suggestions = [
 type Observation = Status & { observedFor?: string }
 
 // The sidebar sheet unmounts on mobile. Keep both the poller and the dialog outside it.
-export function usePersonalAssistant(member?: Member) {
+export function usePersonalAssistant(member: Member | undefined, openSettings: () => void) {
+  const session = useContext(AssistantSession)
+  const setReadOnly = session?.setReadOnly
   const username = member?.username
   const { open, isMobile, setOpenMobile } = useSidebar()
   const [status, setStatus] = useState<Observation | null>()
@@ -150,7 +150,20 @@ export function usePersonalAssistant(member?: Member) {
     setBriefRequest(undefined)
     setBriefTrigger(null)
     setMode(null)
-  }, [])
+    setReadOnly?.(false)
+  }, [setReadOnly])
+  useImperativeHandle(session?.launcher, () => ({
+    minimize: () => setMode(current => current ? 'minimized' : null),
+    open: room => {
+      if (room && session?.chat.current) session.chat.current.select(room)
+      else setLinkedRoom(room)
+      setMode('floating')
+    },
+    refresh: name => {
+      setAssistantName(name)
+      setRetry(n => n + 1)
+    },
+  }))
   const opened = mode !== null
   const notified = useRef(0)
   const chatToast = useRef<string | number | undefined>(undefined)
@@ -237,7 +250,7 @@ export function usePersonalAssistant(member?: Member) {
     dialog: <>
       <AssistantDialog linkedRoom={linkedRoom} briefRequest={briefRequest} clearBriefRequest={clearBriefRequest}
         {...member} mode={mode} setMode={setMode} trigger={trigger} origin={origin}
-        assistantName={assistantName} setAssistantName={setAssistantName} refreshStatus={() => setRetry(n => n + 1)} status={status} track={setTracking} close={close} />
+        assistantName={assistantName} openSettings={openSettings} refreshStatus={() => setRetry(n => n + 1)} status={status} track={setTracking} close={close} />
       {briefTrigger && <AssistantBriefsDrawer username={member.username} trigger={briefTrigger} close={() => setBriefTrigger(null)} ask={question => {
         setLinkedRoom(undefined)
         setBriefRequest(question)
@@ -252,7 +265,7 @@ type WorkspaceProps = Member & {
   briefRequest?: string
   clearBriefRequest: () => void
   origin: LaunchOrigin
-  assistantName: string; setAssistantName: (value: string) => void
+  assistantName: string; openSettings: () => void
   mode: WindowMode; setMode: (mode: WindowMode) => void; close: () => void
   refreshStatus: () => void
   status: Observation | null; track: (id?: string) => void
@@ -292,7 +305,7 @@ function Processing({ status }: { status: Observation | null }) {
 
 const AssistantSources = lazy(() => import('./assistant-sources'))
 
-function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, displayName, assistantName, setAssistantName, mode, setMode, title, close, status, track, layoutControls, origin, refreshStatus }: WorkspaceProps & {
+function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, displayName, assistantName, openSettings, mode, setMode, title, close, status, track, layoutControls, origin, refreshStatus }: WorkspaceProps & {
   title: React.RefObject<HTMLHeadingElement | null>; layoutControls: ReturnType<typeof useAssistantWindow>
 }) {
   const full = mode === 'full'
@@ -305,7 +318,6 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
   const [phrase, setPhrase] = useState('')
   const [space, setSpace] = useState<Space>()
   const [room, setRoom] = useState<string>()
-  const [settings, setSettings] = useState<Pick<Space, 'assistantName' | 'model' | 'fallback' | 'memories' | 'skill' | 'indexing' | 'chatSummaries' | 'chatReplies'> & { readOnly: boolean } | null>(null)
   const [follow, setFollow] = useState<string>()
   const following = space?.tasks.find(t => t.id === follow && !t.done)
   const [file, setFile] = useState('')
@@ -323,7 +335,13 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
   const matched = useRef<HTMLDivElement>(null)
   const sending = useRef<SendingTurn | undefined>(undefined)
   const [plugin,setPlugin]=useState('')
-  const [readOnly, setReadOnly] = useState(false)
+  const { readOnly, chat, setChatRevision } = useContext(AssistantSession)!
+  useEffect(() => { if (space) setChatRevision(space.revision) }, [space?.revision, setChatRevision])
+  useImperativeHandle(chat, () => ({
+    room,
+    apply: next => setSpace(old => old && old.revision > next.revision ? old : next),
+    select: id => { void openConversation(id) },
+  }))
   const [earlier, setEarlier] = useState<{ index: number; messages: AssistantMessage[] }>()
   const running = task === 'send' || !!space?.run
   const busy = !!task || running
@@ -528,12 +546,6 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
       }
       setSpace(next)
       if (next.projectChanged) window.dispatchEvent(new Event('smbot:projects-changed'))
-      if (action === 'choose' || action === 'memory') {
-        if (settings) setReadOnly(settings.readOnly)
-        setAssistantName(next.assistantName)
-        if (next.chatSummaries !== space?.chatSummaries || next.chatReplies !== space?.chatReplies) refreshStatus()
-        setSettings(null)
-      }
       if (action === 'send') {
         setRoom(next.rooms[0]?.id)
         const delivered = next.rooms[0]?.messages.at(-1)?.content?.blocks?.find(b => b?.type === 'file')
@@ -674,8 +686,8 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
           onClick={() => changePane(pane === '文件' ? '对话' : '文件')} />
       </div>}
       <WindowAction label="超级助理设置" icon={Settings} disabled={busy} onClick={() => {
-        setError('')
-        setSettings({ readOnly, chatSummaries: space.chatSummaries, chatReplies: space.chatReplies, indexing: space.indexing, assistantName: space.assistantName, model: space.model, fallback: space.fallback, memories: space.memories, skill: space.skill })
+        openSettings()
+        if (window.location.pathname === '/personal-assistant') setMode('minimized')
       }} />
       <Separator orientation="vertical" className="my-1" />
     </>}
@@ -707,174 +719,10 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
   const back = <div className={full ? 'lg:hidden' : undefined}>
     <Button type="button" size="sm" variant="ghost" onClick={() => changePane('对话')}><ArrowLeft data-icon="inline-start" />返回对话</Button>
   </div>
-  const name = settings?.assistantName.trim() ?? ''
-  const rows = settings?.memories ?? []
-  const entries = rows.filter(row => row.text.trim())
-  const memorySize = entries.map(row => row.text).join('\n').length
-  const memoryChanged = JSON.stringify(entries) !== JSON.stringify(space.memories)
-  const memoryEdit = memoryChanged ? { memories: entries.map(({ text, paused, scope }) => ({ text, paused, scope: scope?.trim() || undefined })) } : {}
-  function editEntry(index: number, update: Partial<Space['memories'][number]>) {
-    if (settings) setSettings({ ...settings, memories: rows.map((row, i) => i === index ? { ...row, ...update } : row) })
-  }
-  const profileChanged = settings && (name !== space.assistantName || settings.model !== space.model || settings.fallback !== space.fallback ||
-    memoryChanged || settings.chatSummaries !== space.chatSummaries || settings.chatReplies !== space.chatReplies || settings.indexing !== space.indexing || settings.skill !== space.skill)
-  const changed = settings && (profileChanged || settings.readOnly !== readOnly)
-  function saveSettings() {
-    if (!settings || !space || busy || !changed) return
-    if (!profileChanged) {
-      setReadOnly(settings.readOnly)
-      dismissSettings()
-      return
-    }
-    const chatReplies = settings.chatReplies === space.chatReplies ? undefined : settings.chatReplies
-    const chatSummaries = settings.chatSummaries === space.chatSummaries ? undefined : settings.chatSummaries
-    const indexing = settings.indexing === space.indexing ? undefined : settings.indexing
-    if (settings.model !== space.model || settings.fallback !== space.fallback) {
-      void submit('choose', {
-        fallback: settings.fallback, indexing, chatSummaries, chatReplies,
-        assistantName: name, model: settings.model, skill: settings.skill, modelRevision: space.modelRevision,
-        ...memoryEdit,
-      })
-    } else {
-      void submit('memory', { indexing, chatSummaries, chatReplies, assistantName: name, ...(memoryChanged ? memoryEdit : { memory: space.memory }), skill: settings.skill })
-    }
-  }
-  function dismissSettings() {
-    if (busy) return
-    setError('')
-    setSettings(null)
-  }
   return <>{header}
-    <Dialog open={!!settings} onOpenChange={open => { if (!open) dismissSettings() }}>
-      <DialogContent className="flex flex-col overflow-hidden sm:max-w-md" showCloseButton={!busy}>
-        <DialogHeader className="shrink-0">
-          <DialogTitle>超级助理设置</DialogTitle>
-          <DialogDescription>仅对你的超级助理生效。</DialogDescription>
-        </DialogHeader>
-        {settings && <div className="-mx-1 min-h-0 overflow-y-auto overscroll-contain px-1 py-1"><FieldGroup>
-          <Field>
-            <FieldLabel htmlFor="assistant-name">助理名称</FieldLabel>
-            <Input id="assistant-name" maxLength={16} autoComplete="off" value={settings.assistantName}
-              placeholder={DEFAULT_ASSISTANT_NAME} disabled={busy} onChange={e => setSettings({ ...settings, assistantName: e.target.value })} />
-            <FieldDescription>最多 16 个字符，留空使用「{DEFAULT_ASSISTANT_NAME}」</FieldDescription>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="assistant-model">对话模型</FieldLabel>
-            {space.models.length ? <>
-              <Select value={settings.model} onValueChange={model => {
-                if (model) setSettings({ ...settings, model, fallback: model === settings.fallback ? undefined : settings.fallback })
-              }} disabled={busy}>
-                <SelectTrigger id="assistant-model" className="w-full min-w-0">
-                  <SelectValue placeholder="请选择对话模型" />
-                </SelectTrigger>
-                <SelectContent>{space.models.map(m => <SelectItem key={m.id} value={m.id}>{m.label}</SelectItem>)}</SelectContent>
-              </Select>
-              <FieldDescription>此模型接收对话、启用的记忆和所选附件，并按需整理早期对话。</FieldDescription>
-            </> : <FieldDescription>暂无可用模型，请先在<a href="/models">模型配置</a>中启用对话模型。</FieldDescription>}
-          </Field>
-          {space.models.length > 1 && <Field>
-            <FieldLabel htmlFor="assistant-fallback">备用模型</FieldLabel>
-            <Select value={settings.fallback ?? 'off'} disabled={busy || !settings.model}
-              onValueChange={value => { if (value) setSettings({ ...settings, fallback: value === 'off' ? undefined : value }) }}>
-              <SelectTrigger id="assistant-fallback" className="w-full min-w-0"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="off">不自动切换</SelectItem>
-                {space.models.filter(m => m.id !== settings.model).map(m => <SelectItem key={m.id} value={m.id}>{m.label}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <FieldDescription>主模型限流或服务暂不可用时，备用模型会收到相同的对话、记忆、附件和工具结果。下一轮优先使用主模型。</FieldDescription>
-          </Field>}
-          <Field>
-            <div className="flex items-center justify-between gap-2">
-              <FieldLabel htmlFor="assistant-read-only">临时只读</FieldLabel>
-              <Switch id="assistant-read-only" checked={settings.readOnly} disabled={busy}
-                onCheckedChange={value => setSettings({ ...settings, readOnly: value })} />
-            </div>
-            <FieldDescription>开启后只允许查询，停用写入、委派和脚本工具。关闭助理窗口后重置。</FieldDescription>
-          </Field>
-          <Field>
-            <div className="flex items-center justify-between gap-2">
-              <FieldLabel htmlFor="chat-summaries">自动概括新私聊</FieldLabel>
-              <Switch id="chat-summaries" checked={settings.chatSummaries}
-                disabled={busy || (!settings.model && !settings.chatSummaries)}
-                onCheckedChange={chatSummaries => setSettings({ ...settings, chatSummaries, chatReplies: chatSummaries && settings.chatReplies })} />
-            </div>
-            <FieldDescription>开启后，即使关闭网页，助理也会用你的主模型概括「团队沟通」新收到的未读正文。不会标为已读或自动回复。</FieldDescription>
-          </Field>
-          {settings.chatSummaries && <Field>
-            <div className="flex items-center justify-between gap-2">
-              <FieldLabel htmlFor="chat-replies">自动拟回复</FieldLabel>
-              <Switch id="chat-replies" checked={settings.chatReplies} disabled={busy}
-                onCheckedChange={chatReplies => setSettings({ ...settings, chatReplies })} />
-            </div>
-            <FieldDescription>助理会参考双方最近 20 条私聊，学习你对这位同事的称呼、语气和用词。草稿可修改，确认后才发送。</FieldDescription>
-          </Field>}
-          <section aria-labelledby="memory-heading" className="flex min-w-0 flex-col gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 id="memory-heading" className="text-sm font-medium">长期记忆</h3>
-              <span className="flex-1 text-xs text-muted-foreground tabular-nums">{memorySize} / 4096</span>
-              <Button type="button" size="sm" variant="outline" disabled={busy || rows.length >= 64 || memorySize >= 4095 || rows.length !== entries.length}
-                onClick={() => {
-                  setSettings({ ...settings, memories: [...rows, { text: '', source: 'member', paused: false }] })
-                }}>
-                <Plus data-icon="inline-start" />添加记忆
-              </Button>
-            </div>
-            {rows.map((entry, index) => <Field key={index}>
-              <div className="flex flex-wrap items-center gap-2">
-                <FieldLabel className="flex-1" htmlFor={'private-memory-' + index}>
-                  {entry.source === 'assistant' ? '对话确认' : '本人填写'} · {index + 1}
-                </FieldLabel>
-                <Button type="button" size="sm" variant="ghost" disabled={busy}
-                  onClick={() => editEntry(index, { paused: !entry.paused })}>{entry.paused ? '恢复' : '暂停'}</Button>
-                <Remove title={'第 ' + (index + 1) + ' 条记忆'} busy={busy}
-                  remove={() => setSettings({ ...settings, memories: rows.filter((_, i) => i !== index) })} />
-              </div>
-              <Textarea autoFocus={!entry.text && index === rows.length - 1} id={'private-memory-' + index} aria-label={'长期记忆 ' + (index + 1)}
-                placeholder="例如，周报先写结论，再列待办事项。" className="max-h-48 overflow-auto"
-                maxLength={4096} disabled={busy} value={entry.text}
-                onChange={e => editEntry(index, { text: e.target.value, source: 'member' })} />
-              <Input aria-label={'适用范围 ' + (index + 1)} maxLength={64} disabled={busy}
-                placeholder="适用词，例如 青禾 客户（留空通用）" value={entry.scope ?? ''}
-                onChange={e => editEntry(index, { scope: e.target.value })} />
-              {entry.paused && <FieldDescription>已暂停，不会用于后续对话</FieldDescription>}
-            </Field>)}
-            <p className="text-xs text-muted-foreground" role="status">{memorySize > 4096 ? '请将记忆缩减到 4096 字以内' :
-              '适用词用空格分隔。问题或选中的跟进事项须包含全部适用词。'}</p>
-          </section>
-          {space.indexStatus !== 'off' && <Field>
-            <div className="flex flex-wrap items-center gap-2">
-              <FieldLabel className="flex-1" htmlFor="index-memory">Hindsight 检索</FieldLabel>
-              <Switch id="index-memory" checked={settings.indexing} disabled={busy}
-                onCheckedChange={indexing => setSettings({ ...settings, indexing })} />
-            </div>
-            <FieldDescription>{space.indexStatus === 'offline' ? '检索暂不可用，已使用本地记忆。' :
-              space.indexStatus === 'syncing' ? '正在同步记忆。' :
-              space.indexStatus === 'shadow' ? '对照模式，检索不改变回答。' :
-              space.indexStatus === 'recall' ? '按相关性优先提供匹配的记忆。' : ''}
-              启用后向配置的服务同步已启用记忆并发送查询片段。关闭后清理索引。</FieldDescription>
-          </Field>}
-          <Field>
-            <FieldLabel htmlFor="private-skill">个人技能</FieldLabel>
-            <Textarea id="private-skill" maxLength={4096} value={settings.skill} disabled={busy}
-              placeholder="例如，写周报时按成果、风险和下周计划分组。"
-              onChange={e => setSettings({ ...settings, skill: e.target.value })} />
-            <FieldDescription>不带附件时提供给模型。技能说明不会新增工具权限。</FieldDescription>
-          </Field>
-          <LearnedMethods space={space} busy={busy || !!changed} submit={submit}
-            open={id => { dismissSettings(); void openConversation(id) }} />
-        </FieldGroup></div>}
-        {alert}
-        <DialogFooter className="shrink-0">
-          <Button type="button" variant="outline" disabled={busy} onClick={dismissSettings}>取消</Button>
-          <Button type="button" disabled={busy || !changed || memorySize > 4096 || rows.length !== entries.length}
-            onClick={saveSettings}>{busy && <Spinner />}保存设置</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
     {/* Keep the workspace mounted while collapsed so requests and drafts survive. */}
     <div className={minimized ? 'hidden' : 'flex min-h-0 flex-1 flex-col gap-3'}>
-      {!settings && alert}
+      {alert}
       {(pane === '事项' || pane === '简报') && <Suspense fallback={<Spinner aria-label="正在加载事项" />}>
         <AssistantItems username={username} initial={briefSource}
           briefs={pane === '简报'} setBriefs={open => changePane(open ? '简报' : '事项')}
