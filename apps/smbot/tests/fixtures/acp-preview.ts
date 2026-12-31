@@ -83,7 +83,7 @@
  * 目录登录的长轮询由本地假实现接管，登录页地址只是占位，不会请求真实 SSO。
  * ACP_PREVIEW_DIRECTORY_READY=1 可在启动时就写好 Cookie（跳过不可用演示）。
  */
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { X509Certificate, randomBytes, randomUUID } from "node:crypto"
 import net from "node:net"
 import os from "node:os"
@@ -730,7 +730,7 @@ async function main(): Promise<void> {
       startedAt: new Date(),
       ...(news ? { news } : {}),
       env: {
-        ...(ASSISTANT_MODE ? { SMBOT_ASSISTANT_WORKSPACE_ROOT: path.join(baseDir, "test-folders") } : {}),
+        ...(ASSISTANT_MODE ? { SMBOT_ASSISTANT_WORKSPACE_ROOT: path.join(realpathSync.native(baseDir), "test-folders") } : {}),
         ...(ASSISTANT_MODE && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ACP_PREVIEW_HINDSIGHT_URL ?? "")
         ? { SMBOT_HINDSIGHT_URL: process.env.ACP_PREVIEW_HINDSIGHT_URL, SMBOT_HINDSIGHT_MODE: "recall" } : {}),
       },
