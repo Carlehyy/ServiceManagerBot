@@ -11,7 +11,7 @@ import { requestBinding, verifyReply } from "../src/personal-assistant/harness.j
 import { Registry, TurnError, type Provider } from "../src/personal-assistant/registry.js"
 
 function fixture() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "folder-tools-")))
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "folder-tools-")))
   const store = new FolderStore(root, 1, "owner")
   onTestFinished(() => {
     store.close()

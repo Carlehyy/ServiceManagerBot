@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import Fastify from "fastify"
@@ -15,7 +15,7 @@ import { runtimeDataPath } from "../src/paths.js"
 import { assistantAccess } from "../src/personal-assistant/routing.js"
 import { space } from "../src/personal-assistant/workspace.js"
 
-const baseDir = mkdtempSync(path.join(tmpdir(), "assistant-test-"))
+const baseDir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "assistant-test-")))
 const app = Fastify()
 const url = "/api/personal-assistant"
 const token = randomUUID()
@@ -221,6 +221,10 @@ it("sends only selected PDF excerpts and invalidates a changed original before i
   const folderPages = [{ page: 2, text: "page-two-selected" }]
   const prompts = () => JSON.stringify(transport.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).messages))
   transport.mockClear()
+  // Naming a unique existing file is enough to route to the folder, but not to disclose its contents.
+  const named = await send(a, text)
+  expect(named.statusCode).toBe(200)
+  expect(named.json().rooms[0].messages.at(-1).calls).toContain("read_file")
   expect((await send(a, text, { folder })).statusCode).toBe(200)
   expect(prompts()).not.toContain("page-one-private")
   expect(prompts()).not.toContain("page-two-selected")

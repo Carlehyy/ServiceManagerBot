@@ -6,6 +6,7 @@ import { Artifacts } from "./artifacts.js"
 import { AttachmentStore, decodeMedia } from "./attachments.js"
 import type { FolderCall, FolderChange, FolderEntry, FolderResponse } from "./folder-contract.js"
 import { textFile } from "./folder-store-fs.js"
+import { folderScope } from "./folder-tools-scope.js"
 import { FolderStore } from "./folder-store.js"
 import { TurnError } from "./registry.js"
 import type { Workspace } from "./workspace.js"
@@ -52,6 +53,19 @@ export function personalFolderRequest(input: string) {
   if (/电脑|配对设备/u.test(input) && !/个人目录|个人工作空间|个人工作目录/u.test(input)) return false
   return /(?:个人|我的|本人)(?:工作空间|工作目录|文件夹|目录)|(?:在|到|从|打开|查看|列出|搜索|读取|整理|进入|查询|创建|新建|保存|写入)(?:这个|我的|个人)?工作空间/u.test(input) ||
     /(?:目录|文件夹)(?:中|里|下|内).{0,48}(?:文件|汇总|CSV|TSV|生成|读取)/iu.test(input)
+}
+
+// Look up names only. Explicit attachments, providers and computer requests have
+// their own routing. Never infer permission to read the body from a filename.
+export function namesPersonalFile(text: string, open: () => FolderStore, space: Workspace) {
+  if (!/\.(?:txt|md|csv|tsv|json|pdf|docx|xlsx|pptx|png|jpe?g|webp)\b/iu.test(text) ||
+      /电脑|配对设备|数字员工|委派|委托|插件|脚本|执行命令|终端|附件|上一份|上一个|上次的|PowerShell|\bbash\b/iu.test(text)) return false
+  const scope = folderScope(text, false)
+  if (!scope.enabled || !(scope.read || scope.copy || scope.move || scope.rename || scope.trash)) return false
+  if (!open().search("", "").some(f => !f.directory && (scope.namesInput(f.path) || scope.namesInput(filename(f.path))))) return false
+  if ([...space.files, ...space.media ?? []].some(f => scope.namesInput(f.name)))
+    throw new TurnError("个人目录与附件中有同名文件，请在工作文件中选择一份。")
+  return true
 }
 
 export function checkSelection(store: FolderStore, target: z.infer<typeof folderTarget>, pages?: z.infer<typeof folderPages>) {

@@ -1,18 +1,19 @@
 import { randomUUID } from "node:crypto"
 import {
-  closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync,
+  closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync,
   rmSync, symlinkSync, utimesSync, writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { expect, it, onTestFinished } from "vitest"
+import { winFiles } from "../src/personal-assistant/folder-store-win.js"
 import { FolderStore } from "../src/personal-assistant/folder-store.js"
 import type { FolderChange, FolderEntry } from "../src/personal-assistant/folder-contract.js"
 import { TurnError } from "../src/personal-assistant/registry.js"
 
 function fixture() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "folder-test-")))
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "folder-test-")))
   const open = new Set<FolderStore>()
   const connect = (id = 1, owner = "first") => {
     const store = new FolderStore(root, id, owner)
@@ -224,4 +225,27 @@ it.runIf(process.platform === "win32")("NTFS 写入句柄占用时不动原件�
   const next = apply({ op: "edit", ...ref(store.stat(item.path)), data: Buffer.from("乙") })
   const moved = apply({ op: "move", ...ref(next), destination: "新名.txt" })
   expect(read(moved)).toBe("乙")
+})
+
+it.runIf(process.platform === "win32")("核对 NTFS 句柄标识和排他改名，已有目标不受影响", () => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "folder-handle-")))
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const windows = winFiles()!
+  windows.checkVolume(root)
+  const dir = windows.pin(root, true, false)
+  try {
+    expect(dir.inode).toBe(lstatSync(root, { bigint: true }).ino)
+    const src = join(root, "初始.txt"), dst = join(root, "目标.txt"), kept = join(root, "保留.txt")
+    writeFileSync(src, "a")
+    writeFileSync(kept, "b")
+    const before = lstatSync(src, { bigint: true })
+    const file = windows.pin(src, false, true)
+    try {
+      expect(file.inode).toBe(before.ino)
+      expect(() => file.rename(kept)).toThrow()
+      file.rename(dst)
+    } finally { file.release() }
+    expect(readFileSync(dst, "utf8")).toBe("a")
+    expect(readFileSync(kept, "utf8")).toBe("b")
+  } finally { dir.release() }
 })

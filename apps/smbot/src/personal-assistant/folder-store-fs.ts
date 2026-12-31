@@ -49,8 +49,9 @@ export function directory<T>(dir: string, fn: () => T, create = false): T {
       const lock = winFiles()?.pin(current, true, false)
       if (lock) handles.push(lock)
       const st = existing(current)
-      if (!st?.isDirectory() || st.isSymbolicLink() || (lock && lock.inode !== st.ino) ||
-          fold(realpathSync.native(current)) !== fold(current)) denied()
+      if (!st?.isDirectory() || st.isSymbolicLink()) denied()
+      if (lock && lock.inode !== st.ino) denied()
+      if (fold(realpathSync.native(current)) !== fold(current)) denied()
     }
     return fn()
   } finally {

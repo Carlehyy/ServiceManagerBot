@@ -7,7 +7,7 @@ import { existsSync } from "node:fs"
 import { teamChatStore } from "../admin/team-chat.js"
 import { chatReceipt, privateMessage, teamChatProvider } from "./team-chat.js"
 import { ChatDigests } from "./chat-digests.js"
-import { folderRoot, folderApi, folderTarget, folderPages, personalFolderRequest, checkSelection } from "./folder-api.js"
+import { folderRoot, folderApi, folderTarget, folderPages, personalFolderRequest, namesPersonalFile, checkSelection } from "./folder-api.js"
 import { FolderStore } from "./folder-store.js"
 import { folderTurn } from "./folder-tools.js"
 import { turnScope } from "./action-scope.js"
@@ -876,10 +876,12 @@ export function registerAssistant(
         if (cmd.action === "send") {
           if (!root && (cmd.folder || cmd.folderPages || /个人目录/u.test(cmd.text)))
             return deny(403, "个人目录未启用，未转交其他工具。")
-          const folderMode = !!cmd.folder || !!cmd.folderPages || (!!root && personalFolderRequest(cmd.text))
+          const otherSource = cmd.file || cmd.documents || cmd.edition || selected || cmd.taskId || cmd.resumeComputer || cmd.simulateRateLimit
+          const folderMode = !!cmd.folder || !!cmd.folderPages || (!!root && (personalFolderRequest(cmd.text) ||
+            (!!cmd.requestId && !otherSource && namesPersonalFile(cmd.text, personal, state))))
           if (folderMode) {
             if (!cmd.requestId || (cmd.folderPages && !cmd.folder)) return deny(400, "请刷新后重新选择个人目录文件")
-            if (cmd.file || cmd.documents || cmd.edition || selected || cmd.taskId || cmd.resumeComputer || cmd.simulateRateLimit ||
+            if (otherSource ||
                 /电脑|配对设备|数字员工|委派|委托|插件|脚本|执行命令|终端|PowerShell|\bbash\b/iu.test(cmd.text))
               return deny(409, "请单独指定个人目录任务，电脑、插件、委派和附件请分开发送。")
             const source = personal()

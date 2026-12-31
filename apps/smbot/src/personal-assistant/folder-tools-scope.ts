@@ -102,6 +102,6 @@ export function folderScope(text: string, readOnly: boolean, selectedPath?: stri
     rename: write && /重命名|改名|更名|修改文件名/u.test(words),
     trash: write && !removeText && /删除|移除|删掉|移入回收站/u.test(words),
     restore: write && /恢复|还原|找回/u.test(words),
-    checkPath, authorize, destination,
+    checkPath, authorize, destination, namesInput: (path: string) => named(path, inputs),
   }
 }
