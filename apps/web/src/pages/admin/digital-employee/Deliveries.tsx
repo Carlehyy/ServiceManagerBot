@@ -5,7 +5,7 @@ import { api } from '@/lib/api'
 import { Badge } from '@/components/reui/badge'
 import { ArtifactCard } from '@/components/file-preview/ArtifactCard'
 import { Button } from '@/components/ui/button'
-import { DIGITAL_EMPLOYEE_PATH } from './digitalEmployeeApi'
+import { DIGITAL_EMPLOYEE_PATH, listDigitalEmployeeMessages } from './digitalEmployeeApi'
 import { fileUrl } from './EmployeeTools'
 import { FilePreview } from '@/components/file-preview/FilePreview'
 import { MessageFile, isImage } from './MessageFile'
@@ -79,10 +79,30 @@ function versions(file: Delivery, desk: Desk) {
   return desk.files?.filter(f => f.path === file.path && f.cloud).reverse().map((f, i) => ({ id: f.id, version: i + 1 }))
 }
 
-export function DeliveryPreview({ desk, docked }: { desk: Desk; docked: boolean }) {
+async function deliveryEvidence(cid: string, file: Delivery, signal: AbortSignal) {
+  const { messages } = await listDigitalEmployeeMessages(cid, signal, { around: file.messageId })
+  const index = messages.findIndex(m => m.conversationId === cid && m.id === file.messageId && m.role === 'assistant')
+  const answer = messages[index]
+  if (!answer) return { unavailable: true }
+  const prev = messages[index - 1]
+  const user = prev?.conversationId === cid && prev.role === 'user' ? prev : undefined
+  return {
+    delivery: { message: answer.id, cloud: file.cloud, steps: answer.steps?.length ?? 0 },
+    inputMessage: user?.id, question: user?.text, unavailable: !user,
+  }
+}
+
+export function DeliveryPreview({ desk, docked, locate }: { desk: Desk; docked: boolean; locate: (id: string) => void }) {
   const file = desk.preview
   if (!file) return null
-  const preview = <FilePreview key={file.id} path={file.path} url={deliveryUrl(file,desk)}
+  const preview = <FilePreview key={JSON.stringify([desk.cid, file.path])} path={file.path} url={deliveryUrl(file,desk)}
+    evidence={{
+      load: signal => deliveryEvidence(desk.cid, file, signal),
+      locate: source => {
+        const id = source.inputMessage ?? source.delivery?.message
+        if (id) { desk.show(); locate(id) }
+      },
+    }}
     docked={docked} versions={file.cloud ? versions(file,desk) : undefined} selected={file.id}
     choose={desk.show} close={() => desk.show()} />
   return docked ? <div className="grid w-1/3 min-w-0 shrink-0 grid-rows-1 py-3 pr-3">{preview}</div> : preview

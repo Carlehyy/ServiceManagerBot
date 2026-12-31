@@ -1,6 +1,6 @@
 import { Badge } from '@/components/reui/badge'
 import { toast } from 'sonner'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { ChevronLeft, ChevronRight, Download, Maximize2, Minimize2, Minus, Plus, X } from 'lucide-react'
 import { FileType, getFileType } from '@/components/reui/file-type'
@@ -11,10 +11,13 @@ import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/componen
 import { Skeleton } from '@/components/ui/skeleton'
 import { workspaceRead } from './workspaceRead'
 import { loadRenderer, usesPdf } from './pdfRenderer'
+import { sourceSummary, type Evidence, type EvidenceAccess } from './reportEvidence'
+import type { ReadingPosition } from './ReportReader'
 
+const ReportReader = lazy(() => import('./ReportReader'))
 const DocumentText = lazy(() => import('./DocumentText').then(m => ({ default: m.DocumentText })))
 
-function ReportExport({ name, text }: { name: string; text: string }) {
+function ReportExport({ name, text, source, loading }: { name: string; text: string; source?: Evidence; loading: boolean }) {
   const [busy, setBusy] = useState(false)
   const live = useRef(true)
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
@@ -22,8 +25,8 @@ function ReportExport({ name, text }: { name: string; text: string }) {
     setBusy(true)
     try {
       const { reportPdf } = await import('@/pages/admin/digital-employee/employeePdf')
-      const title = name.slice(0, -3)
-      const pdf = await reportPdf(title, text)
+      const title = name.replace(/\.(md|markdown)$/i, '')
+      const pdf = await reportPdf(title, text, source && { question: source.question, summary: sourceSummary(source) })
       if (!live.current) return
       const link = document.createElement('a')
       link.href = URL.createObjectURL(pdf)
@@ -33,7 +36,7 @@ function ReportExport({ name, text }: { name: string; text: string }) {
     } catch { if (live.current) toast.error('PDF 导出失败，请重试或下载 Markdown') }
     finally { if (live.current) setBusy(false) }
   }
-  return <Button type="button" size="sm" variant="outline" disabled={busy} onClick={save}>
+  return <Button type="button" size="sm" variant="outline" disabled={busy || loading} onClick={save}>
     {busy ? '正在导出…' : '导出 PDF'}
   </Button>
 }
@@ -42,6 +45,7 @@ type Content = { image: string; width: number; height: number } | { text: string
 
 export type PreviewProps = {
   path: string; url: string; previewUrl?: string; close: () => void
+  evidence?: EvidenceAccess
   previousUrl?: string
   initialPage?: number
   docked?: boolean
@@ -50,9 +54,17 @@ export type PreviewProps = {
   choose?: (id: string) => void
 }
 
-export function FilePreview({ path, url, close, previewUrl, docked, versions, selected, choose, initialPage, previousUrl }: PreviewProps) {
-  const [compare, setCompare] = useState(false)
+// The parent keys this shell by series. Only reading position and full screen
+// are shared across versions. A new edition always gets a fresh request scope.
+export function FilePreview(props: PreviewProps) {
   const [full, setFull] = useState(false)
+  const [position] = useState<ReadingPosition>({})
+  return <Edition key={props.selected ?? props.url} {...props} full={full} toggle={() => setFull(!full)} position={position} />
+}
+
+function Edition({ path, url, close, previewUrl, docked, versions, selected, choose, initialPage, previousUrl,
+  evidence, full, toggle, position }: PreviewProps & { full: boolean; toggle: () => void; position: ReadingPosition }) {
+  const [compare, setCompare] = useState(false)
   const [retry, setRetry] = useState(0)
   const [content, setContent] = useState<Content>()
   const [error, setError] = useState('')
@@ -61,6 +73,23 @@ export function FilePreview({ path, url, close, previewUrl, docked, versions, se
   const [zoom, setZoom] = useState(1)
   const [page, setPage] = useState(1)
   const name = path.split('/').at(-1)!
+  const report = !!selected && /\.(md|markdown)$/i.test(name)
+  const [source, setSource] = useState<Evidence>()
+  const [refresh, reload] = useState(0)
+  const readSource = useEffectEvent((signal: AbortSignal) => evidence!.load(signal))
+  const withSource = report && !!evidence
+  useEffect(() => {
+    if (!withSource) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const timeout = window.setTimeout(() => { controller.abort(); setSource({ unavailable: true }) }, 10000)
+    void readSource(signal).then(data => {
+      if (!signal.aborted) setSource(data)
+    }).catch(() => {
+      if (!signal.aborted) setSource({ unavailable: true })
+    }).finally(() => clearTimeout(timeout))
+    return () => { clearTimeout(timeout); controller.abort() }
+  }, [withSource, refresh])
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
@@ -148,17 +177,22 @@ export function FilePreview({ path, url, close, previewUrl, docked, versions, se
           <span className="text-xs tabular-nums">{zoom * 100}%</span>
           <Button type="button" variant="ghost" size="icon-sm" aria-label="放大" disabled={zoom >= 3} onClick={() => setZoom(zoom + 0.25)}><Plus /></Button>
         </>}
-        <Button type="button" variant="ghost" size="icon-sm" className="hidden sm:inline-flex" aria-label={full ? '退出全屏预览' : '全屏预览'} onClick={() => setFull(!full)}>{full ? <Minimize2 /> : <Maximize2 />}</Button>
-        {selected && /\.md$/i.test(name) && content && 'text' in content && <>
+        <Button type="button" variant="ghost" size="icon-sm" className="hidden sm:inline-flex" aria-label={full ? '退出全屏预览' : '全屏预览'} onClick={toggle}>{full ? <Minimize2 /> : <Maximize2 />}</Button>
+        {report && content && 'text' in content && <>
           <Button type="button" size="sm" variant="outline" asChild>
             <a href={url + '&download=1'} download={name}>导出 Markdown</a>
           </Button>
-          <ReportExport key={selected} name={name} text={content.text} />
+          <ReportExport name={name} text={content.text} source={source} loading={withSource && !source} />
         </>}
-        {!waiting && !(selected && /\.md$/i.test(name) && content && 'text' in content) && <Button type="button" variant="ghost" size="icon-sm" asChild><a title="下载" aria-label="下载" href={previewUrl ? url : url + '&download=1'} download={name}><Download /></a></Button>}
+        {!waiting && !(report && content && 'text' in content) && <Button type="button" variant="ghost" size="icon-sm" asChild><a title="下载" aria-label="下载" href={previewUrl ? url : url + '&download=1'} download={name}><Download /></a></Button>}
         <Button type="button" variant="ghost" size="icon-sm" aria-label="关闭预览" onClick={close}><X /></Button>
       </div>
-      <div key={page} className="min-w-0 overflow-auto rounded-lg bg-muted/30 p-3">
+      {report && content && 'text' in content && !compare
+        ? <Suspense fallback={<Skeleton aria-label="正在排版报告" className="min-h-24" />}>
+            <ReportReader name={name} text={content.text} full={full} position={position} url={url}
+              source={source} access={evidence} refresh={() => { setSource(undefined); reload(i => i + 1) }} />
+          </Suspense>
+        : <div key={page} className="min-w-0 overflow-auto rounded-lg bg-muted/30 p-3">
         {error ? <div role="alert" className="flex flex-wrap items-center gap-2">{error}<Button size="sm" variant="outline" onClick={() => setRetry(retry + 1)}>重试</Button></div>
           : !content ? <div role="status" className="flex h-full flex-col gap-2">
               <span className="text-sm text-muted-foreground">{stage}</span>
@@ -174,7 +208,7 @@ export function FilePreview({ path, url, close, previewUrl, docked, versions, se
                   : <DocumentText name={name} text={content.text} />}
               </Suspense>
             </div>}
-      </div>
+      </div>}
   </>
   if (side) return <aside aria-label="成果预览" className="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-3 overflow-hidden border-l pl-3">{body}</aside>
   return <Dialog open onOpenChange={open => { if (!open) close() }}>

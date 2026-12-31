@@ -19,7 +19,7 @@ import {
   employeeAnswerText,
   employeeQuestionLabel,
   employeeCompanionOf,
-  buildConversationTranscript,
+  buildConversationTranscript, transcriptEntries,
   employeeAnsweredEntries,
   retryablePrompt,
   employeeConversationNotices,
@@ -250,6 +250,14 @@ describe('复制整段对话', () => {
   const agent = { name: '值班助手' }
   const at = (minute: number) => Date.UTC(2026, 11, 20, 1, minute) / 1000
   const reply = (overrides: Partial<DigitalEmployeeMessage> = {}) => message({ id: 'a1', role: 'assistant', text: '回复', status: 'complete', createdAt: at(2), ...overrides })
+
+  it('会话 PDF 只让相邻的原提问参与图表来源核对', () => {
+    const entries = transcriptEntries(conversation(), agent, [
+      message({ text: '甲 20，乙 30' }), reply(), message({ text: '下一轮' }),
+      reply({ status: 'failed' }), reply({ id: 'a3' }),
+    ])
+    expect(entries.map(e => e.question)).toEqual([undefined, undefined, '甲 20，乙 30', undefined, undefined])
+  })
 
   it('标题行之后按时间列出我说的话与助手的回复，多行正文原样保留', () => {
     const text = buildConversationTranscript(conversation({ title: '值班交接流程' }), agent, [

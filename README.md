@@ -45,7 +45,7 @@
 
 超级助理和数字员工都支持[阅读和导出回复](docs/guides/personal-assistant-preview.md#阅读和导出回复)。可以在对话里查看公式、放大流程图、复制代码，或把表格粘贴到 Excel。
 
-想保留可下载的文档，可以让超级助理「生成一份周报.md 文件」，再在同一对话中要求修订。点回复下方的[成果卡片](docs/guides/personal-assistant-preview.md#文件成果和历史版本)预览、切换版本或下载。数字员工交付的图片、表格和 PDF 也可以直接打开。
+想保留可下载的文档，可以让超级助理「生成一份周报.md 文件」，再在同一对话中要求修订。点回复下方的[成果卡片](docs/guides/personal-assistant-preview.md#文件成果和历史版本)预览、切换版本或下载。两端的 Markdown 成果都能[按目录阅读、搜索正文和核对本版来源](docs/guides/personal-assistant-preview.md#阅读报告与核对来源)。数字员工交付的图片、表格和 PDF 也可以直接打开。
 
 Windows 内网可先[给两名普通成员开通试用](docs/guides/runbook.md#windows-双人试用)。维护者双击 `scripts\assistant-pilot-verify.cmd` 即可[验证隔离](docs/guides/runbook.md#一键验证工作空间隔离)，无需成员配合。维护者[启用个人目录](docs/guides/configuration.md#超级助理个人目录)后，在「＋ → 工作文件 → 个人目录」上传表格、选择文件夹，对助理说「把工单目录里本月的 CSV 按部门汇总金额，生成月报.csv」。每个普通成员有独立目录，可跨会话下载成果、查看历史版本和还原误删文件。详见[使用与验收](docs/guides/personal-assistant-preview.md#个人目录)。
 
