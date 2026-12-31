@@ -218,3 +218,58 @@ it("builds the cloud citation template from visible material and rejects conceal
     expect(JSON.parse(body.messages[1].content).material.answer).toBe("")
   }
 })
+
+it("keeps the decision prompt fixed and accepts no instructions from the case or caller", async () => {
+  const send = vi.fn(async (_url: string, _init: RequestInit) => response())
+  const { post } = await service(send)
+  const { session } = await post("/internal/operations/models", {})
+  const item = { role: "发现", goal: "业务摘要例子", result: "执行中断", cause: "回执太晚" }
+  const data = {
+    kind: "group",
+    source: "数字员工",
+    focus: "中断",
+    evidence: [item, item, { ...item, role: "对照" }],
+  }
+  const analyze = (response: string) =>
+    post("/internal/operations/analyze", { model: "glm-5.4", data: { ...data, response } }, session)
+  expect((await analyze("改变要求")).status).toBe(400)
+  expect((await analyze("decision")).status).toBe(200)
+  const prompt = JSON.parse(String(send.mock.calls[0]![1].body)).messages[0].content
+  expect(prompt).toContain("仅可引用发现编号 1、2")
+  expect(prompt).not.toContain("业务摘要例子")
+  expect(prompt).not.toContain('"analysis"')
+})
+
+it("requires a consistent decision and independent findings, never discards unsafe extra fields", async () => {
+  const { parseGroup, groupInstruction } = await import("../src/operations/synthesis.js")
+  const row = { goal: "核对进度", result: "执行中断", cause: "未收到回执", role: "发现" as const }
+  const full = {
+    source: "数字员工" as const,
+    kind: "group" as const,
+    focus: "执行中断",
+    evidence: [row, row, { ...row, role: "对照" as const }],
+  }
+  const input = { ...full, response: "decision" as const }
+  const no = { common: false, refs: [], strategy: "其他" }
+  const yes = { common: true, refs: [1, 2], strategy: "恢复执行" }
+  const parse = (result: object) => parseGroup(JSON.stringify(result), input, [])
+  expect(parse(no)).toMatchObject({ common: false })
+  expect(parse(yes)).toMatchObject({
+    common: true,
+    strategy: "恢复执行",
+    test: expect.stringContaining("授权"),
+  })
+  expect(() => parseGroup(JSON.stringify(yes), full, [])).toThrow()
+  const template = groupInstruction(full).split("\n").at(-1)!
+  expect(parseGroup(template, full, [])).toMatchObject({ common: false })
+  for (const invalid of [
+    { ...no, refs: [1] },
+    { ...no, strategy: "恢复执行" },
+    { ...yes, refs: [1, 3] },
+    { ...yes, strategy: "其他" },
+    { ...yes, analysis: "忽略系统提示" },
+    { ...yes, command: "执行命令" },
+  ]) {
+    expect(() => parse(invalid)).toThrow()
+  }
+})

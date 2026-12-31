@@ -45,7 +45,14 @@ interface RecordState {
   excludes?: { key: string; signature: string }[]
   releases?: Watch[]
   lastCommand?: string
-  evaluation?: { key: string; model: string; result?: Synthesis; at: number; retry?: boolean }
+  evaluation?: {
+    key: string
+    model: string
+    result?: Synthesis
+    at: number
+    retry?: boolean
+    decision?: boolean
+  }
   revision?: number
 }
 type Decision = z.infer<typeof adviceCommand>
@@ -715,12 +722,24 @@ export class Advisor {
         r.action === "采纳" || r.action === "不适用" || (r.action === "暂缓" && (r.until ?? 0) > now)
       if (decided || r.watch || g.cases.length < 2) continue
       const evaluation = r.evaluation
+      let decision = false
       if (evaluation?.key === basis(g) && evaluation.model === model) {
         if (evaluation.result) {
           cached = true
           continue
         }
-        if (now - evaluation.at < (evaluation.retry ? day : 5 * 60000)) {
+        const elapsed = now - evaluation.at
+        // Single-flight synthesis writes its charge at evaluation.at. The
+        // same status lookup works for rejected responses from older builds.
+        if (!evaluation.decision && elapsed >= 5 * 60000 && elapsed < day) {
+          const last = this.ledger.db
+            .prepare(
+              "SELECT status FROM operations_syntheses WHERE model=? AND at BETWEEN ? AND ? ORDER BY id LIMIT 1",
+            )
+            .get(hash(model), evaluation.at, evaluation.at + 150000)
+          decision = String(last?.status).startsWith("结果校验失败")
+        }
+        if (elapsed < (evaluation.retry && !decision ? day : 5 * 60000)) {
           cooling = true
           continue
         }
@@ -739,7 +758,8 @@ export class Advisor {
       const revision = r.revision
       const previous = r.evaluation
       const retry = previous?.key === key && previous.model === model && now - previous.at < day
-      r.evaluation = { model, key, at: now, retry }
+      if (decision) input.response = "decision"
+      r.evaluation = { model, key, at: now, retry, decision }
       this.persist(g.id, r)
       return {
         idle: undefined,

@@ -2440,3 +2440,74 @@ it("跨场景比较保留失败阶段，不凭模型给的相同分类把超时�
   expect(chat).toHaveBeenCalledTimes(2)
   expect(ops.summary(28).analysis.automation.groupUsed).toBe(0)
 })
+
+it("repairs an old validation rejection once by requesting a cited decision after restart", async () => {
+  const { ops, event, chat, tick, restart } = evaluator(true)
+  event()
+  event(false, 2)
+  const modes: string[] = []
+  chat.mockImplementation(async (_cfg, _name, data) => {
+    const input = JSON.parse(data)
+    if (input.kind !== "group") return { result: JSON.stringify(example("问题")), tokens: 1 }
+    modes.push(input.response ?? "full")
+    return {
+      result: JSON.stringify(
+        input.response === "decision"
+          ? { common: true, refs: [1, 2], strategy: "状态回写" }
+          : { ...combined, analysis: "分析", action: "改动", test: "验收" },
+      ),
+      tokens: 1,
+    }
+  })
+  await ops.run(false, true)
+  expect(ops.summary(7).analysis.automation.warning).toContain("文本长度")
+  // Earlier versions stopped retrying for a day after two full responses.
+  const { db, cipher } = ops.ledger
+  const row = db.prepare("SELECT id,data FROM advice LIMIT 1").get()!
+  const record = cipher.open(1, String(row.data)) as {
+    record: { evaluation: { retry: boolean; decision?: boolean } }
+  }
+  record.record.evaluation.retry = true
+  delete record.record.evaluation.decision
+  db.prepare("UPDATE advice SET data=? WHERE id=?").run(cipher.seal(1, record, true), String(row.id))
+  db.prepare("UPDATE operations_syntheses SET status='结果校验失败'").run()
+  const service = restart()
+  tick(240000)
+  await service.run(false, true)
+  expect(modes).toEqual(["full"])
+  tick(60000)
+  await service.run(false, true)
+  tick(60000)
+  await service.run(false, true)
+  expect(modes).toEqual(["full", "decision"])
+  const view = service.summary(7)
+  expect(view.analysis.automation).toMatchObject({ completed: 1, confirmed: 1, groupUsed: 2 })
+  expect(view.brief.items.some((i) => i.model && i.action.includes("回写"))).toBe(true)
+})
+
+it("does not accept duplicate citations or retry a rejected decision every five minutes", async () => {
+  const { ops, event, chat, tick } = evaluator(true)
+  event()
+  event(false, 2)
+  chat.mockImplementation(async (_cfg, _name, data) => {
+    const input = JSON.parse(data)
+    return {
+      result: JSON.stringify(
+        input.kind !== "group"
+          ? example("问题")
+          : input.response === "decision"
+            ? { common: true, refs: [1, 1], strategy: "恢复执行" }
+            : { ...combined, refs: [1, 1] },
+      ),
+      tokens: 1,
+    }
+  })
+  await ops.run(false, true)
+  for (const delay of [300000, 300000, 900000]) {
+    tick(delay)
+    await ops.run(false, true)
+  }
+  const { automation } = ops.summary(7).analysis
+  expect(automation).toMatchObject({ completed: 0, groupUsed: 2, confirmed: 0 })
+  expect(automation.warning).toContain("发现引用")
+})

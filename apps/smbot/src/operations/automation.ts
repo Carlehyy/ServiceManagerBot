@@ -45,7 +45,7 @@ export class Automation {
   finish(
     id: number | bigint,
     now: number,
-    status: "已形成建议" | "未发现共性" | "证据变化" | "调用失败" | "结果校验失败",
+    status: "已形成建议" | "未发现共性" | "证据变化" | "调用失败" | `结果校验失败（${string}）`,
   ) {
     this.ledger.db.prepare("UPDATE operations_syntheses SET status=?,at=? WHERE id=?").run(status, now, id)
   }
@@ -93,7 +93,7 @@ export class Automation {
     else if (config.paused) warning = "自动分析已暂停，可在分析设置中恢复。"
     else if (stalled) warning = "后台扫描已停滞，请检查平台运行服务。"
     else if (key && /失败|中断/.test(status) && now - Number(last?.at) < day)
-      warning = "跨案例 AI " + status + "，保留本地建议。平台会继续检查其他主题。"
+      warning = "跨案例 AI " + status + "，保留本地建议。平台会自动重试，并继续检查其他主题。"
     else if (key && !groupLimit) warning = "每日上限过低，请至少设为 2 次以预留综合分析额度。"
     else if (pending && (singleUsed >= singleLimit || used >= limit))
       warning =
@@ -114,7 +114,7 @@ export class Automation {
       completed: Number(count.completed),
       confirmed: Number(count.confirmed),
       lastGroup,
-      status: waiting && !warning && !config.paused ? waiting : status,
+      status: waiting && !warning && !config.paused ? waiting : status.split("（")[0]!,
       warning,
       alert: event !== seen ? event : undefined,
     }

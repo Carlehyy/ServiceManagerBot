@@ -99,7 +99,7 @@ export function withOperations(
               content:
                 "kind" in data
                   ? data.kind === "group"
-                    ? groupInstruction
+                    ? groupInstruction(data)
                     : semanticInstruction(data.material)
                   : signalInstruction,
             },

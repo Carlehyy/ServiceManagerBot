@@ -2,7 +2,7 @@ import { Automation, today } from "./automation.js"
 import { HistoryIndex } from "./history-index.js"
 import { Advisor, type adviceCommand, type problemCommand } from "./advisor.js"
 import type { z } from "zod"
-import { groupInstruction } from "./synthesis.js"
+import { groupInstruction, rejectionReason } from "./synthesis.js"
 import { alarming, facts, indicators, verdict, labelRevision, quality, snapshot } from "./quality.js"
 import { ruleFinding } from "./checks.js"
 import { assess, automatic, eligible, recordChecks } from "./assessment.js"
@@ -427,12 +427,13 @@ export class Operations {
     const id = this.automation.charge(now, key)!
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(145000)])
     const data = JSON.stringify(job.input)
+    const prompt = groupInstruction(job.input)
     let received = false
     try {
       const text =
         "infer" in active.model
-          ? await active.model.infer(groupInstruction, data, signal)
-          : await localRequest(active.model, data, signal, groupInstruction)
+          ? await active.model.infer(prompt, data, signal)
+          : await localRequest(active.model, data, signal, prompt)
       if (controller.signal.aborted) return true
       if (signal.aborted || !this.current(active, Number(settings.revision))) throw new Error()
       received = true
@@ -445,9 +446,13 @@ export class Operations {
         this.now(),
         result === undefined ? "证据变化" : result ? "已形成建议" : "未发现共性",
       )
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted)
-        this.automation.finish(id, this.now(), received ? "结果校验失败" : "调用失败")
+        this.automation.finish(
+          id,
+          this.now(),
+          received ? `结果校验失败（${rejectionReason(error)}）` : "调用失败",
+        )
     }
     return true
   }
