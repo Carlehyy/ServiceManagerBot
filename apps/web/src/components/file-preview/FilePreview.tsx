@@ -17,7 +17,9 @@ import type { ReadingPosition } from './ReportReader'
 const ReportReader = lazy(() => import('./ReportReader'))
 const DocumentText = lazy(() => import('./DocumentText').then(m => ({ default: m.DocumentText })))
 
-function ReportExport({ name, text, source, loading }: { name: string; text: string; source?: Evidence; loading: boolean }) {
+function ReportExport({ name, text, source, loading, version }: {
+  name: string; text: string; source?: Evidence; loading: boolean; version?: number
+}) {
   const [busy, setBusy] = useState(false)
   const live = useRef(true)
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
@@ -26,7 +28,7 @@ function ReportExport({ name, text, source, loading }: { name: string; text: str
     try {
       const { reportPdf } = await import('@/pages/admin/digital-employee/employeePdf')
       const title = name.replace(/\.(md|markdown)$/i, '')
-      const pdf = await reportPdf(title, text, source && { question: source.question, summary: sourceSummary(source) })
+      const pdf = await reportPdf(title, text, { version, question: source?.question, summary: sourceSummary(source ?? {}) })
       if (!live.current) return
       const link = document.createElement('a')
       link.href = URL.createObjectURL(pdf)
@@ -182,7 +184,7 @@ function Edition({ path, url, close, previewUrl, docked, versions, selected, cho
           <Button type="button" size="sm" variant="outline" asChild>
             <a href={url + '&download=1'} download={name}>导出 Markdown</a>
           </Button>
-          <ReportExport name={name} text={content.text} source={source} loading={withSource && !source} />
+          <ReportExport version={versions?.find(item => item.id === selected)?.version} name={name} text={content.text} source={source} loading={withSource && !source} />
         </>}
         {!waiting && !(report && content && 'text' in content) && <Button type="button" variant="ghost" size="icon-sm" asChild><a title="下载" aria-label="下载" href={previewUrl ? url : url + '&download=1'} download={name}><Download /></a></Button>}
         <Button type="button" variant="ghost" size="icon-sm" aria-label="关闭预览" onClick={close}><X /></Button>
