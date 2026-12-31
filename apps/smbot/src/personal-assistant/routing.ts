@@ -19,7 +19,7 @@ import { storedSpace } from "./workspace.js"
 export interface AssistantAccess {
   mode: DataMode
   allows: (id: number) => boolean
-  folderPilot?: { id: string; allows: (id: number, owner: string) => boolean }
+  folderPilot?: { id: string; fingerprint: string; allows: (id: number, owner: string) => boolean }
 }
 
 // Shared mode has no implicit enrollment. A malformed rollout list grants nothing.

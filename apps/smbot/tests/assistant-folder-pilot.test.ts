@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import Fastify, { type FastifyInstance } from "fastify"
 import { expect, it, onTestFinished } from "vitest"
 import { ADMIN_PASSWORD_ENV, AuthService, SESSION_COOKIE, USERS_FILE } from "../src/admin/auth.js"
 import type { DataMode } from "../src/paths.js"
-import { assistantPolicy, createPilot, pilotFile } from "../src/personal-assistant/folder-pilot.js"
+import { assistantPolicy, createPilot, pilotFile, readPilotRuntime, recordPilotRuntime } from "../src/personal-assistant/folder-pilot.js"
 import { registerAssistant } from "../src/personal-assistant/routes.js"
 import { assistantPreviewFetch } from "./fixtures/assistant-model.js"
 
@@ -186,5 +186,62 @@ it("fails closed for damaged, mismatched and conflicting pilots without removing
     const app = await start(env)
     await app.withoutFolders(other)
     expect((await app.open(a)).statusCode).toBe(403)
+  }
+})
+
+const uiPort = 23111
+
+it("records the snapshot used to register routes even if the pilot changes under the same ID before listening", () => {
+  const { a, b, other, auth, baseDir, root, file, pilot } = fixture("shared")
+  const { access } = assistantPolicy(baseDir, "shared", {}, auth)
+  const changed = { ...createPilot(baseDir, "shared", root, [a.username, other.username]), id: pilot.id }
+  writeFileSync(file, JSON.stringify(changed))
+  const close = recordPilotRuntime(baseDir, uiPort, access)
+  const receipt = readPilotRuntime(baseDir, pilot, uiPort)
+  expect(receipt).toMatchObject({ pid: process.pid, port: uiPort })
+  expect(() => readPilotRuntime(baseDir, changed, uiPort)).toThrow()
+  const raw = readFileSync(file + ".runtime", "utf8")
+  for (const privateValue of [a.username, b.username, other.username, root, ...pilot.members.map(m => m.owner)])
+    expect(raw).not.toContain(JSON.stringify(privateValue).slice(1, -1))
+  close!()
+})
+
+it("does not write a runtime receipt for the normal assistant or the global folder switch", () => {
+  const { baseDir, auth, file, root, pilot } = fixture("isolated")
+  rmSync(file)
+  const { access } = assistantPolicy(baseDir, "isolated", { SMBOT_ASSISTANT_WORKSPACE_ROOT: root }, auth)
+  expect(access).toBeDefined()
+  expect(recordPilotRuntime(baseDir, uiPort, access)).toBeUndefined()
+  expect(recordPilotRuntime(baseDir, uiPort)).toBeUndefined()
+  expect(existsSync(file + ".runtime")).toBe(false)
+  expect(() => readPilotRuntime(baseDir, pilot, uiPort)).toThrow()
+})
+
+it("keeps a newer receipt when the previous instance closes with the same PID, port and policy", () => {
+  const { baseDir, auth, file, pilot } = fixture("shared")
+  const { access } = assistantPolicy(baseDir, "shared", {}, auth)
+  const closePrevious = recordPilotRuntime(baseDir, uiPort, access)
+  const previous = readPilotRuntime(baseDir, pilot, uiPort)
+  const closeCurrent = recordPilotRuntime(baseDir, uiPort, access)
+  const current = readPilotRuntime(baseDir, pilot, uiPort)
+  expect(current.run).not.toBe(previous.run)
+  closePrevious!()
+  expect(readPilotRuntime(baseDir, pilot, uiPort)).toEqual(current)
+  closeCurrent!()
+  expect(existsSync(file + ".runtime")).toBe(false)
+})
+
+it("rejects a stale pilot, wrong port, corrupt receipt or impossible recording time", () => {
+  const { baseDir, auth, file, pilot } = fixture("isolated")
+  const { access } = assistantPolicy(baseDir, "isolated", {}, auth)
+  recordPilotRuntime(baseDir, uiPort, access)
+  const read = () => readPilotRuntime(baseDir, pilot, uiPort)
+  const receipt = read()
+  expect(() => readPilotRuntime(baseDir, pilot, uiPort + 1)).toThrow()
+  expect(() => readPilotRuntime(baseDir, { ...pilot, id: randomUUID() }, uiPort)).toThrow()
+  for (const contents of ["{", JSON.stringify({ ...receipt, recordedAt: 0 }),
+    JSON.stringify({ ...receipt, recordedAt: Number.MAX_SAFE_INTEGER }), JSON.stringify({ ...receipt, pid: -1 })]) {
+    writeFileSync(file + ".runtime", contents)
+    expect(read).toThrow()
   }
 })

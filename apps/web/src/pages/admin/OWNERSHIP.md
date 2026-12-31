@@ -198,6 +198,8 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 `components/computer-actions.tsx` 管理输入框「我的电脑」、手动操作、对话操作卡和逐机权限。操作卡显示环境检查和服务端判定的失败原因，只有成功或服务端明确可修正的结果才触发续办。选择目标后由对话工作区写入草稿，发送后按各台配对的授权执行。新配对在 `users/AcpPairingDialog.tsx` 明示授权，既有电脑可从操作卡一次授权。`users/AcpSetupDialog.tsx` 在本人电脑菜单提供同一权限入口。配对与撤销仍归助手管理，超级助理使用成员会话查询、提交和核对操作。
 
+`components/file-preview/ReportReader.tsx` 提供两端 Markdown 成果的目录、搜索和阅读位置。`ReportSources.tsx` 展示所选版本的输入与原件，超级助理通过 `personal-assistant/report-source.ts` 查历史和工作文件，数字员工通过 `Deliveries.tsx` 按交付消息定位。
+
 `components/assistant-artifacts.tsx` 按回复中的文件 ID 显示个人成果和历史版本。`personal-assistant/artifacts.ts` 负责本人版本、归属和请求关联。`components/file-preview/` 提供两个聊天入口共用的卡片、文档预览、只读加载与 PDF 渲染。各业务模块负责生成经授权的预览和下载地址。
 
 `components/assistant-chat/AssistantWorkspace.tsx` 管理「＋ → 工作文件」和全屏文件栏。服务端开启个人目录后，`FolderPanel.tsx` 在原附件旁提供个人目录、历史版本和回收站，`FolderDialog.tsx` 负责新建、上传、整理、编辑、移入回收站与还原。旧加密文件只在成员明确另存时生成独立副本。`folder.ts` 向 `/api/personal-assistant/folders` 提交相对路径和版本，聊天可选一个文件或目录，文档复用 `DocumentIntake.tsx` 选页。`AssistantTurn.tsx` 显示执行过程和单次变更确认，`FolderOutputs.tsx` 按版本预览、下载和定位成果。开启临时只读时设置页一并取消个人目录待确认计划。

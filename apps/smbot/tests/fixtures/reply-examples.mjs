@@ -7,7 +7,7 @@ const preview = {
   "展示统计：甲 25，乙 75": ["本轮数据", "", ...["bar", "line", "area", "pie", "donut", "progress", "metric"].flatMap(type => [
     "```smbot-chart", JSON.stringify({ version: 1, type, title: "对比 " + type, points: [{ label: "甲", value: 25 }, { label: "乙", value: 75 }] }), "```", "",
   ]), "```smbot-chart", '{"version":2,"type":"unknown"}', "```"],
-  "展示成果样例": ["已整理好文件。", "[读取表格](记录.csv) · [示意图](示意图.png) · [文档](说明.pdf) · [数据](配置.json) · [归档](备份.zip)"],
+  "展示成果样例": ["已整理好文件。", "[报告](复核.md) · [读取表格](记录.csv) · [示意图](示意图.png) · [文档](说明.pdf) · [数据](配置.json) · [归档](备份.zip)"],
   "展示表格": [
     "## 本周交付", "", "**风险：**联调延期一天，请**今天（周五）**确认排期。", "",
     "| 工作项 | 负责人 | 完成率 | 下一步 |", "| --- | --- | ---: | --- |",

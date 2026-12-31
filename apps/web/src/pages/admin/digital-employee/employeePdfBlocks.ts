@@ -5,7 +5,7 @@ import gfm from 'remark-gfm'
 import html from 'remark-rehype'
 import raw from 'rehype-raw'
 import sanitize from 'rehype-sanitize'
-import { chartTable, parseChart } from '@/components/ai-content/chartData'
+import { chartSource, chartTable, parseChart } from '@/components/ai-content/chartData'
 import { richText } from '@/components/ai-content/richText'
 
 const parser = unified().use(parse).use(gfm).use(html, { allowDangerousHtml: true }).use(raw).use(sanitize, richText)
@@ -28,7 +28,7 @@ function plain(node: RootContent): string {
 const elements = (node: Element) => node.children.filter((n): n is Element => n.type === 'element')
 
 // Parse messages independently so an unclosed code fence cannot consume the next speaker.
-export function printBlocks(body: string): PrintBlock[] {
+export function printBlocks(body: string, question = ''): PrintBlock[] {
   const result: PrintBlock[] = []
   const tree = parser.runSync(parser.parse(body))
   const walk = (node: RootContent, depth: number) => {
@@ -56,7 +56,7 @@ export function printBlocks(body: string): PrintBlock[] {
       const text = plain(node).replace(/\n$/, '')
       const spec = code?.tagName === 'code' && String(code.properties.className) === 'language-smbot-chart' ? parseChart(text) : undefined
       if (spec) {
-        result.push({ kind: 'heading', text: spec.title + ' · 模型生成，请核实数据', depth })
+        result.push({ kind: 'heading', text: spec.title + ' · ' + chartSource(spec, question), depth })
         result.push({ kind: 'table', rows: chartTable(spec) })
       } else result.push({ kind: 'code', text, depth })
     }
