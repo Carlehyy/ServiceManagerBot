@@ -56,7 +56,7 @@ export function NoticeSettings({ memberId, preference }: Settings) {
       </PopoverHeader>
       <PopoverDescription id="auto-open-description">
         {current.autoOpen
-          ? '所有页面都可弹出新决策。输入中、已打开弹窗或已最小化时，只更新提醒。'
+          ? '同一批决策只在一个前台窗口弹出。正在输入、查看列表、已打开弹窗或最小化时，当前窗口只更新提醒。'
           : '默认显示卡片。开启后，新决策会在当前页面自动弹出。'}
       </PopoverDescription>
     </PopoverContent>

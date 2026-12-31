@@ -63,14 +63,14 @@ export function NoticeDeck({ rows, now, current, additions, floating, compact, l
       {rows.length > 2 && <div aria-hidden className="absolute inset-x-6 -top-3 -z-20 h-6 rounded-t-xl border bg-muted" />}
       {multi && <div aria-hidden className="absolute inset-x-3 -top-1.5 -z-10 h-6 rounded-t-xl border bg-card" />}
       <Card ref={card} size="sm" tabIndex={-1} aria-label={label}
-        className="max-h-[42dvh] min-w-0 overflow-y-auto overscroll-contain md:max-h-[min(65dvh,32rem)]"
+        className="max-h-[clamp(14rem,42dvh,25rem)] min-w-0 md:max-h-[clamp(14rem,65dvh,32rem)]"
         onKeyDown={event => {
           if (event.key !== 'Escape' || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return
           if (listing) { restore.current = true; expand(false) }
           else fold(true)
           event.stopPropagation()
         }}>
-        <CardHeader className="flex min-w-0 flex-row items-center justify-between gap-1">
+        <CardHeader className="flex min-w-0 shrink-0 flex-row items-center justify-between gap-1">
           {multi ? <Button type="button" ref={toggle} variant="ghost" aria-expanded={listing} disabled={saving}
             className="min-w-0 shrink" onClick={() => expand(!listing)}>
             {listing ? <ChevronLeft aria-hidden /> : <List aria-hidden className="hidden min-[360px]:block" />}

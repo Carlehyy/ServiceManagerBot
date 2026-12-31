@@ -1468,16 +1468,16 @@ export class SmartRoutingStore {
     })
   }
 
-  notices(owner: number) {
-    return noticeState(this.db, owner, this.now())
+  notices(owner: number, after = 0) {
+    return noticeState(this.db, owner, this.now(), after)
   }
 
   setNoticePreference(owner: number, revision: number, autoOpen: boolean) {
     return this.transaction(() => saveNoticePreference(this.db, owner, revision, autoOpen, this.now()))
   }
 
-  claimNotice(owner: number, revision: number, version: string) {
-    return this.transaction(() => claimNotice(this.db, owner, revision, version, this.now()))
+  claimNotice(owner: number, input: Parameters<typeof claimNotice>[2]) {
+    return this.transaction(() => claimNotice(this.db, owner, input, this.now()))
   }
 
   notice(owner: number, id: string, action: Parameters<typeof recordNotice>[3]) {

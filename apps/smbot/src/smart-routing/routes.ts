@@ -290,7 +290,9 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     if (!who) return reply
     const active = requireRuntime(reply)
     if (!active) return reply
-    const { since, username } = req.query as { since?: string; username?: string }
+    const { since, username, after } = req.query as { since?: string; username?: string; after?: string }
+    const skipThrough = Number(after ?? 0)
+    if (!Number.isSafeInteger(skipThrough) || skipThrough < 0) return fail(reply, 400, "invalid_notice", "提醒时间无效")
     if (username !== who.username) return fail(reply, 409, "account_changed", "登录账号已变化")
     return guarded(reply, async () => {
       if (since) {
@@ -299,7 +301,7 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
         reply.raw.once("close", stop)
         try {
           for (let i = 0; i < 12 && !controller.signal.aborted; i++) {
-            if (active.store.notices(who.userId).version !== since) return { changed: true }
+            if (active.store.notices(who.userId, skipThrough).version !== since) return { changed: true }
             await delay(1500, undefined, { signal: controller.signal }).catch(() => {})
           }
           return { changed: false }
@@ -307,7 +309,7 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
           reply.raw.off("close", stop)
         }
       }
-      const state = active.store.notices(who.userId)
+      const state = active.store.notices(who.userId, skipThrough)
       const targets = state.delivered.length ? projects?.(who.userId).deliveryTargets(state.delivered.map(d=>String(d.op))) : undefined
       const deliveries=state.delivered.flatMap(d=>{
         const target=targets?.get(String(d.op))
@@ -341,7 +343,7 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
       if (data.memberId !== who.userId) return fail(reply, 409, "account_changed", "登录账号已变化")
       return guarded(reply, () => "autoOpen" in data
         ? active.store.setNoticePreference(who.userId, data.revision, data.autoOpen)
-        : { popup: active.store.claimNotice(who.userId, data.revision, data.version) })
+        : active.store.claimNotice(who.userId, data))
     },
   })
 

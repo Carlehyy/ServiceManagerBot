@@ -8,7 +8,8 @@ import { Badge } from '@/components/reui/badge'
 import { CardTitle, CardContent, CardFooter } from '@/components/ui/card'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { NoticeDeck } from './NoticeDeck'
-import { freeToInterrupt, useEditing, useShortViewport } from './useNoticeActivity'
+import { useEditing, useShortViewport } from './useNoticeActivity'
+import { useDecisionPopup, usePopupReceipt, type PopupLease } from './useDecisionPopup'
 import { DecisionDialog } from './DecisionReview'
 import { DeliveryDialog, respond, type Delivery } from './DeliveryDialog'
 import { noticeOrder, waitLabel, type Head } from './noticeOrder'
@@ -38,60 +39,38 @@ type Batch = {
 }
 const path = SMART_ROUTING_PATH + '/notices'
 
-// Some browsers report multiple visible windows as focused. The most recent
-// interaction wins. Only a timestamp and a random tie breaker cross the tab.
-function useForeground(username: string) {
+function useForeground() {
   const [active, setActive] = useState(false)
   useEffect(() => {
-    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('smbot-notices-' + username) : undefined
-    let claim = ''
-    function release() {
-      if (claim) channel?.postMessage({ release: claim })
-      claim = ''
-      setActive(false)
-    }
-    function take() {
-      if (document.hidden || !document.hasFocus()) return release()
-      if (!claim) {
-        claim = String(Date.now()) + '-' + crypto.getRandomValues(new Uint32Array(1))[0]
-        channel?.postMessage({ claim })
-        setActive(true)
-      }
-    }
-    let other = ''
-    if (channel)
-      channel.onmessage = ({ data }) => {
-        if (data?.claim && data.claim > claim) {
-          other = data.claim
-          claim = ''
-          setActive(false)
-        } else if (data?.release && data.release === other) take()
-      }
-    const events = ['visibilitychange', 'focus', 'pageshow', 'pointerdown', 'keydown']
-    for (const name of events) window.addEventListener(name, take)
+    const take = () => setActive(!document.hidden && document.hasFocus())
+    const release = () => setActive(false)
+    document.addEventListener('visibilitychange', take)
+    window.addEventListener('focus', take)
+    window.addEventListener('pageshow', take)
     window.addEventListener('blur', release)
     window.addEventListener('pagehide', release)
     take()
     return () => {
-      for (const name of events) window.removeEventListener(name, take)
+      document.removeEventListener('visibilitychange', take)
+      window.removeEventListener('focus', take)
+      window.removeEventListener('pageshow', take)
       window.removeEventListener('blur', release)
       window.removeEventListener('pagehide', release)
-      release()
-      channel?.close()
     }
-  }, [username])
+  }, [])
   return active
 }
 
 function useFeed(username: string, focus: string) {
   const [batch, setBatch] = useState<Batch>()
   const [revision, refresh] = useState(0)
-  const active = useForeground(username)
+  const active = useForeground()
+  const [after, defer] = useState(0)
   useEffect(() => {
     let request: AbortController | undefined
     let retry: number | undefined
     async function watch(signal: AbortSignal) {
-      const endpoint = path + '?' + new URLSearchParams({ username, focus })
+      const endpoint = path + '?' + new URLSearchParams({ username, focus, after: String(after) })
       while (!signal.aborted) {
         try {
           const snapshot = await api<Batch>('GET', endpoint, undefined, { signal })
@@ -132,8 +111,8 @@ function useFeed(username: string, focus: string) {
       for (const event of events) window.removeEventListener(event, start)
       document.removeEventListener('visibilitychange', start)
     }
-  }, [username, revision, focus, active])
-  return { batch, active, refresh: () => refresh((v) => v + 1) }
+  }, [username, revision, focus, active, after])
+  return { batch, active, after, defer, revision, refresh: () => refresh((v) => v + 1) }
 }
 
 export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
@@ -145,9 +124,9 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
   const [focus, select] = useState('')
   const [expanded, expand] = useState(false)
   const [reading, read] = useState<{ entry: Delivery; edit: boolean }>()
-  const { batch, active, refresh } = useFeed(username, focus)
+  const { batch, active, after, defer, revision, refresh } = useFeed(username, focus)
   const rows = noticeOrder(batch?.queue ?? [], batch?.deliveries ?? [], batch?.asOf ?? 0)
-  const [opened, setOpened] = useState<{ item: SmartRoutingAttention; discuss: boolean; at: number }>()
+  const [opened, setOpened] = useState<{ item: SmartRoutingAttention; discuss: boolean; at: number; lease?: PopupLease }>()
   const [timeline, setTimeline] = useState('')
   const [saving, setSaving] = useState(false)
   const [drafts, setDrafts] = useState<Record<string, string | null>>({})
@@ -211,34 +190,24 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
     }))
   }, [batch?.memberId, batch?.preference.revision])
 
-  function openCard(notice: Notice, discuss: boolean) {
+  function openCard(notice: Notice, discuss: boolean, lease?: PopupLease) {
     choose(notice.id)
     complete(false)
-    setOpened({ item: notice.item, discuss, at: batch?.asOf ?? 0 })
+    setOpened({ item: notice.item, discuss, at: batch?.asOf ?? 0, lease })
+    if (lease) return
     void api('POST', path + '/' + notice.id, { action: 'opened', surface, generation: notice.generation }).catch(() => {})
   }
 
-  // The server serializes competing tabs. If the user was busy at either end of
-  // this round trip, consume the interruption but keep every card in the queue.
-  const canInterrupt = useRef(false)
-  const claiming = useRef('')
-  useLayoutEffect(() => {
-    canInterrupt.current = available && !minimized && !typing && !listing && !saving && !slot && !!batch?.preference.autoOpen
-    return () => { canInterrupt.current = false }
+  useDecisionPopup({
+    batch, active, after, revision, surface, refresh,
+    defer: until => defer(previous => Math.max(previous, until)),
+    allowed: available && !minimized && !typing && !listing && !saving && !slot,
+    open: lease => {
+      const notice = batch?.ready.find(n => n.id === lease.id)
+      if (notice) openCard(notice, false, lease)
+    },
   })
-  useEffect(() => {
-    if (!batch?.popup || !active || claiming.current === batch.version) return
-    const notice = batch.ready.find(n => n.id === batch.popup)
-    if (!notice) return
-    const allowed = canInterrupt.current && freeToInterrupt()
-    const { memberId, preference, version } = batch
-    claiming.current = version
-    void api<{ popup: string | null }>('POST', path, { memberId, revision: preference.revision, version })
-      .then(result => {
-        if (result.popup === notice.id && allowed && canInterrupt.current && freeToInterrupt()) openCard(notice, false)
-      })
-      .catch(() => { claiming.current = '' })
-  }, [active, batch])
+  usePopupReceipt(opened?.lease, () => setOpened(undefined))
 
   useEffect(() => {
     if (!visible || !delivery || lastShown.current === delivery.op) return
@@ -357,7 +326,7 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
         minimize(value)
       }} expand={expand} choose={choose} additions={additions}>
       {item || delivery ? <>
-        <CardContent className="flex min-w-0 flex-col gap-2">
+        <CardContent key={key} className="flex min-w-0 flex-col gap-2 overflow-y-auto overscroll-contain *:shrink-0">
           <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
             {delivery ? <Badge variant="success-light">已交稿</Badge> :
               <Badge variant={current?.urgent ? 'destructive-light' : 'warning-light'}>
@@ -374,13 +343,13 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
           <CardTitle className="line-clamp-2 wrap-anywhere" role="status">
             {delivery?.title ?? item?.brief?.question ?? item?.title}
           </CardTitle>
-          {item?.brief && <p className="line-clamp-2 wrap-anywhere text-sm">{item.brief.whyYou}</p>}
+          {item?.brief && <p className="line-clamp-2 wrap-anywhere text-sm [@media(max-height:680px)]:hidden">{item.brief.whyYou}</p>}
           <p className="line-clamp-2 wrap-anywhere text-muted-foreground">
             {item?.brief && <span className="font-medium text-foreground">建议　</span>}
             {delivery?.snippet ?? item?.brief?.recommendation ?? item?.summary}
           </p>
         </CardContent>
-        <CardFooter className="flex-wrap justify-between gap-1">
+        <CardFooter className="shrink-0 flex-wrap justify-between gap-1">
           {delivery ? <>
             <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => void handle(delivery, 'later')}>稍后提醒</Button>
             <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => void handle(delivery, 'receive')}>收下</Button>
@@ -390,7 +359,7 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
           </> : current && <>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button type="button" disabled={saving} variant="ghost"><AlarmClock data-icon="inline-start" aria-hidden />稍后</Button>
+                <Button type="button" disabled={saving} variant="ghost"><AlarmClock data-icon="inline-start" className="hidden min-[360px]:block" aria-hidden />稍后</Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" collisionPadding={12}>
                 {[

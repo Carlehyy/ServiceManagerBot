@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import type { DatabaseSync } from "node:sqlite"
 import { z } from "zod"
 import { RoutingError, hashText } from "./models.js"
@@ -9,6 +10,10 @@ export const NOTICE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS sr_notice_preferences (
   owner INTEGER PRIMARY KEY, auto_open INTEGER NOT NULL CHECK(auto_open IN (0,1)),
   revision INTEGER NOT NULL, through INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sr_popup_leases (
+  owner INTEGER PRIMARY KEY REFERENCES sr_notice_preferences(owner) ON DELETE CASCADE,
+  lease TEXT NOT NULL, id TEXT NOT NULL, generation REAL, expires INTEGER NOT NULL, presented INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sr_deliveries(
   op TEXT PRIMARY KEY REFERENCES smart_routing_runs(id) ON DELETE CASCADE,owner INTEGER NOT NULL,item TEXT NOT NULL,task TEXT NOT NULL,project TEXT NOT NULL,
@@ -41,7 +46,10 @@ type Action = z.infer<typeof noticeAction>
 
 const account = z.strictObject({ memberId: z.number().int().positive(), revision: z.number().int().nonnegative() })
 export const noticeSettings = account.extend({ autoOpen: z.boolean() })
-export const noticeClaim = account.extend({ version: z.string().min(1).max(128) })
+export const noticeClaim = z.union([
+  account.extend({ action: z.literal("reserve"), version: z.string().min(1).max(128), after: z.int().nonnegative().default(0) }),
+  account.extend({ action: z.enum(["presented", "release"]), lease: z.uuid(), surface: noticeAction.shape.surface }),
+])
 
 export function noticePreference(db: DatabaseSync, owner: number) {
   const row = statement(db, "SELECT * FROM sr_notice_preferences WHERE owner=?").get(owner)
@@ -54,6 +62,7 @@ export function saveNoticePreference(db: DatabaseSync, owner: number, revision: 
   db.prepare(`INSERT INTO sr_notice_preferences(owner,auto_open,revision,through) VALUES(?,?,?,?)
     ON CONFLICT(owner) DO UPDATE SET auto_open=excluded.auto_open,revision=excluded.revision,through=excluded.through`)
     .run(owner, Number(autoOpen), revision + 1, now)
+  db.prepare("DELETE FROM sr_popup_leases WHERE owner=?").run(owner)
   return { autoOpen, revision: revision + 1 }
 }
 
@@ -61,7 +70,7 @@ const pending = ` FROM smart_routing_attention a JOIN smart_routing_runs r ON r.
   LEFT JOIN sr_notices n ON n.id=a.id
   WHERE a.owner_id=? AND a.status='pending' AND r.attention IN ('needed','urgent','first') AND coalesce(n.dismissed,0)=0`
 
-export function noticeState(db: DatabaseSync, owner: number, now: number) {
+export function noticeState(db: DatabaseSync, owner: number, now: number, after = 0) {
   const rows = statement(
     db,
     `SELECT a.id,n.due,a.updated_at at,a.title,EXISTS(SELECT 1 FROM sr_notice_views v WHERE v.id=a.id) opened,count(*) OVER () total,
@@ -93,20 +102,53 @@ export function noticeState(db: DatabaseSync, owner: number, now: number) {
     ORDER BY d.urgent DESC,d.seen IS NOT NULL,d.created DESC`,
   ).all(owner, now)
   const { through, ...preference } = noticePreference(db, owner)
-  const popup = preference.autoOpen
-    ? rows.find(row => row.decision && Number(row.eligible) > through && (!row.opened || row.due !== null))?.id ?? null
-    : null
+  const leased = preference.autoOpen && statement(db, "SELECT 1 FROM sr_popup_leases WHERE owner=? AND expires>?").get(owner, now)
+  const candidate = preference.autoOpen && !leased
+    ? rows.find(row => row.decision && Number(row.eligible) > Math.max(through, after) && (!row.opened || row.due !== null))
+    : undefined
+  const popup = candidate ? String(candidate.id) : null
   const version = hashText(JSON.stringify({ ready, delivered, preference, popup }))
   return { version, total, ready, delivered, preference, popup }
 }
 
-// Consume only the offer to interrupt. Even a busy foreground tab leaves the
-// questions, read receipts and snooze generations untouched. Called in a transaction.
-export function claimNotice(db: DatabaseSync, owner: number, revision: number, version: string, now: number) {
-  const state = noticeState(db, owner, now)
-  if (!state.popup || state.preference.revision !== revision || state.version !== version) return null
+// Serialized by the store transaction. Only the winner gets the lease id. Other
+// feeds see popup=null until release/expiry, so a lost HTTP response is recoverable.
+export function claimNotice(db: DatabaseSync, owner: number, input: z.infer<typeof noticeClaim>, now: number) {
+  const none = { popup: null }
+  const preference = noticePreference(db, owner)
+  if (!preference.autoOpen || preference.revision !== input.revision) return none
+  if (input.action === "reserve") {
+    const state = noticeState(db, owner, now, input.after)
+    const row = state.ready.find(n => n.id === state.popup)
+    if (!row || state.version !== input.version) return none
+    const lease = randomUUID()
+    const ttl = 8000
+    db.prepare("INSERT OR REPLACE INTO sr_popup_leases(owner,lease,id,generation,expires,presented) VALUES(?,?,?,?,?,0)")
+      .run(owner, lease, row.id, row.generation, now + ttl)
+    return { popup: row.id, lease, ttl }
+  }
+  const held = statement(db, "SELECT * FROM sr_popup_leases WHERE owner=? AND lease=? AND expires>?")
+    .get(owner, input.lease, now)
+  if (!held) return none
+  if (input.action === "release") {
+    db.prepare("DELETE FROM sr_popup_leases WHERE owner=?").run(owner)
+    if (!held.presented) return none
+  } else {
+    if (!held.presented) {
+      const id = String(held.id)
+      const row = noticeState(db, owner, now).ready.find(n => n.id === id)
+      if (!row?.decision || row.generation !== held.generation || (row.opened && row.generation === null)) {
+        db.prepare("DELETE FROM sr_popup_leases WHERE owner=?").run(owner)
+        return none
+      }
+      recordNotice(db, owner, id, { action: "opened", generation: row.generation, surface: input.surface }, now)
+    }
+    db.prepare("UPDATE sr_popup_leases SET presented=1,expires=? WHERE owner=?").run(now + 30000, owner)
+  }
+  // While a decision is on screen, additional arrivals join its queue. Never
+  // mark the other questions as opened. Unconfirmed releases stop above.
   db.prepare("UPDATE sr_notice_preferences SET through=? WHERE owner=?").run(now, owner)
-  return state.popup
+  return { popup: input.action === "release" ? null : held.id }
 }
 
 export function recordNotice(db: DatabaseSync, owner: number, id: string, input: Action, now: number) {
