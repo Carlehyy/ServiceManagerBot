@@ -7,6 +7,7 @@ import { DEFAULT_ROUTE, USER_MANAGEMENT_ROUTE, isManagedPath, needsAnchorNotify,
 import { ROUTE_PAGES, prefetchRoute, prefetchWorkspaceChunks, routeChunks, sidebarChunk } from '@/lib/route-chunks'
 import { conversationDrafts } from '@/lib/team-chat-drafts'
 import { useChatInbox } from '@/lib/team-chat'
+import type { Tab as ProjectTab } from '@/pages/admin/projects/model'
 import { FEEDBACK_CHANGED_EVENT } from '@/lib/feedback'
 import { fetchPendingFeedbackCount } from '@/lib/feedbackApi'
 import { DecisionSlot } from '@/pages/admin/smart-routing/decisionSlot'
@@ -86,6 +87,7 @@ export function App() {
   // 路由只认一级路径；页内分区（地址栏锚点去掉 #）单独记，同页切换分区不重挂页面。
   const [route, setRoute] = useState<RoutePath>(() => normalizeRoute(window.location.pathname))
   const [section, setSection] = useState(() => window.location.hash.slice(1))
+  const [projectTab, setProjectTab] = useState<ProjectTab>()
   const [webTitle, setWebTitle] = useState('')
   const [needLogin, setNeedLogin] = useState(false)
   const [authChecking, setAuthChecking] = useState(true)
@@ -393,7 +395,9 @@ export function App() {
     }
   }, [user, route])
 
-  const inMembers = route === '/todo' && section.split('/')[0] === 'members'
+  // Use the deep link while the page loads. A skip link can then change the hash without changing tabs.
+  const projectView = route === '/todo' ? projectTab ?? section.split('/')[0] : ''
+  const inMembers = projectView === 'members'
   const chatUser = !island && user?.role === 'user' && !user.mustChangePassword ? user.username : undefined
   // Keep pending files across in-app navigation, never across user changes or reloads.
   const chatDrafts = useMemo(() => conversationDrafts(chatUser ?? ''), [chatUser])
@@ -413,7 +417,7 @@ export function App() {
   const isChat = route === '/digital-employee'
   const activeWebTitle = route === '/apps' ? webTitle : ''
   const fillsWorkspace = isChat || route === '/notes' || route === '/personal-assistant' || Boolean(activeWebTitle)
-  const fitProjectView = route === '/todo' && ['calendar', 'projects', 'mine', 'members'].includes(section.split('/')[0])
+  const fitProjectView = ['calendar', 'projects', 'mine', 'members'].includes(projectView)
   const pageLayout = fillsWorkspace ? 'h-full min-w-0' : route === '/map'
     ? 'min-h-full w-full min-w-0 bg-background'
     : `mx-auto w-full min-w-0 ${route === '/models' || route === '/smart-routing' || route === '/knowledge' ? 'max-w-6xl' : 'max-w-[1560px]'} px-4 py-6 sm:px-6 lg:px-8 lg:py-7`
@@ -481,7 +485,7 @@ export function App() {
                 {/* 用户管理页要知道当前登录账号：自己所在的一行不给重置密码与停用（规则见 PlatformUsersTable 的 accountActions）。 */}
                 <div key={route} className={fillsWorkspace || fitProjectView ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<Skeleton className="h-64" />}>
                   {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
-                    : route === '/todo' ? <ProjectsPage noticeSlot={setWorkspaceNoticeSlot} drafts={chatDrafts} key={user.username} username={user.username} unread={chatUnread} onUnread={setChatUnread} />
+                    : route === '/todo' ? <ProjectsPage onTabChange={setProjectTab} drafts={chatDrafts} key={user.username} username={user.username} unread={chatUnread} onUnread={setChatUnread} />
                     : route === '/personal-assistant' ? <AssistantSettingsPage username={user.username} />
                     : route === '/user-portrait' ? <PortraitPage revision={portrait?.revision} key={user.username} username={user.username} onModels={() => navigate('/models')} />
                     : route === '/notes' ? <NotesPage key={user.username} username={user.username} />
@@ -498,7 +502,7 @@ export function App() {
         </WorkspaceShell>
         </AssistantSessionProvider>
         {user.role === 'user' && <Suspense fallback={null}><DecisionNotices key={user.username} username={user.username}
-          slot={decisionSlot} workspaceSlot={workspaceNoticeSlot} footerSlot={footerNoticeSlot} /></Suspense>}
+          inTeamChat={inMembers} slot={decisionSlot} workspaceSlot={workspaceNoticeSlot} footerSlot={footerNoticeSlot} /></Suspense>}
         </DecisionSlot.Provider>
       </CurrentAvatar.Provider>}
       {user && !needLogin && <ChangePasswordDialog
