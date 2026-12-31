@@ -1,3 +1,4 @@
+import { draftReferences, oneLine, secondLink } from "../reply-contracts.js"
 import { consistency } from "./consistency.js"
 import type { Observation } from "./checks.js"
 import { hash, type Sample, type Source } from "./sources.js"
@@ -94,7 +95,12 @@ export function profile(sample: Sample, source: Source) {
   const checks: Observation[] = []
   const completeList = !hidden && consistency(question, answer, undefined, [], [], checks) === true
   return {
-    format: 5,
+    format: 6,
+    versionQuery: source === "超级助理" && !!draftReferences(q),
+    replyContract: source === "数字员工" && !/(?:不要|不用|无需|不必)(?:再)?(?:只|仅)/.test(q) &&
+      (oneLine.test(q) || secondLink.test(q) || /保留原\s*uuid|小写\s*uuid\s*v4/i.test(q)),
+    changedExecution: source === "事件中枢" &&
+      /Z result [^\n]{0,40}(?:配置|授权|模型选择).{0,18}(?:变化|变更)/.test(steps),
     exercise: exercise(q),
     completeList,
     directClaim:

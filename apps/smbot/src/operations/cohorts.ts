@@ -530,6 +530,7 @@ export function cohorts(s: Snapshot, cutoff: number) {
   return {
     groups,
     visits,
+    available,
     covered: available.length,
     total: [...s.entries.values()].filter((r) => !r.parent && !r.profile?.exercise && r.ref.at >= cutoff)
       .length,
@@ -593,4 +594,47 @@ export function consolidate(groups: Cohort[], pinned: Set<string>) {
     })
   }
   return result
+}
+
+// A clean reply in a new topic has no failing cohort of its own. Compare
+// the same contract across topics, without adding every reply in that topic
+// or changing a frozen pre-deployment sample.
+export function observeContract(g: Cohort, rows: Row[], since: number, s: Snapshot) {
+  if (!g.scopes) return
+  const relevant =
+    g.signal === "check-清单数量"
+      ? "completeList"
+      : g.signal === "check-回复格式"
+        ? "replyContract"
+        : g.signal === "check-交稿版次"
+          ? "versionQuery"
+          : g.signal === "check-任务未达成配置"
+            ? "changedExecution"
+            : undefined
+  if (!relevant) return
+  const existing = (r: Row) => (g.first.get(r.unit) ?? r.ref.at) <= since
+  g.controls = g.controls.filter(existing)
+  g.unknown = g.unknown.filter(existing)
+  const seen = new Set([...g.cases, ...g.controls, ...g.unknown].map((r) => r.unit))
+  for (const r of rows) {
+    if (
+      r.ref.source !== g.source ||
+      existing(r) ||
+      !r.profile[relevant] ||
+      seen.has(r.unit) ||
+      disabled(s, r) ||
+      r.observations?.some(
+        (o) => "check-" + o.kind === g.signal || (relevant === "changedExecution" && o.kind === "任务未达成"),
+      )
+    )
+      continue
+    seen.add(r.unit)
+    const known =
+      r.positive ||
+      (relevant === "completeList"
+        ? !r.signal
+        : r.mode === "脱敏语义" && okay(r) && (relevant !== "changedExecution" || r.status === "处理结束"))
+    if (known) g.controls.push(r)
+    else g.unknown.push(r)
+  }
 }

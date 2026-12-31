@@ -518,13 +518,14 @@ export class EmployeeTurns {
           Math.max(Date.now(), (c.settingsAt ?? 0) + 1))
       }
       if (status === "complete") this.store.usage(conversationId,state.usage)
+      const reply = complete ? this.store.finalReply(conversationId, id, text) : text
       const files = complete && current.agent.ownerId === current.c.ownerId
-        ? [...(state.outputs ?? []), ...deliveryRefs(text, current.c.cwd ?? current.agent.profile.cwd, true).map(path => ({path}))]
+        ? [...(state.outputs ?? []), ...deliveryRefs(reply, current.c.cwd ?? current.agent.profile.cwd, true).map(path => ({path}))]
         : undefined
       this.store.finishRun(
         conversationId,
         id,
-        complete ? text : state.error === ACP_ERROR.SESSION_BUSY && current.agent.profile.preset === "deepseek"
+        complete ? reply : state.error === ACP_ERROR.SESSION_BUSY && current.agent.profile.preset === "deepseek"
           ? "DeepSeek Harness 的这条会话正在使用中，本次提问未发送。请稍后重试。"
           : this.reason(state.error),
         complete ? "complete" : status === "interrupted" ? "interrupted" : "failed",

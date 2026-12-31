@@ -1,3 +1,4 @@
+import { oneLine } from "../reply-contracts.js"
 import type { Diagnosis } from "./diagnosis.js"
 import type { Evidence, Sources } from "./sources.js"
 
@@ -122,10 +123,7 @@ export function inspectDelivery(
       " 个 Markdown 链接"
     checks.push(info)
     const q = e.question.normalize("NFKC")
-    const one =
-      /(?:只|仅)(?:允许|需要|能|需|可)?(?:回复|返回|输出|回答|给出|回传)[^，,。；;行\n]{0,14}(?<![第\d十])(?:一|1)行/.test(
-        q,
-      )
+    const one = oneLine.test(q)
     const two =
       /(?:第[一1]行|只[回复输出返回]{2}[两二2]行)[\s\S]{0,160}第[二2]行[^，,。；;\n]{0,30}(?:链接|下载|link)/i.test(
         q,
