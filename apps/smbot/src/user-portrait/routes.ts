@@ -354,7 +354,7 @@ export function registerPortrait(
           modelKey: binding(saved),
           items,
           hidden: saved.items.length - items.length,
-          choices: available.map((m) => ({ id: identity(m), label: m.p.name + " · " + m.label })),
+          choices: available.map((m) => ({ id: identity(m), label: m.label.startsWith(m.p.name + " · ") ? m.label : m.p.name + " · " + m.label })),
           auto: {
             enabled: !!auto?.model,
             model: selectedModel(saved)?.label,

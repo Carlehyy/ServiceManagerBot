@@ -171,7 +171,7 @@ Daemon 0.34.0 在数字员工输入区提示本人桌面会话的占用、断连
 
 **初次体验**　无需登录即可[看超级助理的模拟对话](https://ai.carleopoc.top/home#personal)，或[观看四段功能实录](https://ai.carleopoc.top/home#products)。
 
-**普通用户**　用团队账号[登录平台](https://ai.carleopoc.top/)，在「模型配置」添加[个人对话模型](docs/guides/configuration.md#个人模型配置)。已开通的成员可从工作区左下角打开超级助理，也可以在「数字员工」选择已授权的助手。
+**普通用户**　用团队账号[登录平台](https://ai.carleopoc.top/)，在「模型配置」添加[个人对话模型](docs/guides/configuration.md#个人模型配置)。已开通的成员可从工作区左下角打开超级助理，也可以在「数字员工」选择已授权的助手。在「超级助理设置」选定备用模型后，主模型断连或流式回复不完整时，备用模型会接手当前步骤，下一轮仍优先使用主模型。
 
 **管理员**　从「用户管理」创建成员账号，在「团队配置」设置名称、社区内容与插件市场。部署与试用范围见[配置指南](docs/guides/configuration.md)。
 

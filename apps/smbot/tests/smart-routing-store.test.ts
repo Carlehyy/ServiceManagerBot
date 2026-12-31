@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { hashToken } from "../src/smart-routing/keys.js"
 import { PAGE_SIZE, QUEUE_TTL_MS, RoutingError, eventDigest, type RoutingEvent, type RoutingRule } from "../src/smart-routing/models.js"
 import { SmartRoutingStore } from "../src/smart-routing/store.js"
+import { events } from "../src/smart-routing/ledger.js"
 
 const OWNER = 11
 const OTHER = 22
@@ -143,6 +144,25 @@ describe("Webhook 密钥", () => {
     expect(store.deleteKey(OTHER, other.key.id)).toBe(true)
     expect(store.listKeys(OTHER)).toHaveLength(0)
   })
+})
+
+it("收件箱总数与分页共用属主、任务、标题、待同步和归档筛选，原文过期仍有记录", () => {
+  const { db } = open()
+  const inbox = db.prepare(`INSERT INTO sr_inbox(ref,owner,channel,event_id,source,received,item,task,final)
+    VALUES(?,?,'',?,'tickets',1,?,?,?)`)
+  for (let i = 0; i < 23; i++) inbox.run("r" + i, OWNER, "n" + i, "i" + i, i ? "t" : "other", i < 3 ? "ignored" : null)
+  inbox.run("outside", OTHER, "outside", "i1", "t", "ignored")
+  db.exec(`INSERT INTO smart_routing_events(id,owner_id,source,event_id,digest,payload_json,received_at)
+      VALUES('r1',11,'tickets','n1','d','{"title":"sample title"}',1);
+    INSERT INTO sr_task_ops(id,item,state) VALUES('a','i1','pending'),('b','i1','pending'),('c','i2','synced')`)
+  const page = events(db, OWNER, 2, "")
+  expect(page.total).toBe(23)
+  expect(page.items).toHaveLength(3)
+  expect(events(db, OWNER, 1, "", "t").total).toBe(22)
+  expect(events(db, OWNER, 1, "", "t", false, true).total).toBe(2)
+  expect(events(db, OWNER, 1, "", undefined, true).total).toBe(1)
+  expect(events(db, OWNER, 1, "TITLE", "t", true, true)).toMatchObject({ total: 1, items: [{ ref: "r1", pending: 1 }] })
+  expect(events(db, OWNER, 1, "n2", "other").total).toBe(0)
 })
 
 describe("事件受理与投递", () => {

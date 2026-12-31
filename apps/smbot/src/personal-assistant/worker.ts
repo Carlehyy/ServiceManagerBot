@@ -1,6 +1,7 @@
+import type { AssistantMessage } from "@earendil-works/pi-ai"
 import { Agent } from "@earendil-works/pi-agent-core"
 import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models"
-import type { chatParameters } from "../model-config/parameters.js"
+import type { chatAdapter, chatParameters } from "../model-config/parameters.js"
 import { ToolHistory } from "./tool-history.js"
 import { estimate } from "./estimate.js"
 import type { Spec } from "./registry.js"
@@ -12,7 +13,7 @@ const adaptiveModels = new Set<string>(
 export interface ModelSpec extends ReturnType<typeof chatParameters> {
   api: "openai-completions" | "openai-responses" | "anthropic-messages"
   model: string
-  zai?: boolean
+  adapter?: ReturnType<typeof chatAdapter>
 }
 export interface Job extends ModelSpec {
   system: string
@@ -24,8 +25,8 @@ export interface Job extends ModelSpec {
   // Structured summaries and learning jobs must never accept a partial result.
   allowPartialText?: boolean
 }
-export type Rpc = { kind: "model"; body: string } | { kind: "tool"; name: string; args: unknown }
-export type RpcResult = { text: string; terminate?: boolean; retryWith?: ModelSpec }
+export type Rpc = { kind: "incomplete" } | { kind: "model"; body: string } | { kind: "tool"; name: string; args: unknown }
+export type RpcResult = { text: string; terminate?: boolean; retryWith?: ModelSpec; checkCompletion?: boolean }
 export type Reply = { text: string; input: number; cached: number }
 export type Event = Rpc | { kind: "done"; reply: Reply } | { kind: "failed"; truncated?: boolean; incomplete?: boolean }
 
@@ -38,6 +39,13 @@ function request(event: Rpc) {
 }
 const truncated = Symbol("output limit")
 const incomplete = Symbol("incomplete reply")
+function interrupted(m: AssistantMessage) {
+  if (m.stopReason === "stop")
+    return !m.content.some(c => c.type === "toolCall" || (c.type === "text" && c.text.trim()))
+  return m.stopReason === "error" && (m.rawStopReason === "network_error" ||
+    (!m.rawStopReason && /Stream ended without finish_reason|stream ended (?:before (?:message_stop|a terminal response event)|without a stop reason)/.test(m.errorMessage ?? "")))
+}
+
 async function run(job: Job) {
   let active: ModelSpec = job
   const [{ streamSimple: completion }, { streamSimple: responses }, { streamSimple: anthropic }] = await Promise.all([
@@ -94,7 +102,7 @@ async function run(job: Job) {
       // Restart only the current inference, with the same Pi transcript.
       // Rebuilding through the adapter also handles a change of protocol.
       let ready!: () => void
-      const accepted = new Promise<void>((resolve) => { ready = resolve })
+      let verify = false
       let retry: ModelSpec | undefined
       const transport: typeof fetch = async (_url, init) => {
         if (init?.method !== "POST" || typeof init.body !== "string" || init.body.length > 524288)
@@ -104,11 +112,14 @@ async function run(job: Job) {
           retry = result.retryWith
           throw Error("switch_model")
         }
+        verify = !!result.checkCompletion
         ready()
         return new Response(result.text, { headers: { "content-type": "text/event-stream" } })
       }
       for (;;) {
+        const accepted = new Promise<void>((resolve) => { ready = resolve })
         retry = undefined
+        verify = false
         const { api, model: id, output, window, reasoning } = active
         // Rebuild on every attempt. Auto leaves the provider default untouched,
         // whereas off requests an explicit disable even after switching models.
@@ -125,15 +136,17 @@ async function run(job: Job) {
           : api === "openai-responses"
             ? responses({ ...target, api }, context, opts)
             : completion({
-                ...target, api,
+                ...target, api, provider: active.adapter ?? "member",
                 // The worker never receives the real endpoint, so Pi cannot infer this adapter from its URL.
-                compat: active.zai ? {
+                compat: active.adapter === "zai" ? {
                   maxTokensField: "max_tokens", thinkingFormat: "zai", supportsReasoningEffort: true, supportsStore: false,
                 } : undefined,
               }, context, opts)
-        // Let Pi consume a successful stream immediately. A rejected request
-        // must finish in the adapter before we can start another one.
+        // Keep partial messages and tool calls out of Pi's transcript. Wait
+        // for the adapter only when a retry may replace this inference.
         await Promise.race([accepted, stream.result()])
+        if (!retry && verify && interrupted(await stream.result()))
+          retry = (await request({ kind: "incomplete" })).retryWith
         if (!retry) return stream
         active = retry
       }
@@ -162,8 +175,7 @@ async function run(job: Job) {
   if (terminated && last?.role === "toolResult") return { text: "", input, cached }
   if (last?.role !== "assistant") throw Error("failed")
   if (last.stopReason === "length" && !job.allowPartialText) throw truncated
-  if (last.stopReason === "error" && (last.rawStopReason === "network_error" ||
-    (!last.rawStopReason && last.errorMessage?.includes("Stream ended without finish_reason")))) throw incomplete
+  if (interrupted(last)) throw incomplete
   const limited = last.stopReason === "length" && !last.content.some(c => c.type === "toolCall")
   if (last.stopReason !== "stop" && !limited) throw Error("failed")
   const text = last.content

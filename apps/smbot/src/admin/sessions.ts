@@ -36,7 +36,7 @@
  * - 回合上的 role 是写侧落盘的三档记录；获准记录只提供 roleId，不含授权指纹，指纹绝不出站。
  */
 import type { FastifyInstance } from "fastify"
-import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs"
+import { existsSync, statSync } from "node:fs"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { isMentioned, stripBotMention } from "../chat/messaging.js"
@@ -46,6 +46,7 @@ import { AUDIT_NAME } from "../agent/audit.js"
 import { sanitizeOutbound } from "../features/outbound-filter.js"
 import { LOGS_DIR_NAME, dataMode, recordsDir, runtimeDataPath, type DataMode } from "../paths.js"
 import { normalizeId, writableConvKey } from "../session/keys.js"
+import { readRecordTail } from "../session/record-tail.js"
 import {
   ACP_BACKEND,
   isAcpBackend,
@@ -76,9 +77,8 @@ const AUDIT_NON_TOOL = new Set(["session_start", "group_recent_context"])
 const STEP_FIELD_CLIP = 600
 const SCAN_CACHE_TTL_MS = 1500
 
-const SOURCE_ORDER: SourceName[] = ["trajectory", "session_map", "acp_sessions", "idle", "chat", "questions"]
-
-type SourceName = "trajectory" | "session_map" | "acp_sessions" | "idle" | "chat" | "questions"
+const SOURCE_ORDER = ["trajectory", "session_map", "acp_sessions", "idle", "chat", "questions"] as const
+type SourceName = typeof SOURCE_ORDER[number]
 
 /**
  * 会话 id 属于本机 Agent 运行时的后端：只有这些后端的回合才展示 agentSessionId / 步骤 sessionId。
@@ -272,6 +272,8 @@ interface MergeCount {
   errors: number
 }
 
+type LegacyPair = { chat: ChatRecord | null; qa: QaRecord | null }
+
 interface MergedEntry {
   resolved: ResolvedReadKey
   sources: Set<SourceName>
@@ -299,6 +301,7 @@ interface MergedEntry {
   turns: TurnView[]
   chats: ChatRecord[]
   qas: QaRecord[]
+  legacyPairs?: LegacyPair[]
   count: MergeCount
   lastQuestion: string
   lastQuestionAt: number
@@ -349,41 +352,11 @@ interface Diagnostics {
 
 interface ScanResult {
   entries: Map<string, MergedEntry>
+  ordered?: MergedEntry[]
   roleCtx: RoleContext
   auditRows: Array<Record<string, unknown>>
   diagnostics: Diagnostics
   degradedSources: string[]
-}
-
-/** 与 dm-history.ts 相同的尾部读取：只读文件尾部，控制内存；读取失败与文件不存在分开报告。 */
-function tailLines(file: string, maxBytes: number): { lines: string[]; error: string } {
-  if (!existsSync(file)) return { lines: [], error: "" }
-  let fd = -1
-  try {
-    fd = openSync(file, "r")
-    const size = fstatSync(fd).size
-    const start = Math.max(0, size - maxBytes)
-    const buf = Buffer.alloc(size - start)
-    readSync(fd, buf, 0, buf.length, start)
-    const lines = buf.toString("utf8").split(/\r?\n/)
-    if (start > 0) lines.shift() // 首行可能被截断
-    return { lines: lines.filter((l) => l.trim()), error: "" }
-  } catch (e) {
-    return { lines: [], error: e instanceof Error ? e.message : String(e) }
-  } finally {
-    if (fd >= 0) try { closeSync(fd) } catch { /* 已关闭 */ }
-  }
-}
-
-function parseJsonl(lines: string[]): Array<Record<string, unknown>> {
-  const out: Array<Record<string, unknown>> = []
-  for (const l of lines) {
-    try {
-      const v = JSON.parse(l) as unknown
-      if (v && typeof v === "object" && !Array.isArray(v)) out.push(v as Record<string, unknown>)
-    } catch { /* 跳过坏行 */ }
-  }
-  return out
 }
 
 function tsMs(ts: unknown): number {
@@ -725,28 +698,25 @@ export async function registerSessionsRoutes(app: FastifyInstance, deps: AdminDe
     }
   }
 
-  /** 升级前的 chat/questions 先按原文配对；列表计数和详情还原共用同一套规则。 */
-  const legacyPairsOf = (e: MergedEntry): Array<{ chat: ChatRecord | null; qa: QaRecord | null }> => {
-    const out: Array<{ chat: ChatRecord | null; qa: QaRecord | null }> = []
-    const used = e.qas.map(() => false)
-    for (const c of e.chats) {
-      let matched: QaRecord | null = null
-      const idx = e.qas.findIndex((q, i) => !used[i] && q.question.trim() === c.text.trim())
-      if (idx >= 0) {
-        used[idx] = true
-        matched = e.qas[idx] ?? null
-      }
-      out.push({ chat: c, qa: matched })
+  /** 按原文配对，重复提问按写入顺序逐个消费，剩余问答按原顺序追加。仅在本次扫描内复用。 */
+  const legacyPairsOf = (e: MergedEntry): LegacyPair[] => {
+    if (e.legacyPairs) return e.legacyPairs
+    const pairs: LegacyPair[] = e.chats.map(chat => ({ chat, qa: null }))
+    const pending = new Map<string, LegacyPair[]>()
+    for (let i = pairs.length - 1; i >= 0; i--) {
+      const text = e.chats[i]!.text.trim()
+      const bucket = pending.get(text)
+      if (bucket) bucket.push(pairs[i]!)
+      else pending.set(text, [pairs[i]!])
     }
-    for (let i = 0; i < e.qas.length; i++) {
-      if (used[i]) continue
-      const qa = e.qas[i]
-      if (qa) out.push({ chat: null, qa })
+    for (const qa of e.qas) {
+      const pair = pending.get(qa.question.trim())?.pop()
+      if (pair) pair.qa = qa
+      else pairs.push({ chat: null, qa })
     }
-    return out
+    e.legacyPairs = pairs
+    return pairs
   }
-
-  const legacyTurnCountOf = (e: MergedEntry): number => legacyPairsOf(e).length
 
   /** 升级前的历史会话：chat 的用户消息与 questions 的问答按文本配对还原成回合（不虚构步骤）。 */
   const legacyTurnsOf = (e: MergedEntry, ctx: RoleContext): TurnView[] => {
@@ -768,42 +738,24 @@ export async function registerSessionsRoutes(app: FastifyInstance, deps: AdminDe
       role,
       traceSource: "legacy" as const,
     }
-    const out = legacyPairsOf(e).map(({ chat: c, qa: matched }, index): TurnView => {
-      if (c) {
-        return {
-          ...base,
-          turnId: `legacy-${index + 1}`,
-          kind: "turn",
-          at: c.at || matched?.at || 0,
-          ts: clean(c.ts || matched?.ts || ""),
-          intent: "",
-          outcome: matched ? "replied" : "",
-          error: "",
-          durationMs: 0,
-          inbound: { text: clean(c.text), quoted: clean(c.quoted), msgId: clean(c.msgId) },
-          outbound: matched
-            ? { text: clean(matched.answer), sent: true, fromKb: matched.fromKb, error: "", replies: [] }
-            : { ...emptyOutbound },
-          steps: [],
-        }
-      }
-      const qa = matched as QaRecord
-      return {
-        ...base,
-        turnId: `legacy-${index + 1}`,
-        kind: "turn",
-        at: qa.at,
-        ts: clean(qa.ts),
-        intent: "",
-        outcome: "replied",
-        error: "",
-        durationMs: 0,
-        inbound: { ...emptyInbound },
-        outbound: { text: clean(qa.answer), sent: true, fromKb: qa.fromKb, error: "", replies: [] },
-        steps: [],
-      }
-    })
-    return out.sort((a, b) => (a.at === b.at ? 0 : a.at - b.at))
+    return legacyPairsOf(e).map(({ chat, qa }, index): TurnView => ({
+      ...base,
+      turnId: `legacy-${index + 1}`,
+      kind: "turn",
+      at: chat?.at || qa?.at || 0,
+      ts: clean(chat?.ts || qa?.ts || ""),
+      intent: "",
+      outcome: qa ? "replied" : "",
+      error: "",
+      durationMs: 0,
+      inbound: chat
+        ? { text: clean(chat.text), quoted: clean(chat.quoted), msgId: clean(chat.msgId) }
+        : { ...emptyInbound },
+      outbound: qa
+        ? { text: clean(qa.answer), sent: true, fromKb: qa.fromKb, error: "", replies: [] }
+        : { ...emptyOutbound },
+      steps: [],
+    }))
   }
 
   /** 追溯能力口径：齐 = 有 trajectory 且抓到步骤；只还原问答 = 只有历史记录或本回合没工具；none = 只有推送。 */
@@ -858,15 +810,16 @@ export async function registerSessionsRoutes(app: FastifyInstance, deps: AdminDe
     return "records"
   }
 
+  const entryRole = (e: MergedEntry, ctx: RoleContext) =>
+    roleViewOf(e.resolved.person, ctx, ctx.recordedRoleIds.get(e.resolved.convKey) ?? "")
+
   const itemOf = (e: MergedEntry, ctx: RoleContext): SessionItem => {
-    const hasTraj = e.turns.length > 0
-    const legacyTurnCount = hasTraj ? 0 : legacyTurnCountOf(e)
-    // 角色按「现行策略 → 获准记录」解析：记录的 role_id 只用于还原展示，不改变三档归类。
-    const view = roleViewOf(e.resolved.person, ctx, ctx.recordedRoleIds.get(e.resolved.convKey) ?? "")
-    const counts: Counts = hasTraj
+    const view = entryRole(e, ctx)
+    const key = clean(e.resolved.convKey)
+    const counts: Counts = e.turns.length
       ? { ...e.count, approx: e.truncated }
       : {
-          turns: legacyTurnCount,
+          turns: e.chats.length && e.qas.length ? legacyPairsOf(e).length : e.chats.length + e.qas.length,
           user: e.chats.length,
           bot: e.qas.length,
           tools: 0,
@@ -874,8 +827,8 @@ export async function registerSessionsRoutes(app: FastifyInstance, deps: AdminDe
           approx: e.truncated,
         }
     return {
-      key: clean(e.resolved.convKey),
-      convKey: clean(e.resolved.convKey),
+      key,
+      convKey: key,
       kind: e.resolved.kind,
       person: clean(e.resolved.person),
       groupId: clean(e.resolved.groupId),
@@ -964,14 +917,11 @@ export async function registerSessionsRoutes(app: FastifyInstance, deps: AdminDe
       return scanCache.result
     }
     const dbRead = readSessionsDb(dbFile)
-    const chatRead = tailLines(chatFile, TAIL_RECORDS_BYTES)
-    const qaRead = tailLines(qaFile, TAIL_RECORDS_BYTES)
-    const trajRead = tailLines(trajFile, TAIL_TRAJECTORY_BYTES)
-    const auditRead = tailLines(auditFile, TAIL_AUDIT_BYTES)
-    const chatRows = parseJsonl(chatRead.lines)
-    const qaRows = parseJsonl(qaRead.lines)
-    const trajRows = parseJsonl(trajRead.lines)
-    const auditRows = parseJsonl(auditRead.lines)
+    const chatRead = readRecordTail(chatFile, TAIL_RECORDS_BYTES)
+    const qaRead = readRecordTail(qaFile, TAIL_RECORDS_BYTES)
+    const trajRead = readRecordTail(trajFile, TAIL_TRAJECTORY_BYTES)
+    const auditRead = readRecordTail(auditFile, TAIL_AUDIT_BYTES)
+    const auditRows = auditRead.rows
     const chatTruncated = chatStat.exists && chatStat.size > TAIL_RECORDS_BYTES
     const qaTruncated = qaStat.exists && qaStat.size > TAIL_RECORDS_BYTES
     const trajTruncated = trajStat.exists && trajStat.size > TAIL_TRAJECTORY_BYTES
@@ -988,7 +938,7 @@ export async function registerSessionsRoutes(app: FastifyInstance, deps: AdminDe
 
     const entries = new Map<string, MergedEntry>()
     const unresolved = new Set<string>()
-    let droppedRecords = chatRead.lines.length - chatRows.length + (qaRead.lines.length - qaRows.length) + (trajRead.lines.length - trajRows.length)
+    let droppedRecords = chatRead.dropped + qaRead.dropped + trajRead.dropped
     let droppedSessionMap = 0
     let groupLevelRecords = 0
     let contextOnlyRecords = 0
@@ -1033,22 +983,24 @@ export async function registerSessionsRoutes(app: FastifyInstance, deps: AdminDe
       return rr.kind === "group" && groupId && sender ? `${groupId}\u0000${sender}` : ""
     }
     const qaEvidence = new Set<string>()
-    for (const row of qaRows) {
+    for (const row of qaRead.rows) {
       const rr = resolveReadKey(row.chatKey)
       const base = groupEvidenceBase(rr, row.sender)
+      if (!base) continue
       const text = stripBotMention(String(row.question ?? ""), botMentionNames).trim()
-      if (base && text) qaEvidence.add(`${base}\u0000${text}`)
+      if (text) qaEvidence.add(`${base}\u0000${text}`)
     }
     const trajectoryEvidence = new Set<string>()
-    for (const row of trajRows) {
+    for (const row of trajRead.rows) {
       if (String(row.kind ?? "turn") !== "turn") continue
       const rr = resolveReadKey(row.convKey ?? row.chatKey)
       const base = groupEvidenceBase(rr, row.person || rr.person)
+      if (!base) continue
       const inbound = (row.inbound ?? {}) as Record<string, unknown>
       const msgId = String(inbound.msgId ?? "").trim()
       const text = stripBotMention(String(inbound.text ?? ""), botMentionNames).trim()
-      if (base && msgId) trajectoryEvidence.add(`${base}\u0000id:${msgId}`)
-      if (base && text) trajectoryEvidence.add(`${base}\u0000text:${text}`)
+      if (msgId) trajectoryEvidence.add(`${base}\u0000id:${msgId}`)
+      if (text) trajectoryEvidence.add(`${base}\u0000text:${text}`)
     }
     const hasGroupInteraction = (rr: ResolvedReadKey, sender: string, text: string, msgId: string): boolean => {
       if (hasBotMention(text)) return true
@@ -1125,7 +1077,7 @@ export async function registerSessionsRoutes(app: FastifyInstance, deps: AdminDe
     }
 
     // 1) trajectory：读侧主来源（回合 + 工具过程 + 推送）。
-    for (const row of trajRows) {
+    for (const row of trajRead.rows) {
       const resolved = resolveReadKey(row.convKey ?? row.chatKey)
       if (!resolved.convKey) { droppedRecords += 1; continue }
       const rr = isGroupLevel(resolved) && row.kind === "push"
@@ -1310,7 +1262,7 @@ export async function registerSessionsRoutes(app: FastifyInstance, deps: AdminDe
     }
 
     // 4) 历史 chat/questions：按 convKey 归一，并按人员隔离（群缓冲绝不跨人）。
-    for (const row of chatRows) {
+    for (const row of chatRead.rows) {
       const resolved = resolveReadKey(row.chatKey)
       if (!resolved.convKey) { droppedRecords += 1; continue }
       const text = String(row.content ?? "")
@@ -1345,7 +1297,7 @@ export async function registerSessionsRoutes(app: FastifyInstance, deps: AdminDe
         e.lastQuestionAt = at
       }
     }
-    for (const row of qaRows) {
+    for (const row of qaRead.rows) {
       const resolved = resolveReadKey(row.chatKey)
       if (!resolved.convKey) { droppedRecords += 1; continue }
       const question = String(row.question ?? "")
@@ -1405,7 +1357,7 @@ export async function registerSessionsRoutes(app: FastifyInstance, deps: AdminDe
         { name: "chat.jsonl", path: chatFile, exists: chatStat.exists, size: chatStat.size, mtime: chatStat.mtime, windowBytes: TAIL_RECORDS_BYTES, truncated: chatTruncated, error: chatStat.error || chatRead.error },
         { name: "questions.jsonl", path: qaFile, exists: qaStat.exists, size: qaStat.size, mtime: qaStat.mtime, windowBytes: TAIL_RECORDS_BYTES, truncated: qaTruncated, error: qaStat.error || qaRead.error },
       ],
-      trajectory: { path: trajFile, exists: trajStat.exists, size: trajStat.size, lines: trajRows.length, error: trajStat.error || trajRead.error },
+      trajectory: { path: trajFile, exists: trajStat.exists, size: trajStat.size, lines: trajRead.rows.length, error: trajStat.error || trajRead.error },
       toolAudit: {
         path: auditFile,
         exists: auditStat.exists,
@@ -1437,11 +1389,6 @@ export async function registerSessionsRoutes(app: FastifyInstance, deps: AdminDe
     return result
   }
 
-  const sortedItems = (scanRes: ScanResult): SessionItem[] =>
-    [...scanRes.entries.values()]
-      .map((e) => itemOf(e, scanRes.roleCtx))
-      .sort((a, b) => (b.lastActiveAt - a.lastActiveAt) || a.key.localeCompare(b.key))
-
   app.get("/api/admin/sessions", async (request, reply) => {
     const q = (request.query ?? {}) as Record<string, unknown>
     const page = Math.max(1, Math.trunc(Number(q.page) || 1))
@@ -1461,23 +1408,26 @@ export async function registerSessionsRoutes(app: FastifyInstance, deps: AdminDe
     const until = Number(q.until)
 
     const scanRes = scan()
-    const all = sortedItems(scanRes)
-    const systemTotal = all.filter((i) => i.kind === "system").length
-    const filtered = all.filter((i) => {
-      if (!includeSystem && i.kind === "system") return false
-      if (kind && i.kind !== kind) return false
-      if (person && !i.person.toLowerCase().includes(person.toLowerCase())) return false
-      if (roleFilter && i.role !== roleFilter) return false
+    // 沿用脱敏后的键排序和筛选。完整摘要和历史问答只为当前页生成。
+    scanRes.ordered ??= [...scanRes.entries.values()]
+      .map(entry => ({ entry, key: clean(entry.resolved.convKey) }))
+      .sort((a, b) => b.entry.lastActiveAt - a.entry.lastActiveAt || a.key.localeCompare(b.key))
+      .map(row => row.entry)
+    const filtered = scanRes.ordered.filter((i) => {
+      if (!includeSystem && i.resolved.kind === "system") return false
+      if (kind && i.resolved.kind !== kind) return false
+      if (person && !clean(i.resolved.person).toLowerCase().includes(person.toLowerCase())) return false
+      if (roleFilter && entryRole(i, scanRes.roleCtx).role !== roleFilter) return false
       if (abnormal && i.executionStatus !== "failed") return false
       if (Number.isFinite(since) && since > 0 && i.lastActiveAt < since) return false
       if (Number.isFinite(until) && until > 0 && i.lastActiveAt > until) return false
       return true
     })
     const start = (page - 1) * pageSize
-    const items = filtered.slice(start, start + pageSize)
+    const items = filtered.slice(start, start + pageSize).map(entry => itemOf(entry, scanRes.roleCtx))
     const diagnostics: Diagnostics = {
       ...scanRes.diagnostics,
-      skipped: { ...scanRes.diagnostics.skipped, systemEntries: includeSystem ? 0 : systemTotal },
+      skipped: { ...scanRes.diagnostics.skipped, systemEntries: includeSystem ? 0 : scanRes.diagnostics.skipped.systemEntries },
     }
     return {
       ok: true,

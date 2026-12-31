@@ -210,3 +210,38 @@ it("fails closed on damaged storage", async () => {
   expect((await get(owner)).statusCode).toBe(503)
   expect((await put(create)).statusCode).toBe(503)
 })
+
+it("treats whitespace as an omitted credential and requires explicit clearing on target changes", async () => {
+  const first = (await put(create)).json().providers[0]
+  const edit = { action: "save", revision: 1, provider: { ...provider, id: first.id }, apiKey: "   " }
+  expect((await put({ ...edit, provider: { ...edit.provider, endpoint: "https://new.invalid" } })).statusCode).toBe(400)
+  expect((await put(edit)).json().providers[0].hasKey).toBe(true)
+  const probe = { action: "test", id: first.id, revision: 2, kind: "chat", protocol: "openai",
+    endpoint: provider.endpoint, model: "first", apiKey: " " }
+  expect((await app.inject({ method: "POST", url: url + "/probe", headers: { cookie: owner }, payload: probe })).json().ok).toBe(true)
+  expect(probeModel).toHaveBeenCalledWith(expect.objectContaining({ apiKey: secret }))
+  expect((await put({ ...edit, revision: 2, apiKey: "" })).json().providers[0].hasKey).toBe(false)
+})
+
+it("rejects unavailable GLM thinking levels before saving or probing", async () => {
+  const endpoint = "https://open.bigmodel.cn/api/paas/v4"
+  const model = { slot: "chat", name: "glm-5.4", reasoning: "medium", preferred: false }
+  const save = { ...create, provider: { ...provider, endpoint, models: [model] } }
+  expect((await put(save)).json().error).toContain("仅支持")
+  const test = { action: "test", revision: 0, kind: "chat", protocol: "openai", endpoint,
+    model: model.name, reasoning: "off" }
+  const result = await app.inject({ method: "POST", url: url + "/probe", headers: { cookie: owner }, payload: test })
+  expect(result.json().error).toContain("仅支持")
+  expect(probeModel).not.toHaveBeenCalled()
+  model.reasoning = "low"
+  expect((await put(save)).statusCode).toBe(200)
+})
+
+it("saves a local registration but cannot make it the cloud chat default", async () => {
+  const local = { ...provider, endpoint: "http://localhost:11434/v1", protocol: "ollama" }
+  const saved = (await put({ action: "save", revision: 0, provider: local })).json().providers[0]
+  expect(saved.endpoint).toBe(local.endpoint)
+  const result = await put({ action: "prefer", revision: 1, id: saved.id, name: "first", slot: "chat" })
+  expect(result.statusCode).toBe(400)
+  expect(result.json().error).toContain("公网")
+})

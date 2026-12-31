@@ -19,6 +19,7 @@ import {
   DEFAULT_CONTEXT,
   DEFAULT_OUTPUT,
   budgetError,
+  thinkingError,
   model,
   protocols,
   reasoning,
@@ -39,7 +40,7 @@ function Entry({
 }: ComponentProps<typeof Input> & { label: string; onValue: (v: string) => void; hint?: string; error?: string }) {
   const id = useId()
   return (
-    <Field className="min-w-0">
+    <Field className="min-w-0" data-invalid={!!error}>
       <FieldLabel htmlFor={props.id ?? id}>
         {label}
         {props.required && <RequiredMark />}
@@ -61,18 +62,23 @@ function Choice<T extends string>({
   value,
   options,
   select,
+  fieldId,
+  error,
 }: {
+  fieldId?: string
+  error?: string
   label: string
   value: T
   options: Partial<Record<T, string>>
   select: (v: T) => void
 }) {
-  const id = useId()
+  const generatedId = useId()
+  const id = fieldId ?? generatedId
   return (
-    <Field className="min-w-0">
+    <Field className="min-w-0" data-invalid={!!error}>
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
       <Select value={value} onValueChange={(v) => select(v as T)}>
-        <SelectTrigger id={id} className="w-full">
+        <SelectTrigger id={id} className="w-full" aria-invalid={!!error} aria-describedby={error ? id + '-error' : undefined}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -83,6 +89,7 @@ function Choice<T extends string>({
           ))}
         </SelectContent>
       </Select>
+      {error && <FieldError id={id + '-error'}>{error}</FieldError>}
     </Field>
   )
 }
@@ -152,8 +159,17 @@ export function ProviderEditor({
   function update(index: number, changes: Partial<Model>) {
     patch({ models: models.map((m, i) => (i === index ? { ...m, ...changes } : m)) })
   }
+  function focusInvalid(m: Model, index: number) {
+    if (m.slot !== 'chat') return false
+    const field = budgetError(m) ? 'model-budget-' : thinkingError(p, m) ? 'model-thinking-' : undefined
+    if (!field) return false
+    document.getElementById(field + index)?.focus()
+    return true
+  }
   async function probe(index?: number) {
     reset()
+    if (index !== undefined && focusInvalid(models[index], index)) return
+    const target = index === undefined ? undefined : models[index]
     const action = index === undefined ? 'list' : 'test'
     setBusy(index === undefined ? 'list' : 'test' + index)
     try {
@@ -165,8 +181,11 @@ export function ProviderEditor({
         id: p.id,
         endpoint: p.endpoint,
         protocol: p.protocol,
-        apiMode: index === undefined ? undefined : models[index].apiMode,
-        model: index === undefined ? undefined : models[index].name,
+        apiMode: target?.apiMode,
+        model: target?.name,
+        reasoning: target?.reasoning,
+        contextWindow: target?.contextWindow,
+        maxTokens: target?.maxTokens,
       })
       if (result.models) {
         setList(result.models)
@@ -185,11 +204,7 @@ export function ProviderEditor({
     if (!models.length) return setError('请至少选择一种能力')
     if (pool && new Set(models.map((m) => m.name.trim())).size !== models.length)
       return setError('模型 ID 重复，请修改后保存')
-    const invalid = models.findIndex(budgetError)
-    if (invalid !== -1) {
-      document.getElementById('model-budget-' + invalid)?.focus()
-      return
-    }
+    if (models.some(focusInvalid)) return
     setBusy('save')
     try {
       await save({ action: 'save', revision, provider: { ...p, presetName: presetOf(initial)?.name }, apiKey, engineId })
@@ -382,6 +397,8 @@ export function ProviderEditor({
                         />
                         <Choice
                           label="思考深度"
+                          fieldId={'model-thinking-' + i}
+                          error={thinkingError(p, m)}
                           value={m.reasoning ?? 'auto'}
                           options={reasoning}
                           select={(v) => update(i, { reasoning: v })}
@@ -469,7 +486,7 @@ export function ProviderEditor({
                   </div>
                   {canTest && (
                     <p className="text-xs text-muted-foreground">
-                      仅支持公网 IPv4 的 HTTPS 默认端口。测试会发送简短请求，可能产生费用。
+                      仅支持公网 IPv4 的 HTTPS 默认端口。{kind === 'chat' ? '本地地址仅可登记。对话测试使用流式请求，可能产生费用。' : '测试会发送简短请求，可能产生费用。'}
                     </p>
                   )}
                   {discovered.length > 0 && (

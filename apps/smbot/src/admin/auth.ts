@@ -569,7 +569,8 @@ export class AuthService {
   userBySession(token: string | null | undefined): AuthUser | null {
     if (!token) return null
     const sessions = this.loadSessions()
-    const s = sessions.find((x) => x.tokenHash === sha256(token))
+    const tokenHash = sha256(token)
+    const s = sessions.find((x) => x.tokenHash === tokenHash)
     if (!s) return null
     if (s.expiresAt < this.now()) {
       this.destroySession(token)
@@ -800,22 +801,7 @@ export function platformUserAccess(req: FastifyRequest, deps?: PlatformAccessDep
 /** 只读方法不改变服务端状态，不要求同源。 */
 export const SAFE_HTTP_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"])
 
-/**
- * 同源判定：显式带 Origin 的请求必须与访问地址同源；非浏览器客户端不带 Origin，视为同源。
- * 经 TLS 终止代理时按 x-forwarded-proto 还原协议（浏览器不会让跨站页面自定义该头）。
- */
-export function isSameOriginRequest(req: FastifyRequest): boolean {
-  const origin = req.headers.origin
-  if (origin === undefined) return true
-  if (typeof origin !== "string" || !req.headers.host) return false
-  const forwarded = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]!.trim().toLowerCase()
-  const protocol = forwarded === "https" || req.protocol === "https" ? "https" : "http"
-  try {
-    return origin === new URL(`${protocol}://${req.headers.host}`).origin
-  } catch {
-    return false
-  }
-}
+export { isSameOrigin as isSameOriginRequest } from "../message-push/origin.js"
 
 /** 登录限流：同一 IP 在窗口内失败 max 次后锁定到窗口结束（内存实现，单机足够）。 */
 export class LoginLimiter {

@@ -80,6 +80,7 @@ function fixture(model?: ReturnType<typeof privateModel>, platform?: NewsService
   }
   return {
     dir,
+    sources,
     now,
     tick,
     visible,
@@ -99,6 +100,42 @@ function fixture(model?: ReturnType<typeof privateModel>, platform?: NewsService
     },
   }
 }
+it("按窗口和稳定顺序取最新原始回合和未归档事项，排除窗口前已开始的事项", () => {
+  const { sources, now, routing, turn, tick } = fixture()
+  const older = seedEvent(routing.db, 1, false, now())
+  turn()
+  const since = tick()
+  const first = turn("failed")
+  const at = now()
+  const second = turn("complete", "跟进", 2)
+  const latest = turn()
+  const reply = (c: typeof first) => sources.digital.prepare(
+    "SELECT id FROM digital_employee_messages WHERE conversation_id=? AND role='assistant'",
+  ).get(c.id)!.id
+  expect(sources.discover("数字员工", since, 2).map(r => r.id)).toEqual([reply(latest), reply(second)])
+  expect(sources.discover("数字员工", at, 10).map(r => r.id)).toContain(reply(first))
+  const sameTime = [seedEvent(routing.db, 1, false, since), seedEvent(routing.db, 2, false, since)].sort()
+  const hidden = seedEvent(routing.db, 1, true, now())
+  routing.db.prepare("UPDATE sr_items SET updated_at=? WHERE id=?").run(now(), older)
+  routing.db.prepare(`INSERT INTO sr_task_ops(id,run,state,outcome)
+    SELECT 'hide',current_run,'synced','archived' FROM sr_items WHERE id=?`).run(hidden)
+  expect(sources.discover("事件中枢", since, 10).map(r => r.id)).toEqual(sameTime)
+  expect(sources.discover("事件中枢", since, 1)[0]?.id).toBe(sameTime[0])
+})
+
+it("平台运行只按时间范围取最新记录，无需全表排序", () => {
+  const { sources, digital, routing, now } = fixture()
+  for (const [source, db] of [["数字员工", digital.db], ["事件中枢", routing.db]] as const) {
+    const prepare = vi.spyOn(db, "prepare")
+    sources.discover(source, now(), 1001)
+    const sql = prepare.mock.calls[0]![0]
+    prepare.mockRestore()
+    const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all().map(row => String(row.detail))
+    expect(plan.some(step => /^SEARCH .*\((created_at|updated_at)>/.test(step))).toBe(true)
+    expect(plan.join(" ")).not.toMatch(/TEMP B-TREE FOR ORDER BY/)
+  }
+})
+
 it("discovers a semantic issue in ordinary traffic, merges only similar evidence, requires regression plus new observations, and reopens", async () => {
   const server = await previewAnalysis()
   onTestFinished(() => {

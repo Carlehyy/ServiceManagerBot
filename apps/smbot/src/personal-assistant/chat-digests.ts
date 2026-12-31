@@ -1,3 +1,4 @@
+import { selectionCurrent } from "../model-config/selection.js"
 import type { DatabaseSync } from "node:sqlite"
 import { z } from "zod"
 import { ReplayConflict, saveMessage } from "../admin/team-chat-files.js"
@@ -220,7 +221,7 @@ export class ChatDigests {
     const selectedModel = () => {
       try {
         const config = this.catalog(recipient)
-        if (config.revision === doc.modelRevision) return choices(config).find(m => m.id === doc.model)
+        if (selectionCurrent(config, doc.model, doc.modelRevision)) return choices(config).find(m => m.id === doc.model)
       } catch { /* Unreadable settings must never authorize a request. */ }
     }
     const model = selectedModel()

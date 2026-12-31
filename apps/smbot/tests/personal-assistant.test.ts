@@ -351,6 +351,59 @@ it.runIf(native)(
   20000,
 )
 
+it("preserves an active chat and event binding across unrelated edits, without authorizing a replacement", async () => {
+  const models = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated"))
+  const spaces = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "isolated"))
+  const previous = models.read(ownerId)
+  const space = (await openSpace()).json()
+  const saved = spaces.read(ownerId)
+  onTestFinished(() => { models.write(ownerId, previous); spaces.write(ownerId, saved) })
+  const chosen = (await post({ action: "choose", revision: space.revision, modelRevision: space.modelRevision,
+    model: space.models[0].id, fallback: space.models[1].id })).json()
+  const lead = personalLead(baseDir, auth, assistantPreviewFetch)
+  const fingerprint = lead(ownerId)?.fingerprint
+  expect(fingerprint).toBeTruthy()
+  const put = (provider: object, revision: number) => app.inject({ method: "PUT", url: "/api/models",
+    headers: { cookie: owner }, payload: { action: "save", revision, provider } })
+  const search = { kind: "search", name: "search", protocol: "native", endpoint: "https://search.invalid",
+    enabled: true, models: [{ slot: "search", name: "custom", preferred: false }] }
+  let revision = chosen.modelRevision
+  transport.mockClear()
+  transport.mockImplementationOnce(async (url, init) => {
+    const update = await put(search, revision++)
+    expect(update.statusCode).toBe(200)
+    return assistantPreviewFetch(url, init)
+  })
+  expect((await post({ ...send(chosen), readOnly: true })).statusCode).toBe(200)
+  const raw = documentSchema.parse(models.read(ownerId)).providers[0]!
+  const { apiKey: _key, engineId: _engine, ...provider } = raw
+  expect((await put(provider, revision++)).statusCode).toBe(200)
+  expect((await openSpace()).json()).toMatchObject({ model: chosen.model, fallback: chosen.fallback })
+  expect(lead(ownerId)?.fingerprint).toBe(fingerprint)
+  const other = { ...provider, id: undefined, name: "other", endpoint: "https://other.invalid" }
+  expect((await put(other, revision++)).statusCode).toBe(200)
+  expect((await openSpace()).json()).toMatchObject({ model: chosen.model, fallback: chosen.fallback })
+  // Revoking just the backup before a reset must block any data going to its replacement.
+  const current = (await openSpace()).json()
+  const updated = provider.models.map((m, i) => i ? { ...m, name: "replacement" } : m)
+  transport.mockClear()
+  transport.mockImplementationOnce(async () => {
+    await put({ ...provider, models: updated }, revision++)
+    throw Object.assign(Error("reset"), { code: "ECONNRESET" })
+  })
+  expect((await post({ ...send(current), readOnly: true })).statusCode).toBe(409)
+  expect(transport).toHaveBeenCalledTimes(1)
+  const refreshed = (await openSpace()).json()
+  expect(refreshed.model).toBe(chosen.model)
+  expect(refreshed.fallback).toBeUndefined()
+  expect(lead(ownerId)?.fallback).toBeUndefined()
+  expect((await put({ ...provider, models: provider.models.slice(1) }, revision++)).statusCode).toBe(200)
+  expect((await openSpace()).json().model).toBe("")
+  expect(lead(ownerId)).toBeUndefined()
+  expect((await put(provider, revision++)).statusCode).toBe(200)
+  expect((await openSpace()).json().model).toBe("")
+}, 30000)
+
 it("requires renewed member selection when the model target changes, even after reopening", async () => {
   const storage = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated"))
   const config = storage.read(ownerId) as { revision: number; providers: { endpoint: string }[] }
@@ -738,7 +791,7 @@ it("does not grant writes when the model attempts one in read-only mode", async 
   expect(list.body).not.toContain("只读测试")
 })
 
-it("resumes a rate-limited tool loop without rerunning the tool, changing the primary or double counting", async () => {
+it.each(["rate", "reset", "partial"])("resumes a tool loop after %s without rerunning the tool, changing the primary or double counting", async failure => {
   const s = (await openSpace()).json()
   const choose = { action: "choose", model: s.model, modelRevision: s.modelRevision, revision: s.revision }
   const fallback = s.models[1].id
@@ -754,7 +807,11 @@ it("resumes a rate-limited tool loop without rerunning the tool, changing the pr
   expect((await openSpace(other)).json().fallback).toBeUndefined()
   const before = (await activityOf(owner)).counts.at(-1)
   transport.mockClear()
-  transport.mockImplementationOnce(assistantPreviewFetch).mockResolvedValueOnce(new Response(phrase, { status: 429 }))
+  transport.mockImplementationOnce(assistantPreviewFetch).mockImplementationOnce(async () => {
+    if (failure === "reset") throw Object.assign(Error(phrase), { code: "ECONNRESET" })
+    if (failure === "partial") return new Response('data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}\n\n')
+    return new Response(phrase, { status: 429 })
+  })
   const payload = { ...send(saved), requestId: randomUUID(), text: "创建空项目：备用模型接续" }
   const result = await post(payload)
   expect(result.statusCode, result.body).toBe(200)

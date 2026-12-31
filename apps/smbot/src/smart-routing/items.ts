@@ -21,6 +21,7 @@ CREATE INDEX IF NOT EXISTS sr_finished ON sr_items(updated_at) WHERE status IN (
 CREATE INDEX IF NOT EXISTS sr_due ON sr_items(wake_at);
 CREATE INDEX IF NOT EXISTS sr_current ON sr_items(current_run);
 CREATE INDEX IF NOT EXISTS sr_recent ON sr_items(owner_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS sr_updated ON sr_items(updated_at, id DESC);
 CREATE TABLE IF NOT EXISTS sr_history (
   seq INTEGER PRIMARY KEY, item_id TEXT NOT NULL REFERENCES sr_items(id) ON DELETE CASCADE,
   kind TEXT NOT NULL, text TEXT NOT NULL, at REAL NOT NULL

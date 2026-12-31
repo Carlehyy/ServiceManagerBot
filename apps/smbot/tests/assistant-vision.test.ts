@@ -6,6 +6,8 @@ import sharp from "sharp"
 import { PDFDocument } from "pdf-lib"
 import { AttachmentStore } from "../src/personal-assistant/attachments.js"
 import { expect, it } from "vitest"
+import { unchangedSelections } from "../src/model-config/selection.js"
+import type { Document } from "../src/model-config/contract.js"
 import { supportsImages } from "../src/model-config/parameters.js"
 import { fillImages, prepareVisuals } from "../src/personal-assistant/vision.js"
 import { runWorker } from "../src/personal-assistant/process.js"
@@ -37,7 +39,18 @@ it("honors explicit opt-outs and fails closed when a protocol drops an image", (
   expect(() => fillImages({ messages: [{ role: "user", content: "visual-0" }] }, frames)).toThrow(/全部图像/)
 })
 
-it("blocks a text-only fallback before exposing pixels and keeps them through a capable switch", async () => {
+it("requires renewed selection when an implicit visual model is explicitly disabled", () => {
+  const provider: Document["providers"][number] = {
+    name: "test", id: "test", kind: "chat", protocol: "openai", apiKey: "", engineId: "",
+    enabled: true, endpoint: "https://offline.invalid/v1", models: [{ slot: "chat", name: "glm-5.4", preferred: true }],
+  }
+  const before: Document = { version: 1, revision: 3, providers: [provider] }
+  const after = (images: boolean) => [{ ...provider, models: [{ ...provider.models[0]!, images }] }]
+  expect(unchangedSelections(before, after(false))).toEqual({})
+  expect(unchangedSelections(before, after(true))).toEqual({ "test/0": 3 })
+})
+
+it.each(["rate limit", "disconnect"])("blocks text-only fallback and retains images on a capable switch after %s", async reason => {
   const [model, fallback] = choices({ version: 1, revision: 1, providers: [{
     name: "test", id: "test", kind: "chat", protocol: "openai", apiKey: "", engineId: "",
     enabled: true, endpoint: "https://offline.invalid/v1", models: [
@@ -51,6 +64,7 @@ it("blocks a text-only fallback before exposing pixels and keeps them through a 
     readOnly: true, providers: [], check() {}, signal: AbortSignal.timeout(8000),
     previewFetch: async (_, init) => {
       bodies.push(String(init?.body))
+      if (reason === "disconnect") throw Object.assign(Error("reset"), { code: "ECONNRESET" })
       return new Response(null, { status: 429 })
     },
   })
