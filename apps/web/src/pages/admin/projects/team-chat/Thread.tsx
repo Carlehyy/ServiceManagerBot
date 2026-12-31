@@ -10,7 +10,7 @@ import { Separator } from '@/components/ui/separator'
 import { Message, MessageContent, MessageFooter } from '@/components/ui/message'
 import { Skeleton } from '@/components/ui/skeleton'
 import { chatRequest, type ChatMessage, type MessagePage, type RecentChat, type ChatAttachment } from '@/lib/team-chat'
-import { isPageDeparting, watchPageDeparture } from '@/lib/page-departure'
+import { loadThread, watchReceipts } from './thread-sync'
 import { Attachment } from './Attachment'
 import { messageParts, type SharedWork } from './conversation'
 import { status, taskDate, type Row } from '../model'
@@ -97,23 +97,17 @@ const ChatLine = memo(function ChatLine({ message, peer, showDay, showTime, onLo
 function useReadReceipts(list: React.RefObject<HTMLDivElement | null>, viewer: string, peer: string,
   messages: ChatMessage[] | undefined, refresh: () => void) {
   const acknowledged = useRef(new Set<number>())
+  const rescan = useRef<(() => void) | undefined>(undefined)
+  const hasUnread = messages?.some(m => m.unread && !acknowledged.current.has(m.id))
   useEffect(() => {
     const root = list.current
-    if (!root || !messages?.some(m => m.unread && !acknowledged.current.has(m.id))) return
-    const candidates = [...root.querySelectorAll<HTMLElement>('[data-unread=true]')]
-    let stopped = false
-    let pending = false
-    let timer: number
-    function schedule(delay = 300) {
-      window.clearTimeout(timer)
-      if (!pending && !stopped && !document.hidden && !isPageDeparting()) timer = window.setTimeout(send, delay)
-    }
-    async function send() {
-      if (document.hidden || stopped || isPageDeparting() || !root?.clientHeight) return
-      if (document.querySelector('[role="dialog"],[role="alertdialog"]')) return schedule(600)
+    if (!root || !hasUnread) return
+    const { schedule, stop } = watchReceipts(async () => {
+      if (!root.clientHeight) return
+      if (document.querySelector('[role="dialog"],[role="alertdialog"]')) return 600
       const viewport = root.getBoundingClientRect()
       const ids: number[] = []
-      for (const node of candidates) {
+      for (const node of root.querySelectorAll<HTMLElement>('[data-unread=true]')) {
         const id = Number(node.dataset.message)
         if (acknowledged.current.has(id)) continue
         const rect = node.getBoundingClientRect()
@@ -122,30 +116,25 @@ function useReadReceipts(list: React.RefObject<HTMLDivElement | null>, viewer: s
         if (ids.length === 100) break
       }
       if (!ids.length) return
-      pending = true
-      try {
-        await chatRequest('seen', viewer, { peer, ids })
-        for (const id of ids) acknowledged.current.add(id)
-        refresh()
-      } catch { /* Retry visible messages after the next heartbeat. */ }
-      finally { pending = false; schedule(2000) }
-    }
-    const toggle = () => schedule()
-    const unwatch = watchPageDeparture(toggle, toggle)
-    const observer = new ResizeObserver(toggle)
+      await chatRequest('seen', viewer, { peer, ids })
+      for (const id of ids) acknowledged.current.add(id)
+      refresh()
+      if (ids.length === 100) return 300
+    })
+    rescan.current = schedule
+    const observer = new ResizeObserver(schedule)
     observer.observe(root)
-    root.addEventListener('scroll', toggle)
-    document.addEventListener('visibilitychange', toggle)
+    root.addEventListener('scroll', schedule)
     schedule()
     return () => {
-      root.removeEventListener('scroll', toggle)
-      unwatch()
-      stopped = true
-      window.clearTimeout(timer)
+      rescan.current = undefined
+      stop()
+      root.removeEventListener('scroll', schedule)
       observer.disconnect()
-      document.removeEventListener('visibilitychange', toggle)
     }
-  }, [messages, peer, viewer, refresh, list])
+  }, [hasUnread, peer, viewer, refresh, list])
+  // Appending a page must not discard the in-flight receipt for the previous one.
+  useEffect(() => { rescan.current?.() }, [messages])
 }
 
 export function Thread({ viewer, peer, chat, refresh, anchor, sent = 0, actions, work }: Pair & {
@@ -189,40 +178,36 @@ export function Thread({ viewer, peer, chat, refresh, anchor, sent = 0, actions,
     return () => observer.disconnect()
   }, [follow])
   const followed = useRef(0)
-  const latest = Math.max(sent, chat?.latest ?? 0)
   const last = messages?.at(-1)?.id ?? 0
   const loaded = messages !== undefined
+  // An inbox update may arrive before this page does. Keep reading from the
+  // same cursor until it advances, even if several newer ids are announced.
+  const needsPage = !loaded || sent > last || (atBottom && last < (chat?.latest ?? 0))
 
   useEffect(() => {
-    if (loaded && (last >= latest || (!atBottom && sent <= last))) return
-    const controller = new AbortController()
-    async function update() {
-      try {
-        const request = (query: { after?: number; around?: number }) =>
-          chatRequest<MessagePage>('messages', viewer, { peer, ...query }, controller.signal)
-        let result = await request(last ? { after: last } : { around: !sent && target ? target : undefined })
-        // A reply from a distant search result can be many pages behind. Keep the old
-        // window visible while resolving the latest page, without skipping a gap in-place.
-        const distant = last > 0 && result.more && sent > (result.messages.at(-1)?.id ?? last)
-        if (distant) result = await request({})
-        if (controller.signal.aborted) return
-        if (distant) {
-          // A slower "load earlier" belongs to the old window and must not prepend a disjoint page.
-          historyRequest.current?.abort()
-          previousHeight.current = 0
-          setPageError(false)
-          setPaging(false)
-        }
-        if (!last || distant) setEarlier(result.more)
-        setMessages(old => last && !distant ? [...(old ?? []), ...result.messages] : result.messages)
-        setFailed(false)
-      } catch {
-        if (!controller.signal.aborted) setFailed(true)
+    if (!needsPage) return
+    return loadThread(async signal => {
+      const request = (query: { after?: number; around?: number }) =>
+        chatRequest<MessagePage>('messages', viewer, { peer, ...query }, signal)
+      let result = await request(last ? { after: last } : { around: !sent && target ? target : undefined })
+      if (signal.aborted) return
+      // A reply from a distant search result can be many pages behind. Keep the old
+      // window visible while resolving the latest page, without skipping a gap in-place.
+      const distant = last > 0 && result.more && sent > (result.messages.at(-1)?.id ?? last)
+      if (distant) result = await request({})
+      if (signal.aborted) return
+      if (distant) {
+        // A slower "load earlier" belongs to the old window and must not prepend a disjoint page.
+        historyRequest.current?.abort()
+        previousHeight.current = 0
+        setPageError(false)
+        setPaging(false)
       }
-    }
-    void update()
-    return () => controller.abort()
-  }, [viewer, peer, last, loaded, latest, retry, target, atBottom, sent])
+      if (!last || distant) setEarlier(result.more)
+      setMessages(old => last && !distant ? [...(old ?? []), ...result.messages] : result.messages)
+      setFailed(false)
+    }, () => setFailed(true))
+  }, [viewer, peer, last, loaded, needsPage, retry, target, sent])
 
   async function loadEarlier() {
     if (paging || !messages?.length) return
