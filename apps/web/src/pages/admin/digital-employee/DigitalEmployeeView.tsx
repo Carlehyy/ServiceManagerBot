@@ -1,3 +1,4 @@
+import { replyContentChunk } from '@/lib/route-chunks'
 import { DeliveryContext, MessageDeliveries } from './Deliveries'
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
 import { useReplyScroll } from './useReplyScroll'
@@ -7,7 +8,7 @@ import { island } from '@/lib/island'
 import { ChatNoticeSlot, transcriptSpace, type NoticeTarget } from '../smart-routing/ChatNoticeSlot'
 import { type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation, formats } from './employeeExport'
-import { Fragment, lazy, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type RefObject } from 'react'
+import { Fragment, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type RefObject } from 'react'
 import { Quote, GitBranch, Search, ArrowUp, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -129,7 +130,7 @@ function ThinkingStatus({ waiting, startedAt }: { waiting: boolean; startedAt: n
 }
 
 // 名册与空会话不需要 Markdown、表格和图表解析器。等待模块时只显示 React 转义的文本。
-const AIContent = lazy(() => import('@/components/ai-content/AIContent').then(m => ({ default: m.AIContent })))
+const AIContent = replyContentChunk.Component
 
 /** 助手的一条回复：正文到达前显示等待状态，失败显示原因，被停止时保留停止前已生成的内容。 */
 function AssistantBody({ message, waiting, question }: { question?: string; message: DigitalEmployeeMessage; waiting: boolean }) {

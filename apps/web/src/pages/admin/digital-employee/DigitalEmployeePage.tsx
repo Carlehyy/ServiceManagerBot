@@ -32,6 +32,7 @@ import { ConversationView, type Collaboration } from './DigitalEmployeeView'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { DigitalEmployeeSidebar, EmployeeHistory } from './EmployeeContacts'
 import { employeeNoticeText, isConversationActive } from './digitalEmployeeFlow'
+import { employeeDeliveryRevision } from './digitalEmployeeController'
 import { useEmployeeDrafts } from './useEmployeeDrafts'
 import { useEmployeeStream } from './useEmployeeStream'
 import { useEmployeeWorkspace } from './useEmployeeWorkspace'
@@ -178,7 +179,7 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
   const settings = useEmployeeSettings(configAgent, tab === 'config', reloadWorkspace)
   const switchingDaemon = workspaceAgent?.daemonUpdate?.state === 'applying' || workspaceAgent?.daemonUpdate?.state === 'reconnecting'
   const deliveries = useDeliveries(workspaceAgent?.id, selectedConversationId || undefined,
-    [selectedConversation?.lastReplyId, selectedConversationStatus, stream.messages.at(-1)?.status].join(':'),
+    employeeDeliveryRevision(selectedConversation, stream.messages.at(-1)),
     workspaceAgent?.online !== false, switchingDaemon, selectedConversation?.cwd ?? workspaceAgent?.cwd, path => {
       if (!workspaceAgent || !selectedConversationId) return
       settings.leave(() => {

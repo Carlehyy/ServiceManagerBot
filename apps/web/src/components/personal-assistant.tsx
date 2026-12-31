@@ -1,5 +1,9 @@
-import { lazy, Suspense, useCallback, useContext, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { Suspense, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { readDrafts } from '@/lib/assistantDrafts'
+import { lastAssistantRoom } from '@/lib/assistantRoom'
+import { createOpeningRequest } from '@/lib/opening-request'
+import { assistantWorkspaceChunk, replyContentChunk } from '@/lib/route-chunks'
 import { api, ApiError } from '@/lib/api'
 import { useSidebar } from '@/components/ui/sidebar'
 import { Dialog, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -12,12 +16,13 @@ import { AssistantSession } from './assistant-session'
 import { useAssistantWindow, type LaunchOrigin, type WindowMode } from './assistant-window'
 import type { ChatNotice } from './assistant-chat-replies'
 import type { Artifact } from './assistant-artifacts'
+import type { HistorySource } from './use-conversation-history'
 import type { Conversation } from './assistant-conversation'
 import type { AssistantMessage, ContextBase } from './assistant-context'
 import type { PersonalLearning } from './assistant-learning'
 import type { Call } from './plugin-call'
 
-const Workspace = lazy(() => import('./assistant-chat/AssistantWorkspace'))
+const Workspace = assistantWorkspaceChunk.Component
 const url = '/api/personal-assistant'
 type Run = { pause?: 'available' | 'requested' | 'paused'; id: string; state: 'queued' | 'running'; text?: string; room?: string }
 type Status = { trace?: { visualStatus?: string; id: string; calls: string[]; active?: string }; chatNotices?: ChatNotice[]; routingCount?: number; pluginCalls?:Call[]; activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor']; fallbackLabel?: string }
@@ -43,6 +48,7 @@ export type Space = PersonalLearning & {
   fileContext?: ContextBase
   models: { id: string; images?: boolean; preferred: boolean; label: string; contextWindow?: number; defaultWindow?: boolean }[]
   roomCount?: number
+  recent?: HistorySource['recent']
   rooms: Conversation[]
   media?: import("../../../smbot/src/personal-assistant/attachments").Media[]
   artifacts?: Artifact[]
@@ -202,6 +208,7 @@ export function usePersonalAssistant(member: Member | undefined, openSettings: (
   }
 }
 
+export type AssistantOpening = ReturnType<typeof createOpeningRequest<Space | { requiresPhrase: true }>>
 export type WorkspaceProps = Member & {
   linkedRoom?:string
   briefRequest?: string
@@ -218,6 +225,21 @@ function AssistantDialog({ trigger, mode, ...props }: Omit<WorkspaceProps, 'mode
 }) {
   const title = useRef<HTMLHeadingElement>(null)
   const layout = useAssistantWindow(mode)
+  const [opening] = useState(() => createOpeningRequest<Space | { requiresPhrase: true }>())
+  const opened = mode !== null
+  const { username, linkedRoom } = props
+  useLayoutEffect(() => {
+    if (!opened) return
+    const focus = linkedRoom ?? readDrafts(username).pending?.room ?? lastAssistantRoom(username)
+    opening.start(JSON.stringify([username, focus]), async signal => {
+      const result = await api<Space | { requiresPhrase: true }>('POST', url, { action: 'open', username, focus, includeRecent: true }, { signal })
+      if (!signal.aborted && 'rooms' in result && result.rooms.some(r => r.messages.some(m => m.role === 'assistant'))) {
+        replyContentChunk.prefetch()
+      }
+      return result
+    })
+    return opening.cancel
+  }, [opened, username, linkedRoom, opening])
   return <Dialog modal={false} open={mode !== null} onOpenChange={open => { if (!open) props.close() }}>
     <DialogContent showCloseButton={false} returnFocusTo={() => trigger.current ?? document.querySelector('[data-slot="sidebar-trigger"]')}
       className="assistant-window flex transition-colors translate-x-0 translate-y-0 flex-col overflow-hidden sm:max-w-[calc(100%-2rem)]"
@@ -233,7 +255,7 @@ function AssistantDialog({ trigger, mode, ...props }: Omit<WorkspaceProps, 'mode
       }}>
       <DialogDescription className="sr-only">个人对话、记忆和文件。拖动标题移动窗口，拖动四边或四角调整大小，也可以使用方向键。双击标题栏切换全屏。</DialogDescription>
       <Suspense fallback={<><DialogTitle>超级助理</DialogTitle><Skeleton role="status" aria-label="加载对话" className="flex-1" /></>}>
-        <Workspace key={props.username} {...props} mode={mode ?? 'floating'} title={title} layoutControls={layout} />
+        <Workspace key={props.username} opening={opening} {...props} mode={mode ?? 'floating'} title={title} layoutControls={layout} />
       </Suspense>
       {layout.handles}
     </DialogContent>

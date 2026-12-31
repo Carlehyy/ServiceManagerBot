@@ -62,7 +62,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
   updateDrafts: (update: (current: Record<string, string>) => Record<string, string>) => Record<string, string>
 }) {
   const {
-    agentsRef, conversationsRef, updateConversations, selectionRef, updateSelection, selectedConversation, selectedAgent, selectedConversationId,
+    openingSnapshot, snapshotKey, agentsRef, conversationsRef, updateConversations, selectionRef, updateSelection, selectedConversation, selectedAgent, selectedConversationId,
     setMobileChatOpen, setFocusOnOpen, workspaceLoading, workspaceError, setRefreshError, setAgents, positionsRef, commitPositions, ensurePositions,
     readVersionsRef, reportRead, conversationVersionsRef, saveConversation, updateConversationStatus, updateConversationReply, applyConversationRefresh,
   } = workspace
@@ -320,7 +320,8 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     async function load(): Promise<void> {
       try {
         await loadFreshEmployeeSnapshot({
-          load: () => loadDigitalEmployeeConversationSnapshot(snapshotId, controller.signal),
+          load: () => openingSnapshot.take(snapshotKey(snapshotId), controller.signal)
+            ?? loadDigitalEmployeeConversationSnapshot(snapshotId, controller.signal),
           version: () => conversationVersionsRef.current.get(snapshotId) ?? 0,
           knownLastReplyId: () => conversationsRef.current.find(item => item.id === snapshotId)?.lastReplyId,
           cancelled: () => cancelled,
@@ -368,7 +369,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       controller.abort()
       if (snapshotInFlightRef.current === snapshotToken) snapshotInFlightRef.current = null
     }
-  }, [messagesReload, selectedConversationId, updateConversationStatus, workspace.snapshotRevision])
+  }, [messagesReload, selectedConversationId, updateConversationStatus, workspace.snapshotRevision, openingSnapshot, snapshotKey])
 
   // A change notification may have been consumed just before the snapshot request failed.
   useEffect(() => {

@@ -1,5 +1,7 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { ROUTE_PAGES, chunk, chunkPrefetchInFlight, prefetchRoute, prefetchWorkspaceChunks, routeChunks, sidebarChunk } from './route-chunks'
+import { ROUTE_PAGES, assistantWorkspaceChunk, prefetchAssistant, chunk, chunkPrefetchInFlight, prefetchRoute, prefetchWorkspaceChunks, routeChunks, sidebarChunk } from './route-chunks'
 import { ROUTE_TABS } from './router'
 // Vite 的 raw 导入：只读接线源码，不执行 App（它会请求登录态）。
 import loginSource from '../pages/Login.tsx?raw'
@@ -16,6 +18,16 @@ describe('分包预取', () => {
     page.prefetch()
     page.prefetch()
     await tick()
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('预取完成后第一帧就渲染最新属性，切换账号不复用旧页面', async () => {
+    const load = vi.fn(async () => ({ default: ({ name }: { name: string }) => createElement('p', null, name) }))
+    const page = chunk(load)
+    page.prefetch()
+    await tick()
+    expect(renderToStaticMarkup(createElement(page.Component, { name: 'one' }))).toBe('<p>one</p>')
+    expect(renderToStaticMarkup(createElement(page.Component, { name: 'two' }))).toBe('<p>two</p>')
     expect(load).toHaveBeenCalledTimes(1)
   })
 
@@ -56,6 +68,17 @@ describe('分包预取', () => {
       expect(typeof routeChunks[path].prefetch, path).toBe('function')
       expect((ROUTE_PAGES[path] as { $$typeof?: symbol }).$$typeof, path).toBeDefined()
     }
+  })
+
+  it('仅在网络允许时为超级助理预取代码', () => {
+    const warm = vi.spyOn(assistantWorkspaceChunk, 'prefetch').mockImplementation(() => {})
+    try {
+      prefetchAssistant({ saveData: true })
+      prefetchAssistant({ effectiveType: '2g' })
+      expect(warm).not.toHaveBeenCalled()
+      prefetchAssistant({ effectiveType: '4g' })
+      expect(warm).toHaveBeenCalledTimes(1)
+    } finally { warm.mockRestore() }
   })
 
   it('进入工作区前同时预取当前地址对应的页面分包和侧栏分包', () => {

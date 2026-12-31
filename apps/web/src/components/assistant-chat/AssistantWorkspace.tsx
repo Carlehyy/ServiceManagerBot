@@ -16,7 +16,6 @@ import { Spinner } from '@/components/spinner'
 import { DecisionSlot } from '@/pages/admin/smart-routing/decisionSlot'
 import { ChatNoticeSlot, transcriptSpace } from '@/pages/admin/smart-routing/ChatNoticeSlot'
 import { isStrategyIntent } from '@/pages/admin/smart-routing/smartRoutingFlow'
-import { StrategyPlan } from '@/pages/admin/smart-routing/StrategyPlan'
 import { AssistantCat } from '../assistant-cat'
 import { AssistantPreview, usePreviewDock } from '../assistant-artifacts'
 import { useAssistantEntrance, type useAssistantWindow } from '../assistant-window'
@@ -25,7 +24,7 @@ import { AssistantSession } from '../assistant-session'
 import { FollowUps, Remove } from '../assistant-learning'
 import { ComputerDialog } from '../computer-actions'
 import { ChatNotices } from '../assistant-chat-replies'
-import type { Space, WorkspaceProps } from '../personal-assistant'
+import type { AssistantOpening, Space, WorkspaceProps } from '../personal-assistant'
 import { autoSelection, pictureCount, followImages, type Selection } from './documentSelection'
 import { Attachment } from '@/components/uistacks/attachment'
 import { accepted, encodeFile, kind, MediaTray, mediaUrl, imageFile, pastedFiles } from './AssistantFiles'
@@ -46,6 +45,7 @@ import { editDraft, readDrafts, reconcileDrafts, saveDrafts } from '@/lib/assist
 import { lastAssistantRoom, rememberAssistantRoom, restoreAssistantRoom } from '@/lib/assistantRoom'
 import { recoverAssistantTurn, type SendingTurn } from '@/lib/assistantTurn'
 
+const StrategyPlan = lazy(() => import('@/pages/admin/smart-routing/StrategyPlan').then(m => ({ default: m.StrategyPlan })))
 const AssistantItems = lazy(() => import('../assistant-items').then(m => ({ default: m.AssistantItems })))
 const DocumentIntake = lazy(() => import('./DocumentIntake'))
 const url = '/api/personal-assistant'
@@ -71,7 +71,8 @@ function WindowAction({ label, icon: Icon, onClick, disabled }: {
   </Tooltip>
 }
 
-export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, displayName, assistantName, openSettings, mode, setMode, title, close, status, track, layoutControls, origin, refreshStatus }: WorkspaceProps & {
+export default function Workspace({ opening, linkedRoom, briefRequest, clearBriefRequest, username, displayName, assistantName, openSettings, mode, setMode, title, close, status, track, layoutControls, origin, refreshStatus }: WorkspaceProps & {
+  opening: AssistantOpening
   title: React.RefObject<HTMLHeadingElement | null>; layoutControls: ReturnType<typeof useAssistantWindow>
 }) {
   const full = mode === 'full'
@@ -234,7 +235,10 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    api<Space | { requiresPhrase: true }>('POST', url, { action: 'open', username, focus: linkedRoom ?? drafts.pending?.room ?? lastAssistantRoom(username) }, { signal })
+    const focus = linkedRoom ?? drafts.pending?.room ?? lastAssistantRoom(username)
+    const request = opening.take(JSON.stringify([username, focus]), signal)
+      ?? api<Space | { requiresPhrase: true }>('POST', url, { action: 'open', username, focus, includeRecent: true }, { signal })
+    request
       .then(next => {
         if (signal.aborted) return
         if ('requiresPhrase' in next) return setLegacy(true)
@@ -701,7 +705,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
           <div className="flex min-h-32 min-w-0 flex-1 flex-col gap-3">
             <ConversationList rooms={space.rooms} main={space.main} room={room} busy={busy} sidebar={full}
               source={space.roomCount === undefined ? undefined : {
-                username, revision: space.revision, total: space.roomCount,
+                username, revision: space.revision, total: space.roomCount, recent: space.recent,
                 visible: !minimized && (full || pane === '历史'), refresh: () => setRetry(n => n + 1),
               }}
               select={openConversation} forget={id => void submit('forget', { room: id })} />
@@ -714,10 +718,10 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
           onDrop={e => { if (e.dataTransfer.files.length) { e.preventDefault(); receive(e.dataTransfer.files) } }}
           onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); void upload(pastedFiles(Array.from(e.clipboardData.files), space.media ?? [])) } }}
           className={layout('对话') + ' assistant-thread mx-auto w-full max-w-3xl overflow-y-auto p-1'}>
-          {strategy !== undefined && <StrategyPlan initial={strategy} onClose={published => {
+          {strategy !== undefined && <Suspense fallback={<Spinner />}><StrategyPlan initial={strategy} onClose={published => {
             setStrategy(undefined)
             if (published && strategy && draft === strategy) setDraft('')
-          }} sendChat={strategy ? () => { setStrategy(undefined); send(strategy, true) } : undefined} />}
+          }} sendChat={strategy ? () => { setStrategy(undefined); send(strategy, true) } : undefined} /></Suspense>}
           {space.tasks.some(t => !t.done) && !following && <div className={'flex items-center gap-2 ' + (full ? 'lg:hidden' : '')}>
             <Button type="button" variant="ghost" size="sm" className="min-w-0 max-w-full" onClick={() => changePane('历史')}>
               待跟进 {space.tasks.filter(t => !t.done).length}

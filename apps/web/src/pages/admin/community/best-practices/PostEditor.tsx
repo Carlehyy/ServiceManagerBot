@@ -238,6 +238,8 @@ export function PostEditor({ value, onChange, onUploadingChange, emptyAction, di
   }), [])
 
   const editor = useEditor({
+    // 分包就绪后 React 仍可能暂缓提交。等挂载后再创建，避免 Tiptap 提前销毁尚未挂载的实例。
+    immediatelyRender: false,
     extensions,
     content: initialDoc,
     editorProps: {
@@ -298,15 +300,15 @@ export function PostEditor({ value, onChange, onUploadingChange, emptyAction, di
       canUndo: current.can().undo(),
       canRedo: current.can().redo(),
     } : TOOLBAR_EMPTY,
-  })
+  }) ?? TOOLBAR_EMPTY
 
   const characters = useEditorState({
     editor,
     selector: ({ editor: current }) => current ? current.storage.characterCount.characters() : 0,
-  })
+  }) ?? 0
 
   const run = (apply: (chain: ChainedCommands) => ChainedCommands) => {
-    apply(editor.chain().focus()).run()
+    if (editor && !editor.isDestroyed) apply(editor.chain().focus()).run()
   }
 
   const blockType: BlockType = toolbar.h2 ? 'h2' : toolbar.h3 ? 'h3' : 'paragraph'

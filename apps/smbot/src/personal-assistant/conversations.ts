@@ -48,11 +48,32 @@ function snippet(text: string, term: string) {
   return chartPreview(text.slice(0, start + 256), start)
 }
 
-export function conversations(doc: Workspace, history: History, query = "", start: z.infer<typeof cursor> = { offset: 0 }) {
-  const term = query.trim().toLowerCase()
+function orderedRooms(doc: Workspace) {
   const live = [...doc.rooms]
   const pin = live.findIndex(r => r.id === doc.main)
   if (pin > 0) live.unshift(...live.splice(pin, 1))
+  return live
+}
+
+function summary(r: Room) {
+  return { id: r.id, title: r.title, pending: !!(r.plan || r.pending) && !r.committing }
+}
+
+function latest(r: Room) {
+  return { ...summary(r), preview: r.messages.at(-1)?.text.slice(0, 256) ?? "" }
+}
+
+// Opening the dialog must never decrypt extra archive files. Continue at the
+// first omitted row even when the byte budget rotated a short working set.
+export function recentConversations(doc: Workspace) {
+  const items = orderedRooms(doc).slice(0, batch).map(latest)
+  const total = doc.rooms.length + (doc.archive?.length ?? 0)
+  return { items, total, next: items.length < total ? { offset: items.length } : undefined }
+}
+
+export function conversations(doc: Workspace, history: History, query = "", start: z.infer<typeof cursor> = { offset: 0 }) {
+  const term = query.trim().toLowerCase()
+  const live = orderedRooms(doc)
   const total = live.length + (doc.archive?.length ?? 0)
   const items: { id: string; title: string; preview: string; pending?: boolean; page?: number; match?: number }[] = []
   let { offset, page } = start
@@ -61,10 +82,9 @@ export function conversations(doc: Workspace, history: History, query = "", star
   while (offset < total && reads > 0 && items.length < batch) {
     const r = live[offset] ?? history.archived(doc.archive![offset - live.length]!)
     reads--
-    const row = { id: r.id, title: r.title, pending: !!(r.plan || r.pending) && !r.committing }
     if (!page) {
       if (!term || r.title.toLowerCase().includes(term)) {
-        items.push({ ...row, preview: r.messages.at(-1)?.text.slice(0, 256) ?? "" })
+        items.push(latest(r))
         offset++
         continue
       }
@@ -80,7 +100,7 @@ export function conversations(doc: Workspace, history: History, query = "", star
         if (preview) break
       }
       if (preview) {
-        items.push({ ...row, preview, page, match })
+        items.push({ ...summary(r), preview, page, match })
         break
       }
       page = page ? page - 1 : r.pages

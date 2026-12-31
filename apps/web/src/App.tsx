@@ -4,7 +4,7 @@ import { island, closeIslandStream } from '@/lib/island'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type AuthRole, type AuthUserView } from '@/lib/api'
 import { isManagedPath, routeLabel, needsAnchorNotify, normalizeRoute, BEFORE_PAGE_CHANGE, PAGE_ANCHOR_EVENT, resolveAuthorizedLocation, resolveNav, type LocationLike, type NavOutcome, type RoutePath, type WorkspaceRedirect } from '@/lib/router'
-import { ROUTE_PAGES, routeChunks, sidebarChunk } from '@/lib/route-chunks'
+import { ROUTE_PAGES, RoutePlaceholder, routeChunks, sidebarChunk } from '@/lib/route-chunks'
 import { conversationDrafts } from '@/lib/team-chat-drafts'
 import { useChatInbox } from '@/lib/team-chat'
 import type { Tab as ProjectTab } from '@/pages/admin/projects/model'
@@ -102,6 +102,7 @@ export function App() {
   const teamName = useTeamName()
   // 路由只认一级路径；页内分区（地址栏锚点去掉 #）单独记，同页切换分区不重挂页面。
   const [route, setRoute] = useState<RoutePath>(() => normalizeRoute(window.location.pathname))
+  const routeLoading = useMemo(() => <RouteLoading route={route} />, [route])
   const [section, setSection] = useState(() => window.location.hash.slice(1))
   const [projectTab, setProjectTab] = useState<ProjectTab>()
   const [webTitle, setWebTitle] = useState('')
@@ -484,15 +485,19 @@ export function App() {
             <div id="admin-main" tabIndex={-1} className={fillsWorkspace ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-y-auto ' + (route === '/todo' ? 'no-scrollbar!' : '[scrollbar-gutter:stable]')}>
               <div className={fitProjectView ? pageLayout + ' h-full' : pageLayout}>
                 {/* 用户管理页要知道当前登录账号：自己所在的一行不给重置密码与停用（规则见 PlatformUsersTable 的 accountActions）。 */}
-                <div key={route} className={fillsWorkspace || fitProjectView ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}><Suspense fallback={<RouteLoading route={route} />}>
-                  {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
-                    : route === '/todo' ? <ProjectsPage onTabChange={setProjectTab} drafts={chatDrafts} key={user.username} username={user.username} unread={chatUnread} onUnread={setChatUnread} />
-                    : route === '/personal-assistant' ? <AssistantSettingsPage username={user.username} />
-                    : route === '/user-portrait' ? <PortraitPage revision={portrait?.revision} key={user.username} username={user.username} onModels={() => navigate('/models')} />
-                    : route === '/notes' ? <NotesPage key={user.username} username={user.username} />
-                    : route === '/integrations' ? <IntegrationsPage key={user.username} username={user.username} />
-                    : isChat ? <DigitalEmployeePage noticeSlot={setWorkspaceNoticeSlot} key={user.username} username={user.username} /> : route === '/apps' ? <SharedAppsPage key={user.username} onWebTitle={setWebTitle} /> : <RoutePage />}
-                </Suspense></div>
+                <div key={route} className={fillsWorkspace || fitProjectView ? 'admin-page-enter h-full min-w-0' : 'admin-page-enter min-w-0'}>
+                  <RoutePlaceholder.Provider value={routeLoading}>
+                    <Suspense fallback={routeLoading}>
+                      {route === '/admin/users' ? <PlatformUsersPage currentUsername={user.username} />
+                        : route === '/todo' ? <ProjectsPage onTabChange={setProjectTab} drafts={chatDrafts} key={user.username} username={user.username} unread={chatUnread} onUnread={setChatUnread} />
+                        : route === '/personal-assistant' ? <AssistantSettingsPage username={user.username} />
+                        : route === '/user-portrait' ? <PortraitPage revision={portrait?.revision} key={user.username} username={user.username} onModels={() => navigate('/models')} />
+                        : route === '/notes' ? <NotesPage key={user.username} username={user.username} />
+                        : route === '/integrations' ? <IntegrationsPage key={user.username} username={user.username} />
+                        : isChat ? <DigitalEmployeePage noticeSlot={setWorkspaceNoticeSlot} key={user.username} username={user.username} /> : route === '/apps' ? <SharedAppsPage key={user.username} onWebTitle={setWebTitle} /> : <RoutePage />}
+                    </Suspense>
+                  </RoutePlaceholder.Provider>
+                </div>
               </div>
             </div>
             {user.role === 'user' && (

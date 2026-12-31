@@ -1,11 +1,8 @@
-import { lazy, type ComponentType, type ElementType, type LazyExoticComponent } from 'react'
+import { createContext, createElement, lazy, memo, useContext, useEffect, useState, type ComponentProps, type ReactNode, type ComponentType, type ElementType } from 'react'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Button } from '@/components/ui/button'
 import { MOBILE_LOGIN } from '@/lib/mobile-access'
 import { normalizeRoute, type RoutePath } from '@/lib/router'
-
-/** 已发起过的预取：同一加载函数只预取一次；预取失败则允许下次再试。 */
-const started = new Set<unknown>()
 
 /** 正在进行的预取数量：预取失败不该触发整页刷新（见 main.tsx 对 vite:preloadError 的处理）。 */
 let inFlight = 0
@@ -15,22 +12,59 @@ export function chunkPrefetchInFlight(): boolean {
   return inFlight > 0
 }
 
-/**
- * 页面级懒加载的统一入口：Component 交给 Suspense 渲染，prefetch 只下载不渲染。
- * 两者共用同一个加载函数，提前下载过的分包在真正渲染时不再等待。
- * 泛型放在组件类型上（与 React.lazy 一致），页面的 props 才能原样保留。
- */
-export function chunk<C extends ComponentType<any>>(load: () => Promise<{ default: C }>): { Component: LazyExoticComponent<C>; prefetch: () => void } {
-  return {
-    Component: lazy(load),
-    prefetch: () => {
-      if (started.has(load)) return
-      started.add(load)
-      inFlight += 1
-      // 预取只是提前下载：失败不打扰用户，真正渲染时会按原逻辑再试一次。
-      void load().catch(() => { started.delete(load) }).finally(() => { inFlight -= 1 })
-    },
+/** 代码下载、按需渲染共用同一份模块。失败不缓存，下次真正打开时可重试。 */
+function lazyChunk<C extends ComponentType<any>>(load: () => Promise<{ default: C }>) {
+  let loaded: C | undefined
+  let pending: Promise<{ default: C }> | undefined
+  function download() {
+    return pending ??= load().then(module => {
+      loaded = module.default
+      return module
+    }).catch(error => {
+      pending = undefined
+      throw error
+    })
   }
+  function prefetch() {
+    if (pending) return
+    inFlight += 1
+    void download().catch(() => {}).finally(() => { inFlight -= 1 })
+  }
+  // 首次挂载前已下载完就能直接渲染。挂载后保持类型不变，以免丢失子组件状态。
+  const Lazy = lazy(() => pending ? pending.catch(download) : download())
+  const Component = memo(function LazyComponent(props: ComponentProps<C>) {
+    const [Page] = useState(() => loaded ?? Lazy)
+    return createElement(Page, props)
+  })
+  return { Component, prefetch, download, current: () => loaded }
+}
+
+export const RoutePlaceholder = createContext<ReactNode>(null)
+
+/**
+ * 首次切页时，分包下载完成就替换占位，避免外层 Suspense 继续保留已无必要的骨架。
+ * 预取和点击共享一次下载。只记住代码，不保留页面实例或账号数据。
+ */
+export function chunk<C extends ComponentType<any>>(load: () => Promise<{ default: C }>, errorPage?: C) {
+  const { prefetch, download, current, Component: Retry } = lazyChunk(load)
+  const Component = memo(function RouteComponent(props: ComponentProps<C>) {
+    const placeholder = useContext(RoutePlaceholder)
+    const [Page, setPage] = useState(current)
+    const [failed, setFailed] = useState(false)
+    useEffect(() => {
+      if (Page) return
+      let active = true
+      void download().then(
+        module => { if (active) setPage(() => module.default) },
+        () => { if (active) setFailed(true) },
+      )
+      return () => { active = false }
+    }, [Page])
+    // 预取失败时走原来的懒加载路径，保留过期分包的刷新与错误处理。
+    if (failed) return createElement(errorPage ?? Retry, props)
+    return Page ? createElement(Page, props) : placeholder
+  })
+  return { prefetch, Component }
 }
 
 function routePrefetch<P extends string>(chunks: Record<P, { prefetch: () => void }>): (path: P) => void {
@@ -48,10 +82,14 @@ function DashboardLoadError() {
 
 // 页面级懒加载：按路由分包，首屏只加载当前页面代码，降低首屏 JS 体积。
 // 侧栏含全局搜索和助理入口。登录后再与当前路由并行加载，保留壳层宽度，避免正文跳动。
-export const sidebarChunk = chunk(() => import('@/components/app-sidebar').then(m => ({ default: m.AppSidebar })))
+export const sidebarChunk = lazyChunk(() => import('@/components/app-sidebar').then(m => ({ default: m.AppSidebar })))
+
+export const assistantWorkspaceChunk = lazyChunk(() => import('@/components/assistant-chat/AssistantWorkspace'))
+// 已确认有历史回复时，提前下载渲染器，与聊天工作区并行。空对话不下载。
+export const replyContentChunk = lazyChunk(() => import('@/components/ai-content/AIContent').then(m => ({ default: m.AIContent })))
 
 export const routeChunks = {
-  '/map': chunk(() => import('@/pages/admin/dashboard/DashboardPage').catch(() => ({ default: DashboardLoadError }))),
+  '/map': chunk(() => import('@/pages/admin/dashboard/DashboardPage'), DashboardLoadError),
   '/digital-employee': chunk(() => import('@/pages/admin/digital-employee/DigitalEmployeePage').then(m => ({ default: m.DigitalEmployeePage }))),
   '/todo': chunk(() => import('@/pages/admin/projects/ProjectsPage')),
   '/notes': chunk(() => import('@/pages/admin/notes/NotesPage')),
@@ -88,9 +126,18 @@ export const prefetchRoute = routePrefetch(routeChunks)
 
 type Connection = { saveData?: boolean; effectiveType?: string }
 
+function canPrefetch(connection?: Connection) {
+  return !connection?.saveData && connection?.effectiveType !== 'slow-2g' && connection?.effectiveType !== '2g'
+}
+
+/** 只有真正打开才读取工作区数据。 */
+export function prefetchAssistant(connection = (navigator as Navigator & { connection?: Connection }).connection) {
+  if (canPrefetch(connection)) assistantWorkspaceChunk.prefetch()
+}
+
 /** 只在登录表单开始输入后预热。扫码完成前没有目标页，节流网络直接等实际导航。 */
 export function prefetchWorkspaceChunks(pathname: string, connection = (navigator as Navigator & { connection?: Connection }).connection): void {
-  if (pathname === MOBILE_LOGIN || connection?.saveData || connection?.effectiveType === 'slow-2g' || connection?.effectiveType === '2g') return
+  if (pathname === MOBILE_LOGIN || !canPrefetch(connection)) return
   prefetchRoute(normalizeRoute(pathname))
   sidebarChunk.prefetch()
 }

@@ -2,16 +2,15 @@ import { EmployeeAvatar } from '../digital-employee/EmployeeAvatar'
 import { Badge } from '@/components/reui/badge'
 import { Frame, FrameHeader, FrameTitle, FramePanel } from '@/components/reui/frame'
 import { MessageCircle, Monitor, Cpu, BotMessageSquare } from 'lucide-react'
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CalendarDays, Copy, ChevronDown, ChevronRight, CircleAlert, MessageCircleQuestion, MonitorOff } from 'lucide-react'
-import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import { toast } from 'sonner'
 import { botApi } from '@/lib/botApi'
 import { copyText } from '@/lib/clipboard'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
-import { OverviewPanel, Stripe } from './WorkspaceOverview'
+import type { TrendPoint } from './AssistantTrend'
+import { OverviewPanel } from './WorkspaceOverview'
 import { Button } from '@/components/ui/button'
-import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetFooter, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -88,22 +87,12 @@ export function AssistantMetrics({ counts }: { counts: Parameters<typeof metrics
   </dl>
 }
 
-function Trend({ series }: { series: Pick<ActivitySummary['series'][number], 'label' | 'complete' | 'failed' | 'interrupted'>[] }) {
-  const pattern = useId()
-  return <ChartContainer config={chart} className="aspect-auto h-44 w-full" aria-label="所选日期内每天完成、失败和中断的对话轮次">
-    <BarChart accessibilityLayer data={series}>
-      <defs>
-        <Stripe id={pattern} color="var(--color-complete)" />
-      </defs>
-      <CartesianGrid vertical={false} strokeDasharray="3 3" />
-      <XAxis dataKey="label" axisLine={false} tickLine={false} minTickGap={12} />
-      <YAxis allowDecimals={false} axisLine={false} tickLine={false} width={34} tickCount={4} />
-      <ChartTooltip isAnimationActive={false} content={<ChartTooltipContent />} />
-      {Object.keys(chart).map(key => <Bar key={key} dataKey={key} stackId="turns" fill={key === 'complete' ? `url(#${pattern})` : `var(--color-${key})`}
-        background={key === 'complete' ? { fill: 'var(--muted)', radius: 5 } : false}
-        radius={4} maxBarSize={36} isAnimationActive={false} />)}
-    </BarChart>
-  </ChartContainer>
+const AssistantTrend = lazy(() => import('./AssistantTrend'))
+
+function Trend({ series }: { series: TrendPoint[] }) {
+  return <Suspense fallback={<Skeleton role="status" aria-label="正在加载对话趋势" className="h-44 w-full" />}>
+    <AssistantTrend series={series} chart={chart} />
+  </Suspense>
 }
 
 function ActivityPeriod({ activity }: { activity: ReturnType<typeof useAssistantActivity> }) {
