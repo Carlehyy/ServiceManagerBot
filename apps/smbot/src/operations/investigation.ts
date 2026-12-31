@@ -1,5 +1,5 @@
 import { strategies, type Synthesis } from "./synthesis.js"
-import { distribution, lanes, type EvidenceRow, type Population } from "./effect.js"
+import { distribution, independent, recurrence, lanes, type EvidenceRow, type Population } from "./effect.js"
 
 export interface Scope extends Population {
   id: string
@@ -78,7 +78,7 @@ function playbook(g: Guided) {
       g.test +
         " 对照受理后撤权、恢复前主动关闭和写入后回执迟到。撤权或关闭时零写入，仍需续办时先确认授权及已有结果。",
     ]
-  if (s === "failed" || s.startsWith("check-任务未达成"))
+  if (s.startsWith("failed") || s.startsWith("check-任务未达成"))
     return [
       "定位首次失败的阶段，区分调度未送达、执行端已受理、执行后回写失败。",
       "若目标已生效，仅回执丢失，直接重跑会重复写入。需先对照幂等标识与最终状态。",
@@ -107,9 +107,8 @@ export function investigate(g: Guided) {
   const a = g.cases.length,
     b = g.controls.length
   const all = [...g.cases, ...g.controls, ...g.unknown]
-  const owners = new Set(g.cases.map((r) => r.ref.owner)).size
-  const days = new Set(g.cases.map((r) => Math.floor((r.ref.at + 28800000) / 86400000))).size
-  const recurring = a >= 3 && (owners > 1 || days >= 2)
+  const repetition = recurrence(g)
+  const { recurring } = repetition
   const conditions = axes
     .flatMap(([name, match, probe], index) => {
       const supporting = g.cases.filter(match).length,
@@ -137,21 +136,24 @@ export function investigate(g: Guided) {
       levels.set(r.environment, cell)
     }
   const environments = [...levels.values()].sort((x, y) => y.cases - x.cases)
+  const matched = environments.reduce((n, e) => n + (e.controls ? e.cases : 0), 0)
+  const matchedControls = independent(g.controls.filter((r) => levels.get(r.environment)?.cases)).length
   const credible =
     recurring &&
-    b >= 2 &&
+    matched === a &&
+    matchedControls >= 2 &&
+    !g.unknown.length &&
     strongest &&
     strongest.unexplained === 0 &&
-    strongest.counter === 0 &&
-    environments.some((e) => e.cases && e.controls)
+    strongest.counter === 0
   const direct =
     g.signal === "receipt" &&
     g.source === "超级助理" &&
     g.cases.every((r) => r.profile.directClaim && r.profile.accepted)
   return {
-    recurring,
-    owners,
-    days,
+    ...repetition,
+    matched,
+    matchedControls,
     distribution: distribution(g),
     conditions,
     strongest,
@@ -171,7 +173,11 @@ export function investigate(g: Guided) {
       !b ? "缺同场景对照" : null,
       g.unknown.length ? "部分任务缺少可判结果" : null,
       !recurring ? "尚未形成跨成员或跨日重复" : null,
-      !environments.some((e) => e.cases && e.controls) ? "执行环境没有重叠" : null,
+      repetition.independent < a ? "同会话短时重复仅计一次独立证据" : null,
+      matched < a ? "有发现缺少同环境对照" : null,
+      matchedControls < 2 ? "同环境独立对照不足两项" : null,
+      strongest?.counter ? "对照组存在相同条件的反例" : null,
+      strongest?.unexplained ? "候选条件不能解释所有发现" : null,
       !strongest ? "未发现可区分两组的结构条件" : null,
     ].filter((s): s is string => !!s),
     repairable: direct,
@@ -235,7 +241,11 @@ export function taskBook(
       d.days +
       " 个自然日。" +
       d.strength +
-      "。",
+      "。独立发现 " +
+      d.independent +
+      " 项，有同环境对照的发现 " +
+      d.matched +
+      " 项。可见差异仅用于设计实验，不能证明因果。",
     c
       ? c.name +
         "在发现组 " +

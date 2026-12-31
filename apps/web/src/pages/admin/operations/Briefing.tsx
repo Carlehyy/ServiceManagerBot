@@ -353,15 +353,19 @@ export function Briefing({
               <span className="block">
                 {a.paused ? 'AI 分析已暂停' : auto.groupLimit ? '跨案例 AI · ' + auto.status : auto.status}
                 {auto.groupLimit > 0 &&
-                  ' · 今日完成 ' + auto.completed + ' 组，发现共性 ' + auto.confirmed + ' 组'}
+                  ' · 今日完成 ' + auto.completed + ' 组，模型建议合并 ' + auto.confirmed + ' 组'}
                 {auto.lastGroup ? ' · 最近综合成功 ' + time(auto.lastGroup) : ''}
               </span>
             )}
             {brief.readyAt ? '最近扫描 ' + time(brief.readyAt) + ' · ' : ''}
-            {brief.covered === brief.total
-              ? '纳入 ' + brief.covered + ' 条业务记录'
-              : '已纳入 ' + brief.covered + ' / ' + brief.total + ' 条记录'}
-            {brief.separated > 0 && ' · 已分开统计 ' + brief.separated + ' 条测试与验收记录'}
+            业务候选 {brief.total} 条 · 纳入 {brief.covered} 条（已做单案分析 {brief.analyzed} 条） · 共性问题 {brief.items.filter(i=>i.recurring).length} 项
+            <span className="block">
+              已分开统计 · 明确测试与验收 {brief.separated} 条 · 来源待核 {brief.uncertain} 条
+              {brief.concealed > 0 && ' · 遮盖 ' + brief.concealed + ' 条'}
+              {brief.inactive > 0 && ' · 等待、取消、已停止或替代 ' + brief.inactive + ' 条'}
+            </span>
+            {a.groups && <span className="block">当前证据下 AI 已综合 {brief.evaluated} 组，其中 {brief.rejected} 组不支持合并</span>}
+            {brief.firstAt && brief.lastAt && <span className="block">纳入记录时间 {time(brief.firstAt)} 至 {time(brief.lastAt)}</span>}
             {notices.length > 0 ? ' · ' + notices.length + ' 项重要变化' : ''}
             {a.model && a.pending > 0 && ' · 单案排队 ' + a.pending + ' 条'}
             {!auto.warning && limited ? ' · ' + limit : !a.model && !a.unavailable ? ' · 本地分析' : ''}

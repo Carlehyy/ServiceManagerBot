@@ -54,13 +54,14 @@ async function health(port) {
   } catch { throw new PilotError('本机后台健康检查失败，请核对服务和监听端口。') }
 }
 
-async function verify(baseDir, pilot, port) {
+async function verify(baseDir, pilot, port, live) {
   const { checkPilot, readPilot, readPilotRuntime } = await import('../dist/smbot/personal-assistant/folder-pilot.js')
   const { checkPilotBindings } = await import('../dist/smbot/personal-assistant/folder-pilot-bindings.js')
   async function inspect() {
     let runtime
     try {
       runtime = readPilotRuntime(baseDir, pilot, port)
+      if (live && runtime.liveCheck !== 1) throw new PilotError('请先在维护窗口升级并重启原服务，再执行真实目录读写验证。')
       volume(pilot.root, false, runtime)
       await health(port)
       const current = readPilot(baseDir)
@@ -79,11 +80,28 @@ async function verify(baseDir, pilot, port) {
   await probe(pilot)
   const after = await inspect()
   ensure(before.run === after.run && before.count <= after.count, '核验期间服务或绑定发生变化，请重新验证。')
+  if (live && (before.count !== 2 || after.count !== 2)) {
+    console.log('待确认 两次实际目录绑定核对分别为 ' + before.count + '/2、' + after.count + '/2。未补建目录，未执行真实目录读写验证。')
+    return 2
+  }
   if (after.count < 2) {
     console.log('待确认 实际目录绑定 ' + after.count + '/2。请核对是否为旧版尚未使用的目录。曾有数据时先核对备份，未自动补建。')
     return 2
   }
-  console.log('PASS 实际目录绑定 2/2，两个成员的原件、暂存和回收站目录各自独立。未读取文件内容。')
+  if (!live) {
+    console.log('PASS 实际目录绑定 2/2，两个成员的原件、暂存和回收站目录各自独立。未读取文件内容。')
+    return 0
+  }
+  try {
+    const { verifyLivePilot } = await import('../dist/smbot/personal-assistant/folder-pilot-live.js')
+    if (readPilotRuntime(baseDir, pilot, port).run !== after.run) throw Error()
+    verifyLivePilot(baseDir, pilot)
+  } catch {
+    throw new PilotError('真实目录读写验证未通过。请核对服务版本、目录绑定、权限及测试文件清理情况。')
+  }
+  const final = await inspect()
+  ensure(final.run === after.run && final.count === 2, '真实目录验证期间服务或绑定发生变化，请重新核对。')
+  console.log('PASS 实际目录绑定 2/2，同一运行实例。两个成员目录分别写入同名测试文件并读回本人内容，交叉使用对方版本读取、编辑、移入回收站均被拒绝。测试文件已清理。未模拟真实成员登录。')
   return 0
 }
 
@@ -173,21 +191,21 @@ export async function configurePilot(action, baseDir, ask, uiPort = 3111) {
   }
   ensure(active, '未配置双人试用或已封存。')
   ensure(!readPilot(baseDir, true), '检测到未完成的封存或恢复，请先执行撤销。')
-  if (action === 'verify') return verify(baseDir, active, uiPort)
+  if (action === 'verify' || action === 'verify-live') return verify(baseDir, active, uiPort, action === 'verify-live')
   checkPilot(baseDir, active)
   volume(active.root, false)
   console.log('PASS 本地双人配置、身份、目录和 ACL（' + active.mode + '）。尚未核验运行中的实例。')
 }
 
 async function main() {
-  const direct = process.argv[2] === 'verify'
+  const direct = process.argv[2] === 'verify' || process.argv[2] === 'verify-live'
   const input = direct ? undefined : createInterface({ input: process.stdin, output: process.stdout })
   const ask = async message => (await input.question(message)).trim()
   try {
-    const actions = ['enable', 'verify', 'check', 'disable', 'test']
+    const actions = ['enable', 'verify', 'check', 'disable', 'test', 'verify-live']
     const action = process.argv[2] ?? actions[Number(await ask(
-      '1 开通或恢复   2 无人值守隔离验证   3 检查本地配置   4 撤销试用   5 离线自测\n请选择：')) - 1]
-    ensure(actions.includes(action), '请选择 1 至 5。')
+      '1 开通或恢复   2 无人值守隔离验证   3 检查本地配置   4 撤销试用   5 离线自测   6 真实目录读写验证（创建并清理测试文件）\n请选择：')) - 1]
+    ensure(actions.includes(action), '请选择 1 至 6。')
     if (action === 'test') {
       const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(SMBOT_|ACP_PREVIEW_)/i.test(k)))
       const result = spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', 'apps/smbot/tests/assistant-folder',

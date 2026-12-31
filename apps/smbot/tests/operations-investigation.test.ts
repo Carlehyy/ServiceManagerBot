@@ -91,3 +91,15 @@ it("runs each playbook over independent group sizes and guarantees a test and a 
   g.cases.forEach((r) => (r.profile.directClaim = true))
   expect(taskBook(g, "abc")).toContain("修复任务书")
 })
+
+it("混杂环境、缺判和同会话重试不支撑强归因", () => {
+  const g = scenario(4)
+  for (const r of g.controls) r.profile.delegated = false
+  expect(investigate(g).strength).not.toBe("组内差异有支持")
+  g.unknown = []
+  expect(investigate(g).strength).toBe("组内差异有支持")
+  g.cases[0]!.environment = "v2"
+  expect(investigate(g)).toMatchObject({ matched: 3, strength: "现象线索" })
+  for (const r of g.cases) Object.assign(r.profile, { thread: "t", pattern: "p" })
+  expect(investigate(g)).toMatchObject({ independent: 2, recurring: false })
+})

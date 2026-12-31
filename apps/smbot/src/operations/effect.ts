@@ -9,6 +9,8 @@ export type EvidenceRow = {
   signature: string
   elapsed?: number
   profile: {
+    thread?: string
+    pattern?: string
     rework: boolean
     delivery: boolean
     limited: boolean
@@ -226,3 +228,31 @@ export function evaluate(g: Population, w: Watch, now: number, partial = false) 
   }
 }
 export type EffectReport = ReturnType<typeof evaluate>
+
+// A rapid repeat in the same conversation may be a retry. Keep every row for
+// audit and rate calculations, but use one representative for corroboration.
+export function independent<T extends EvidenceRow>(rows: T[]) {
+  const latest = new Map<string, number>()
+  return [...rows]
+    .sort(byTime)
+    .reverse()
+    .filter((r) => {
+      if (!r.profile.thread || !r.profile.pattern) return true
+      const key = hash([r.ref.owner, r.profile.thread, r.profile.pattern])
+      const at = latest.get(key)
+      if (at !== undefined && at - r.ref.at <= 30 * 60000) return false
+      latest.set(key, r.ref.at)
+      return true
+    })
+}
+export function recurrence(g: Population) {
+  const distinct = independent(g.cases)
+  const owners = new Set(distinct.map((r) => r.ref.owner)).size
+  const days = new Set(distinct.map((r) => Math.floor((r.ref.at + 28800000) / day))).size
+  return {
+    independent: distinct.length,
+    owners,
+    days,
+    recurring: distinct.length >= 3 && (owners > 1 || days >= 2),
+  }
+}

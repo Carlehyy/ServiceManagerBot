@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, parse, resolve } from "node:path"
+import type { DatabaseSync } from "node:sqlite"
 import type { FolderChange, FolderEntry, FolderResult } from "./folder-contract.js"
 import {
   allowExtension, changed, checkBytes, denied, digest, directory, fold, locate, MiB,
@@ -28,9 +29,21 @@ function stamp(item: Item) {
   return item.entry.version
 }
 
+// An I/O error or a busy workspace must never count as a rejected foreign version.
+export class FolderVersionRefused extends TurnError {
+  constructor(readonly operation: "read" | "edit" | "trash") {
+    super(operation === "edit" ? "目录或文件不可用，请刷新后重试。" : "文件或目录已变化，请刷新后重新选择。")
+  }
+}
+
+interface PilotRun {
+  db: DatabaseSync
+  stage: (file: string, target: string, write: () => void) => void
+}
+
 export class FolderStore {
   private readonly index: FolderIndex
-  constructor(root: string, member: number, owner: string) {
+  constructor(root: string, member: number, owner: string, private readonly probe?: PilotRun) {
     try {
       if (!Number.isSafeInteger(member) || member <= 0 || !owner?.trim() || !isAbsolute(root) ||
           resolve(root) === parse(root).root) denied()
@@ -38,10 +51,10 @@ export class FolderStore {
       // macOS temp directories commonly begin with the system alias /var.
       const base = process.platform === "darwin" && /^\/(var|tmp)\//.test(root)
         ? join(realpathSync("/" + root.split("/")[1]), ...root.split("/").slice(2)) : resolve(root)
-      this.index = directory(base, () => new FolderIndex(base, member, digest(owner)), true)
+      this.index = directory(base, () => new FolderIndex(base, member, digest(owner), probe?.db), !probe)
     } catch (error) { throw problem(error) }
   }
-  close() { this.index.db.close() }
+  close() { if (!this.probe) this.index.db.close() }
 
   private guarded<T>(fn: () => T): T {
     try {
@@ -92,7 +105,9 @@ export class FolderStore {
         this.index.remember(item, bytes)
         return bytes
       }
-      return this.index.snapshot(path, version, item) ?? changed()
+      const previous = this.index.snapshot(path, version, item)
+      if (!previous) throw new FolderVersionRefused("read")
+      return previous
     })
   }
   versions(path: string) {
@@ -162,14 +177,18 @@ export class FolderStore {
     if (op === "create") return this.publish(tree, path, change.data)
     const source = locate(tree, path)
     if (op === "edit") {
-      if (!textFile(path) || source?.entry.directory || !this.index.known(path, change.version)) return denied()
+      if (!textFile(path) || source?.entry.directory) return denied()
+      if (!this.index.known(path, change.version)) throw new FolderVersionRefused("edit")
       if (!source || source.entry.version !== change.version) {
         if (!source) this.destination(tree, path)
         return this.conflict(tree, path, change.data)
       }
       return this.publish(tree, path, change.data, source)
     }
-    if (!source || stamp(source) !== change.version) return changed()
+    if (!source || stamp(source) !== change.version) {
+      if (op === "trash" && source) throw new FolderVersionRefused(op)
+      return changed()
+    }
     if (op === "trash") return this.hide(source)
     if (op !== "copy" && op !== "move") return denied()
     const dest = change.destination
@@ -261,7 +280,9 @@ export class FolderStore {
     return directory(dirname(target), () => {
       let claimed = false, installed = false
       try {
-        writeFileSync(file, data, { flag: "wx", flush: true, mode: 0o600 })
+        const write = () => writeFileSync(file, data, { flag: "wx", flush: true, mode: 0o600 })
+        if (this.probe) this.probe.stage(file, target, write)
+        else write()
         const staged = lstatSync(file, { bigint: true })
         if (original) {
           // Never overwrite a path. Claim the checked original, then publish
@@ -295,7 +316,7 @@ export class FolderStore {
         return { entry: item.entry }
       } finally {
         if (claimed && !installed && unused(target)) relocate(backup, target, () => {})
-        rmSync(file, { force: true })
+        if (!this.probe) rmSync(file, { force: true })
       }
     })
   }

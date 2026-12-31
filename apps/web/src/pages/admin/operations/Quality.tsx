@@ -21,7 +21,7 @@ export function matchesQuality(r: SampleRow, value: string) {
   if (value === '未标注') return !q
   if (value === '诊断需改进') return axes.some(([key]) => q?.audit?.[key] === '需改进')
   if (value === '缺少必查线索') return !!q?.missing.length
-  return q?.result === value || !!r.indicators?.includes(value)
+  return q?.result === value || (!r.exercise && !!r.indicators?.includes(value))
 }
 const ratio = (n: number, total: number) =>
   total ? n + ' / ' + total + ' · ' + Math.round((n / total) * 100) + '%' : '暂无样本'
@@ -38,7 +38,7 @@ export function QualityPanel({
   const labelled = rows.flatMap((r) => (r.quality ? [r.quality] : []))
   const scored = labelled.filter((q) => q.result !== '待分析')
   const paired = scored.filter((q) => q.delta)
-  const signals = [...new Set(rows.flatMap((r) => r.indicators ?? []))]
+  const signals = [...new Set(rows.flatMap((r) => r.exercise ? [] : r.indicators ?? []))]
   const count = (key: string) => rows.filter((r) => matchesQuality(r, key)).length
   const required = scored.filter((q) => q.signals.length)
   const evaluated = scored.filter((q) => q.audit)

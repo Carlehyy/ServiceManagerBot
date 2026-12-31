@@ -13,9 +13,25 @@ function windows() {
   const basic = api.func("int __stdcall GetFileInformationByHandleEx(void *, int, _Out_ void *, uint32_t)")
   const change = api.func("int __stdcall SetFileInformationByHandle(void *, int, void *, uint32_t)")
   const close = api.func("int __stdcall CloseHandle(void *)")
+  const mutex = api.func("void * __stdcall CreateMutexW(void *, int, str16)")
+  const wait = api.func("uint32_t __stdcall WaitForSingleObject(void *, uint32_t)")
+  const release = api.func("int __stdcall ReleaseMutex(void *)")
   const pointerSize = ffi.sizeof("void *")
   const invalid = (1n << BigInt(8 * pointerSize)) - 1n
   return {
+    // Coordinate a local operator in another Windows session with each whole
+    // storage operation. Never wait on the server's event loop.
+    acquire(index: string) {
+      const handle = mutex(null, 0, "Global\\SMBot.Folder." + index)
+      if (!handle) throw Error()
+      const result = wait(handle, 0)
+      if (result !== 0) {
+        if (result === 0x80) release(handle) // WAIT_ABANDONED also transfers ownership.
+        close(handle)
+        throw Error()
+      }
+      return () => { release(handle); close(handle) }
+    },
     checkVolume(path: string) {
       const root = parse(path).root
       const name = Buffer.alloc(128)
@@ -41,6 +57,10 @@ function windows() {
         changed: times.readBigInt64LE(24),
         inode: (BigInt(data.readUInt32LE(44)) << 32n) | BigInt(data.readUInt32LE(48)),
         release() { close(file) },
+        removeFile() {
+          // FileDispositionInfo targets the verified handle even if a path changes.
+          if (directory || !move || !change(file, 4, Buffer.from([1]), 1)) throw Error()
+        },
         rename(destination: string) {
           // FileRenameInfo with ReplaceIfExists=FALSE and a fully qualified
           // destination. Rename the verified object, not a second path lookup.

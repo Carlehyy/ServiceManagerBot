@@ -51,6 +51,8 @@ function candidates(s: Snapshot, r: Entry, semantic: boolean) {
     const rows = related(s, v.id)
     if (viewState(v, rows) === "重评未复现") continue
     const e = mainFinding(rows)
+    if (rows.some((x) => (x.parent ? s.entries.get(x.parent) : x)?.profile?.exercise !== r.profile?.exercise))
+      continue
     const d = e?.finding
     if (
       !d ||
@@ -86,7 +88,12 @@ function candidates(s: Snapshot, r: Entry, semantic: boolean) {
 const retryMinutes = [1, 2, 30, 120, 480, 1440]
 const signalVersion = 2
 function needsAnalysis(r: Entry, s: Snapshot, active?: Selection, semantic = false) {
-  if (r.concealed || r.parent || (r.profile?.exercise && !r.recheck)) return false
+  if (
+    r.concealed ||
+    r.parent ||
+    ((r.profile?.exercise || r.profile?.failure === "已确认停止") && !r.benchmark)
+  )
+    return false
   if (!r.checked) return true
   if (semantic) return !!active && r.recheck === active.id && canRun(r, s)
   // Only retry inconclusive, unreviewed assessments on their original provider.
@@ -284,7 +291,8 @@ export class Operations {
   }
   private valid(s: Snapshot, entry: Entry, context?: ReturnType<typeof contextFor>) {
     const next = s.entries.get(entry.key)
-    if (next?.signature !== entry.signature) return false
+    if (next?.signature !== entry.signature || next.profile?.exercise !== entry.profile?.exercise)
+      return false
     if (!context) return true
     const evidence = this.evidence(next)
     return !!evidence && hash(context) === hash(contextFor(this.ledger.sources, s, next, evidence))
@@ -334,6 +342,7 @@ export class Operations {
       if (
         !r ||
         r.recheck ||
+        r.profile?.exercise ||
         r.mode !== "脱敏语义" ||
         r.issue ||
         r.manual ||
@@ -763,7 +772,14 @@ export class Operations {
     const rows = entries.filter((r) => r.ref.at >= now - days * day)
     const issues = [...s.reviews.values()]
       .flatMap((v) => {
-        const all = related(s, v.id)
+        const all = related(s, v.id).filter(
+          (e) =>
+            !automatic(v) ||
+            e.manual ||
+            (!(e.parent ? s.entries.get(e.parent) : e)?.profile?.exercise &&
+              (e.parent ? s.entries.get(e.parent) : e)?.profile?.failure !== "已确认停止"),
+        )
+        if (!all.length) return []
         const subset = all.filter((r) => !r.positive && r.ref.at >= now - days * day)
         if (!subset.length && !v.change) return []
         const r = mainFinding(all)
@@ -816,6 +832,7 @@ export class Operations {
       search: { total: Number(search.n), empty: Number(search.empty) },
       samples: rows.map((r) => ({
         exercise: r.profile?.exercise,
+        exerciseReason: r.profile?.exerciseReason,
         key: r.key,
         at: r.ref.at,
         source: r.ref.source,

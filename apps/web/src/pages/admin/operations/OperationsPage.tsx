@@ -33,7 +33,7 @@ import { Settings } from './Settings'
 
 const tabs = ['改进事项', '使用与需求', '运行健康']
 const conclusion = (r: SampleRow) =>
-  r.concealed ? '已遮盖' : r.requested ? '待重评' : verdictLabel(r.verdict)
+  r.exercise ? (r.exercise === '来源待核' ? r.exercise : '明确测试与验收') : r.concealed ? '已遮盖' : r.requested ? '待重评' : verdictLabel(r.verdict)
 const all = '全部来源'
 function issueParam() {
   return new URLSearchParams(window.location.search).get('issue') ?? ''
@@ -215,8 +215,9 @@ export default function OperationsPage() {
           130,
           (r) => (
             <div className="grid justify-items-start gap-1">
-              {r.exercise && <Badge variant="outline">{r.exercise}样本</Badge>}
-              <Status value={conclusion(r)} />
+              {r.exercise && <Badge variant="outline">{r.exercise}</Badge>}
+              {r.exerciseReason && <span className="text-xs text-muted-foreground">{r.exerciseReason}</span>}
+              <Status value={r.exercise ? verdictLabel(r.verdict) : conclusion(r)} />
               {r.quality && (
                 <span className="text-xs text-muted-foreground">
                   {r.quality.result}

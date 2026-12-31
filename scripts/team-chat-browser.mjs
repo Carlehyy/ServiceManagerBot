@@ -73,22 +73,63 @@ try {
   await log.getByText(/不应重复上一条/).waitFor()
   assert.equal(await log.getByText(/快速连续输入/).count(), 1)
   assert(await node.evaluate(n => n.isConnected))
-  const tools = page.getByRole('group', { name: '会话工具' })
+  const search = page.getByRole('button', { name: '搜索聊天记录' })
+  const menu = page.getByRole('button', { name: '会话操作' })
   for (const name of ['搜索聊天记录', '查找文件', '成员资料']) {
-    await tools.getByRole('button', { name }).click()
+    if (name === '搜索聊天记录') await search.click()
+    else {
+      await menu.click()
+      await page.getByRole('menuitem', { name }).click()
+    }
     await page.getByRole('dialog').getByRole('heading', { name }).waitFor()
     await page.keyboard.press('Escape')
     await page.getByRole('dialog').waitFor({ state: 'hidden' })
   }
-  // Reply while an earlier page of a distant search result is still loading.
   await page.unroute('**/api/team-chat/messages')
+  // Simulate a second device advancing the inbox faster than this device can read.
+  const sendElsewhere = async text => {
+    const response = await page.request.post(origin + '/api/team-chat/send', {
+      headers: { origin }, data: { viewer: account[1], peer, clientId: randomUUID(), text },
+    })
+    assert(response.ok())
+  }
+  const held = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let reads = 0
+  await page.route('**/api/team-chat/messages', async route => {
+    if (++reads !== 1) return route.continue()
+    const response = await route.fetch()
+    held.resolve()
+    await release.promise
+    await route.fulfill({ response }).catch(() => {})
+  })
+  await sendElsewhere('弱网第一条')
+  await Promise.race([held.promise, pause(15000, null, { ref: false }).then(() => assert.fail('No incremental read'))])
+  await sendElsewhere('弱网第二条')
+  await page.waitForResponse('**/api/team-chat/inbox')
+  await page.waitForResponse('**/api/team-chat/inbox')
+  release.resolve()
+  assert.equal(reads, 1, 'An inbox update interrupted the in-flight message page')
+  await log.getByText(/弱网第二条/).waitFor()
+  assert.equal(await log.getByText(/弱网第一条/).count(), 1)
+  await page.unroute('**/api/team-chat/messages')
+
+  // The latest id will not advance again. Losing one page must not stall the chat.
+  await page.route('**/api/team-chat/messages', route => route.abort(), { times: 1 })
+  await text.fill('断线时保留草稿')
+  await sendElsewhere('恢复后可见')
+  await page.getByText('消息加载失败', { exact: true }).waitFor()
+  await log.getByText(/恢复后可见/).waitFor()
+  assert.equal(await text.inputValue(), '断线时保留草稿')
+  await text.fill('')
+  // Reply while an earlier page of a distant search result is still loading.
   for (let i = 1; i <= 115; i++) {
     const response = await page.request.post(origin + '/api/team-chat/send', {
       headers: { origin }, data: { viewer: account[1], peer, clientId: randomUUID(), text: '历史记录 ' + i },
     })
     assert(response.ok())
   }
-  await tools.getByRole('button', { name: '搜索聊天记录' }).click()
+  await search.click()
   const drawer = page.getByRole('dialog')
   await drawer.getByLabel('搜索消息或文件名').fill('历史记录 10')
   await drawer.getByText('历史记录 10', { exact: true }).click()
@@ -110,9 +151,9 @@ try {
   await cancelled
   assert.equal(await log.getByText(/历史记录 1$/).count(), 0)
   await page.setViewportSize({ width: 390, height: 844 })
-  assert(await tools.isHidden())
+  assert(await search.isVisible())
   assert.equal(await log.evaluate(n => getComputedStyle(n).scrollbarWidth), 'none')
-  await page.getByRole('button', { name: '会话操作' }).click()
+  await menu.click()
   await page.getByRole('menuitem', { name: '查找文件' }).waitFor()
   await page.keyboard.press('Escape')
   assert.deepEqual(errors, [])
