@@ -13,7 +13,14 @@ const restricted = /(?:没(?:有)?(?:让|要|叫|要求|同意|授权)|不是(?:
 const direct = /不(?:再|用|予|做|去|要|对外|直接|实际|自动|允许|继续)*(?:建(?!议)|创建|新建|新增|添加|写|改|动|删|更新|保存|提交|执行|操作|调用|运行|发(?!生|现|票)|外发|通知|转发|指派|分派|派单|委派|委托|交给|留档|记入|登记|派给|调整|标为|标记|结单|关单|关闭|完结|同步到)/u
 const previewOnly = /(?:只|仅)(?:需|要|做|供|限)?(?:查|读|看|拟|起草|草拟|整理|分析|预览|列出|提供建议|给建议|改文案|修改文案|改措辞|写草稿)|仅供(?:内部|参考)|未经.{0,10}(?:确认|同意|批准)|确认前|批准前/u
 
+// Normalize only the adverb at a request or device boundary. In “这部分别删除”
+// the same two characters cross a word boundary and 别 is still a prohibition.
+function forNegation(clause: string) {
+  return clause.replace(/(^|电脑上?|主机上?|设备上?|◇上?)(请你?|请?帮我)?(先|再|然后)?分别/gu, "$1$2$3逐一")
+}
+
 function forbidden(clause: string) {
+  clause = forNegation(clause)
   if (direct.test(clause)) return true
   const marker = restricted.exec(clause)
   if (!marker) return false
@@ -38,8 +45,8 @@ function projectAction(clause: string) {
 
 export function actionScope(subject: string): Scope {
   const text = subject.replace(/\s+/gu, m => m.includes("\n") ? "。" : "")
-  if (noTools.test(text)) return "none"
   const clauses = text.split(separators)
+  if (clauses.some(c => noTools.test(forNegation(c)))) return "none"
   if (clauses.some(c => stop.test(c) || c.endsWith("作废"))) return "read"
   const denied = clauses.filter(forbidden)
   if (!denied.length) {

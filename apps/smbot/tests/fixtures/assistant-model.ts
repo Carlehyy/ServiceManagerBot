@@ -355,7 +355,16 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
       return rows.map(m => m.from + " · " + m.text).join("\n") || "没有符合条件的私聊。"
     }
   }
-  const step = chatStep() ?? routing() ?? eventAnswer() ?? replyExample(text) ?? (text === "展示 Markdown 示例" ? [
+  function computerBatch() {
+    if (text !== "在「测试甲」和「测试乙」电脑上，分别在各自主目录创建 batch.txt，内容为单独一行 BOTH。请为两台电脑各自生成并执行命令。") return
+    if (!result) return { name: "list_computers", args: {} }
+    if (!last.content.startsWith("[")) return "请查看两台电脑的操作结果。"
+    const computers = JSON.parse(last.content) as { id: string; name: string }[]
+    return computers.filter(d => ["测试甲", "测试乙"].includes(d.name)).map(d => ({
+      name: "prepare_command", args: { host: d.id, command: "echo BOTH > batch.txt" },
+    }))
+  }
+  const step = computerBatch() ?? chatStep() ?? routing() ?? eventAnswer() ?? replyExample(text) ?? (text === "展示 Markdown 示例" ? [
     "## 本周进展", "", "**已完成** 2 个事项。", "",
     "- 复核交付", "- 归档记录", "",
     "| 项目 | 进度 |", "| --- | --- |", "| 验收 | 100% |", "",

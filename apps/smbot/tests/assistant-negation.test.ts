@@ -97,3 +97,16 @@ it("只查询后模型口头要求确认时不能冒充系统变更卡，保留�
 it.each(["还没验收，不要把它标为完成。", "请勿关闭工单。", "任务不结单。"])("验收前的状态限制不允许变更 %s", text => {
   expect(turnScope(text, [])).toBe("read")
 })
+
+it("分别向多台电脑下达同一任务，保留句中真正的禁止要求", () => {
+  const prefix = "在「办公甲」和「办公乙」电脑上，"
+  const task = "分别在各自主目录创建 batch.txt"
+  expect(turnScope(prefix + task + "。请为两台电脑各自生成并执行命令。", [])).toBe("normal")
+  expect(requestedClauses(task)).toBe(task)
+  expect(turnScope("在两台电脑上分别执行脚本", [])).toBe("normal")
+  expect(turnScope(prefix + "请分别在电脑上运行命令", [])).toBe("normal")
+  for (const deny of ["别执行命令", "这部分别删除", "请分别列出文件，别执行命令", "分别检查但先别执行命令"]) {
+    expect(turnScope(prefix + deny, [])).toBe("read")
+  }
+  expect(turnScope(prefix + "分别查看，别使用工具", [])).toBe("none")
+})
