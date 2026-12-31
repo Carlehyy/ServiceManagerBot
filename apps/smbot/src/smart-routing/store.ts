@@ -859,18 +859,40 @@ export class SmartRoutingStore {
 
   // 仅改变调度顺序。本人决定后的判断和执行可提前一分钟，原接收时间和过期规则不变。
   // 系统委派说明不打断续办。新消息或结果到达后即恢复普通顺序。
-  nextAccepted(excludedOwners: readonly number[], analyzing: readonly number[] = []): PendingRun | null {
-    const slots = analyzing.map(() => "?").join(",")
-    const independent = analyzing.length ? ` AND (r.owner_id NOT IN (${slots}) OR (
-      r.agent_id='@personal' AND c.phase='plan' AND NOT EXISTS (
-        SELECT 1 FROM sr_items busy WHERE busy.owner_id=i.owner_id AND busy.status='running' AND (
-          busy.id=i.id OR (busy.key_id IS i.key_id AND busy.source=i.source AND busy.thread_id=i.thread_id)
-          OR EXISTS (SELECT 1 FROM sr_inbox a JOIN sr_inbox b ON a.task=b.task AND a.owner=b.owner
-            WHERE a.item=i.id AND b.item=busy.id AND a.owner=i.owner_id)
-        )
-      )))` : ""
-    const idleFirst = analyzing.length ? `r.owner_id IN (${slots}),` : ""
-    const clause = excludedOwners.length ? ` AND r.owner_id NOT IN (${excludedOwners.map(() => "?").join(",")})` : ""
+  nextAccepted(excludedOwners: readonly number[], capacity?: {
+    analyzing: readonly number[]; computers: readonly number[]; canAnalyze: boolean; canWork: boolean
+  }): PendingRun | null {
+    // Filter before LIMIT so a busy computer cannot hide a runnable plan (or vice versa).
+    const args: number[] = []
+    const owners = (ids: readonly number[]) => {
+      args.push(...ids)
+      return "(" + ids.map(() => "?").join(",") + ")"
+    }
+    const plan = "(r.agent_id='@personal' AND coalesce(c.phase,'execute')='plan')"
+    const computer = "(r.agent_id<>'@personal' AND coalesce(c.phase,'execute')='execute')"
+    let clause = excludedOwners.length ? ` AND r.owner_id NOT IN ${owners(excludedOwners)}` : ""
+    let idleFirst = ""
+    if (capacity) {
+      const { analyzing, computers, canAnalyze, canWork } = capacity
+      if (!canAnalyze) clause += ` AND NOT ${plan}`
+      if (!canWork) clause += ` AND ${plan}`
+      if (computers.length) clause += ` AND (r.owner_id NOT IN ${owners(computers)} OR ${plan})`
+      if (analyzing.length) clause += ` AND (r.owner_id NOT IN ${owners(analyzing)} OR ${plan} OR ${computer})`
+      const busy = [...new Set([...analyzing, ...computers])]
+      if (busy.length) {
+        // Start from the small set of live runs, not each member's entire item history.
+        clause += ` AND NOT EXISTS (
+          SELECT 1 FROM smart_routing_runs live INDEXED BY idx_sr_runs_status
+          JOIN sr_items other ON other.id=live.item_id
+          WHERE live.status='running' AND live.owner_id=i.owner_id AND (
+            other.id=i.id OR (other.key_id IS i.key_id AND other.source=i.source AND other.thread_id=i.thread_id)
+            OR EXISTS (SELECT 1 FROM sr_inbox a JOIN sr_inbox b ON a.task=b.task AND a.owner=b.owner
+              WHERE a.item=i.id AND b.item=other.id AND a.owner=i.owner_id)
+          )
+        )`
+        idleFirst = `r.owner_id IN ${owners(busy)},`
+      }
+    }
     const row = statement(
       this.db,
       `SELECT r.item_id, r.rule_json, r.id, r.owner_id, r.agent_id, r.attention,
@@ -884,11 +906,11 @@ export class SmartRoutingStore {
       JOIN smart_routing_events e ON e.owner_id=r.owner_id AND e.id=(
         SELECT event_ref FROM smart_routing_runs WHERE item_id=i.id ORDER BY rowid DESC LIMIT 1)
       WHERE r.status='accepted' AND NOT EXISTS(SELECT 1 FROM sr_task_ops WHERE owner=r.owner_id AND state='pending' AND
-        (item=i.id OR task IN (SELECT task FROM sr_inbox WHERE owner=r.owner_id AND channel=coalesce(i.key_id,'') AND source=i.source AND thread=i.thread_id))) ${clause} ${independent}
+        (item=i.id OR task IN (SELECT task FROM sr_inbox WHERE owner=r.owner_id AND channel=coalesce(i.key_id,'') AND source=i.source AND thread=i.thread_id))) ${clause}
       ORDER BY ${idleFirst} r.received_at - CASE WHEN r.attention='urgent' THEN ? WHEN (
         SELECT kind FROM sr_history WHERE item_id=i.id AND kind<>'system' ORDER BY seq DESC LIMIT 1
       )='answer' THEN ? ELSE 0 END, r.received_at, r.rowid LIMIT 1`,
-    ).get(...excludedOwners, ...analyzing, ...analyzing, DECISION_PRIORITY_MS * 2, DECISION_PRIORITY_MS) as Record<string, unknown> | undefined
+    ).get(...args, DECISION_PRIORITY_MS * 2, DECISION_PRIORITY_MS) as Record<string, unknown> | undefined
     if (!row) return null
     const event = parseEvent(String(row.payload_json))
     const snapshot = parseRule(text(row.rule_json))

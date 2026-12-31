@@ -1,7 +1,7 @@
 /**
  * 智能路由运行时：受理、排队、执行与注意力策略（内存库 + 假执行器，不起服务、不连助手）。
  * 覆盖：普通完成不打扰、需要处理/失败才生成待办、silent 规则保留办理入口、执行前复核、暂停与未命中、
- * 重复事件不重复执行、同一账号串行、服务停止时在途运行记为中断。
+ * 重复事件不重复执行、同一账号电脑助手串行、服务停止时在途运行记为中断。
  */
 import { InferenceError } from "../src/model-config/inference-error.js"
 import { eventBrief, personalLead } from "../src/personal-assistant/routing.js"
@@ -56,13 +56,13 @@ class FakeExecutor implements RoutingExecutor {
 const done = (summary = "已处理") => async () => ({ text: JSON.stringify({ status: "completed", summary }) })
 const needsAttention = async () => ({ text: JSON.stringify({ status: "needs_attention", summary: "需要选值班人", options: ["今天", "明天"] }) })
 
-function world(options: { projects?:ReturnType<typeof projectService>; runTimeoutMs?: number; personal?: import("../src/smart-routing/runtime.js").SmartRoutingRuntimeOptions["personal"]; agents?: ManagedAgent[]; behavior?: (input: RoutingExecutorInput) => Promise<{ text: string }>; presence?: (hosts: readonly ManagedAgent["host"][]) => HostPresence } = {}) {
+function world(options: { maxActive?: number; projects?:ReturnType<typeof projectService>; runTimeoutMs?: number; personal?: import("../src/smart-routing/runtime.js").SmartRoutingRuntimeOptions["personal"]; agents?: ManagedAgent[]; behavior?: (input: RoutingExecutorInput) => Promise<{ text: string }>; presence?: (hosts: readonly ManagedAgent["host"][]) => HostPresence } = {}) {
   const agents = new Map((options.agents ?? [makeAgent(OWNER)]).map(agent => [agent.id, agent]))
   const store = new SmartRoutingStore(null)
   const executor = new FakeExecutor(options.behavior ?? done())
   const runtime = createSmartRoutingRuntime(store, {
     registry: { catalog: () => ({ status: "ready" as const, agents }), open: () => { throw new Error("测试里不应打开真实连接") } },
-    projects:options.projects,executor,
+    maxActive:options.maxActive,projects:options.projects,executor,
     personal: options.personal,
     runTimeoutMs: options.runTimeoutMs,
     presence: options.presence,
@@ -385,7 +385,7 @@ describe("智能路由运行时", () => {
     expect(w.executor.calls).toHaveLength(1)
   })
 
-  it("同一账号同时只跑一条，别的账号不受影响", async () => {
+  it("同一账号的电脑助手同时只跑一条", async () => {
     let release = () => {}
     const gate = new Promise<void>(resolve => { release = resolve })
     const w = world({ agents: [makeAgent(OWNER), makeAgent(OTHER)], behavior: async () => { await gate; return { text: JSON.stringify({ status: "completed", summary: "完成" }) } } })
@@ -1274,7 +1274,7 @@ it.each(["仅模型", "改目录"])("建会话期间核对执行环境，不覆�
   expect(prompt).toHaveBeenCalledOnce()
 })
 
-it.each(["原样", "无关配置", "调用期间无关变化", "更换主模型", "同槽更换服务", "配置未确认", "身份变更"])("并发时直派先执行，超级助理在出队和续办时检查原授权：%s", async mode => {
+it.each(["原样", "无关配置", "调用期间无关变化", "更换主模型", "同槽更换服务", "配置未确认", "身份变更"])("单名额下直派先执行，超级助理在出队和续办时检查原授权：%s", async mode => {
   const dir = mkdtempSync(path.join(tmpdir(), "event-lead-"))
   rmDirs.push(dir)
   seedAssistantModel(dir, OWNER)
@@ -1297,7 +1297,7 @@ it.each(["原样", "无关配置", "调用期间无关变化", "更换主模型"
     return { text: JSON.stringify({ action: "ask", reason: "请决定", options: ["核对", "暂缓"] }) }
   })
   const projects = tracking()
-  const w = world({ projects, behavior: needsAttention, personal: id => {
+  const w = world({ maxActive: 1, projects, behavior: needsAttention, personal: id => {
     const agent = lead(id)
     return agent && { ...agent, infer }
   } })
@@ -1677,4 +1677,136 @@ it.each(["升级","语义纠正","连续失败","撤销授权"] as const)("主�
     expect(run?.status).toBe("completed")
     expect(card?.brief?.evidence[0]?.quote).toContain("培训")
   }
+})
+
+// Hold both kinds of downstream calls open. Overlap must be observable without
+// relying on a fast response, simulated latency or a particular order of arrival.
+describe("同一成员的混合投递", () => {
+  function mixed(maxActive?: number) {
+    let release!: () => void
+    let releaseAcp!: () => void
+    const plans = new Promise<void>(resolve => { release = resolve })
+    const acp = new Promise<void>(resolve => { releaseAcp = resolve })
+    const w = world({
+      maxActive, agents: [makeAgent(OWNER), makeAgent(OTHER), makeAgent(OTHER + 1)],
+      behavior: async () => { await acp; return needsAttention() },
+      personal: () => ({
+        id: "@personal", name: "个人助理", fingerprint: "model",
+        async infer(_, _signal, topic) {
+          if (!topic) return { text: "仅讨论" }
+          await plans
+          return { text: JSON.stringify({ action: "ask", reason: "请核对范围", options: ["继续", "暂缓"] }) }
+        },
+      }),
+    })
+    enable(w, [rule({ keyword: "ARCH" })])
+    w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled: true, agentId: "@personal" })
+    const send = (title: string, thread_id = title) => w.runtime.ingest(OWNER, { ...event(title), title, thread_id }).id
+    const status = (id: string) => w.store.getRun(OWNER, id)?.status
+    return { ...w, send, status, releaseAcp, release: () => { release(); releaseAcp() } }
+  }
+
+  it.each([true, false])("两条独立分诊与一条直派同时开始，仍可讨论，第二条直派仅等电脑（直派先到 %s）", async directFirst => {
+    const w = mixed()
+    try {
+      const ids = (directFirst ? ["ARCH1", "fee", "scope"] : ["fee", "scope", "ARCH1"]).map(t => w.send(t))
+      const next = w.send("ARCH2")
+      const third = w.send("plan3")
+      expect(ids.map(w.status)).toEqual(["running", "running", "running"])
+      expect([w.status(next), w.status(third)]).toEqual(["accepted", "accepted"])
+      await expect(w.runtime.consult(OWNER, "@personal", "解释依据")).resolves.toBe("仅讨论")
+      w.releaseAcp()
+      await vi.waitFor(() => expect(w.status(next)).toBe("completed"))
+      expect(w.status(third)).toBe("accepted")
+      expect(w.executor.calls).toHaveLength(2)
+    } finally { w.release() }
+  })
+
+  it.each([true, false])("同一线索跨规则仍串行，后面的无关消息能绕过（直派先到 %s）", async directFirst => {
+    const w = mixed()
+    try {
+      const first = w.send(directFirst ? "ARCH1" : "scope", "same")
+      const following = w.send(directFirst ? "fee" : "ARCH2", "same")
+      const independent = w.send(directFirst ? "independent" : "ARCH3")
+      expect([first, following, independent].map(w.status)).toEqual(["running", "accepted", "running"])
+      w.release()
+      expect((await settle(w.store, following))?.status).toBe("completed")
+    } finally { w.release() }
+  })
+
+  it("跨线索绑定同一任务不会重入，其他任务可以先分析", async () => {
+    const w = mixed()
+    try {
+      const first = w.send("ARCH1")
+      // Restore two queued records with different thread IDs but one saved project task.
+      const next = { ...event("bound"), title: "bound", thread_id: "different" }
+      const snapshot = w.store.assistant(OWNER)
+      const second = w.store.accept({ ownerId: OWNER, event: next, digest: "bound", enabled: true, rule: null,
+        revision: w.store.settings(OWNER).revision, agentName: "个人助理", fingerprint: "model",
+        supervisor: { agentId: "@personal", name: "个人助理", fingerprint: "model", revision: snapshot.revision } })
+      expect(w.store.db.prepare("UPDATE sr_inbox SET task='shared' WHERE run IN (?,?)").run(first, second.id).changes).toBe(2)
+      expect(w.status(w.send("another"))).toBe("running")
+      expect(w.status(second.id)).toBe("accepted")
+    } finally { w.release() }
+  })
+
+  it("跨成员仍至多两条电脑执行，已占满时独立分诊可以开始，预览不能绕过占用", async () => {
+    const w = mixed()
+    try {
+      const send = (owner: number) => {
+        const saved = w.store.saveRules(owner, [rule({ agentId: makeAgent(owner).id })], w.store.settings(owner).revision)
+        w.store.saveEnabled(owner, true, saved.revision)
+        return w.runtime.ingest(owner, event("shared")).id
+      }
+      w.send("ARCH1")
+      send(OTHER)
+      const queued = send(OTHER + 1)
+      expect(w.executor.calls).toHaveLength(2)
+      expect(w.store.getRun(OTHER + 1, queued)?.status).toBe("accepted")
+      expect(w.status(w.send("scope"))).toBe("running")
+      await expect(w.runtime.consult(OWNER, w.agent.id, "核对")).rejects.toMatchObject({ code: "agent_busy" })
+      expect(w.status(w.send("fee"))).toBe("running")
+      await expect(w.runtime.consult(OWNER, "@personal", "解释")).rejects.toMatchObject({ code: "agent_busy" })
+      w.releaseAcp()
+      await vi.waitFor(() => expect(w.store.getRun(OTHER + 1, queued)?.status).toBe("completed"))
+    } finally { w.release() }
+  })
+
+  it("显式并发上限覆盖默认值，队首释放后补位", async () => {
+    const w = mixed(2)
+    try {
+      const ids = ["ARCH1", "scope", "fee"].map(t => w.send(t))
+      expect(ids.map(w.status)).toEqual(["running", "running", "accepted"])
+      w.releaseAcp()
+      await vi.waitFor(() => expect(w.status(ids[2]!)).toBe("running"))
+    } finally { w.release() }
+  })
+})
+
+it.each(["电脑", "金豆"])("客户回复只依据本人决定和事实写稿，正文不带操作限制或依据 · %s", async route => {
+  const projects = tracking()
+  const prompts: string[] = []
+  const body = "您好，已收到您将试用期延长14天的申请。产品部门尚未审批，烦请补充试用反馈表，谢谢！"
+  const answer = "先索取反馈表。给客户拟一条礼貌回复，说明审批状态。只起草不发送，不承诺时限或结果。"
+  const reply = async (prompt: string) => {
+    prompts.push(prompt)
+    if (prompts.length === 1) return route === "电脑" ? needsAttention()
+      : { text: JSON.stringify({ action: "ask", reason: "是否补充材料", options: ["索取反馈表", "直接复核"] }) }
+    return { text: JSON.stringify({ status: "completed", summary: body, evidence: "客户申请延长14天，产品部门尚未审批" }) }
+  }
+  const w = world({ projects, behavior: input => reply(input.prompt),
+    personal: () => ({ id: "@personal", name: "金豆", fingerprint: "model", infer: reply }) })
+  enable(w, route === "电脑" ? [rule()] : [])
+  w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled: true, agentId: "@personal" })
+  await settle(w.store, w.runtime.ingest(OWNER, { ...event(), body: "客户申请试用期延长14天，尚未审批，缺反馈表。" }).id)
+  expect(w.store.notices(OWNER).delivered).toHaveLength(0)
+  w.runtime.answer(OWNER, w.store.listAttention(OWNER, 1).items[0]!.id, answer)
+  await vi.waitFor(() => expect(w.store.notices(OWNER).delivered).toHaveLength(1))
+  expect(prompts).toHaveLength(2)
+  expect(prompts[0]).not.toContain("无法承诺")
+  expect(prompts[1]).toContain(answer)
+  expect(prompts[1]).toMatch(/客户.{0,22}申请.{0,16}获批/u)
+  expect(prompts[1]).toMatch(/不承诺.{0,35}无法承诺/u)
+  const task = projects.access(OWNER).workspace().projects[0]!.tasks[0]!.id
+  expect(projects.access(OWNER).versions(task, {}).items).toMatchObject([{ body }])
 })
