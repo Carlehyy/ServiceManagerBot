@@ -24,7 +24,7 @@ export function EmployeeQuickInputTable({ items, saving, actions, sorting }: Tab
     {
       id: 'position', header: '序号',
       meta: { headerClassName: 'w-14 text-center', cellClassName: 'text-center text-muted-foreground tabular-nums' },
-      cell: ({ row }) => '#' + (row.index + 1),
+      cell: ({ row }) => row.index + 1,
     },
     {
       id: 'title', header: '标题',

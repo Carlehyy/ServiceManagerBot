@@ -58,7 +58,7 @@ function SortableQuickInputRow({ item, position, disabled, children }: {
         className="cursor-grab touch-none active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50">
         <GripVertical aria-hidden />
       </Button>
-      <span aria-hidden className="min-w-6 flex-1 text-center text-xs font-medium tabular-nums">#{position}</span>
+      <span aria-hidden className="min-w-6 flex-1 text-center text-xs font-medium tabular-nums">{position}</span>
     </div>
     <div className="flex min-w-0 flex-col gap-0.5">
       <span className="truncate text-sm font-medium">{item.title}</span>

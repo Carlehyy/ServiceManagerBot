@@ -35,7 +35,7 @@ describe('桌面快捷内容表格', () => {
     expect(rendered).toHaveLength(12)
     for (const [index, item] of ordered.entries()) {
       expect(rendered[index]).toContain('data-row-id="' + item.id + '"')
-      expect(rendered[index]).toContain('>#' + (index + 1) + '<')
+      expect(rendered[index]).toContain('>' + (index + 1) + '<')
       expect(rendered[index]).toContain('>' + item.content + '<')
       expect(rendered[index]).toContain('操作-' + item.id + '-' + index)
     }
