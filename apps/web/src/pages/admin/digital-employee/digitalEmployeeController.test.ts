@@ -8,6 +8,7 @@ import {
   employeeConversationFromSearch,
   resolveEmployeeEntry,
   employeeConversationNeedsSnapshot,
+  employeeDeliveryRevision,
   employeeDraftKey,
   employeeDraftsKey,
   employeeMessagePreview,
@@ -329,4 +330,15 @@ it('迟到的会话列表可以更新摘要，但不能覆盖已同步的模型�
   const delayed = conversation({ settingsAt: 100, model: 'one', thought: 'high', preview: '新摘要' })
   expect(reconcileEmployeeConversations([latest], [delayed], new Set())[0])
     .toMatchObject({ settingsAt: 200, model: 'two', thought: 'low', preview: '新摘要' })
+})
+
+describe('会话交付物刷新', () => {
+  it('切换时旧消息、空列表和已知历史回复共用一次请求，新回复与状态变化仍刷新', () => {
+    const current = conversation({ lastReplyId: 'a1' })
+    const opening = employeeDeliveryRevision(current, undefined)
+    expect(employeeDeliveryRevision(current, message({ id: 'old', conversationId: 'c2' }))).toBe(opening)
+    expect(employeeDeliveryRevision(current, message())).toBe(opening)
+    expect(employeeDeliveryRevision(current, message({ id: 'a2' }))).not.toBe(opening)
+    expect(employeeDeliveryRevision({ ...current, status: 'running' }, message())).not.toBe(opening)
+  })
 })

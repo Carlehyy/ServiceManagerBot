@@ -3,6 +3,14 @@ import { splitAttachments, splitQuote } from './employeeAttachments'
 import type { DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
 import type { ReadPositions } from './employeeInbox'
 
+/** 交付物随会话状态和最终回复刷新。换会话时屏蔽上一段消息，避免清空、填入快照各刷新一次。 */
+export function employeeDeliveryRevision(conversation: DigitalEmployeeConversation | null, last: DigitalEmployeeMessage | undefined) {
+  if (!conversation) return ''
+  const reply = last?.conversationId === conversation.id && last.role === 'assistant' && last.status !== 'running'
+    ? last.id : conversation.lastReplyId
+  return [reply, conversation.status].join(':')
+}
+
 /** 浏览器里只按用户名保存会话读位置；消息正文始终只在内存里。 */
 export function employeeReadPositionsKey(username: string): string {
   return `digital-employee:read-positions:${encodeURIComponent(username)}`

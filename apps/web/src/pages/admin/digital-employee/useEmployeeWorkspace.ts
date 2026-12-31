@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createOpeningRequest } from '@/lib/opening-request'
+import { replyContentChunk } from '@/lib/route-chunks'
 import { toast } from 'sonner'
 import { island } from '@/lib/island'
 import { PAGE_ANCHOR_EVENT } from '@/lib/router'
-import { acknowledgeReply, digitalEmployeeErrorMessage, listDigitalEmployeeAgents, listDigitalEmployeeConversations, type DigitalEmployeeAgent, type DigitalEmployeeConversation, type DigitalEmployeeMessage, type EmployeeConversationStatus } from './digitalEmployeeApi'
+import { acknowledgeReply, digitalEmployeeErrorMessage, listDigitalEmployeeAgents, listDigitalEmployeeConversations, loadDigitalEmployeeConversationSnapshot, type DigitalEmployeeConversationSnapshot, type DigitalEmployeeAgent, type DigitalEmployeeConversation, type DigitalEmployeeMessage, type EmployeeConversationStatus } from './digitalEmployeeApi'
 import {
   employeeConversationFromSearch,
   resolveEmployeeEntry,
@@ -53,11 +55,25 @@ export function useEmployeeWorkspace(username: string) {
 
   const [selection, setSelectionState] = useState<EmployeeSelection>(EMPTY_EMPLOYEE_SELECTION)
   const selectionRef = useRef(selection)
+  const conversationVersionsRef = useRef(new Map<string, number>())
+  const [openingSnapshot] = useState(() => createOpeningRequest<DigitalEmployeeConversationSnapshot>())
+  useEffect(() => openingSnapshot.cancel, [openingSnapshot])
+  const snapshotKey = useCallback((id: string) =>
+    JSON.stringify([username, id, conversationVersionsRef.current.get(id) ?? 0]), [username])
   const updateSelection = useCallback((update: EmployeeSelection | ((current: EmployeeSelection) => EmployeeSelection)) => {
     const next = typeof update === 'function' ? update(selectionRef.current) : update
+    const id = next.conversationId
+    if (id !== selectionRef.current.conversationId) {
+      // 只使用名册已确认的会话，地址栏或本地历史的原始值不能直接触发下载。
+      const target = id && conversationsRef.current.find(item => item.id === id && item.agentId === next.agentId)
+      if (target) {
+        openingSnapshot.start(snapshotKey(id), signal => loadDigitalEmployeeConversationSnapshot(id, signal))
+        if (target.lastReplyId) replyContentChunk.prefetch()
+      } else openingSnapshot.cancel()
+    }
     selectionRef.current = next
     setSelectionState(next)
-  }, [])
+  }, [openingSnapshot, snapshotKey])
   const [mobileChatOpen, setMobileChatOpen] = useState(false)
   const [focusOnOpen, setFocusOnOpen] = useState(false)
 
@@ -146,7 +162,6 @@ export function useEmployeeWorkspace(username: string) {
     if (next !== current) commitPositions(next, true)
   }, [commitPositions, flushRead])
 
-  const conversationVersionsRef = useRef(new Map<string, number>())
   const touchConversation = useCallback((id: string) => {
     conversationVersionsRef.current.set(id, (conversationVersionsRef.current.get(id) ?? 0) + 1)
   }, [])
@@ -337,6 +352,8 @@ export function useEmployeeWorkspace(username: string) {
     updateConversationReply,
     applyConversationRefresh,
     snapshotRevision,
+    openingSnapshot,
+    snapshotKey,
   }
 }
 

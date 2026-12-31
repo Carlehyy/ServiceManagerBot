@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { MessageCircleMore, Minus, RotateCw } from 'lucide-react'
+import { prefetchAssistant } from '@/lib/route-chunks'
 import { AssistantCat } from '@/components/assistant-cat'
 import { Badge } from '@/components/reui/badge'
 import { Frame, FrameHeader, FramePanel, FrameTitle } from '@/components/reui/frame'
@@ -212,7 +213,8 @@ export function AssistantLauncher({ name, state, compact, mode, trigger, toggle,
   const action = offline ? '重新连接' : expanded ? '最小化' : mode === 'minimized' ? '继续对话' : '打开对话'
   const display = name || DEFAULT_ASSISTANT_NAME
   const activate = offline ? retry : toggle
-  const props = { ref: trigger, onClick: activate, 'aria-haspopup': 'dialog', 'aria-expanded': expanded,
+  const warm = () => { if (!offline && !mode) prefetchAssistant() }
+  const props = { ref: trigger, onPointerEnter: warm, onFocus: warm, onClick: activate, 'aria-haspopup': 'dialog', 'aria-expanded': expanded,
     'aria-label': '超级助理', 'aria-description': `${display}，${mood}，${message}，${action}` } as const
   const cat = <AssistantCat portrait={compact} pose={pose} />
   if (compact) return <Tooltip>

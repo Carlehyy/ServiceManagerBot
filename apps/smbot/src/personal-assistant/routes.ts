@@ -17,7 +17,7 @@ import { turnScope } from "./action-scope.js"
 import { DailyBriefs, briefAction, briefQuery } from "./briefs.js"
 import { assistantAccess, eventBrief } from "./routing.js"
 import type { SmartRoutingRuntime } from "../smart-routing/runtime.js"
-import { activate, conversations, cursor as listCursor, lookup, rotate } from "./conversations.js"
+import { activate, conversations, cursor as listCursor, lookup, recentConversations, rotate } from "./conversations.js"
 import { PracticeReview } from "./practice-review.js"
 import { attribution, trackDelivery, followUpEffect } from "./attribution.js"
 import {
@@ -96,7 +96,7 @@ const command = z.discriminatedUnion("action", [
   z.strictObject({ ...mutation, action: z.literal("page"), room: z.uuid(), index: z.int().positive() }),
   z.strictObject({ action: z.literal("conversations"), username: z.string(), revision,
     query: z.string().max(120).optional(), cursor: listCursor.optional() }),
-  z.strictObject({ action: z.literal("open"), focus, username: z.string(), phrase: z.string().min(10).max(128).optional() }),
+  z.strictObject({ action: z.literal("open"), focus, includeRecent: z.literal(true).optional(), username: z.string(), phrase: z.string().min(10).max(128).optional() }),
   z.strictObject({
     ...mutation,
     action: z.literal("choose"),
@@ -568,6 +568,7 @@ export function registerAssistant(
             revision: d.revision,
             memory: activeMemory(d),
             memories: items(d),
+            recent: cmd.action === "open" && cmd.includeRecent ? recentConversations(d) : undefined,
             roomCount: d.rooms.length + (d.archive?.length ?? 0),
             rooms: visible.map(({ pending, plan, committing, cursor, ...room }) => ({
               ...room,

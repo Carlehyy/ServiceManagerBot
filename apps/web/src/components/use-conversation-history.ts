@@ -5,21 +5,24 @@ type Cursor = { offset: number; page?: number }
 export type ConversationRow = { id: string; title: string; preview: string; pending?: boolean; page?: number; match?: number }
 type Page = { items: ConversationRow[]; next?: Cursor; total: number }
 type Results = Page & { key: string; error?: string; stale?: boolean }
-export type HistorySource = { username: string; revision: number; total: number; visible: boolean; refresh: () => void }
+export type HistorySource = { recent?: Page; username: string; revision: number; total: number; visible: boolean; refresh: () => void }
 
 export function useConversationHistory(source: HistorySource | undefined, term: string) {
   const { username, revision, visible } = source ?? {}
   const key = JSON.stringify([username, revision, term])
-  const [result, setResult] = useState<Results>()
+  // 只复用打开时同一用户、同一版本的未筛选列表。搜索和版本改变仍走原分页接口。
+  const [result, setResult] = useState<Results | undefined>(() =>
+    source?.recent && !term ? { ...source.recent, key } : undefined)
   const [request, setRequest] = useState<{ key: string; cursor?: Cursor }>()
   const loaded = useRef<{ key: string; cursor?: Cursor } | undefined>(undefined)
   const more = useRef<HTMLButtonElement>(null)
   const cursor = request?.key === key ? request.cursor : undefined
   const current = result?.key === key ? result : undefined
+  const ready = !cursor && !!current && !current.error
   const loading = !!source && (!current || (!!cursor && cursor === current.next && !current.error))
 
   useEffect(() => {
-    if (!visible || (loaded.current?.key === key && loaded.current.cursor === cursor)) return
+    if (!visible || ready || (loaded.current?.key === key && loaded.current.cursor === cursor)) return
     if (request && request.key !== key) {
       setRequest(undefined)
       return
@@ -46,7 +49,7 @@ export function useConversationHistory(source: HistorySource | undefined, term: 
       }
     }, term && !cursor ? 250 : 0)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [key, username, revision, visible, term, cursor, request])
+  }, [key, username, revision, visible, term, cursor, request, ready])
 
   const next = current?.next
   useEffect(() => {
@@ -64,5 +67,5 @@ export function useConversationHistory(source: HistorySource | undefined, term: 
     if (current?.error) setResult(next ? { ...current, error: undefined } : undefined)
     setRequest({ key, cursor: next })
   }
-  return { items: current?.items ?? [], loading, more, next, load, error: current?.error }
+  return { items: visible ? current?.items ?? [] : [], loading, more, next, load, error: current?.error }
 }

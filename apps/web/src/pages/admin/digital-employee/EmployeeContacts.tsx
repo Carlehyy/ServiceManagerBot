@@ -3,7 +3,7 @@ import { RowMenu } from '@/components/row-menu'
 import { AgentMenu } from './EmployeeMenu'
 import { exportConversation, formats } from './employeeExport'
 import { ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from '@/components/ui/context-menu'
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Archive, ArchiveRestore, ArrowLeft, Bot, ChevronDown, Download, Pencil, Pin, PinOff, Search, X } from 'lucide-react'
 import { EmptyState } from '@/components/layout'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -161,18 +161,68 @@ function HistoryStatus({ conversation, unread }: { conversation: DigitalEmployee
   return unread ? <Badge variant="primary-light" aria-hidden>未读</Badge> : null
 }
 
-export function EmployeeHistory({ archived = false, onBack, onPin, onRename, onArchive, agent, conversations, selectedConversationId, positions, onSelectConversation }: {
-  archived?: boolean
-  onBack?: () => void
+type HistoryActions = {
   onPin?: (id: string, pinned: boolean) => void
   onRename?: (c: DigitalEmployeeConversation) => void
   onArchive?: (id: string, archived: boolean) => void
+  onSelectConversation: (id: string) => void
+}
+
+// 切换会话或流式回复只更新发生变化的行。菜单操作始终调用最近一次提交的处理函数。
+const HistoryRow = memo(function HistoryRow({ conversation, current, unread, archived, actions }: {
+  conversation: DigitalEmployeeConversation
+  current: boolean
+  unread: boolean
+  archived: boolean
+  actions: RefObject<HistoryActions>
+}) {
+  const busy = isConversationActive(conversation.status)
+  const preview = conversation.lastFailed || conversation.status === 'interrupted' ? '' : contactPreviewText(conversation.preview)
+  return <li className="flex min-w-0">
+    <RowMenu label={'操作会话 ' + conversation.title} items={<>
+      <ContextMenuItem onSelect={() => actions.current.onPin?.(conversation.id, !conversation.pinned)}>{conversation.pinned ? <><PinOff />取消置顶</> : <><Pin />置顶会话</>}</ContextMenuItem>
+      <ContextMenuItem onSelect={() => actions.current.onRename?.(conversation)}><Pencil />重命名会话</ContextMenuItem>
+      <ContextMenuItem disabled={busy} onSelect={() => actions.current.onArchive?.(conversation.id, !archived)}>{archived ? <><ArchiveRestore />恢复会话</> : <><Archive />归档会话</>}</ContextMenuItem>
+      <ContextMenuSub>
+        <ContextMenuSubTrigger><Download />导出会话</ContextMenuSubTrigger>
+        <ContextMenuSubContent>
+          {formats.map(([key, title]) => <ContextMenuItem key={key} onSelect={() => void exportConversation(conversation.id, key)}>{title}</ContextMenuItem>)}
+        </ContextMenuSubContent>
+      </ContextMenuSub>
+    </>}>
+      <Button type="button" variant={current ? 'secondary' : 'ghost'}
+        className={cn(CONVERSATION_ROW_BUTTON, 'min-w-0 flex-1', unread && 'employee-unread')}
+        aria-description={unread ? '未读' : undefined}
+        aria-current={current ? 'true' : undefined} title={conversation.title || '新会话'}
+        onClick={() => actions.current.onSelectConversation(conversation.id)}>
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="flex min-w-0 items-center gap-1">
+            {conversation.pinned && <Pin className="size-3" aria-label="已置顶" />}
+            <span className="flex-1 truncate text-sm">{conversation.title || '新会话'}</span>
+            <TimeText seconds={conversation.updatedAt} />
+          </span>
+          <span className="flex min-w-0 items-center justify-end gap-2 empty:hidden">
+            {preview && <span className="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground">{preview}</span>}
+            <HistoryStatus conversation={conversation} unread={unread} />
+          </span>
+        </span>
+      </Button>
+    </RowMenu>
+  </li>
+})
+
+export function EmployeeHistory({ archived = false, onBack, onPin, onRename, onArchive, agent, conversations, selectedConversationId, positions, onSelectConversation }: HistoryActions & {
+  archived?: boolean
+  onBack?: () => void
   agent: DigitalEmployeeAgent | null
   conversations: DigitalEmployeeConversation[]
   selectedConversationId: string
   positions: ReadPositions
-  onSelectConversation: (id: string) => void
 }) {
+  const actions = useRef<HistoryActions>({ onPin, onRename, onArchive, onSelectConversation })
+  useLayoutEffect(() => {
+    actions.current = { onPin, onRename, onArchive, onSelectConversation }
+  }, [onPin, onRename, onArchive, onSelectConversation])
   const all = conversations.filter(item => item.agentId === agent?.id)
   const history = all.filter(item => Boolean(item.archived) === archived).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-3">
@@ -181,43 +231,8 @@ export function EmployeeHistory({ archived = false, onBack, onPin, onRename, onA
       <Button type="button" variant="outline" size="sm" onClick={onBack}><ArrowLeft />返回列表</Button>
     </div>}
     {history.length ? <ul className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto" aria-label={agent?.name + ' 的会话'}>
-          {history.map(conversation => {
-            const current = conversation.id === selectedConversationId
-            const unread = hasUnread(conversation, positions)
-            const busy = isConversationActive(conversation.status)
-            const preview = conversation.lastFailed || conversation.status === 'interrupted' ? '' : contactPreviewText(conversation.preview)
-            return <li key={conversation.id} className="flex min-w-0">
-              <RowMenu label={'操作会话 ' + conversation.title} items={<>
-                <ContextMenuItem onSelect={() => onPin?.(conversation.id, !conversation.pinned)}>{conversation.pinned ? <><PinOff />取消置顶</> : <><Pin />置顶会话</>}</ContextMenuItem>
-                <ContextMenuItem onSelect={() => onRename?.(conversation)}><Pencil />重命名会话</ContextMenuItem>
-                <ContextMenuItem disabled={busy} onSelect={() => onArchive?.(conversation.id, !archived)}>{archived ? <><ArchiveRestore />恢复会话</> : <><Archive />归档会话</>}</ContextMenuItem>
-                <ContextMenuSub>
-                  <ContextMenuSubTrigger><Download />导出会话</ContextMenuSubTrigger>
-                  <ContextMenuSubContent>
-                    {formats.map(([key, title]) => <ContextMenuItem key={key} onSelect={() => void exportConversation(conversation.id, key)}>{title}</ContextMenuItem>)}
-                  </ContextMenuSubContent>
-                </ContextMenuSub>
-              </>}>
-                <Button type="button" variant={current ? 'secondary' : 'ghost'}
-                  className={cn(CONVERSATION_ROW_BUTTON, 'min-w-0 flex-1', unread && 'employee-unread')}
-                  aria-description={unread ? '未读' : undefined}
-                  aria-current={current ? 'true' : undefined} title={conversation.title || '新会话'}
-                  onClick={() => onSelectConversation(conversation.id)}>
-                  <span className="flex min-w-0 flex-1 flex-col gap-1">
-                    <span className="flex min-w-0 items-center gap-1">
-                      {conversation.pinned && <Pin className="size-3" aria-label="已置顶" />}
-                      <span className="flex-1 truncate text-sm">{conversation.title || '新会话'}</span>
-                      <TimeText seconds={conversation.updatedAt} />
-                    </span>
-                    <span className="flex min-w-0 items-center justify-end gap-2 empty:hidden">
-                      {preview && <span className="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground">{preview}</span>}
-                      <HistoryStatus conversation={conversation} unread={unread} />
-                    </span>
-                  </span>
-                </Button>
-              </RowMenu>
-            </li>
-          })}
+      {history.map(conversation => <HistoryRow key={conversation.id} conversation={conversation} archived={archived}
+        current={conversation.id === selectedConversationId} unread={hasUnread(conversation, positions)} actions={actions} />)}
     </ul> : <p className="text-sm text-muted-foreground">{archived ? '没有已归档的会话' : !agent ? '选择助手后查看会话' : employeeAgentBlock(agent) ? '没有可查看的会话' : '发送第一条消息后，会话将显示在这里'}</p>}
   </div>
 }

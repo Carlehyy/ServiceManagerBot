@@ -1,10 +1,8 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, Info } from 'lucide-react'
-import { Area, Bar, CartesianGrid, ComposedChart, XAxis, YAxis } from 'recharts'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Button } from '@/components/ui/button'
-import { MetricValue, RefreshButton, OverviewPanel, Stripe, useResultList } from './WorkspaceOverview'
-import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
+import { MetricValue, RefreshButton, OverviewPanel, useResultList } from './WorkspaceOverview'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
@@ -61,39 +59,14 @@ function useHistory(kind: HistoryKind, scope: string, active: boolean) {
 }
 
 type Summary = ReturnType<typeof historySummary>
-export function TrendChart({ metric, series }: { metric: HistoryMetric; series: Summary['series'] }) {
-  const pattern = useId()
-  const gradient = useId()
-  const percent = metric === 'uptime' || metric === 'success'
-  return <ChartContainer config={chart} className="aspect-auto h-44 w-full" aria-label={`近 ${series.length} 天${chart[metric].label}趋势`}>
-    <ComposedChart accessibilityLayer data={series} margin={{ top: 6, right: 12, left: 0, bottom: 0 }}>
-      <defs>
-        <Stripe id={pattern} color="var(--color-sent)" />
-        <linearGradient id={gradient} x1="0" x2="0" y1="0" y2="1">
-          <stop offset="0%" stopColor={chart[metric].color} stopOpacity={0.24} />
-          <stop offset="100%" stopColor={chart[metric].color} stopOpacity={0.01} />
-        </linearGradient>
-      </defs>
-      <CartesianGrid vertical={false} strokeDasharray="3 3" />
-      <XAxis dataKey="label" stroke="var(--muted-foreground)" axisLine={false} tickLine={false} minTickGap={16} />
-      <YAxis stroke="var(--muted-foreground)" interval={0} domain={percent ? [0, 100] : [0, 'auto']} allowDecimals={metric === 'avgSeconds'}
-        ticks={percent ? [0, 25, 50, 75, 100] : undefined} tickCount={4} width={46}
-        axisLine={false} tickLine={false} unit={percent ? '%' : metric === 'avgSeconds' ? 's' : ''} />
-      <ChartTooltip isAnimationActive={false} content={<ChartTooltipContent labelFormatter={(_, payload) => {
-        const day = payload[0]?.payload as Summary['series'][number]
-        return day && <span>{day.date} · {metric === 'uptime' ? `${day.online} / ${day.samples} 次在线，离线 ${day.samples - day.online} 次`
-          : metric === 'volume' ? `受理 ${day.accepted} 条 · 繁忙 ${day.busy} 条` : `成功 ${day.sent} / 已结束 ${day.ended}`}</span>
-      }} formatter={(value, key) => <div className="flex flex-1 justify-between gap-4 tabular-nums">
-        <span>{chart[key as keyof typeof chart].label}</span>
-        <span>{metric === 'volume' ? String(value) : metricValue(metric, Number(value))}</span>
-      </div>} />} />
-      {metric === 'volume' ? (['sent', 'failed', 'pending'] as const).map(key =>
-        <Bar key={key} name={key} dataKey={(d: Summary['series'][number]) => d.observed ? d[key] : null} stackId="messages"
-          fill={key === 'sent' ? `url(#${pattern})` : `var(--color-${key})`} radius={3} maxBarSize={36} isAnimationActive={false} />)
-        : <Area dataKey={metric} fill={`url(#${gradient})`} type="monotone" stroke={`var(--color-${metric})`} strokeWidth={2}
-            dot={{ r: series.length > 30 ? 1.5 : 3, strokeWidth: 1, fill: 'var(--card)' }} connectNulls={false} isAnimationActive={false} />}
-    </ComposedChart>
-  </ChartContainer>
+export type TrendChartProps = { metric: HistoryMetric; series: Summary['series'] }
+export type OperationsChartConfig = typeof chart
+const OperationsChart = lazy(() => import('./OperationsChart'))
+
+export function TrendChart(props: TrendChartProps) {
+  return <Suspense fallback={<Skeleton role="status" aria-label="正在加载运行趋势" className="h-44 w-full" />}>
+    <OperationsChart {...props} chart={chart} />
+  </Suspense>
 }
 
 type ChannelMetric = Exclude<HistoryMetric, 'uptime'>

@@ -1,43 +1,15 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useMemo, type ReactNode } from 'react'
 import type { Element } from 'hast'
 import { ClipboardCopy, CodeXml, Download, Maximize2 } from 'lucide-react'
-import { type ColumnDef, useTable } from '@tanstack/react-table'
-import { DataGrid, dataGridFeatures, type DataGridFeatures } from '@/components/reui/data-grid/data-grid'
-import { DataGridColumnHeader } from '@/components/reui/data-grid/data-grid-column-header'
-import { DataGridTable } from '@/components/reui/data-grid/data-grid-table'
+import { Spinner } from '@/components/spinner'
 import { DialogContent } from '@/components/dialog-content'
 import { Dialog, DialogTrigger, DialogTitle } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Table } from '@/components/ui/table'
 import { copyContent, downloadContent } from './actions'
 import { serializeTable, tableRows } from './table'
 
-function ExpandedTable({ rows }: { rows: string[][] }) {
-  const [query, setQuery] = useState('')
-  const data = useMemo(() => {
-    const keyword = query.trim().toLowerCase()
-    return rows.slice(1).filter(row => !keyword || row.some(value => value.toLowerCase().includes(keyword)))
-  }, [query, rows])
-  const columns = useMemo<ColumnDef<DataGridFeatures, string[]>[]>(() =>
-    rows[0]!.map((name, i) => ({
-      id: 'column-' + i,
-      accessorFn: row => row[i] ?? '',
-      header: ({ column }) => <DataGridColumnHeader column={column} title={name || '第 ' + (i + 1) + ' 列'} />,
-      cell: ({ row }) => <span className="whitespace-normal wrap-anywhere">{row.original[i]}</span>,
-    })), [rows])
-  const table = useTable({ features: dataGridFeatures, data, columns, manualPagination: true })
-  return <>
-    <Input type="search" value={query} onChange={event => setQuery(event.target.value)}
-      aria-label="筛选表格" placeholder="搜索所有列" />
-    <div className="min-h-0 min-w-0 overflow-auto">
-      <DataGrid table={table} recordCount={data.length}
-        i18n={{ labels: { sortAscending: '升序', sortDescending: '降序', empty: '没有匹配的行' } }}>
-        <DataGridTable />
-      </DataGrid>
-    </div>
-  </>
-}
+const ExpandedTable = lazy(() => import('./ExpandedTable'))
 
 export function TableView({ node, children, assistant }: { assistant?: boolean; node?: Element; children: ReactNode }) {
   const rows = useMemo(() => node ? tableRows(node) : [], [node])
@@ -59,7 +31,7 @@ export function TableView({ node, children, assistant }: { assistant?: boolean; 
           </Button></DialogTrigger>
         <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-[94vw]" aria-describedby={undefined}>
           <DialogTitle>表格详情</DialogTitle>
-          <ExpandedTable rows={rows} />
+          <Suspense fallback={<Spinner aria-label="正在加载表格详情" />}><ExpandedTable rows={rows} /></Suspense>
         </DialogContent>
       </Dialog>
     </div>

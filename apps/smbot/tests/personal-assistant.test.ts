@@ -1014,7 +1014,11 @@ it("opens a 41st room and searches older encrypted conversations without losing 
   expect(head.items).toHaveLength(40)
   expect(head.items[0].id).toBe(rooms[0]!.id)
   expect(head.items.some((r: object) => "messages" in r)).toBe(false)
-  const tail = (await post({ ...list, cursor: head.next })).json()
+  const opened = (await post({ action: "open", focus: null, includeRecent: true })).json()
+  expect(opened.recent).toEqual(head)
+  expect(opened.rooms.length).toBeLessThan(4)
+  expect((await post({ action: "open", focus: null })).json().recent).toBeUndefined()
+  const tail = (await post({ ...list, cursor: opened.recent.next })).json()
   expect(tail.items.map((r: { id: string }) => r.id)).toEqual([old.id])
   expect(tail.next).toBeUndefined()
   const query = { ...list, query: "searchhit" }

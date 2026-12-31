@@ -1,4 +1,5 @@
-import { lazy, Suspense, useRef, useState } from 'react'
+import { replyContentChunk } from '@/lib/route-chunks'
+import { Suspense, useRef, useState } from 'react'
 import { MessageSquare, Pin, Search, Trash2 } from 'lucide-react'
 import { contactPreviewText } from '@/pages/admin/digital-employee/employeeInbox'
 import { SidebarMenuButton } from '@/components/ui/sidebar'
@@ -22,7 +23,7 @@ import type { AssistantMessage } from './assistant-context'
 export type Conversation = { id: string; title: string; pending?: boolean; folderPreview?: boolean; chatPreview?: boolean; pages?: number; summary?: string; summarized?: number; messages: AssistantMessage[] }
 
 // 延后加载 Markdown、HTML 清洗及代码高亮。等待时只显示 React 转义的纯文本。
-const AIContent = lazy(() => import('@/components/ai-content/AIContent').then(m => ({ default: m.AIContent })))
+const AIContent = replyContentChunk.Component
 
 export function AssistantMessageBody({ message, question }: { message: AssistantMessage; question?: string }) {
   const plain = <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{message.text}</BubbleContent>

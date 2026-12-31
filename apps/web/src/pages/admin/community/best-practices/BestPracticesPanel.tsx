@@ -3,7 +3,7 @@
  * （列表、我的帖子、写帖子、阅读、编辑），见 bestPracticesRoute.ts。
  * 这些地址可以刷新、分享，前进后退照常可用；切换视图时内容区回到顶部。
  */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Bookmark, BookOpen, NotebookPen, PenLine } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { subscribeHashChange } from '@/hooks/use-hash-tabs'
@@ -18,8 +18,11 @@ import {
 import type { ListScroll } from './useListScroll'
 import { MaterialsPage, type MaterialQuery } from './MaterialsPage'
 import { PostDetail } from './PostDetail'
-import { PostEditorPage } from './PostEditorPage'
+import { Spinner } from '@/components/spinner'
 import { PostListPanel, type ListPosition, type PostListScope } from './PostListPanel'
+
+// 只在写帖、编辑或撰写周报时加载富文本编辑器。
+const PostEditorPage = lazy(() => import('./PostEditorPage').then(m => ({ default: m.PostEditorPage })))
 
 const routeKey = (route: BestPracticesRoute) => JSON.stringify(route)
 
@@ -100,16 +103,16 @@ export function BestPracticesPanel({ route, toolbarHost }: { route: BestPractice
       return <MaterialsPage scroll={scroll} key="savedFiles" memory={savedFiles} saved />
     case 'saved':
       return <PostListPanel scroll={scroll} memory={memory} key="saved" scope="saved" />
-    case 'weekly':
-      return <PostEditorPage toolbarHost={toolbarHost} key="weekly" postId={null} weekly />
     case 'mine':
       return <PostListPanel scroll={scroll} memory={memory} key="mine" scope="mine" />
-    case 'new':
-      return <PostEditorPage toolbarHost={toolbarHost} key="new" postId={null} />
     case 'post':
       return <PostDetail toolbarHost={toolbarHost} source={source.current} key={route.id} id={route.id} />
+    case 'weekly':
+    case 'new':
     case 'edit':
-      return <PostEditorPage toolbarHost={toolbarHost} key={`edit-${route.id}`} postId={route.id} />
+      return <Suspense fallback={<Spinner aria-label={route.view === 'edit' ? '正在加载帖子' : '正在加载编辑器'} />}>
+        <PostEditorPage toolbarHost={toolbarHost} key={key} postId={route.view === 'edit' ? route.id : null} weekly={route.view === 'weekly'} />
+      </Suspense>
     default:
       return <PostListPanel scroll={scroll} memory={memory} key="all" scope="all" />
   }

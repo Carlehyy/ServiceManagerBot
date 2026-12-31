@@ -29,6 +29,17 @@ describe('超级助理对话', () => {
     expect(renderToStaticMarkup(body('user'))).not.toMatch(/<h2|<table|<script/)
   })
 
+  it('直接显示打开空间时返回的历史摘要并保留归档分页入口', () => {
+    const html = renderToStaticMarkup(createElement(SidebarProvider, null, createElement(ConversationList, {
+      rooms: [], busy: false, select: () => {}, forget: () => {},
+      source: { username: 'member', revision: 7, total: 2, visible: true, refresh: () => {},
+        recent: { items: [{ id: 'one', title: '最近会话', preview: '昨天的回复' }], total: 2, next: { offset: 1 } } },
+    })))
+    expect(html).toContain('昨天的回复')
+    expect(html).toContain('加载更多')
+    expect(html).not.toContain('加载对话')
+  })
+
   it('主会话置顶，当前项展示最新摘要，每个会话都提供菜单且不平铺删除按钮', () => {
     const rooms: Conversation[] = [
       { id: 'current', title: '交付清单', messages: [{ role: 'user', text: '旧消息' }, { role: 'assistant', text: '## 结论\n**已交付**' }] },
