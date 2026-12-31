@@ -1,3 +1,5 @@
+import { InferenceError, inferenceReasons } from "../model-config/inference-error.js"
+import { selectionCurrent } from "../model-config/selection.js"
 import { documentContext } from "./context.js"
 import { AttachmentStore, decodeMedia, mediaName, isImage, thumbnail, type Media } from "./attachments.js"
 import { OfficePreview, previewFormat } from "../admin/employee-preview.js"
@@ -485,6 +487,10 @@ export function registerAssistant(
           const references = sources.reader(() => projects(id).workspace())
           const reflection = reflectionView(d)
           const config = catalog(id)
+          const available = choices(config)
+          const selectedId = (key?: string) => key && selectionCurrent(config, key, d.modelRevision) &&
+            available.some(m => m.id === key) ? key : undefined
+          const primary = selectedId(d.model)
           const delegates = roster()
           const active = scheduler.status(id)
           const enabledSkills = skills(d)
@@ -544,8 +550,8 @@ export function registerAssistant(
             },
             fileContext: contextBase([], false),
             delegateCount: delegates.length,
-            model: d.modelRevision === config.revision ? d.model : "",
-            fallback: d.modelRevision === config.revision ? d.fallback : undefined,
+            model: primary ?? "",
+            fallback: primary && selectedId(d.fallback),
             revision: d.revision,
             memory: activeMemory(d),
             memories: items(d),
@@ -570,7 +576,7 @@ export function registerAssistant(
             files: d.files,
             media: d.media,
             modelRevision: config.revision,
-            models: choices(config).map(({ id, label, preferred, m }) => {
+            models: available.map(({ id, label, preferred, m }) => {
               const { window, output } = chatParameters(m)
               return { id, label, preferred, output, contextWindow: window, defaultWindow: !m.contextWindow }
             }),
@@ -799,7 +805,7 @@ export function registerAssistant(
           if (cmd.chatReplies === false || cmd.chatSummaries === false) delete doc.replySince
           if ((cmd.chatSummaries && doc.chatSince === undefined) || (cmd.chatReplies && doc.replySince === undefined)) {
             const config = catalog(id)
-            if (!owner || doc.modelRevision !== config.revision || !choices(config).some(m => m.id === doc.model))
+            if (!owner || !selectionCurrent(config, doc.model, doc.modelRevision) || !choices(config).some(m => m.id === doc.model))
               return deny(422, "请先选择可用的对话模型。")
             const watermark = digests.watermark()
             if (cmd.chatSummaries) doc.chatSince ??= watermark
@@ -832,7 +838,7 @@ export function registerAssistant(
           if (!outcome?.learnable || outcome.goal !== "answered" || outcome.evidence !== "reply") return conflict()
           if (outcome.feedback === (cmd.value === "direct" ? "adopted" : cmd.value) && outcome.learning !== "failed")
             return view(doc)
-          if (cmd.value !== "rejected" && (!owner || !doc.model || doc.modelRevision !== catalog(id).revision))
+          if (cmd.value !== "rejected" && (!owner || !doc.model || !selectionCurrent(catalog(id), doc.model, doc.modelRevision)))
             return conflict()
           recordFeedback(doc, outcome, cmd.room, cmd.request, cmd.value, prompt.text, answer.text)
         }
@@ -910,8 +916,12 @@ export function registerAssistant(
           const config = catalog(id)
           const available = choices(config)
           const model = available.find((m) => m.id === cmd.model)
-          const fallback = available.find((m) => m.id === state.fallback)
-          if (state.fallback && (!fallback || fallback === model)) return conflict()
+          const fallback = state.fallback && selectionCurrent(config, state.fallback, state.modelRevision)
+            ? available.find(m => m.id === state.fallback) : undefined
+          if (fallback && fallback === model) return conflict()
+          const authorized = (current: typeof config) => selectionCurrent(current, cmd.model, state.modelRevision) &&
+            selectionCurrent(current, cmd.model, cmd.modelRevision) &&
+            (!fallback || selectionCurrent(current, fallback.id, state.modelRevision))
           if (cmd.documents && (cmd.file || cmd.edition || selected || cmd.taskId || cmd.resumeComputer || cmd.simulateRateLimit)) return conflict()
           if (cmd.documents && new Set(cmd.documents.map(d => d.id)).size !== cmd.documents.length)
             throw new TurnError("请勿重复添加同一份附件")
@@ -928,8 +938,8 @@ export function registerAssistant(
           if (attached && file && Buffer.byteLength(file.text) > 65536)
             throw new TurnError("本轮所选文字超过 64 KiB，请减少页数")
           const existing = doc.rooms.find((r) => r.id === cmd.room)
-          if (doc.model !== cmd.model || doc.modelRevision !== cmd.modelRevision) return conflict()
-          if (!model || config.revision !== cmd.modelRevision || (cmd.file && !file) || (cmd.room && !existing))
+          if (doc.model !== cmd.model || !authorized(config)) return conflict()
+          if (!model || (cmd.file && !file) || (cmd.room && !existing))
             return conflict()
           // Only the latest reply of the original room can be continued. Neither
           // device IDs nor results are accepted from the browser.
@@ -999,7 +1009,7 @@ export function registerAssistant(
               )
               const check = () => {
                 snapshot?.check()
-                if (!valid() || signal.aborted || catalog(id).revision !== cmd.modelRevision) throw Error("cancelled")
+                if (!valid() || signal.aborted || !authorized(catalog(id))) throw Error("cancelled")
               }
               check()
               const prior = current.messages.at(-1)
@@ -1291,7 +1301,9 @@ export function registerAssistant(
                 ? "任务已停止或超时。"
                 : error instanceof TurnError || error instanceof ProjectError
                   ? error.message
-                  : "任务未完成，请检查模型或工具后重试。"
+                  : error instanceof InferenceError
+                    ? "任务未完成。" + inferenceReasons[error.code]
+                    : "任务未完成，请检查模型或工具后重试。"
               if (cmd.resumeComputer && previous) {
                 previous.messages.splice(-1, 1, { role: "assistant", text: reason, requestId, outcome: interrupted, computerJobs: ids })
               } else {
@@ -1310,9 +1322,10 @@ export function registerAssistant(
               spaces.write(id, persisted)
               if (!cmd.simulateRateLimit && !followUp) observeTurn?.(id, failed.id, requestId)
             }
-            if (catalog(id).revision !== cmd.modelRevision) return conflict()
+            if (!authorized(catalog(id))) return conflict()
             if (stopped) return deny(422, "任务已停止或超时。已转交的操作请先核实结果。")
             if (error instanceof TurnError || error instanceof ProjectError) return deny(422, error.message)
+            if (error instanceof InferenceError) return deny(502, inferenceReasons[error.code])
             return deny(502, "任务未完成，请检查模型或工具后重试")
           }
         }

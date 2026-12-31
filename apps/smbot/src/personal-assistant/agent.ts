@@ -3,7 +3,7 @@ import { chartGuidance } from "../chart-guidance.js"
 import { deliveryGuidance } from "./writing.js"
 import { commandText, requestedClauses, turnScope } from "./action-scope.js"
 import { OutputLimit, runWorker, WorkerReplyError } from "./process.js"
-import type { ModelSpec, Rpc, RpcResult } from "./worker.js"
+import type { Rpc, RpcResult } from "./worker.js"
 import { preview, Registry, TurnError, type Provider, type Skill, type Tool } from "./registry.js"
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
@@ -13,7 +13,9 @@ import { rollSummary } from "./compaction.js"
 import { estimate, contextFor, type Message } from "./context.js"
 import { z } from "zod"
 import type { Document } from "../model-config/contract.js"
-import { budgetError, chatParameters } from "../model-config/parameters.js"
+import { modelSpec, validateThinkingBudget } from "./model-spec.js"
+import { cutFrame } from "../model-config/stream-end.js"
+import { supportedEndpoint } from "../model-config/endpoint.js"
 import { requestModelStream } from "../model-config/probe.js"
 import { InferenceError } from "../model-config/inference-error.js"
 import { noteInstructions, noteRequest } from "./note-request.js"
@@ -75,8 +77,8 @@ export function runScript(code: string, file?: FileData) {
 }
 
 export function choices(doc: Document) {
-  return doc.providers.flatMap((p) =>
-    !p.enabled || p.kind !== "chat" || p.protocol === "native"
+  const list = doc.providers.flatMap((p) =>
+    !p.enabled || p.kind !== "chat" || p.protocol === "native" || !supportedEndpoint(p.endpoint)
       ? []
       : p.models.flatMap((m, index) =>
           m.enabled === false
@@ -92,6 +94,14 @@ export function choices(doc: Document) {
               ],
         ),
   )
+  const counts = new Map<string, number>()
+  for (const item of list) counts.set(item.label, (counts.get(item.label) ?? 0) + 1)
+  for (const item of list) {
+    const service = counts.get(item.label)! > 1 ? item.p.name + " · " : ""
+    const alias = item.m.alias ? item.m.alias + " · " : ""
+    item.label = service + alias + new URL(item.p.endpoint).hostname.slice(0, 200) + " · " + item.m.name
+  }
+  return list
 }
 
 // A cloud image without the separate sandbox must not advertise host execution.
@@ -145,32 +155,6 @@ export function contextBase(delegates: Delegate[], withTools = true) {
 }
 
 type Choice = ReturnType<typeof choices>[number]
-
-function validateThinkingBudget(spec: ModelSpec, body: { thinking?: { type: string; budget_tokens: number }; max_tokens: number }) {
-  if (spec.api === "anthropic-messages" && body.thinking?.type === "enabled" &&
-      (body.thinking.budget_tokens < 1024 || body.thinking.budget_tokens >= body.max_tokens))
-    throw new TurnError("思考预算不足，请提高最大输出和上下文窗口，或将思考深度改为自动。")
-}
-
-function modelSpec({ p, m }: Choice): ModelSpec {
-  const error = budgetError(m)
-  if (error) throw new TurnError(error)
-  const zai = p.protocol === "openai" && m.apiMode !== "responses" &&
-    ["open.bigmodel.cn", "api.z.ai"].includes(new URL(p.endpoint).hostname)
-  if (zai && /^glm-5\.(?:3(?:-flash)?|4)$/i.test(m.name) && (m.reasoning === "off" || m.reasoning === "medium"))
-    throw new TurnError("该智谱模型仅支持自动、低或高，请调整思考深度。")
-  return {
-    model: m.name,
-    zai,
-    api:
-      p.protocol === "anthropic"
-        ? "anthropic-messages"
-        : m.apiMode === "responses"
-          ? "openai-responses"
-          : "openai-completions",
-    ...chatParameters(m),
-  }
-}
 
 type Turn = {
   computerData?: string
@@ -434,8 +418,25 @@ export async function respond(turn: Turn) {
     (skills.length ? "\n技能说明：" + JSON.stringify(skills) : "")
   let rounds = 0
   const calls: string[] = []
-  async function infer(event: Rpc): Promise<RpcResult> {
+  function recover(error: InferenceError): RpcResult {
+    signal.throwIfAborted()
     check()
+    if (!["model_rate", "model_busy", "model_connection", "model_incomplete"].includes(error.code)) throw error
+    if (active !== turn.model) throw new TurnError("主用和备用模型暂时都不可用，请稍后重试。")
+    if (!turn.fallback) {
+      if (error.code === "model_rate") throw new TurnError("当前模型已限流，请稍后重试或在助理设置中选择备用模型。")
+      if (error.code === "model_busy") throw new TurnError("当前模型暂不可用，请稍后重试或在助理设置中选择备用模型。")
+      throw error
+    }
+    active = turn.fallback
+    spec = modelSpec(active)
+    turn.switched?.(active.label)
+    return { text: "", retryWith: spec }
+  }
+  async function infer(event: Rpc): Promise<RpcResult> {
+    signal.throwIfAborted()
+    check()
+    if (event.kind === "incomplete") return recover(new InferenceError("model_incomplete"))
     if (event.kind !== "model") throw new TurnError("整理历史时不能调用工具。")
     if (++rounds > 16) throw new TurnError("已达到本轮模型调用上限，未提交变更。请缩小任务范围。")
     if (selected || event.body.length > 524288 || estimate(event.body) + spec.output > spec.window)
@@ -446,28 +447,22 @@ export async function respond(turn: Turn) {
     validateThinkingBudget(spec, body)
     // Exercise the normal failover branch. Only replace the first primary
     // response in this request; never alter a provider, token or retry policy.
-    const result =
-      turn.simulateRateLimit && rounds === 1 && active === turn.model
+    let text: string
+    try {
+      const result = turn.simulateRateLimit && rounds === 1 && active === turn.model
         ? new Response(null, { status: 429 })
         : turn.previewFetch
           ? await turn.previewFetch("https://model.invalid", { method: "POST", body: event.body, signal })
           : await requestModelStream({ ...p, model: m.name, apiMode: m.apiMode }, body, signal)
-    check()
-    if ([408, 429, 500, 502, 503, 504].includes(result.status)) {
-      if (active !== turn.model) throw new TurnError("主用和备用模型暂时都不可用，请稍后重试。")
-      if (!turn.fallback)
-        throw new TurnError(
-          result.status === 429
-            ? "当前模型已限流，请稍后重试或在助理设置中选择备用模型。"
-            : "当前模型暂不可用，请稍后重试或在助理设置中选择备用模型。",
-        )
-      active = turn.fallback
-      spec = modelSpec(active)
-      turn.switched?.(active.label)
-      return { text: "", retryWith: spec }
+      if (!result.ok) throw InferenceError.http(result.status)
+      text = await result.text()
+      if (!text.trim() || cutFrame(text)) throw new InferenceError("model_incomplete")
+    } catch (error) {
+      return recover(InferenceError.transport(error))
     }
-    if (!result.ok) throw Error("model_rejected")
-    return { text: await result.text() }
+    signal.throwIfAborted()
+    check()
+    return { text, checkCompletion: !!turn.fallback }
   }
 
   const base = { system: estimate(system + rules + hints), tools: estimate(JSON.stringify(tools)) }
@@ -499,7 +494,7 @@ export async function respond(turn: Turn) {
         await turn.checkpoint()
         check()
       }
-      if (event.kind === "model") return infer(event)
+      if (event.kind !== "tool") return infer(event)
       check()
       calls.push(event.name)
       if (projectOnly && event.name === scope) {
@@ -569,7 +564,7 @@ export async function extractMethod(model: Choice, system: string, data: string,
     if (body.model !== model.m.name) throw Error("invalid_model")
     validateThinkingBudget(spec, body)
     const structured = task === "生成用户画像" || task === "复核用户画像" || task === "概括并拟回复"
-    if (structured && spec.zai && /^glm-5\.(?:3(?:-flash)?|4)$/i.test(model.m.name))
+    if (structured && spec.adapter === "zai" && /^glm-5\.(?:3(?:-flash)?|4)$/i.test(model.m.name))
       body.response_format = { type: "json_object" }
     try {
       beforeRequest?.()
@@ -580,7 +575,7 @@ export async function extractMethod(model: Choice, system: string, data: string,
       timing?.done()
       if (!response.ok) throw InferenceError.http(response.status)
       const text = await response.text()
-      if (!text.trim()) throw new InferenceError("model_incomplete")
+      if (!text.trim() || cutFrame(text)) throw new InferenceError("model_incomplete")
       observeUsage?.(text)
       return { text }
     } catch (error) {

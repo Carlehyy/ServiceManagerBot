@@ -20,6 +20,9 @@ const key = z
   .trim()
   .max(4096)
   .regex(/^[!-~]*$/)
+// Only an explicit empty string clears a saved credential.
+const editKey = z.preprocess(value =>
+  typeof value === "string" && value.length > 0 && !value.trim() ? undefined : value, key.optional())
 const kind = z.enum(["chat", "embedding", "generation", "voice", "decision", "search"])
 const protocol = z.enum(["openai", "anthropic", "ollama", "native"])
 const slot = z.enum(["chat", "embedding", "image", "video", "3d", "stt", "tts", "decision", "search"])
@@ -55,7 +58,7 @@ const provider = z.strictObject({
 export type Provider = z.infer<typeof provider>
 export type Model = z.infer<typeof model>
 export type Kind = Provider["kind"]
-export type PublicProvider = Provider & { hasKey: boolean; hasEngineId: boolean }
+export type PublicProvider = Provider & { hasKey: boolean; hasEngineId: boolean; registrationOnly?: boolean }
 export type Snapshot = { revision: number; providers: PublicProvider[] }
 export const slots: Record<Kind, Model["slot"][]> = {
   chat: ["chat"],
@@ -91,6 +94,7 @@ export const documentSchema = z
   .strictObject({
     version: z.literal(1),
     revision,
+    unchangedSince: z.record(z.string().regex(/^[a-f0-9-]{36}\/\d{1,2}$/i), revision).optional(),
     providers: z.array(provider.extend({ apiKey: key, engineId: key }).refine(valid)).max(100),
   })
   .refine(({ providers }) => {
@@ -113,8 +117,8 @@ export const changeSchema = z.discriminatedUnion("action", [
     action: z.literal("save"),
     revision,
     provider: provider.omit({ id: true }).extend({ id: z.uuid().optional() }).strict(),
-    apiKey: key.optional(),
-    engineId: key.optional(),
+    apiKey: editKey,
+    engineId: editKey,
   }),
   z.strictObject({ action: z.literal("delete"), revision, id: z.uuid() }),
   z.strictObject({ action: z.literal("prefer"), revision, id: z.uuid(), slot, name: text(160) }),
@@ -126,8 +130,11 @@ export const probeSchema = z.strictObject({
   kind: z.enum(["chat", "embedding"]),
   protocol,
   endpoint,
-  apiKey: key.optional(),
+  apiKey: editKey,
   action: z.enum(["test", "list"]),
   apiMode: z.enum(["chat", "responses"]).optional(),
   model: text(160).optional(),
+  reasoning: model.shape.reasoning,
+  contextWindow: model.shape.contextWindow,
+  maxTokens: model.shape.maxTokens,
 })

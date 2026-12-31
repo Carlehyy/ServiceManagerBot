@@ -2,7 +2,7 @@ import { AudioLines, BrainCircuit, Images, MessageSquare, Search, Workflow } fro
 import type { Change, Kind, Model, PublicProvider } from '../../../../../smbot/src/model-config/contract'
 export type { Change, Kind, Model, PublicProvider, Snapshot } from '../../../../../smbot/src/model-config/contract'
 
-export { DEFAULT_CONTEXT, DEFAULT_OUTPUT, budgetError } from '../../../../../smbot/src/model-config/parameters'
+export { DEFAULT_CONTEXT, DEFAULT_OUTPUT, budgetError, thinkingError } from '../../../../../smbot/src/model-config/parameters'
 
 export type Draft = Extract<Change, { action: 'save' }>['provider']
 export const categories = {
@@ -43,7 +43,7 @@ export function blank(kind: Kind): Draft {
     ...(kind === 'decision' ? { threshold: 0.6, minTools: 8, scope: { skills: true, tools: false, team: true } } : {}),
   }
 }
-export function editable({ hasKey, hasEngineId, ...p }: PublicProvider): Draft {
+export function editable({ hasKey, hasEngineId, registrationOnly, ...p }: PublicProvider): Draft {
   return p
 }
 const ai = 'https://api.openai.com/v1'

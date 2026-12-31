@@ -1,3 +1,4 @@
+import { selectionCurrent } from "../model-config/selection.js"
 import { consolidate, reviewPrompt } from "./reflection.js"
 import { splitRequest } from "./harness.js"
 import { setTimeout as delay } from "node:timers/promises"
@@ -51,7 +52,7 @@ export function trainingQueue(
             if (
               !valid() ||
               !model ||
-              config.revision !== pending.modelRevision ||
+              !selectionCurrent(config, pending.model, pending.modelRevision) ||
               fresh?.owner !== owner ||
               fresh?.training?.[0]?.request !== pending.request ||
               !!fresh.training[0].review !== !!pending.review ||
@@ -91,7 +92,7 @@ export function trainingQueue(
       if (currentJob.review) {
         if (target?.reflection === "pending" && !next.reflectionOff) {
           try {
-            if (!raw || next.model !== pending.model || catalog(id).revision !== pending.modelRevision)
+            if (!raw || next.model !== pending.model || !selectionCurrent(catalog(id), pending.model, pending.modelRevision))
               throw Error("stale")
             target.reflection = consolidate(next, currentJob, currentJob.review, input, raw) ? "observed" : "skipped"
           } catch {
@@ -105,7 +106,7 @@ export function trainingQueue(
             !input ||
             !answer ||
             next.model !== pending.model ||
-            catalog(id).revision !== pending.modelRevision
+            !selectionCurrent(catalog(id), pending.model, pending.modelRevision)
           )
             throw Error("stale")
           learn(next, currentJob, input, answer.text, raw)

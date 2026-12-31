@@ -7,6 +7,7 @@ import type { SmartRoutingRuntime } from "../smart-routing/runtime.js"
 import type { AuthService } from "../admin/auth.js"
 import { documentSchema } from "../model-config/contract.js"
 import { chatParameters, DEFAULT_OUTPUT } from "../model-config/parameters.js"
+import { selectionCurrent } from "../model-config/selection.js"
 import { ModelStorage } from "../model-config/storage.js"
 import { runtimeDataPath, type DataMode } from "../paths.js"
 import { PERSONAL, type PersonalLead } from "../smart-routing/assistant.js"
@@ -65,10 +66,10 @@ export function personalLead(baseDir: string, auth: AuthService, previewFetch?: 
       const config = documentSchema.parse(models.read(id))
       const available = choices(config)
       const model = doc
-        ? available.find(m => doc.modelRevision === config.revision && doc.model === m.id)
+        ? available.find(m => doc.model === m.id && selectionCurrent(config, m.id, doc.modelRevision))
         : available.find(m => m.preferred) ?? available[0]
       if (!model) return
-      const fallback = available.find(m => m.id === doc?.fallback && m.id !== model.id)
+      const fallback = available.find(m => m.id === doc?.fallback && m.id !== model.id && selectionCurrent(config, m.id, doc.modelRevision))
       // Only digests leave the model resolver. The rest of the catalog and
       // the positional model index are not part of an execution target.
       const provider = ({ p }: typeof model) => hashText(JSON.stringify(["personal", owner, p.id, p.protocol, p.endpoint, p.apiKey]))

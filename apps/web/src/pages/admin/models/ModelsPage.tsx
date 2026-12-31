@@ -237,7 +237,7 @@ export default function ModelsPage() {
                             size="sm"
                             variant={m.preferred ? 'outline' : 'ghost'}
                             aria-pressed={m.preferred}
-                            disabled={pending || !p.enabled || m.enabled === false}
+                            disabled={pending || !p.enabled || m.enabled === false || (p.registrationOnly && !m.preferred)}
                             onClick={() =>
                               mutate({
                                 action: 'prefer',

@@ -95,7 +95,7 @@ export function GeneralSettings({ settings, setSettings, busy, models, readOnly,
       </PreferenceRow>
       {models.length > 1 && <>
         <Separator />
-        <PreferenceRow id="assistant-fallback" label="备用模型" description="主模型限流或服务暂不可用时接手本轮对话。下一轮优先使用主模型。">
+        <PreferenceRow id="assistant-fallback" label="备用模型" description="主模型断连、回复不完整、限流或服务暂不可用时，备用模型接手当前步骤。下一轮优先使用主模型。">
           <Field>
             <Select value={fallback ?? 'off'} disabled={busy || !model}
               onValueChange={value => { if (value) setSettings({ ...settings, fallback: value === 'off' ? undefined : value }) }}>
@@ -105,7 +105,7 @@ export function GeneralSettings({ settings, setSettings, busy, models, readOnly,
                 {models.filter(m => m.id !== model).map(m => <SelectItem key={m.id} value={m.id}>{m.label}</SelectItem>)}
               </SelectContent>
             </Select>
-            <FieldDescription>仅用于对话。私聊处理和技能提炼只用主模型。</FieldDescription>
+            <FieldDescription>事件中枢也可使用备用模型。私聊处理和技能提炼只用主模型。</FieldDescription>
           </Field>
         </PreferenceRow>
       </>}
