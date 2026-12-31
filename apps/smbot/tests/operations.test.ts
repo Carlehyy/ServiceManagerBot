@@ -2030,3 +2030,59 @@ it("retries invalid scheduled group results once after cooling down and still ch
   expect(attempts).toBe(2)
   expect(ops.summary(7).analysis.automation).toMatchObject({ groupUsed: 2, completed: 1, confirmed: 1 })
 })
+
+it("keeps missing controls and closed tasks authoritative in AI suggestions and exported plans", async () => {
+  const { ops, chat, event, routing, tick } = evaluator(true)
+  for (const uid of [1, 2]) {
+    const id = event(false, uid)
+    const answer = "助手配置已变化，本次未执行"
+    const at = tick()
+    routing.db
+      .prepare("INSERT INTO sr_history(item_id,kind,text,at) VALUES(?,?,?,?)")
+      .run(id, "result", answer, at)
+    routing.db
+      .prepare("UPDATE sr_items SET status='closed',summary=?,updated_at=? WHERE id=?")
+      .run(answer, at, id)
+  }
+  const wrong = {
+    ...combined,
+    analysis: "正常对照组证明配置有问题",
+    action: "恢复配置就自动重新派发",
+    test: "关闭后自动执行原任务",
+  }
+  chat.mockImplementation(async (_cfg, _name, data) => ({
+    result: JSON.stringify(JSON.parse(data).kind === "group" ? wrong : example("正常")),
+    tokens: 1,
+  }))
+  await ops.run(false, true)
+  const i = ops.summary(7).brief.items.find((i) => i.title.includes("配置变化"))!
+  expect(i).toMatchObject({ model: true, controls: 0, affected: 2 })
+  expect(i.analysis).toContain("没有同类对照")
+  expect(i.action).toContain("确认")
+  expect(i.test).toContain("关闭后不得自动重跑")
+  const plan = ops.problem({ action: "方案", id: i.id, days: 7, revision: i.revision }).instruction!
+  expect([i.analysis, i.action, i.test, plan].join(" ")).not.toMatch(
+    /正常对照组证明|自动重新派发|关闭后自动执行/,
+  )
+})
+it("derives count checks from enumerated items instead of a contradictory model example", async () => {
+  const { ops, turn, chat } = evaluator(true)
+  for (const uid of [1, 2]) turn("complete", "列出周报风险", uid, "共 3 项风险\n1. 甲\n2. 乙")
+  const wrong = {
+    ...combined,
+    analysis: "有成功对照证明错误",
+    action: "无论是否全列都要拦截",
+    test: "实际列了两项应输出三项",
+  }
+  chat.mockImplementation(async (_cfg, _name, data) => ({
+    result: JSON.stringify(JSON.parse(data).kind === "group" ? wrong : example("正常")),
+    tokens: 1,
+  }))
+  await ops.run(false, true)
+  const i = ops.summary(7).brief.items.find((i) => i.title.includes("清单总数"))!
+  expect(i.model).toBe(true)
+  expect(i.test).toContain("2 项")
+  expect(i.action).toContain("部分")
+  expect(i.analysis).not.toContain("成功对照")
+  expect(i.test).not.toContain("输出三项")
+})

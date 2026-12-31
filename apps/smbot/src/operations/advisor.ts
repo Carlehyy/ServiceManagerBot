@@ -136,6 +136,39 @@ function movement(
   )
 }
 
+// The same checks apply to cached and new verdicts. The model can connect
+// cases, but cannot invent a control or override deterministic constraints.
+function grounded(g: Cohort, result?: Synthesis): Synthesis | undefined {
+  if (!result?.common) return result
+  const compared = !!g.controls.length && result.compared !== false
+  const limits = compared ? "" : "没有同类对照，原因仍需验证。"
+  if (g.signal === "check-任务未达成配置") {
+    const closed = g.cases.filter((r) => r.status === "已关闭").length
+    return {
+      ...result,
+      analysis:
+        "共同点是执行受阻后没有完成回执。" +
+        (closed ? "其中 " + closed + " 项已关闭跟进，关闭不代表已完成。" : "") +
+        "尚不能确认具体变更。" +
+        limits,
+      action:
+        "在受阻时保留原任务和最后一次有效回执，提示需要恢复的配置或授权。已关闭的任务先确认是否仍需续办，核对有效授权与已有写入后才允许继续一次。取消或拒绝后保持关闭。",
+      test: g.test,
+    }
+  }
+  if (g.signal === "check-清单数量")
+    return {
+      ...result,
+      analysis: "多条回复的声明总数和可见明细不一致。需先区分完整清单、分组小计和只展示部分示例。" + limits,
+      action:
+        "在最终排版后按同一口径清点完整条目，数字不符时只更正对应总数。保留分组小计，部分示例不用于反推总体。",
+      test: "合成清单声明 3 项，实际完整列出 2 项，应提示并改为 2 项。若明确写明只展示 2 项示例，则保留原总数。增删明细后再次核对。",
+    }
+  if (!compared && /对照|正常组|正常案例|成功案例/.test(result.analysis))
+    return { ...result, analysis: g.explanation + limits }
+  return result
+}
+
 function itemFor(
   g: Cohort,
   record: RecordState,
@@ -150,10 +183,11 @@ function itemFor(
     unknown = g.unknown.length
   const latest = g.cases.at(-1)!
   const evidence = basis(g)
-  const synthesis =
+  const evaluated =
     record.evaluation?.key === evidence && record.evaluation.model === model
       ? record.evaluation.result
       : undefined
+  const synthesis = grounded(g, evaluated)
   if (g.needsConsensus && !synthesis?.common && !record.watch && !record.action) return
   if (synthesis?.common === false && !g.urgent && !record.watch) return
   const w = record.watch
@@ -265,7 +299,17 @@ function itemFor(
     priority,
     urgent,
     state,
-    revision: hash([evidence, record.revision, w, analysis, state, partial]),
+    revision: hash([
+      evidence,
+      record.revision,
+      w,
+      analysis,
+      action,
+      test,
+      synthesis?.strategy,
+      state,
+      partial,
+    ]),
     affected: count,
     members: people,
     controls: control,
