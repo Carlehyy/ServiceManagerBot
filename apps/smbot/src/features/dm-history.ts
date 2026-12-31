@@ -4,7 +4,7 @@
  *
  * 隔离：只认「chatKey 与当前私聊完全一致，且 sender 就是该私聊的工号」的记录，绝不跨人、不读群消息。
  */
-import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs"
+import { readRecordTail } from "../session/record-tail.js"
 import { isDmKey, normalizeId, personIdFromKey } from "../session/keys.js"
 import type { RecordPaths } from "./records.js"
 import { sanitizeOutbound } from "./outbound-filter.js"
@@ -39,36 +39,7 @@ export const DM_HISTORY_DEFAULTS = { maxTurns: 6, maxChars: 1600, maxAgeSec: 24 
 
 interface Ev { ts: string; role: "user" | "bot"; text: string }
 
-/** 只读文件尾部，记录文件会越来越大，不必整读。 */
-function tailLines(file: string, maxBytes = 256 * 1024): string[] {
-  if (!existsSync(file)) return []
-  let fd = -1
-  try {
-    fd = openSync(file, "r")
-    const size = fstatSync(fd).size
-    const start = Math.max(0, size - maxBytes)
-    const buf = Buffer.alloc(size - start)
-    readSync(fd, buf, 0, buf.length, start)
-    const lines = buf.toString("utf8").split(/\r?\n/)
-    if (start > 0) lines.shift() // 首行可能被截断
-    return lines.filter((l) => l.trim())
-  } catch {
-    return []
-  } finally {
-    if (fd >= 0) try { closeSync(fd) } catch { /* 忽略 */ }
-  }
-}
-
-function parseJsonl(lines: string[]): Array<Record<string, unknown>> {
-  const out: Array<Record<string, unknown>> = []
-  for (const l of lines) {
-    try {
-      const v = JSON.parse(l) as unknown
-      if (v && typeof v === "object") out.push(v as Record<string, unknown>)
-    } catch { /* 跳过坏行 */ }
-  }
-  return out
-}
+const HISTORY_BYTES = 256 * 1024
 
 function clipText(s: string, n: number): string {
   const t = s.replace(/\s+/g, " ").trim()
@@ -101,7 +72,7 @@ export function recentDmHistory(files: RecordPaths | undefined, chatKey: string,
     return typeof g?.fingerprint === "string" && g.fingerprint === o.grantFingerprint
   }
   const evs: Ev[] = []
-  for (const r of parseJsonl(tailLines(files.chat))) {
+  for (const r of readRecordTail(files.chat, HISTORY_BYTES).rows) {
     if (!mine(r) || !grantOk(r)) continue
     const ts = String(r.ts ?? "")
     const content = String(r.content ?? "").trim()
@@ -110,7 +81,7 @@ export function recentDmHistory(files: RecordPaths | undefined, chatKey: string,
     if (curText && curText.includes(content)) continue
     evs.push({ ts, role: "user", text: clipText(content, o.msgClip) })
   }
-  for (const r of parseJsonl(tailLines(files.questions))) {
+  for (const r of readRecordTail(files.questions, HISTORY_BYTES).rows) {
     if (!mine(r) || !grantOk(r)) continue
     const ts = String(r.ts ?? "")
     const answer = String(r.answer ?? "").trim()

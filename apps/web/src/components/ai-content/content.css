@@ -37,3 +37,8 @@
 /* Only chat replies share the transcript's vertical scroll. Wide tables still pan horizontally. */
 .assistant-thread .ai-content [data-slot="table-container"] { max-height: none; }
 .assistant-thread [data-table-preview] tbody tr:nth-child(n+7) { display: none; }
+
+::highlight(report-match) {
+  color: var(--primary-foreground);
+  background-color: var(--primary);
+}

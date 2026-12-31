@@ -1,7 +1,7 @@
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { DIGITAL_EMPLOYEE_PATH, type DigitalEmployeeAsk, type DigitalEmployeeMessage } from './digitalEmployeeApi'
-import { conversationBlocks } from './digitalEmployeeFlow'
+import { transcriptEntries } from './digitalEmployeeFlow'
 
 const exportFormats = { md: 'Markdown', pdf: 'PDF', json: 'JSON' } as const
 type Format = keyof typeof exportFormats
@@ -21,11 +21,11 @@ export async function exportConversation(id: string, format: Format = 'json') {
     let blob: Blob
     if (format === 'json') blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' })
     else {
-      const blocks = conversationBlocks(conversation, { name: conversation.agentName }, messages,
+      const blocks = transcriptEntries(conversation, { name: conversation.agentName }, messages,
         asks.filter(ask => ask.status === 'answered'))
-      if (!blocks.length) blocks.push('# ' + title)
+      if (!blocks.length) blocks.push({ text: '# ' + title })
       blob = format === 'pdf' ? await (await import('./employeePdf')).transcriptPdf(title, blocks)
-        : new Blob([blocks.join('\n\n')], { type: 'text/markdown;charset=utf-8' })
+        : new Blob([blocks.map(entry => entry.text).join('\n\n')], { type: 'text/markdown;charset=utf-8' })
     }
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')

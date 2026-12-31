@@ -415,10 +415,11 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   function receive(files: FileList) {
     void upload(Array.from(files))
   }
-  async function openConversation(id?: string, page?: number, match?: number) {
+  async function openConversation(id?: string, page?: number, match?: number, reportId?: string) {
     if (!id) return select()
     if (active.current || busy || !space) return
-    if (!page && space.rooms.some(r => r.id === id)) return select(id, match)
+    if (!reportId && !page && space.rooms.some(r => r.id === id)) return select(id, match)
+    if (reportId) setHit(undefined)
     const controller = new AbortController()
     active.current = controller
     setTask('conversation')
@@ -431,6 +432,15 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
       const segment = page ? await api<{ messages: AssistantMessage[] }>('POST', url,
         { action: 'page', username, revision: next.revision, room: id, index: page }, { signal }) : undefined
       if (signal.aborted) return
+      if (reportId) {
+        const messages = segment?.messages ?? next.rooms.find(r => r.id === id)?.messages
+        const index = messages?.findIndex(m => m.content?.blocks.some(b => b.type === 'file' && b.id === reportId))
+        if (next.run || !index || index < 1 || messages?.[index - 1]?.role !== 'user') {
+          toast.error('原消息位置已变化，请重新打开来源')
+          return
+        }
+        match = index - 1
+      }
       setSpace(next)
       select(next.run?.room ?? id, next.run ? undefined : match)
       if (page && segment && !next.run) setEarlier({ index: page, messages: segment.messages })
@@ -802,6 +812,13 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
             else locate(entry, false)
           }} />}
         {showing && <AssistantPreview folder={folderPreview} media={mediaPreview} initialPage={preview?.initialPage} item={edition} items={artifacts} file={localFile} docked={docked}
+          actions={{
+            locate: busy ? undefined : ({ origin }) => {
+              if (origin) void openConversation(origin.room, origin.page, origin.index, edition?.id)
+            },
+            navigate: close,
+            brief: value => { setPreview(undefined); setBriefSource(value); changePane('简报') },
+          }}
           choose={id => setPreview({ id, room })} close={() => setPreview(undefined)} />}
       </div>
     </div>

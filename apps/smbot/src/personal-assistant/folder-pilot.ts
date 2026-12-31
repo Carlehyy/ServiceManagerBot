@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto"
-import { lstatSync, readFileSync, realpathSync } from "node:fs"
+import { lstatSync, readFileSync, realpathSync, unlinkSync } from "node:fs"
 import { join, relative, isAbsolute, sep } from "node:path"
 import { z } from "zod"
 import { readMemberIdentities, type AuthService } from "../admin/auth.js"
+import { atomicWriteText } from "../config/atomic-write.js"
 import { log } from "../logger.js"
 import { CONFIG_DIR_NAME, type DataMode } from "../paths.js"
 import { folderRoot } from "./folder-api.js"
@@ -14,7 +15,7 @@ const schema = z.strictObject({
   version: z.literal(1), id: z.uuid(), mode: z.enum(["shared", "isolated"]),
   root: z.string().min(1), volumeEntry: z.string().min(1), members: z.tuple([member, member]),
 }).refine(({ members: [a, b] }) => a.id !== b.id && a.owner !== b.owner)
-type Pilot = z.infer<typeof schema>
+export type Pilot = z.infer<typeof schema>
 
 export const pilotFile = (baseDir: string) => join(baseDir, CONFIG_DIR_NAME, "assistant-workspace-pilot.json")
 
@@ -44,12 +45,15 @@ export function createPilot(baseDir: string, mode: DataMode, root: string, usern
   return schema.parse({ version: 1, id: randomUUID(), mode, root, volumeEntry: rootIdentity(root), members })
 }
 
-export function readPilot(baseDir: string, disabled = false): Pilot | undefined {
-  const file = pilotFile(baseDir) + (disabled ? ".disabled" : "")
+function readDocument<T>(file: string, format: z.ZodType<T>): T | undefined {
   const st = lstatSync(file, { throwIfNoEntry: false })
   if (!st) return
   if (!st.isFile() || st.nlink !== 1 || st.size > 16384) throw Error("试用文件异常")
-  return schema.parse(JSON.parse(readFileSync(file, "utf8")))
+  return format.parse(JSON.parse(readFileSync(file, "utf8")))
+}
+
+export function readPilot(baseDir: string, disabled = false): Pilot | undefined {
+  return readDocument(pilotFile(baseDir) + (disabled ? ".disabled" : ""), schema)
 }
 
 export function checkPilot(baseDir: string, pilot: Pilot) {
@@ -61,6 +65,39 @@ export function checkPilot(baseDir: string, pilot: Pilot) {
     if (!account) throw Error("试用账号已变化")
     return account.username
   })
+}
+
+const runtime = z.strictObject({
+  run: z.uuid(), pid: z.int().positive(), port: z.int().min(1).max(65535),
+  recordedAt: z.int().positive(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+})
+
+// Bind the receipt to the snapshot actually used to register the routes.
+// The operator also checks the listener PID, process start time and health.
+export function recordPilotRuntime(baseDir: string, port: number, access?: AssistantAccess) {
+  if (!access?.folderPilot) return
+  const file = pilotFile(baseDir) + ".runtime"
+  const run = randomUUID()
+  try {
+    const receipt = runtime.parse({
+      run, port, pid: process.pid, recordedAt: Date.now(), fingerprint: access.folderPilot.fingerprint,
+    })
+    atomicWriteText(file, JSON.stringify(receipt), 1024, 0o600)
+    return () => {
+      try {
+        if (readDocument(file, runtime)?.run === run) unlinkSync(file)
+      } catch { log("超级助理", "未能清理本次试用启动记录。") }
+    }
+  } catch {
+    log("超级助理", "未能记录试用启动状态，无法进行本机自动验证。")
+  }
+}
+
+export function readPilotRuntime(baseDir: string, pilot: Pilot, port: number) {
+  const receipt = readDocument(pilotFile(baseDir) + ".runtime", runtime)
+  if (!receipt || receipt.port !== port || receipt.recordedAt > Date.now() ||
+      receipt.fingerprint !== digest(JSON.stringify(pilot))) throw Error("本次试用尚未在目标入口启动")
+  return receipt
 }
 
 // Applied at startup like the two existing environment variables. A pilot
@@ -86,6 +123,7 @@ export function assistantPolicy(baseDir: string, mode: DataMode | undefined, env
         allows: id => !!access?.allows(id) || enrolled(id, auth.pluginIdentity(id)?.owner),
         folderPilot: {
           id: pilot.id,
+          fingerprint: digest(JSON.stringify(pilot)),
           allows(id, owner) {
             if (!enrolled(id, owner)) return false
             // Never let the first request after a root replacement initialize a fresh tree.

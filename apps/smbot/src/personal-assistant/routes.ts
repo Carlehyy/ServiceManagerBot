@@ -63,6 +63,7 @@ import { runtimeDataPath } from "../paths.js"
 import type { DigitalEmployeeRuntime } from "../admin/digital-employee.js"
 import { activeMemory, editMemory, edits, items, memoryProvider } from "./memory.js"
 import { choices, contextBase } from "./agent.js"
+import { originalFile, ReportInputs, reportInput, reportSource } from "./report-source.js"
 import { ReplySources } from "./references.js"
 import { Artifacts, reportRequested, reportFile, deliveryRequested, fileBlocks, fileName, workspaceFile } from "./artifacts.js"
 
@@ -260,6 +261,7 @@ export function registerAssistant(
       const pilot = access.folderPilot
       const root = !pilot || (owner && pilot.allows(id, owner)) ? configuredRoot : undefined
       const artifacts = new Artifacts(directoryPath, id)
+      const inputs = new ReportInputs(directoryPath, id)
       const storage = new AttachmentStore(directoryPath, id)
       const currentSpace = () => {
         if (!owner || !valid() || auth.pluginIdentity(id)?.owner !== owner) return
@@ -306,13 +308,27 @@ export function registerAssistant(
           const key = z.uuid().safeParse(query.artifact)
           const doc = read(id)
           if (doc?.version !== 2 || doc.owner !== owner || !valid()) return deny(403, "账号归属已变化")
-          const item = key.success && artifacts.list(doc).find(i => i.id === key.data)
+          const editions = artifacts.list(doc)
+          const item = key.success && editions.find(i => i.id === key.data)
           if (!item) return deny(404, "成果已删除或不可用")
           reply.header("x-content-type-options", "nosniff")
+          if (query.source === "1") {
+            const before = query.before === undefined ? undefined : Number(query.before)
+            if (before !== undefined && (!Number.isInteger(before) || before < 1 || before > 1024))
+              return deny(400, "历史页码无效")
+            try {
+              let missing = false
+              const refs = new ReplySources(directoryPath, id, owner).reader(() => projects(id).workspace(), () => { missing = true })
+              const source = reportSource(doc, editions, item, inputs.find(doc, item.id), new History(directoryPath, id), refs, before)
+              return missing ? { ...source, unavailable: true } : source
+            } catch { return { unavailable: true } }
+          }
+          const resource = query.input === "1" ? originalFile(doc, editions, inputs.find(doc, item.id)?.file) : item
+          if (!resource) return deny(404, "原文件已变更或不可用")
           if (query.download === "1")
-            reply.header("content-disposition", "attachment; filename*=UTF-8''" + encodeURIComponent(item.name))
+            reply.header("content-disposition", "attachment; filename*=UTF-8''" + encodeURIComponent(resource.name))
           else if (query.preview !== "1") return deny(400, "请选择预览或下载")
-          return reply.type("text/plain; charset=utf-8").send(item.text)
+          return reply.type("text/plain; charset=utf-8").send(resource.text)
         }
         if (!names.has(id)) {
           const doc = read(id)
@@ -645,6 +661,7 @@ export function registerAssistant(
         let projectChanged = false
         let cited: [string, string] | undefined
         let delivered = false
+        let recordedInput: ReturnType<typeof reportInput> | undefined
         let completedTurn = false
         let dispatchCommands: string[] = []
         let savedTurn: [string, string] | undefined
@@ -1147,7 +1164,11 @@ export function registerAssistant(
                 }
               }
               if (result.generated && result.outcome.evidence === "artifact") {
-                artifacts.prepare(state, current.id, requestId, result.generated, base)
+                const original = cmd.file && file ? artifacts.list(state).reverse().find(i => i.name === file.name && i.text === file.text) : context
+                const snapshot = input && !attached ? { name: input.name, text: input.text } : undefined
+                const editionId = artifacts.prepare(state, current.id, requestId, result.generated, base)
+                if (/\.md$/i.test(result.generated.name))
+                  recordedInput = reportInput(editionId, current.pages ?? 0, snapshot, original?.id)
                 delivered = true
               }
               if (result.outcome.evidence === "reply" || result.outcome.evidence === "artifact") cited = [current.id, requestId]
@@ -1316,7 +1337,7 @@ export function registerAssistant(
         if (delivered || cmd.action === "remove" || cmd.action === "forget") {
           // The workspace is already committed. A subsequent read can recover
           // the stage if finalization is interrupted.
-          try { artifacts.reconcile(state) } catch { /* preserve the original encrypted catalog */ }
+          try { inputs.reconcile(state, artifacts.reconcile(state), recordedInput) } catch { /* preserve the original encrypted catalog */ }
         }
         if (cited) sources.commit(...cited)
         if (savedTurn) observeTurn?.(id, ...savedTurn)

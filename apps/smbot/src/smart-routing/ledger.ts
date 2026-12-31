@@ -84,33 +84,35 @@ export function upgradeLedger(db: DatabaseSync) {
 }
 
 const messageTitle = "CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json,'$.title') END"
+const pendingTask = "EXISTS(SELECT 1 FROM sr_task_ops WHERE item=b.item AND state='pending')"
 const columns = `b.ref,b.channel_name channel,b.event_id eventId,b.source,b.type,b.thread,b.received,b.repeats,b.last_repeat lastRepeat,
   b.item,b.run,b.task,b.final,i.status,r.rule_id ruleId,r.rule_name rule,r.reason,
   ${messageTitle} title,
   (SELECT count(*) FROM sr_inputs x WHERE x.ref=b.ref) rounds,
-  EXISTS(SELECT 1 FROM sr_task_ops WHERE item=b.item AND state='pending') pending`
-const joins = ` FROM sr_inbox b LEFT JOIN smart_routing_events e ON e.id=b.ref
-  LEFT JOIN sr_items i ON i.id=b.item LEFT JOIN smart_routing_runs r ON r.id=b.run WHERE b.owner=?`
+  ${pendingTask} pending`
+const withPayload = "FROM sr_inbox b LEFT JOIN smart_routing_events e ON e.id=b.ref"
+const joins = `${withPayload} LEFT JOIN sr_items i ON i.id=b.item LEFT JOIN smart_routing_runs r ON r.id=b.run`
 
 export function events(db: DatabaseSync, owner: number, page: number, search: string, task?: string, pending = false, archived = false) {
   const where =
-    joins +
+    "WHERE b.owner=?" +
     (task ? " AND b.task=?" : "") +
     (search
       ? ` AND instr(lower(b.event_id||' '||b.source||' '||coalesce(b.thread,'')||' '||coalesce(b.channel_name,'')||' '||coalesce(${messageTitle},'')),lower(?))>0`
       : "") +
-    (pending ? " AND pending=1" : "") +
+    (pending ? " AND " + pendingTask : "") +
     (archived ? " AND b.final='ignored'" : "")
   const args = [owner, ...(task ? [task] : []), ...(search ? [search] : [])]
   const items = db
-    .prepare(`SELECT ${columns} ${where} ORDER BY b.received DESC,b.ref DESC LIMIT 20 OFFSET ?`)
+    .prepare(`SELECT ${columns} ${joins} ${where} ORDER BY b.received DESC,b.ref DESC LIMIT 20 OFFSET ?`)
     .all(...args, (page - 1) * 20)
-  const total = db.prepare(`SELECT count(*) total FROM (SELECT ${columns} ${where})`).get(...args)?.total
+  // 关联表按主键最多匹配一行。只有搜索标题时才需要在计数时读取原文。
+  const total = db.prepare(`SELECT count(*) total ${search ? withPayload : "FROM sr_inbox b"} ${where}`).get(...args)?.total
   return { items, page, pageSize: 20, total }
 }
 
 export function trace(db: DatabaseSync, owner: number, ref: string, after: number) {
-  const head = db.prepare(`SELECT ${columns},b.steps,e.payload_json payload ${joins} AND b.ref=?`).get(owner, ref)
+  const head = db.prepare(`SELECT ${columns},b.steps,e.payload_json payload ${joins} WHERE b.owner=? AND b.ref=?`).get(owner, ref)
   if (!head) return null
   const { steps, payload, ...event } = head
   const rows = db

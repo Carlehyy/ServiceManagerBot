@@ -6,7 +6,10 @@
   Success writes one canonical path. Failure writes a diagnostic to stderr.
 #>
 [CmdletBinding(PositionalBinding = $false)]
-param([string]$Path, [switch]$Create)
+param(
+    [string]$Path, [switch]$Create,
+    [int]$ListenerPort, [int]$ListenerPid, [long]$RecordedAt
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -168,6 +171,20 @@ namespace Smbot {
         $seen[$ace.SecurityIdentifier.Value] = $true
     }
     if ($seen.Count -ne $trusted.Count) { throw $failure }
+    if ($ListenerPort) {
+        $failure = 'The UI listener does not match the running pilot. Check the service, port and startup configuration.'
+        # Reject stale receipts even after Windows has reused an old process ID.
+        $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $ListenerPort)
+        if (!$listeners.Count -or $ListenerPid -le 0) { throw $failure }
+        foreach ($listener in $listeners) {
+            if ($listener.OwningProcess -ne $ListenerPid) { throw $failure }
+        }
+        $service = [Diagnostics.Process]::GetProcessById($ListenerPid)
+        try {
+            $started = [DateTimeOffset]::new($service.StartTime)
+            if ($started.ToUnixTimeMilliseconds() -gt $RecordedAt) { throw $failure }
+        } finally { $service.Dispose() }
+    }
     Write-Output $canonical
 } catch {
     [Console]::Error.WriteLine($failure)
