@@ -3,14 +3,14 @@ import { closestCenter, DndContext, KeyboardSensor, PointerSensor, pointerWithin
 import { restrictToVerticalAxis } from '@dnd-kit/modifiers'
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { ArrowDown, ArrowUp, GripVertical, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, GripVertical, MoreHorizontal, Pencil, Plus, Trash2, X, Zap } from 'lucide-react'
 import { Alert, AlertTitle } from '@/components/reui/alert'
 import { AlertDialogContent, DialogContent } from '@/components/dialog-content'
 import { RequiredMark } from '@/components/required-mark'
 import { Spinner } from '@/components/spinner'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogMedia, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogClose, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -44,19 +44,21 @@ function SortableQuickInputRow({ item, position, disabled, children }: {
   })
 
   return <li ref={setNodeRef}
-    className={cn('relative flex items-center gap-2 py-2 motion-reduce:transition-none!', isDragging && 'z-10 bg-popover ring-1 ring-ring')}
+    className={cn('relative col-span-full grid grid-cols-subgrid items-center py-2.5 motion-reduce:transition-none!', isDragging && 'z-10 bg-accent ring-1 ring-ring')}
     style={{ transform: CSS.Translate.toString(transform), transition }}>
-    <Button ref={setActivatorNodeRef} type="button" variant="ghost" size="icon-sm" {...attributes} {...listeners}
-      aria-label={'拖拽排序 ' + item.title} title="拖拽排序"
-      className="cursor-grab touch-none text-muted-foreground active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50">
-      <GripVertical aria-hidden />
-    </Button>
-    <span aria-hidden className="min-w-7 shrink-0 text-center text-xs text-muted-foreground tabular-nums">#{position}</span>
-    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+    <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
+      <Button ref={setActivatorNodeRef} type="button" variant="ghost" size="icon-sm" {...attributes} {...listeners}
+        aria-label={'拖拽排序 ' + item.title} title="拖拽排序"
+        className="cursor-grab touch-none active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50">
+        <GripVertical aria-hidden />
+      </Button>
+      <span aria-hidden className="min-w-6 flex-1 text-center text-xs font-medium tabular-nums">#{position}</span>
+    </div>
+    <div className="flex min-w-0 flex-col gap-0.5">
       <span className="truncate text-sm font-medium">{item.title}</span>
       <span className="truncate text-xs text-muted-foreground">{item.content}</span>
     </div>
-    {children}
+    <div className="flex shrink-0 items-center gap-1 text-muted-foreground">{children}</div>
   </li>
 }
 
@@ -153,15 +155,31 @@ export function EmployeeQuickInputSettings({ open, onClose, snapshot, onSave, re
       setError('')
       onClose()
     }}>
-      <DialogContent className="grid-cols-1 sm:max-w-lg" aria-describedby={undefined} showCloseButton={!saving} returnFocusTo={returnFocusTo}
+      <DialogContent className={cn('flex flex-col overflow-hidden sm:max-w-xl', !editor && !error && 'gap-0')}
+        aria-describedby={undefined} showCloseButton={false} returnFocusTo={returnFocusTo}
         onEscapeKeyDown={event => {
           if (event.isComposing || lock.current || sorting) event.preventDefault()
           else if (editor) { event.preventDefault(); showList() }
         }}>
-        <DialogHeader><DialogTitle>快捷内容设置</DialogTitle></DialogHeader>
+        <DialogHeader className="shrink-0">
+          <div className={cn('flex items-center gap-2', !editor && 'border-b pb-3')}>
+            <DialogTitle className="flex flex-1 items-center gap-1">
+              <span className="flex w-7 justify-center"><Zap aria-hidden className="size-4" /></span>
+              快捷内容设置
+            </DialogTitle>
+            {!editor && <Button ref={newButton} type="button" size="sm" disabled={saving} onClick={() => edit(emptyEditor)}>
+              <Plus data-icon="inline-start" />新增
+            </Button>}
+            <DialogClose asChild>
+              <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground" disabled={saving} aria-label="关闭">
+                <X aria-hidden />
+              </Button>
+            </DialogClose>
+          </div>
+        </DialogHeader>
         {!deleting && error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
-        {editor ? <form className="flex flex-col gap-4" noValidate onSubmit={event => void submit(event)}>
-          <FieldGroup>
+        {editor ? <form className="flex min-h-0 flex-col gap-4" noValidate onSubmit={event => void submit(event)}>
+          <FieldGroup className="-mx-1 min-h-0 w-auto overflow-y-auto overscroll-contain p-1">
             <Field data-invalid={invalid === 'title'}>
               <FieldLabel htmlFor={fieldId + '-title'}>标题<RequiredMark /></FieldLabel>
               <Input id={fieldId + '-title'} ref={titleInput} autoFocus required maxLength={QUICK_INPUT_TITLE_LIMIT}
@@ -177,17 +195,12 @@ export function EmployeeQuickInputSettings({ open, onClose, snapshot, onSave, re
               {invalid === 'content' && <FieldError id={fieldId + '-error'}>请输入正文</FieldError>}
             </Field>
           </FieldGroup>
-          <DialogFooter>
+          <DialogFooter className="shrink-0">
             <Button type="button" variant="ghost" disabled={saving} onClick={showList}>取消</Button>
             <Button type="submit" disabled={saving}>{saving && <Spinner data-icon="inline-start" />}保存</Button>
           </DialogFooter>
-        </form> : <>
-          <div className="flex justify-end">
-            <Button ref={newButton} type="button" size="sm" disabled={saving} onClick={() => edit(emptyEditor)}>
-              <Plus data-icon="inline-start" />新增
-            </Button>
-          </div>
-          {items.length === 0 ? <p className="text-sm text-muted-foreground">还没有快捷内容</p> :
+        </form> : <div className="-mx-1 -mb-3 min-h-0 overflow-y-auto overscroll-contain p-1">
+          {items.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">还没有快捷内容</p> :
             <DndContext id={fieldId + '-sorting'} sensors={sensors} modifiers={[restrictToVerticalAxis]}
               accessibility={sortingAccessibility}
               collisionDetection={args => args.pointerCoordinates ? pointerWithin(args) : closestCenter(args)}
@@ -197,7 +210,7 @@ export function EmployeeQuickInputSettings({ open, onClose, snapshot, onSave, re
                 void move(active.id, over?.id)
               }}>
               <SortableContext items={items.map(item => item.id)} strategy={verticalListSortingStrategy}>
-                <ol aria-label="快捷内容列表" aria-busy={saving} className="flex flex-col divide-y divide-border" role="list">
+                <ol aria-label="快捷内容列表" aria-busy={saving} className="grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-2 divide-y divide-border" role="list">
                   {items.map((item, index) => <SortableQuickInputRow key={item.id} item={item} position={index + 1}
                     disabled={saving || items.length < 2}>
                     <Button type="button" variant="ghost" size="icon-sm" disabled={saving}
@@ -225,7 +238,7 @@ export function EmployeeQuickInputSettings({ open, onClose, snapshot, onSave, re
                 </ol>
               </SortableContext>
             </DndContext>}
-        </>}
+        </div>}
       </DialogContent>
     </Dialog>
     <AlertDialog open={deleting !== null} onOpenChange={next => {
