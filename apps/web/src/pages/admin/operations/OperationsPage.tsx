@@ -149,17 +149,19 @@ export default function OperationsPage() {
     }
   }
   const a = data?.analysis
-  const mode = !a?.model
-    ? '仅规则检查'
-    : a.paused
-      ? 'AI 分析已暂停'
-      : a.busy
-        ? '正在分析'
-        : a.used >= a.limit
-          ? '今日额度已用完'
-          : a.failed
-            ? '部分分析失败'
-            : 'AI 自动分析'
+  const mode = a?.automation.warning
+    ? '自动分析需要关注'
+    : !a?.model
+      ? '仅规则检查'
+      : a.paused
+        ? 'AI 分析已暂停'
+        : a.busy
+          ? '正在分析'
+          : a.used >= a.limit
+            ? '今日额度已用完'
+            : a.failed
+              ? '部分分析失败'
+              : 'AI 自动分析'
   const samples = data?.samples.filter((r) => source === all || source === r.source) ?? []
   const issues =
     data?.issues.filter(
@@ -213,6 +215,7 @@ export default function OperationsPage() {
           130,
           (r) => (
             <div className="grid justify-items-start gap-1">
+              {r.exercise && <Badge variant="outline">{r.exercise}样本</Badge>}
               <Status value={conclusion(r)} />
               {r.quality && (
                 <span className="text-xs text-muted-foreground">
@@ -283,7 +286,14 @@ export default function OperationsPage() {
               <Button
                 type="button"
                 onClick={() => save({ action: '分析' })}
-                disabled={busy || a.paused || a.used >= a.limit || a.busy || !(a.pending + a.failed)}
+                disabled={
+                  busy ||
+                  a.paused ||
+                  a.automation.singleUsed >= a.automation.singleLimit ||
+                  a.used >= a.limit ||
+                  a.busy ||
+                  !(a.pending + a.failed)
+                }
               >
                 <ScanSearch aria-hidden />
                 立即分析
@@ -331,7 +341,7 @@ export default function OperationsPage() {
                 <div className="flex flex-wrap items-center gap-2" role="status">
                   <Badge
                     variant={
-                      !a.model || a.paused || a.failed || a.used >= a.limit
+                      a.automation.warning || !a.model || a.paused || a.failed || a.used >= a.limit
                         ? 'warning-light'
                         : 'success-light'
                     }

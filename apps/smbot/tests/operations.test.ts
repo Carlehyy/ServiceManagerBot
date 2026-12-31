@@ -1865,3 +1865,130 @@ it("compares count errors only to independently countable lists without needing 
   expect(list).toMatchObject({ affected: 1, controls: 1, unknown: 0 })
   expect(ops.summary(7).analysis.used).toBe(0)
 })
+
+it("protects the scheduled synthesis budget from single runs, trials, restarts and page reads", async () => {
+  const { ops, settings, chat, event, restart, tick } = evaluator(true)
+  ops.command({ ...settings, limit: 5, revision: ops.summary(7).analysis.revision })
+  for (let i = 0; i < 6; i++) event(false, 1 + (i % 2))
+  chat.mockImplementation(async (_cfg, _name, data) => ({
+    result: JSON.stringify(
+      JSON.parse(data).kind === "group" ? { ...combined, strategy: "状态回写" } : example("问题"),
+    ),
+    tokens: 1,
+  }))
+  await ops.run(true)
+  const a = ops.summary(7)
+  expect(a.analysis).toMatchObject({
+    used: 4,
+    pending: 2,
+    automation: { singleLimit: 4, groupLimit: 1, groupUsed: 0 },
+  })
+  await expect(ops.trial(settings.model, a.samples[0]!.key, a.analysis.revision, true)).rejects.toThrow(
+    /额度|上限/,
+  )
+  expect(chat).toHaveBeenCalledTimes(4)
+  const next = restart()
+  await next.run(false, true)
+  const state = next.summary(7)
+  expect(state.analysis).toMatchObject({ used: 5, automation: { groupUsed: 1, completed: 1, confirmed: 1 } })
+  expect(state.analysis.automation.alert).toBeTruthy()
+  const item = state.brief.items.find((i) => i.model)!
+  const request = { id: item.id, revision: item.revision, days: 7 as const, action: "方案" as const }
+  const task = next.problem(request).instruction
+  expect(task).toContain("受理")
+  expect(task).toContain("跨案例")
+  expect(task).toContain("迟到成功")
+  expect(task).not.toMatch(/Operations-Fix|回执映射处|trial/)
+  expect(next.summary(7).brief.items[0]?.accepted).toBe(false)
+  next.decide({ action: "已读", alerts: [state.analysis.automation.alert!] })
+  expect(next.summary(7).analysis.automation.alert).toBeUndefined()
+  await next.run(false, true)
+  expect(chat).toHaveBeenCalledTimes(5)
+  tick(day)
+  expect(next.summary(7).analysis.automation).toMatchObject({ groupUsed: 0, completed: 0, singleUsed: 0 })
+})
+
+it("keeps marked exercises reviewable, outside business statistics and automatic inference", async () => {
+  const { ops, turn, chat } = evaluator(true)
+  turn("failed", "【回归测试】核对周报总数")
+  turn("failed", "[E2E] 仅回复验收编号")
+  turn("failed", "压力测试：仅回复成功")
+  turn("failed", "请执行 sleep 10，这是本轮云端验收")
+  turn("complete", "请整理客户的验收报告和压力测试结果")
+  turn("complete", "统计测试部门的任务总数")
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  await ops.run(false, true)
+  const v = ops.summary(7)
+  expect(v.samples).toHaveLength(6)
+  expect(v.samples.filter((r) => r.exercise)).toHaveLength(4)
+  expect(v.brief).toMatchObject({ separated: 4, total: 2, covered: 2, items: [] })
+  expect(v.brief.visits[0]?.tasks).toBe(2)
+  expect(chat).toHaveBeenCalledTimes(2)
+  expect(v.analysis.pending).toBe(0)
+  expect(ops.raw(v.samples.find((r) => r.exercise)!.key)).toBeDefined()
+})
+
+it("merges identical list corrections across topics and keeps a stable topic after a split", async () => {
+  const { ops, turn } = fixture()
+  for (const topic of ["项目进展", "周报", "会议纪要"])
+    turn("complete", "列出" + topic + "的全部风险", 1, "共 3 项风险\n1. 甲\n2. 乙")
+  await ops.run()
+  const list = () => ops.summary(7).brief.items.filter((i) => i.title.includes("清单总数"))
+  expect(list()).toHaveLength(1)
+  const i = list()[0]!
+  expect(i).toMatchObject({ affected: 3, scopes: 3 })
+  ops.problem({ action: "拆出", key: i.examples[0]!.key, days: 7, id: i.id, revision: i.revision })
+  expect(list()[0]).toMatchObject({ affected: 2, id: i.id })
+})
+
+it("gives ready topics the first timer slot, handles disagreement separately and does not spend on reads", async () => {
+  const { ops, turn, chat, event, restart } = evaluator(true)
+  event()
+  event(false, 2)
+  chat.mockImplementation(async (_cfg, _name, data) => ({
+    result: JSON.stringify(
+      JSON.parse(data).kind === "group" ? { ...combined, common: false, refs: [] } : example("问题"),
+    ),
+    tokens: 1,
+  }))
+  await ops.run()
+  turn("complete", "需要一份报告")
+  chat.mockClear()
+  await ops.run(false, true)
+  expect(JSON.parse(chat.mock.calls[0]![2]).kind).toBe("group")
+  const service = restart()
+  expect(service.summary(7).analysis.automation).toMatchObject({
+    groupUsed: 1,
+    completed: 1,
+    confirmed: 0,
+    status: "未发现共性",
+  })
+  expect(service.summary(7).brief.items.some((i) => i.model)).toBe(false)
+  service.attention()
+  expect(chat).toHaveBeenCalledTimes(2)
+})
+
+it("distinguishes invalid synthesis from a scan, persists the warning and refuses a stale draft", async () => {
+  const { ops, event, chat, restart } = evaluator(true)
+  event()
+  event(false, 2)
+  chat.mockImplementation(async (_cfg, _name, data) => ({
+    result: JSON.stringify(
+      JSON.parse(data).kind === "group" ? { ...combined, refs: [1, 1] } : example("问题"),
+    ),
+    tokens: 1,
+  }))
+  await ops.run(false, true)
+  const service = restart()
+  const view = service.summary(7)
+  expect(view.brief.readyAt).toBeGreaterThan(0)
+  expect(view.analysis.automation).toMatchObject({
+    completed: 0,
+    lastGroup: 0,
+    status: "结果校验失败",
+    alert: expect.any(String),
+  })
+  const { id, revision } = view.brief.items[0]!
+  event()
+  expect(() => service.problem({ action: "方案", id, revision, days: 7 })).toThrow(Conflict)
+})

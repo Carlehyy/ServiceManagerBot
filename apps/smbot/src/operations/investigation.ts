@@ -1,3 +1,4 @@
+import { strategies, type Synthesis } from "./synthesis.js"
 import { distribution, lanes, type EvidenceRow, type Population } from "./effect.js"
 
 export interface Scope extends Population {
@@ -194,11 +195,16 @@ export function evidencePage(g: Guided, page: number, size = 12) {
   return [...representatives, ...rows.filter((r) => !keys.has(r.key))].slice(page * size, (page + 1) * size)
 }
 // Do not interpolate model prose, operator notes, reviewer text, URLs or source excerpts.
-export function taskBook(g: Guided, revision: string, proof?: string) {
+export function taskBook(
+  g: Guided,
+  revision: string,
+  proof?: string,
+  options?: { preview?: boolean; confirmed: boolean; strategy?: Synthesis["strategy"] },
+) {
   const d = investigate(g),
     f = d.distribution,
     c = d.strongest
-  const repair = d.repairable || !!proof
+  const repair = !options?.preview && (d.repairable || !!proof)
   const title = local(g) ? g.title : "同类任务的结果偏差"
   return [
     "# " + (repair ? "修复" : "调查") + "任务书 · " + title,
@@ -238,6 +244,14 @@ export function taskBook(g: Guided, revision: string, proof?: string) {
         " 项不能解释。"
       : undefined,
     d.missing.length ? d.missing.join("。") + "。" : undefined,
+    options?.confirmed
+      ? "跨案例 AI 已从至少两项独立发现中识别共同改进方向，仍需验证原因。以下仅含平台核验规则和合成步骤。"
+      : undefined,
+    local(g) ? "## 候选改法（须先验证）" : undefined,
+    local(g) ? g.action : undefined,
+    options?.confirmed && options.strategy && Object.hasOwn(strategies, options.strategy)
+      ? "AI 建议优先验证" + options.strategy + "。" + strategies[options.strategy]
+      : undefined,
     "## 定位与反证",
     "从 apps/smbot/src/operations/sources.ts 核对采集，再跟踪 " +
       d.scope +
@@ -251,7 +265,9 @@ export function taskBook(g: Guided, revision: string, proof?: string) {
     repair
       ? "先写旧版必失败的测试，定位第一处失效契约，只改对应路径。" +
         (local(g) ? g.action : "恢复与已核实契约一致的行为。")
-      : "本次只交付调查与合成复现，禁止修改业务逻辑。列明缺失观测、可能的修复边界及可推翻原因的相反结果。",
+      : options?.preview && options.confirmed
+        ? "先交付隔离复现和反例。只有旧版稳定失败、反例通过且已排除合理拒绝时，才在隔离分支给出最小候选补丁和前后测试结果。无法复现时只列缺失证据，不修改业务逻辑。不要直接发布。"
+        : "本次只交付调查与合成复现，禁止修改业务逻辑。列明缺失观测、可能的修复边界及可推翻原因的相反结果。",
     "保留现有权限和正常路径。新增撤权、超时、重放和取消用例，检查不重复写入，不泄露其他成员信息。按项目要求执行单文件测试、npm run typecheck、npm test、npm run build 和隔离旅程，报告未覆盖项。",
     "## 交付与追踪",
     "返回首个差异点、旧版与候选版结果矩阵、测试提交号、改动范围及回退办法。主指标为" +

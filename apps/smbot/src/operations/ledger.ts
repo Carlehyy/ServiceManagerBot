@@ -183,6 +183,9 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS selection (id INTEGER PRIMARY KEY, model TEXT);
       CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, since REAL, revision INTEGER, paused INTEGER,quota INTEGER, last REAL);
       CREATE TABLE IF NOT EXISTS calls (date INTEGER PRIMARY KEY, n INTEGER);
+      CREATE TABLE IF NOT EXISTS operations_syntheses (id INTEGER PRIMARY KEY, date INTEGER, model TEXT, at REAL, status TEXT);
+      CREATE INDEX IF NOT EXISTS operations_syntheses_date ON operations_syntheses(date);
+      CREATE TABLE IF NOT EXISTS operations_health (id INTEGER PRIMARY KEY, seen TEXT);
       CREATE TABLE IF NOT EXISTS searches (date INTEGER PRIMARY KEY,n INTEGER,empty INTEGER);`)
       this.db.prepare("INSERT OR IGNORE INTO settings VALUES(1,?,0,0,30,0)").run(now)
       this.db.prepare("UPDATE gaps SET end=? WHERE end IS NULL").run(now)
@@ -322,7 +325,7 @@ export class Ledger {
       const concealed =
         sample.evidence.question === "（敏感内容已隐藏）" && sample.evidence.answer === "（敏感内容已隐藏）"
       if (previous?.signature === signature) {
-        if (previous.profile?.format !== 3) previous.profile = profile(sample, ref.source)
+        if (previous.profile?.format !== 4) previous.profile = profile(sample, ref.source)
         previous.ref.started = ref.started
         if (concealed) {
           previous.concealed = true

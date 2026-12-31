@@ -63,7 +63,12 @@ export function contextFor(sources: Sources, s: Snapshot, r: Entry, e: Evidence)
     .flatMap((u) => [u.username, u.name, u.displayName, u.email])
     .filter((v): v is string => !!v)
   const rows = [...s.entries.values()].filter(
-    (x) => x.ref.uid === uid && x.ref.owner === owner && !x.concealed && !x.parent,
+    (x) =>
+      x.ref.uid === uid &&
+      x.ref.owner === owner &&
+      !x.concealed &&
+      !x.parent &&
+      x.profile?.exercise === r.profile?.exercise,
   )
   const facts = factSet()
   const { checks, observations } = facts

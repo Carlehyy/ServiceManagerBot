@@ -20,6 +20,35 @@ const intents: [RegExp, string][] = [
 ]
 const file = /文档|文件|附件|表格|word\b|docx?|pdf|excel|xlsx?|pptx?/i
 
+// Classify explicit run labels only. A request to write an acceptance report,
+// explain load testing or review a test plan is ordinary business traffic.
+function exercise(q: string) {
+  const label = q.match(
+    /^(?:【|\[|「|#|\()?((?:平台|云端|自动化|端到端|真机|隔离|功能|发布|部署|转测|冒烟|联调|合成|模拟|压力|并发|性能|回归|验收|测试|演练|压测|自测|e2e|smoke|regression|load[- ]?test){1,5})(?=$|[\]】」)\s#:_/.\d-])/i,
+  )?.[1]
+  const marker =
+    label ??
+    q.match(
+      /(?:仅用于|本次为|这是一[条次个]|这是|用于本次)(?:平台|自动化|云端|隔离)?(回归测试|压力测试|压测|验收测试|冒烟测试|合成测试|模拟演练|端到端验收|功能验收|测试数据|接口测试|自动化测试)/,
+    )?.[1]
+  if (!marker) {
+    const probe =
+      /(?:仅|只|严格|固定|必须)(?:需)?(?:回复|返回|输出)|请回复.{0,12}(?:标记|标识|编号)|\b(?:sleep|start-sleep|echo)\b|(?:模拟|合成|虚构)(?:数据|样本|案例|内容|输入)/i.test(
+        q,
+      )
+    if (!probe) return
+    if (/压测|压力测试/.test(q)) return "压测"
+    if (/回归测试|回归用例/.test(q)) return "回归"
+    if (/验收(?!报告|文件|单|标准|方案|条件|流程|结果|清单)|冒烟|\be2e\b/i.test(q)) return "验收"
+    if (/测试(?:编号|标识|用例|内容|数据|消息)|^.{0,10}测试[，。,:：\s]/.test(q)) return "测试"
+    return
+  }
+  if (/压力|并发|压测|load/i.test(marker)) return "压测"
+  if (/回归|regression/i.test(marker)) return "回归"
+  if (/验收|冒烟|端到端|e2e|smoke|转测/i.test(marker)) return "验收"
+  if (/测试|自测|演练|联调/i.test(marker)) return "测试"
+}
+
 export function profile(sample: Sample, source: Source) {
   const { question, answer, steps = "", receipt } = sample.evidence
   const q = question.normalize("NFKC").slice(0, 4000).trim()
@@ -51,7 +80,8 @@ export function profile(sample: Sample, source: Source) {
   const checks: Observation[] = []
   const completeList = !hidden && consistency(question, answer, undefined, [], [], checks) === true
   return {
-    format: 3,
+    format: 4,
+    exercise: exercise(q),
     completeList,
     directClaim:
       !!accepted &&
