@@ -107,87 +107,22 @@ function blank(raw: string): ResolvedReadKey {
  * 解析一段 `dm_/group_/p:/g:` 文本（已去掉 backend 前缀与场景槽）。
  * 无法识别时返回 `null`。
  */
-function parseConvPart(part: string, legacy: boolean): ResolvedReadKey | null {
-  if (part.startsWith("dm_")) {
-    const person = normalizeId(part.slice(3))
-    if (!person) return null
-    return {
-      convKey: `dm_${person}`,
-      kind: "dm",
-      person,
-      groupId: "",
-      sceneKey: "",
-      agentSlot: "",
-      legacy,
-      agentBackend: "",
-      raw: part,
-    }
+function parseConvPart(part: string): ResolvedReadKey | null {
+  const legacy = part.startsWith("p:") || part.startsWith("g:")
+  if (part.startsWith("dm_") || part.startsWith("p:")) {
+    const person = normalizeId(part.slice(legacy ? 2 : 3))
+    return person ? { ...blank(part), convKey: `dm_${person}`, kind: "dm", person, legacy } : null
   }
-  if (part.startsWith("p:")) {
-    const person = normalizeId(part.slice(2))
-    if (!person) return null
-    return {
-      convKey: `dm_${person}`,
-      kind: "dm",
-      person,
-      groupId: "",
-      sceneKey: "",
-      agentSlot: "",
-      legacy: true,
-      agentBackend: "",
-      raw: part,
-    }
-  }
-  if (part.startsWith("group_")) {
-    const tail = part.slice("group_".length)
-    const idx = tail.indexOf("_")
-    if (idx < 0) {
-      const groupId = normalizeId(tail)
-      if (!groupId) return null
-      // 群级键：只有群号，没有人员归属，不能展开成员内容。
-      return {
-        convKey: `group_${groupId}`,
-        kind: "group",
-        person: "",
-        groupId,
-        sceneKey: "",
-        agentSlot: "",
-        legacy,
-        agentBackend: "",
-        raw: part,
-      }
-    }
-    const groupId = normalizeId(tail.slice(0, idx))
-    const person = normalizeId(tail.slice(idx + 1))
-    if (!groupId || !person) return null
-    return {
-      convKey: `group_${groupId}_${person}`,
-      kind: "group",
-      person,
-      groupId,
-      sceneKey: "",
-      agentSlot: "",
-      legacy,
-      agentBackend: "",
-      raw: part,
-    }
-  }
-  if (part.startsWith("g:")) {
-    const groupId = normalizeId(part.slice(2))
-    if (!groupId) return null
-    return {
-      convKey: `group_${groupId}`,
-      kind: "group",
-      person: "",
-      groupId,
-      sceneKey: "",
-      agentSlot: "",
-      legacy: true,
-      agentBackend: "",
-      raw: part,
-    }
-  }
-  return null
+  if (!part.startsWith("group_") && !part.startsWith("g:")) return null
+
+  // 旧 g: 键始终是群级键。只有 group_ 才用第一个下划线分隔群号和人员。
+  const tail = part.slice(legacy ? 2 : "group_".length)
+  const split = legacy ? -1 : tail.indexOf("_")
+  const groupId = normalizeId(split < 0 ? tail : tail.slice(0, split))
+  const person = split < 0 ? "" : normalizeId(tail.slice(split + 1))
+  if (!groupId || (split >= 0 && !person)) return null
+  const convKey = person ? `group_${groupId}_${person}` : `group_${groupId}`
+  return { ...blank(part), convKey, kind: "group", person, groupId, legacy }
 }
 
 /**
@@ -224,35 +159,16 @@ export function resolveReadKey(value: unknown): ResolvedReadKey {
     }
   }
 
-  if (SYSTEM_PREFIX_RE.test(rest)) {
-    // 系统键不是真人会话：原样保留（已去一层 backend 前缀），列表默认隐藏，详情不展开。
-    return {
-      convKey: rest,
-      kind: "system",
-      person: "",
-      groupId: "",
-      sceneKey,
-      agentSlot,
-      legacy: false,
-      agentBackend,
-      raw,
-    }
-  }
-
-  const parsed = parseConvPart(rest, false)
-  if (!parsed) {
-    const out = blank(rest || trimmed)
-    out.agentBackend = agentBackend
-    out.sceneKey = sceneKey
-    out.agentSlot = agentSlot
-    return out
-  }
-  parsed.agentBackend = agentBackend
-  parsed.sceneKey = sceneKey
-  parsed.agentSlot = agentSlot
-  parsed.raw = raw
-  // 场景槽里的第二段若本身是旧键（`pi:chat|p:h00900001|…`），`legacy` 以它为真。
-  return parsed
+  const parsed = SYSTEM_PREFIX_RE.test(rest)
+    ? { ...blank(rest), kind: "system" as const }
+    : parseConvPart(rest)
+  // 未知键只保留去掉前缀与场景槽后的部分，已知键保留原始输入。
+  const result = parsed ?? blank(rest || trimmed)
+  if (parsed) result.raw = raw
+  result.agentBackend = agentBackend
+  result.sceneKey = sceneKey
+  result.agentSlot = agentSlot
+  return result
 }
 
 /** 是否是可展开详情的真实会话键（dm 或带人员的 group）。 */
