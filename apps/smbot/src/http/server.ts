@@ -1,5 +1,6 @@
 import { Hindsight, configuration as hindsightConfig } from "../personal-assistant/hindsight.js"
-import { assistantAccess, personalLead } from "../personal-assistant/routing.js"
+import { personalLead } from "../personal-assistant/routing.js"
+import { assistantPolicy } from "../personal-assistant/folder-pilot.js"
 import { registerAssistant } from "../personal-assistant/routes.js"
 import { registerIsland } from "./island.js"
 import { registerResponseCompression } from "./compress.js"
@@ -117,7 +118,7 @@ export async function startServers(opts: HttpOptions) {
     dir: path.join(opts.admin.baseDir, CONFIG_DIR_NAME),
     env: opts.admin.env,
   })
-  const access = assistantAccess(opts.admin.dataMode, (opts.admin.env ?? process.env).SMBOT_PERSONAL_ASSISTANT_MEMBER_IDS)
+  const { access, root: workspaceRoot } = assistantPolicy(opts.admin.baseDir, opts.admin.dataMode, opts.admin.env ?? process.env, auth)
   const registry = opts.admin.loader.acpRegistry
   registry.isAdminOwner = (ownerId: number) => auth.isAdminOwner(ownerId)
   const secrets = new AcpSecretStore(registry.configDir)
@@ -335,7 +336,7 @@ export async function startServers(opts: HttpOptions) {
     if (access?.mode === "shared") await instance.register(async child => {
       registerAssistant(child, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates,
         {}, new Hindsight(undefined), smartRouting, access, operations?.assistant, acpDaemon,
-        (admin.env ?? process.env).SMBOT_ASSISTANT_WORKSPACE_ROOT)
+        workspaceRoot)
     })
     if (admin.dataMode === "isolated") await instance.register(async child => {
       const env = admin.env ?? process.env
@@ -349,7 +350,7 @@ export async function startServers(opts: HttpOptions) {
       await child.register(async assistant => {
         registerAssistant(assistant, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates,
           pluginExtensions(plugins, opts.assistantExtensions), new Hindsight(hindsightConfig(env)), smartRouting, access, operations?.assistant, acpDaemon,
-          env.SMBOT_ASSISTANT_WORKSPACE_ROOT)
+          workspaceRoot)
       })
     })
   })

@@ -245,6 +245,18 @@ function decodeUsers(raw: unknown): { users: UserRow[]; roleUnpersisted: boolean
   return { users, roleUnpersisted }
 }
 
+function memberOwner(row: Pick<UserRow, "username" | "createdAt">) {
+  return JSON.stringify([row.username, row.createdAt])
+}
+
+// Offline enrollment must not seed an admin, migrate roles, or purge actual sessions.
+export function readMemberIdentities(dir: string) {
+  const { users, roleUnpersisted } = decodeUsers(JSON.parse(readFileSync(path.join(dir, USERS_FILE), "utf8")))
+  if (roleUnpersisted || new Set(users.map(u => u.username)).size !== users.length) throw new AccountStoreError()
+  return users.filter(u => u.role === "user" && u.enabled && !u.mustChangePassword && u.createdAt.trim())
+    .map(u => ({ id: u.id, username: u.username, owner: memberOwner(u) }))
+}
+
 function validName(value: unknown): value is string {
   if (typeof value !== "string") return false
   const name = value.trim()
@@ -450,7 +462,7 @@ export class AuthService {
   pluginIdentity(id: number) {
     const row = this.users().find(user => user.id === id)
     if (!row?.enabled || row.role !== "user" || row.mustChangePassword) return null
-    return { id, owner: JSON.stringify([row.username, row.createdAt]), credentialsVersion: row.credentialsVersion }
+    return { id, owner: memberOwner(row), credentialsVersion: row.credentialsVersion }
   }
 
   /** 专用凭据签发与调用时实时重查；不返回密码哈希或任何会话信息。 */

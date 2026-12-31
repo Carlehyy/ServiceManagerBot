@@ -172,7 +172,7 @@ export function registerAssistant(
   daemon?: Pick<AcpDaemonService, "personalComputers" | "computer">,
   workspaceRoot?: string,
 ) {
-  const root = folderRoot(workspaceRoot, access.mode)
+  const configuredRoot = folderRoot(workspaceRoot, access.mode)
   const projects = projectAccess(app, auth, runtimeDataPath(baseDir, "projects", access.mode), "超级助理")
   const briefs = routing && new DailyBriefs(routing.store.db, projects,
     id => access.allows(id) ? auth.pluginIdentity(id)?.owner : undefined)
@@ -257,6 +257,8 @@ export function registerAssistant(
         return current?.id === id && access.allows(id) && current.role === "user" && !current.mustChangePassword
       }
       const owner = auth.pluginIdentity?.(id)?.owner
+      const pilot = access.folderPilot
+      const root = !pilot || (owner && pilot.allows(id, owner)) ? configuredRoot : undefined
       const artifacts = new Artifacts(directoryPath, id)
       const storage = new AttachmentStore(directoryPath, id)
       const currentSpace = () => {
@@ -511,6 +513,7 @@ export function registerAssistant(
               }),
             ),
             folders: !!root && !!owner && d.owner === owner,
+            ...(root && pilot && owner === d.owner && { folderPilot: pilot.id }),
             indexing: !!d.index?.enabled,
             indexStatus: hindsight.status(d.index),
             run: active && {

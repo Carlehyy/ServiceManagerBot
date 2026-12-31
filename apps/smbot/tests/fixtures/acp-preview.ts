@@ -118,6 +118,7 @@ import { W3DirectoryLogin } from "../../src/message-push/w3-login.js"
 import { CONFIG_DIR_NAME, runtimeDataPath } from "../../src/paths.js"
 import { SmartRoutingStore } from "../../src/smart-routing/store.js"
 import { personalLead } from "../../src/personal-assistant/routing.js"
+import { createPilot, pilotFile } from "../../src/personal-assistant/folder-pilot.js"
 import { projectService } from "../../src/admin/projects.js"
 import { createSmartRoutingRuntime } from "../../src/smart-routing/runtime.js"
 import { STUB_COOKIE, W3DirectoryStub } from "../w3-directory-stub.js"
@@ -175,6 +176,7 @@ const READER_PASSWORD = "acp-preview-reader"
 /** 数字员工预览：成员账号名下的合成主机与两个助手（浏览器验收 /digital-employee）。 */
 const OPERATIONS_MODE = process.argv.includes("--operations")
 const ASSISTANT_MODE = OPERATIONS_MODE || process.argv.includes("--assistant")
+const PILOT_MODE = ASSISTANT_MODE && process.argv.includes("--pilot")
 const DIGITAL_MODE = ASSISTANT_MODE || process.env.ACP_PREVIEW_DIGITAL_EMPLOYEE === "1"
 /** 优雅退出后保留临时目录（默认删除本次预览的合成数据）。 */
 const KEEP_PREVIEW_DATA = process.env.ACP_PREVIEW_KEEP_DATA === "1"
@@ -712,6 +714,13 @@ async function main(): Promise<void> {
     seedAssistantModel(baseDir, member.id)
     seedAssistantModel(baseDir, member2.id)
     seedMemberAccount(auth, "h00920102", randomUUID(), "预览成员三")
+    if (PILOT_MODE) {
+      const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "assistant-pilot-")))
+      process.once("exit", () => rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
+      const pilot = createPilot(baseDir, "isolated", root, [member.username, member2.username])
+      writeFileSync(pilotFile(baseDir), JSON.stringify(pilot))
+      console.log("  合成试用编号：" + pilot.id)
+    }
   }
   const servers = await startServers({
     ...(ASSISTANT_MODE ? {
@@ -730,7 +739,7 @@ async function main(): Promise<void> {
       startedAt: new Date(),
       ...(news ? { news } : {}),
       env: {
-        ...(ASSISTANT_MODE ? { SMBOT_ASSISTANT_WORKSPACE_ROOT: path.join(realpathSync.native(baseDir), "test-folders") } : {}),
+        ...(ASSISTANT_MODE && !PILOT_MODE ? { SMBOT_ASSISTANT_WORKSPACE_ROOT: path.join(realpathSync.native(baseDir), "test-folders") } : {}),
         ...(ASSISTANT_MODE && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ACP_PREVIEW_HINDSIGHT_URL ?? "")
         ? { SMBOT_HINDSIGHT_URL: process.env.ACP_PREVIEW_HINDSIGHT_URL, SMBOT_HINDSIGHT_MODE: "recall" } : {}),
       },

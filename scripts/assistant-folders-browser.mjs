@@ -6,13 +6,14 @@ import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
-const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright')
+import { verifyPilotFixture } from './assistant-pilot-browser.mjs'
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright-core')
 const work = mkdtempSync(join(tmpdir(), 'assistant-folders-'))
 const stop = join(work, 'STOP')
 const env = Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !k.startsWith('ACP_PREVIEW_') && !k.startsWith('SMBOT_')),
 )
-const child = spawn(process.execPath, ['--import', 'tsx', 'apps/smbot/tests/fixtures/acp-preview.ts', '--assistant'], {
+const child = spawn(process.execPath, ['--import', 'tsx', 'apps/smbot/tests/fixtures/acp-preview.ts', '--assistant', '--pilot'], {
   env: {
     ...env,
     SMBOT_DATA_MODE: 'isolated',
@@ -36,6 +37,18 @@ try {
   const [, second, secondPassword] = log.match(/成员二：(\S+) \/ ([^（\s]+)/)
   const outbox = log.match(/出站回信：([^\r\n]+)/)[1].trim()
   const before = readFileSync(outbox, 'utf8')
+  const pilotId = log.match(/合成试用编号：([a-f0-9-]+)/)[1]
+  const result = await verifyPilotFixture([first, second], pilotId, {
+    origin: url,
+    async login(page, index) {
+      await page.locator('#username').fill([first, second][index])
+      await page.locator('#password').fill([firstPassword, secondPassword][index])
+      await page.locator('[form=login-form]').click()
+    },
+  })
+  assert.equal(result.downloads, 4)
+  assert.equal(result.denied, 2)
+  console.log('PASS pilot verification with two isolated browser sessions')
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
   const errors = []
   async function member(user, password, amount, width, color) {

@@ -26,6 +26,17 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Check web UI conventions
         run: npx vitest run apps/web/src/ui-conventions.test.ts
+      - name: Check pilot ACLs in Windows PowerShell and PowerShell 7
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -NonInteractive -File scripts/assistant-pilot-volume.test.ps1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          pwsh -NoProfile -NonInteractive -File scripts/assistant-pilot-volume.test.ps1
+      - name: Exercise pilot enrollment and rollback on NTFS
+        run: |
+          node node_modules/typescript/bin/tsc -p tsconfig.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          node scripts/assistant-pilot.test.mjs
       - name: Check personal folder isolation on NTFS
         run: npx vitest run apps/smbot/tests/assistant-folder --testTimeout=90000 --hookTimeout=90000
       - name: Verify task recovery and child cleanup on Windows

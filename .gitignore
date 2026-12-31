@@ -124,6 +124,7 @@ data/smbot_knowledge.json.*.tmp
 
 backups/
 eabot_config/smbot_admin_users.json
+eabot_config/assistant-workspace-pilot.json*
 eabot_config/smbot_admin_sessions.json
 eabot_config/smbot_w3_cookie.txt
 eabot_config/smbot_w3_cookie.txt.tmp
