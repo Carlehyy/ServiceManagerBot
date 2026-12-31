@@ -1,6 +1,7 @@
 import { setImmediate as yieldTurn } from "node:timers/promises"
 import { day, type Entry, type Ledger, type Snapshot } from "./ledger.js"
 import { hash, keyOf, signatureOf, sources, type Ref, type Source } from "./sources.js"
+import { partition } from "./traffic.js"
 import { profile } from "./profile.js"
 import { rule } from "./diagnosis.js"
 
@@ -162,6 +163,7 @@ export class HistoryIndex {
       }
     }
     for (const [k, r] of entries) if (missing.has(r.ref.source)) entries.delete(k)
+    partition(entries)
     return {
       ...s,
       entries,

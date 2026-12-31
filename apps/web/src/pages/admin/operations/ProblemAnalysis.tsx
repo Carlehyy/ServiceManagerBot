@@ -223,9 +223,10 @@ export function ProblemAnalysis({ item: i, days, inspect, reload, busy }: Props)
           <h4 className="font-semibold tracking-tight">根因分析</h4>
           <Badge variant="outline">{d.strength}</Badge>
           <span className="text-xs text-muted-foreground">
-            涉及 {d.days} 天 · {d.environmentCount} 个执行环境
+            独立发现 {d.independent} 项 · 涉及 {d.days} 天 · {d.environmentCount} 个执行环境
           </span>
         </div>
+        <p>有同环境对照的发现 {d.matched}/{f.f}，同环境独立对照 {d.matchedControls} 项。以下假设需要复现验证。</p>
         <p>{d.hypothesis}</p>
         {d.conditions.map((c) => (
           <p key={c.name} className="tabular-nums">

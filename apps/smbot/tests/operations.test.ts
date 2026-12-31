@@ -2279,3 +2279,164 @@ it("finds the matching subset across mixed topics without replacing the original
   expect(comparisons).toHaveLength(2)
   expect(ops.summary(7).analysis.automation).toMatchObject({ completed: 2, confirmed: 0 })
 })
+
+it("隔离步骤里的演练和短时同规则受阻，不跨成员、不接力扩散，撤回证据后重新归类", () => {
+  const { ops, routing, tick, event } = fixture()
+  const block = (uid: number, marked = false) => {
+    const id = event(false, uid)
+    const result = "助手配置已变化，本次未执行"
+    if (marked)
+      routing.db
+        .prepare("INSERT INTO sr_history(item_id,kind,text,at) VALUES(?,?,?,?)")
+        .run(id, "answer", "运行冒烟测试，检查撤权路径", tick())
+    routing.db
+      .prepare("INSERT INTO sr_history(item_id,kind,text,at) VALUES(?,?,?,?)")
+      .run(id, "result", result, tick())
+    routing.db
+      .prepare("UPDATE sr_items SET status='closed',summary=?,updated_at=? WHERE id=?")
+      .run(result, tick(), id)
+    return id
+  }
+  const anchor = block(1, true)
+  tick(5 * 60000)
+  block(1)
+  block(2)
+  tick(6 * 60000)
+  block(1)
+  const view = ops.summary(28)
+  expect(view.brief).toMatchObject({ uncertain: 2, separated: 0, covered: 2 })
+  expect(
+    view.samples
+      .filter((r) => r.exercise)
+      .map((r) => r.exerciseReason)
+      .sort(),
+  ).toEqual(["同成员短时同类演练", "执行历程含演练标记"].sort())
+  routing.db.prepare("DELETE FROM sr_history WHERE item_id=? AND kind='answer'").run(anchor)
+  expect(ops.summary(28).brief).toMatchObject({ uncertain: 0, covered: 4 })
+})
+
+it("探针、定时回显与回执里的冒烟标记不进入业务队列或模型，普通测试文档仍纳入", async () => {
+  const { ops, turn, chat, restart } = evaluator(true)
+  turn("complete", "交付说明文件", 1, "【冒\u200b烟测试】已完成")
+  turn("failed", "执行一条命令，等待90秒后只回复标识 ABC")
+  turn("failed", "修改文件生成 V2，保留原 UUID，只回复一行，不要换行")
+  turn("complete", "请给出测试结果，严格只回复一行")
+  turn("complete", "请梳理客户验收报告与冒烟测试结果，附执行时间", 1, "冒烟测试结果和验收清单如下")
+  turn("complete", "请整理回归测试计划和测试数据的归档要求")
+  turn("complete", "请整理文件，仅回复一行下载链接", 2)
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  await ops.run(false, true)
+  const v = restart().summary(28)
+  expect(v.samples).toHaveLength(7)
+  expect(v.brief).toMatchObject({ uncertain: 4, total: 3, covered: 3 })
+  expect(v.samples.filter((r) => r.exercise).every((r) => !r.eligible && !r.checked)).toBe(true)
+  expect(v.issues).toEqual([])
+  expect(chat).toHaveBeenCalledTimes(3)
+})
+
+it("相同任务的模型不可用、会话同步和超时不能拼成共性故障", async () => {
+  const { ops, turn, chat } = evaluator(true)
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  turn("failed", "生成周报", 1, "当前模型不可用")
+  turn("failed", "生成周报", 2, "会话进程仍在同步")
+  turn("failed", "生成周报", 1, "本次执行超时")
+  await ops.run()
+  const items = ops.summary(28).brief.items.filter((i) => i.title.includes("任务未达成"))
+  expect(items.map((i) => i.affected)).toEqual([1, 1, 1])
+  expect(new Set(items.map((i) => i.title)).size).toBe(3)
+  expect(items.some((i) => i.recurring)).toBe(false)
+})
+
+it("按完整28天评估而非截取最近一周，同日任务不能遮掉早期对照", async () => {
+  const { ops, event, chat, tick } = evaluator(true)
+  event(true)
+  tick(9 * day)
+  event()
+  event(false, 2)
+  chat.mockImplementation(async (_cfg, _name, data) => {
+    const input = JSON.parse(data)
+    return {
+      result: JSON.stringify(
+        input.kind === "group"
+          ? combined
+          : example(input.material.answer.includes("待核实") ? "正常" : "问题"),
+      ),
+      tokens: 1,
+    }
+  })
+  await ops.run(false, true)
+  expect(JSON.parse(chat.mock.calls.at(-1)![2]).evidence.map((v: { role: string }) => v.role)).toEqual([
+    "发现",
+    "发现",
+    "对照",
+  ])
+  expect(ops.summary(28).brief).toMatchObject({
+    evaluated: 1,
+    rejected: 0,
+    items: [{ model: true, controls: 1 }],
+  })
+  expect(ops.summary(7).brief).toMatchObject({ evaluated: 0, items: [{ controls: 0 }] })
+  await ops.run(false, true)
+  expect(chat).toHaveBeenCalledTimes(4)
+})
+
+it("中断时的停止确认不代表业务成功，按非活跃记录核算", async () => {
+  const { ops, turn, digital, chat } = evaluator(true)
+  for (const uid of [1, 2]) {
+    const c = turn("complete", "处理工单", uid, "目标电脑已确认停止")
+    digital.db
+      .prepare(
+        "UPDATE digital_employee_messages SET status='interrupted' WHERE conversation_id=? AND role='assistant'",
+      )
+      .run(c.id)
+  }
+  await ops.run(false, true)
+  expect(ops.summary(28).brief).toMatchObject({ total: 2, covered: 0, inactive: 2, items: [] })
+  expect(ops.summary(28).issues).toHaveLength(0)
+  expect(chat).not.toHaveBeenCalled()
+})
+
+it("没有对照的组禁止把模型编出的成功对照或确定根因带入展示与任务", async () => {
+  const { ops, event, chat } = evaluator(true)
+  event()
+  event(false, 2)
+  chat.mockImplementation(async (_cfg, _name, data) => ({
+    result: JSON.stringify(
+      JSON.parse(data).kind === "group"
+        ? {
+            ...combined,
+            analysis: "已经证实根因为服务端错误",
+            action: "成功对照证明应该重新执行",
+            test: "成功组无需再次复核",
+          }
+        : example(),
+    ),
+    tokens: 1,
+  }))
+  await ops.run(false, true)
+  const i = ops.summary(28).brief.items[0]!
+  expect(i.analysis).toContain("没有同类对照")
+  expect([i.analysis, i.action, i.test].join(" ")).not.toMatch(/根因为|成功对照证明|成功组无需/)
+})
+
+it("同属回复格式的单行约束与链接行约束分别举证，不用无约束的回复充当对照", async () => {
+  const { ops, turn, chat } = evaluator(true)
+  turn("complete", "整理周报，只回复一行", 1, "内容\n附录")
+  turn("complete", "整理周报，第一行摘要，第二行下载链接", 2, "摘要\n\n[查看](example)")
+  turn("complete", "整理周报", 1, "已整理")
+  chat.mockResolvedValue({ result: JSON.stringify(example("正常")), tokens: 1 })
+  await ops.run(false, true)
+  const rows = ops.summary(28).brief.items.filter((i) => i.title.includes("回复格式"))
+  expect(rows).toHaveLength(2)
+  expect(rows.every((i) => i.affected === 1 && !i.controls && !i.unknown && !i.recurring)).toBe(true)
+})
+
+it("跨场景比较保留失败阶段，不凭模型给的相同分类把超时和离线合并", async () => {
+  const { ops, turn, chat } = evaluator(true)
+  turn("interrupted", "整理会议纪要", 1, "执行超时")
+  turn("interrupted", "查询项目进度", 2, "目标电脑已离线")
+  chat.mockResolvedValue({ result: JSON.stringify(example("问题")), tokens: 1 })
+  await ops.run(false, true)
+  expect(chat).toHaveBeenCalledTimes(2)
+  expect(ops.summary(28).analysis.automation.groupUsed).toBe(0)
+})

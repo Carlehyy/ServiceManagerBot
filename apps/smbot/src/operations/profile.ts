@@ -1,7 +1,10 @@
+import { classify, normalize } from "./traffic.js"
 import { draftReferences, oneLine, secondLink } from "../reply-contracts.js"
 import { consistency } from "./consistency.js"
 import type { Observation } from "./checks.js"
 import { hash, type Sample, type Source } from "./sources.js"
+
+export const profileVersion = 7
 
 // Persist only a vocabulary, numeric measurements and equality keys. In particular,
 // never store the user's words in the cohort index or use them as task instructions.
@@ -21,52 +24,9 @@ const intents: [RegExp, string][] = [
 ]
 const file = /文档|文件|附件|表格|word\b|docx?|pdf|excel|xlsx?|pptx?/i
 
-// Classify explicit run labels only. A request to write an acceptance report,
-// explain load testing or review a test plan is ordinary business traffic.
-function exercise(q: string) {
-  // A timer and a sentinel write paired with an embedded acceptance
-  // instruction identify a probe. Either alone is ordinary work.
-  if (
-    /验收(?!报告|标准|方案|条件|流程|清单)/.test(q) &&
-    /(?:setTimeout|start-sleep|\bsleep\b|等待.{0,6}秒|秒后)/i.test(q) &&
-    /(?:标记文件|标识文件|\b(?:begun|finished)\b|writeFile|appendFile)/i.test(q) &&
-    /命令|脚本|node|powershell|python/i.test(q)
-  )
-    return "验收"
-  if (
-    /(?:接口|云端|自动化|平台|部署|端到端|功能|真机)验收测试/.test(q) &&
-    /执行.{0,12}命令|仅回复|只回复|原样回复/.test(q)
-  )
-    return "验收"
-  const label = q.match(
-    /^(?:【|\[|「|#|\()?((?:平台|云端|自动化|端到端|真机|隔离|功能|发布|部署|转测|冒烟|联调|合成|模拟|压力|并发|性能|回归|验收|测试|演练|压测|自测|e2e|smoke|regression|load[- ]?test){1,5})(?=$|[\]】」)\s#:_/.\d-])/i,
-  )?.[1]
-  const marker =
-    label ??
-    q.match(
-      /(?:仅用于|本次为|这是一[条次个]|这是|用于本次)(?:平台|自动化|云端|隔离)?(回归测试|压力测试|压测|验收测试|冒烟测试|合成测试|模拟演练|端到端验收|功能验收|测试数据|接口测试|自动化测试)/,
-    )?.[1]
-  if (!marker) {
-    const probe =
-      /(?:仅|只|严格|固定|必须)(?:需)?(?:回复|返回|输出)|请回复.{0,12}(?:标记|标识|编号)|\b(?:sleep|start-sleep|echo)\b|(?:模拟|合成|虚构)(?:数据|样本|案例|内容|输入)/i.test(
-        q,
-      )
-    if (!probe) return
-    if (/压测|压力测试/.test(q)) return "压测"
-    if (/回归测试|回归用例/.test(q)) return "回归"
-    if (/验收(?!报告|文件|单|标准|方案|条件|流程|结果|清单)|冒烟|\be2e\b/i.test(q)) return "验收"
-    if (/测试(?:编号|标识|用例|内容|数据|消息)|^.{0,10}测试[，。,:：\s]/.test(q)) return "测试"
-    return
-  }
-  if (/压力|并发|压测|load/i.test(marker)) return "压测"
-  if (/回归|regression/i.test(marker)) return "回归"
-  if (/验收|冒烟|端到端|e2e|smoke|转测/i.test(marker)) return "验收"
-  if (/测试|自测|演练|联调/i.test(marker)) return "测试"
-}
-
 export function profile(sample: Sample, source: Source) {
   const { question, answer, steps = "", receipt } = sample.evidence
-  const q = question.normalize("NFKC").slice(0, 4000).trim()
+  const q = normalize(question).slice(0, 4000)
   const text = answer.normalize("NFKC").slice(0, 5000)
   const topic = intents.find(([re]) => re.test(q))?.[1]
   const delivery = file.test(q) && /生成|提供|交付|导出|下载|写入|发送|创建|制作|整理/.test(q)
@@ -95,13 +55,17 @@ export function profile(sample: Sample, source: Source) {
   const checks: Observation[] = []
   const completeList = !hidden && consistency(question, answer, undefined, [], [], checks) === true
   return {
-    format: 6,
+    format: profileVersion,
+    failure: failure(sample),
+    layout: secondLink.test(q) ? "链接行" : oneLine.test(q) ? "单行" : undefined,
     versionQuery: source === "超级助理" && !!draftReferences(q),
-    replyContract: source === "数字员工" && !/(?:不要|不用|无需|不必)(?:再)?(?:只|仅)/.test(q) &&
+    replyContract:
+      source === "数字员工" &&
+      !/(?:不要|不用|无需|不必)(?:再)?(?:只|仅)/.test(q) &&
       (oneLine.test(q) || secondLink.test(q) || /保留原\s*uuid|小写\s*uuid\s*v4/i.test(q)),
-    changedExecution: source === "事件中枢" &&
-      /Z result [^\n]{0,40}(?:配置|授权|模型选择).{0,18}(?:变化|变更)/.test(steps),
-    exercise: exercise(q),
+    changedExecution:
+      source === "事件中枢" && /Z result [^\n]{0,40}(?:配置|授权|模型选择).{0,18}(?:变化|变更)/.test(steps),
+    ...classify(sample.evidence),
     completeList,
     directClaim:
       !!accepted &&
@@ -142,3 +106,18 @@ export function profile(sample: Sample, source: Source) {
   }
 }
 export type Profile = ReturnType<typeof profile>
+
+// Only status and observable failure text, never an inferred component or cause.
+function failure({ signal, evidence }: Sample) {
+  if (!signal) return
+  const result = normalize(evidence.answer)
+  if (signal === "执行中断" && /^(?:目标电脑已确认停止|已取消,任务尚未提交)$/.test(result))
+    return "已确认停止"
+  if (/会话恢复失败|无法恢复.{0,6}会话/.test(result)) return "会话恢复失败"
+  if (/模型.{0,12}(?:不可用|未配置|已停用|未启用)/.test(result)) return "模型不可用"
+  if (/会话.{0,20}同步|同步.{0,10}会话/.test(result)) return "会话同步"
+  if (/未返回完整回复|没有返回完整回复|未收到完整答复/.test(result)) return "回复不完整"
+  if (/未送达|目标电脑.{0,6}(?:不在线|离线)/.test(result)) return "执行端未送达"
+  if (/超时|timed? ?out/i.test(result)) return "超时"
+  return signal
+}

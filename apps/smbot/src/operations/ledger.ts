@@ -1,4 +1,5 @@
-import { profile, type Profile } from "./profile.js"
+import { partition } from "./traffic.js"
+import { profile, profileVersion, type Profile } from "./profile.js"
 import { labeling, type Label, type snapshot } from "./quality.js"
 import type { Attempt, Audit } from "./contract.js"
 import { randomUUID } from "node:crypto"
@@ -325,7 +326,7 @@ export class Ledger {
       const concealed =
         sample.evidence.question === "（敏感内容已隐藏）" && sample.evidence.answer === "（敏感内容已隐藏）"
       if (previous?.signature === signature) {
-        if (previous.profile?.format !== 6) previous.profile = profile(sample, ref.source)
+        if (previous.profile?.format !== profileVersion) previous.profile = profile(sample, ref.source)
         previous.ref.started = ref.started
         if (concealed) {
           previous.concealed = true
@@ -436,6 +437,7 @@ export class Ledger {
         s.entries.delete(r.key)
         s.protected.add(r.key)
       }
+    partition(s.entries)
     return s
   }
 
