@@ -71,6 +71,10 @@ export interface Entry {
   manual?: boolean
 }
 export interface Snapshot {
+  // Present only on a read-only, expanded snapshot. SQL projections are immutable
+  // between generation changes, file-backed sources are always checked in full.
+  archive?: { epochs: string[]; first: number; end: number }
+
   entries: Map<string, Entry>
   reviews: Map<string, Review>
   missing: Set<Source>
@@ -433,6 +437,7 @@ export class Ledger {
   }
 
   save(s: Snapshot, offline: Entry[] = []) {
+    if (s.archive) throw new Conflict()
     const db = this.db
     db.exec("BEGIN IMMEDIATE")
     try {

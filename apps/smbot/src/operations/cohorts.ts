@@ -143,8 +143,9 @@ export function cohorts(s: Snapshot, cutoff: number) {
         matches: (r: Row) => boolean,
         control: (r: Row) => boolean = okay,
         relevant: (r: Row) => boolean = () => true,
+        population = pool,
       ) => {
-        const eligible = pool.filter((r) => relevant(r) && !r.superseded)
+        const eligible = population.filter((r) => relevant(r) && !r.superseded)
         const matching = eligible.filter((r) => !r.positive && matches(r))
         const cases = unique(matching.filter((r) => !disabled(s, r)))
         const failing = new Set(matching.map((r) => r.unit))
@@ -300,6 +301,7 @@ export function cohorts(s: Snapshot, cutoff: number) {
         (r) => !r.signal && (okay(r) || r.status.startsWith("回复完成")),
       )
       const finished = unique(pool.filter((r) => finishedReply(r) && !disabled(s, r)))
+      const completed = new Set(finished)
       const episodes = workflows(finished)
       const steps = new Map(
         [...episodes].map(([key, episode]) => [
@@ -340,8 +342,8 @@ export function cohorts(s: Snapshot, cutoff: number) {
               "，检查一次请求能完成常用步骤，临时删减字段不影响他人。",
             metric: "可复用流程的请求量、返工及耗时",
           },
-          (r) => multi.includes(r) && common.filter((t) => steps.get(r.key)?.includes(t)).length >= 3,
-          (r) => finished.includes(r),
+          (r) => common.filter((t) => steps.get(r.key)?.includes(t)).length >= 3,
+          (r) => completed.has(r),
           (r) => episodes.has(r.key),
         )
       }
@@ -369,8 +371,8 @@ export function cohorts(s: Snapshot, cutoff: number) {
             test: "用新成员账号从示例开始，替换合成输入后检查输出仅含本人数据，旧入口仍可直接使用。",
             metric: "首次使用人数、复用人数及有回执的交付数",
           },
-          (r) => reusable.includes(r),
-          (r) => finished.includes(r),
+          (r) => completed.has(r) && !r.profile.rework,
+          (r) => completed.has(r),
         )
       }
       // A model can surface opportunities beyond the local vocabulary. A common
@@ -389,7 +391,7 @@ export function cohorts(s: Snapshot, cutoff: number) {
             test: "让两名合成成员分别执行，核对结果完整且互不影响。",
             metric: "同类请求的返工次数、完成情况与耗时",
           },
-          (r) => finished.includes(r),
+          (r) => completed.has(r),
           () => false,
         )
       }
@@ -409,8 +411,12 @@ export function cohorts(s: Snapshot, cutoff: number) {
         (r) => r.profile.calls > 0,
         (r) => r.profile.calls > 0,
       )
-      for (const version of new Set(pool.map((r) => r.environment))) {
-        const sameEnv = pool.filter((r) => r.environment === version)
+      const environments = new Map<string, Row[]>()
+      for (const row of pool) {
+        if (!environments.has(row.environment)) environments.set(row.environment, [])
+        environments.get(row.environment)!.push(row)
+      }
+      for (const [version, sameEnv] of environments) {
         const measured = sameEnv.filter((r) => r.profile.input > 0)
         const typical = percentile(
           measured.map((r) => r.profile.input),
@@ -435,7 +441,8 @@ export function cohorts(s: Snapshot, cutoff: number) {
             },
             (r) => r.profile.input >= high,
             (r) => r.profile.input < high,
-            (r) => measured.includes(r),
+            undefined,
+            measured,
           )
         }
         const times = sameEnv.filter((r) => r.elapsed && !r.profile.wait && !r.signal)
@@ -462,7 +469,8 @@ export function cohorts(s: Snapshot, cutoff: number) {
             },
             (r) => r.elapsed! >= threshold,
             (r) => r.elapsed! < threshold,
-            (r) => times.includes(r),
+            undefined,
+            times,
           )
         }
       }
@@ -487,6 +495,7 @@ export function cohorts(s: Snapshot, cutoff: number) {
         findings.get(sig)!.push(r)
       }
       for (const [sig, same] of findings) {
+        const matched = new Set(same)
         const d = same[0]!.finding!
         const dIssue = same[0]!.issue
         const frequent = (key: "suggestion" | "cause" | "test" | "title") => {
@@ -509,10 +518,9 @@ export function cohorts(s: Snapshot, cutoff: number) {
             test: frequent("test"),
             metric: "同类任务中再次出现该问题的占比",
           },
-          (r) => same.includes(r),
+          (r) => matched.has(r),
           okay,
-          (r) =>
-            same.includes(r) || (!!dIssue && r.issue === dIssue) || (!r.issue && r.ai?.scene === d.scene),
+          (r) => matched.has(r) || (!!dIssue && r.issue === dIssue) || (!r.issue && r.ai?.scene === d.scene),
         )
       }
     }

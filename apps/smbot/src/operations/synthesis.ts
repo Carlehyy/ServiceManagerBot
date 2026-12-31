@@ -111,8 +111,13 @@ export function parseGroup(
     test: sentence.parse(redact(result.test)),
   }
 }
-export const basis = (g: Cohort) =>
-  hash([
+// The advisor creates fresh cohorts for each changed snapshot. Never cache the
+// decision or the authorization check, only this group's immutable content digest.
+const digests = new WeakMap<Cohort, string>()
+export const basis = (g: Cohort) => {
+  const cached = digests.get(g)
+  if (cached) return cached
+  const value = hash([
     g.id,
     g.reviewKey,
     ...[g.cases, g.controls, g.unknown].map((rows) =>
@@ -133,3 +138,6 @@ export const basis = (g: Cohort) =>
       ]),
     ),
   ])
+  digests.set(g, value)
+  return value
+}

@@ -330,22 +330,34 @@ export class Advisor {
     const window = cutoff ? 7 : 28
     const key = hash([
       exclusions,
-      [...s.entries.values()].map((r) => [
-        r.key,
-        r.signature,
-        r.ref.at,
-        r.ref.started,
-        r.checked,
-        r.finding,
-        r.issue,
-        r.superseded,
-        r.observations,
-        r.positive,
-        r.manual,
-        r.decision,
-        r.audit,
-        r.ref.at >= cutoff,
-      ]),
+      s.archive,
+      [...s.entries.values()].map((r, index) =>
+        s.archive && index >= s.archive.first && index < s.archive.end
+          ? r.ref.at >= cutoff
+            ? r.key
+            : "-" + r.key
+          : [
+              r.key,
+              r.signature,
+              r.ref.at,
+              r.ref.started,
+              r.checked,
+              r.ai,
+              r.aiModel,
+              r.mode,
+              r.concealed,
+              r.profile,
+              r.finding,
+              r.issue,
+              r.superseded,
+              r.observations,
+              r.positive,
+              r.manual,
+              r.decision,
+              r.audit,
+              r.ref.at >= cutoff,
+            ],
+      ),
       [...s.reviews.values()].map((v) => [v.id, v.revision]),
     ])
     const saved = this.cache.get(window)

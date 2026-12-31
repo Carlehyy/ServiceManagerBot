@@ -1788,7 +1788,7 @@ it("rechecks the entire population before issuing a brief and expires the proof 
   expect(service.raw(key)).toBeUndefined()
 })
 it("finds a historical group outside the thousand-case ledger, invalidates on source changes and catches up", async () => {
-  const { ops, turn, visible } = fixture()
+  const { ops, turn, visible, digital } = fixture()
   for (let i = 0; i < 4; i++) turn("complete", "整理周报", (i % 2) + 1, "共 3 项\n1. 第一\n2. 第二")
   for (let i = 0; i < 1002; i++) turn("complete", "整理会议纪要")
   await ops.run()
@@ -1804,6 +1804,17 @@ it("finds a historical group outside the thousand-case ledger, invalidates on so
   expect(ops.raw(key)).toBeUndefined()
   await ops.run()
   expect(report().total).toBe(1007)
+  // Changing the same IDs, timestamps and cardinality must also evict old evidence.
+  digital.db
+    .prepare(
+      "UPDATE digital_employee_messages SET content=replace(content,'共 3 项','共 2 项') WHERE role='assistant' AND content LIKE '共 3 项%'",
+    )
+    .run()
+  expect(report().partial).toBe(true)
+  await ops.run()
+  expect(report().items.some((i) => i.id === old.id)).toBe(false)
+  expect(ops.raw(key)?.evidence.answer).toContain("共 2 项")
+
   visible.length = 0
   expect(report().covered).toBe(0)
   expect(ops.raw(key)).toBeUndefined()

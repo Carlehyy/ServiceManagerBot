@@ -115,6 +115,7 @@ export class HistoryIndex {
     const since = Math.max(l.since, now - 28 * day)
     const entries = new Map(s.entries)
     const missing = new Set(s.missing)
+    const archive = { epochs: [] as string[], first: entries.size, end: entries.size }
     let overflow = false
     const include = (r: Entry) => {
       if (r.ref.at < since || r.ref.at > now || entries.has(r.key) || s.protected.has(r.key)) return
@@ -133,11 +134,13 @@ export class HistoryIndex {
             continue
           }
           if (!part.complete) overflow = true
+          archive.epochs.push(source, part.epoch)
           for (const r of part.rows.values()) include(r)
         } catch {
           missing.add(source)
         }
       }
+    archive.end = entries.size
     // Personal spaces have no reliable change counter. Never reuse cached content
     // or infer that a request is still visible from the existence of a reference.
     if (!missing.has("超级助理")) {
@@ -159,7 +162,13 @@ export class HistoryIndex {
       }
     }
     for (const [k, r] of entries) if (missing.has(r.ref.source)) entries.delete(k)
-    return { ...s, entries, missing, overflow }
+    return {
+      ...s,
+      entries,
+      missing,
+      overflow,
+      archive: missing.size || archive.end === archive.first ? undefined : archive,
+    }
   }
 }
 function project(ref: Ref, sample: import("./sources.js").Sample | undefined): Entry | undefined {
