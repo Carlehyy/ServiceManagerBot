@@ -1,6 +1,6 @@
 import { Hindsight, configuration as hindsightConfig } from "../personal-assistant/hindsight.js"
 import { personalLead } from "../personal-assistant/routing.js"
-import { assistantPolicy } from "../personal-assistant/folder-pilot.js"
+import { assistantPolicy, recordPilotRuntime } from "../personal-assistant/folder-pilot.js"
 import { registerAssistant } from "../personal-assistant/routes.js"
 import { registerIsland } from "./island.js"
 import { registerResponseCompression } from "./compress.js"
@@ -434,8 +434,11 @@ export async function startServers(opts: HttpOptions) {
     const current = registry.workspace.read()
     return acpDaemon && current.status === "ready" ? hostSamples(current.hosts, acpDaemon) : []
   }, () => channels?.observedChannels() ?? [])
+  const address = uiApp.server.address()
+  const clearPilot = address && typeof address !== "string" ? recordPilotRuntime(admin.baseDir, address.port, access) : undefined
   return {
     async close() {
+      clearPilot?.()
       operations?.stop()
       portrait?.stop()
       channels?.close()

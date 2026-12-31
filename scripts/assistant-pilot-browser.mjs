@@ -1,9 +1,7 @@
-// The production entry point only accepts identity expectations. Browser login
-// belongs to the two members. No storage state, tracing, video or HAR is saved.
+// Developer-only verification against the disposable preview. No production login path.
 import { randomUUID } from 'node:crypto'
 import { chromium } from 'playwright-core'
 
-const production = 'http://127.0.0.1:3111'
 const assistant = '/api/personal-assistant'
 const folders = assistant + '/folders'
 const networkTimeout = 15000
@@ -16,13 +14,11 @@ function requireMatch(condition) {
 
 async function launch(fixture) {
   const options = {
-    headless: !!fixture,
+    headless: true,
     args: ['--no-proxy-server', '--disable-background-networking', '--disable-component-update', '--disable-sync'],
   }
-  if (fixture) return chromium.launch(fixture.executablePath
+  return chromium.launch(fixture.executablePath
     ? { ...options, executablePath: fixture.executablePath } : { ...options, channel: 'chrome' })
-  try { return await chromium.launch({ ...options, channel: 'msedge' }) }
-  catch { return chromium.launch({ ...options, channel: 'chrome' }) }
 }
 
 async function signIn(context, origin, index, fixture) {
@@ -65,14 +61,13 @@ async function signIn(context, origin, index, fixture) {
   })
   await page.goto(origin + '/digital-employee', { waitUntil: 'domcontentloaded' })
   await page.locator('#login-form').waitFor()
-  if (!fixture) console.log('请第 ' + (index + 1) + ' 位试用成员在新窗口本人登录，完成后保持窗口打开。')
-  const timeout = fixture?.timeoutMs ?? 180000
+  const timeout = fixture.timeoutMs ?? 180000
   let timer
   try {
     const [response] = await Promise.race([
       Promise.all([
         page.waitForRequest(r => r.url() === login && r.method() === 'POST', { timeout }).then(r => r.response()),
-        fixture?.login(page, index),
+        fixture.login(page, index),
       ]),
       new Promise((_, reject) => { timer = setTimeout(() => reject(Error('login_timeout')), timeout) }),
     ])
@@ -119,7 +114,7 @@ async function check(page, test) {
 }
 
 async function verify(usernames, pilotId, fixture) {
-  const origin = fixture?.origin ?? production
+  const origin = fixture.origin
   const contexts = []
   const members = []
   let browser
@@ -180,14 +175,6 @@ async function verify(usernames, pilotId, fixture) {
   }
 }
 
-export async function verifyPilotBrowser(usernames, pilotId) {
-  const result = await verify(usernames, pilotId)
-  console.log('PASS 两位普通成员已分别核对同名文件，四次下载内容正确，双向跨成员下载均被拒绝。合成文件 ' + result.file)
-  return result
-}
-
-// Synthetic tests only. The manual production login cannot take a callback,
-// browser override or alternate URL, even if a caller passes extra options.
 export async function verifyPilotFixture(usernames, pilotId, { origin, login, executablePath, timeoutMs } = {}) {
   if (typeof origin !== 'string' || !/^http:\/\/(?:localhost|127\.0\.0\.1):[1-9]\d{0,4}$/.test(origin) ||
       !URL.canParse(origin) || new URL(origin).origin !== origin ||

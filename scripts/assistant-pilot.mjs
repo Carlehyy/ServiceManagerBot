@@ -1,7 +1,8 @@
-// Windows operator entry point. No account creation, process control or gateway calls.
+// Windows operator entry point. Never creates real accounts or sessions, controls services, or calls the gateway.
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { linkSync, mkdtempSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
+import { get } from 'node:http'
 import { join, isAbsolute } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -13,36 +14,98 @@ function ensure(ok, message) {
   if (!ok) throw new PilotError(message)
 }
 
-function volume(root, create) {
+function volume(root, create, runtime) {
   const program = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const result = spawnSync(program, [
     '-NoProfile', '-NonInteractive', '-File', join(repo, 'scripts', 'assistant-pilot-volume.ps1'),
     '-Path', root, ...(create ? ['-Create'] : []),
+    ...(runtime ? ['-ListenerPort', String(runtime.port), '-ListenerPid', String(runtime.pid),
+      '-RecordedAt', String(runtime.recordedAt)] : []),
   ], { windowsHide: true, timeout: 60000, stdio: ['ignore', 'ignore', 'inherit'] })
-  ensure(result.status === 0, '本地固定 NTFS、路径、服务账号或目录权限检查失败。请检查上面的诊断。')
+  ensure(result.status === 0, runtime
+    ? '目录权限或服务进程校验失败。请核对上方诊断、后台监听和启动配置。'
+    : '本地固定 NTFS、路径、服务账号或目录权限检查失败。请检查上面的诊断。')
 }
 
-// Only this newly allocated, synthetic subdirectory can be removed.
-async function probe(root) {
-  const { FolderStore } = await import('../dist/smbot/personal-assistant/folder-store.js')
-  const { TurnError } = await import('../dist/smbot/personal-assistant/registry.js')
-  const temp = mkdtempSync(join(root, 'probe-'))
-  const accounts = [randomUUID(), randomUUID()]
-  const path = '隔离.txt', request = randomUUID()
-  function run(i, action) {
-    const store = new FolderStore(temp, i + 1, accounts[i])
-    try { return action(store) } finally { store.close() }
+async function probe(pilot) {
+  const { probeIsolation, PilotProbeError } = await import('./assistant-pilot-probe.mjs')
+  try { await probeIsolation(pilot.root, pilot.mode) } catch (error) {
+    if (error instanceof PilotProbeError) throw new PilotError(error.message)
+    throw error
   }
+  console.log('PASS 合成账号同名写入、四次本人下载、双向跨账号读取和移入回收站拒绝，第三人及管理员均无权访问。')
+}
+
+// Only the existing public health check goes to the running service. No
+// credentials, automatic redirects, environment proxies or member requests.
+async function health(port) {
   try {
-    const versions = accounts.map((value, i) => run(i, store =>
-      store.apply({ op: 'create', path, data: Buffer.from(value) }, request).entry.version))
-    for (let i = 0; i < 2; i++) run(i, store => {
-      let refused = false
-      try { store.read(path, versions[1 - i]) } catch (e) { refused = e instanceof TurnError }
-      ensure(refused && store.read(path, versions[i]).toString() === accounts[i], '同名文件隔离失败，已停止。')
+    const response = await new Promise((resolve, reject) => {
+      get({ hostname: '127.0.0.1', port, path: '/api/admin/health', agent: false,
+        signal: AbortSignal.timeout(5000) }, resolve).on('error', reject)
     })
-  } finally { rmSync(temp, { recursive: true, force: true, maxRetries: 3 }) }
-  console.log('PASS 目标卷合成双账号同名写入、重新打开、本人读取及双向跨账号拒绝。')
+    let body = ''
+    for await (const chunk of response) {
+      body += chunk
+      if (body.length > 2048) throw Error()
+    }
+    const data = JSON.parse(body)
+    if (response.statusCode !== 200 || data.ok !== true || data.service !== 'smbot-admin') throw Error()
+  } catch { throw new PilotError('本机后台健康检查失败，请核对服务和监听端口。') }
+}
+
+async function verify(baseDir, pilot, port) {
+  const { checkPilot, readPilot, readPilotRuntime } = await import('../dist/smbot/personal-assistant/folder-pilot.js')
+  const { checkPilotBindings } = await import('../dist/smbot/personal-assistant/folder-pilot-bindings.js')
+  async function inspect() {
+    let runtime
+    try {
+      runtime = readPilotRuntime(baseDir, pilot, port)
+      volume(pilot.root, false, runtime)
+      await health(port)
+      const current = readPilot(baseDir)
+      if (!current || readPilot(baseDir, true) || JSON.stringify(current) !== JSON.stringify(pilot) ||
+          readPilotRuntime(baseDir, current, port).run !== runtime.run) throw Error()
+      checkPilot(baseDir, current)
+    } catch (error) {
+      if (error instanceof PilotError) throw error
+      throw new PilotError('当前试用配置、账号和运行实例未能匹配。请核对运行目录，并确认已用本版重启后台。')
+    }
+    try { return { run: runtime.run, count: checkPilotBindings(pilot) } }
+    catch { throw new PilotError('真实目录绑定核验失败。请避开写入时段重试，仍失败请核对账号归属、目录和索引。') }
+  }
+  const before = await inspect()
+  console.log('PASS 本机后台已加载本次双人试用，账号、根目录和权限一致（' + pilot.mode + '）。')
+  await probe(pilot)
+  const after = await inspect()
+  ensure(before.run === after.run && before.count <= after.count, '核验期间服务或绑定发生变化，请重新验证。')
+  if (after.count < 2) {
+    console.log('待确认 实际目录绑定 ' + after.count + '/2。请核对是否为旧版尚未使用的目录。曾有数据时先核对备份，未自动补建。')
+    return 2
+  }
+  console.log('PASS 实际目录绑定 2/2，两个成员的原件、暂存和回收站目录各自独立。未读取文件内容。')
+  return 0
+}
+
+// Provision only a new enrollment. Recovery and verification never create
+// missing live directories, even when a previous installation looks empty.
+async function provision(baseDir, pilot) {
+  const { readMemberIdentities } = await import('../dist/smbot/admin/auth.js')
+  const { directory, digest, identity } = await import('../dist/smbot/personal-assistant/folder-store-fs.js')
+  const { FolderStore } = await import('../dist/smbot/personal-assistant/folder-store.js')
+  const { checkPilotBindings } = await import('../dist/smbot/personal-assistant/folder-pilot-bindings.js')
+  const accounts = readMemberIdentities(join(baseDir, 'eabot_config'))
+  const pair = pilot.members.map(m => accounts.find(a => a.id === m.id && digest(a.owner) === m.owner))
+  ensure(pair.every(Boolean), '试用账号已变化，请重新核对。')
+  directory(pilot.root, () => {
+    ensure(identity(lstatSync(pilot.root, { bigint: true })) === pilot.volumeEntry && !readdirSync(pilot.root).length,
+      '首开目录已变化，未写入试用配置。')
+    const root = join(pilot.root, pilot.mode)
+    mkdirSync(root)
+    for (const account of pair) new FolderStore(root, account.id, account.owner).close()
+    ensure(checkPilotBindings(pilot) === 2, '未能建立独立目录，试用未开通。')
+  })
+  console.log('PASS 已为两个成员建立独立的空目录。')
 }
 
 function publish(file, data) {
@@ -51,7 +114,7 @@ function publish(file, data) {
   try { linkSync(temp, file) } finally { unlinkSync(temp) }
 }
 
-export async function configurePilot(action, baseDir, ask) {
+export async function configurePilot(action, baseDir, ask, uiPort = 3111) {
   ensure(process.platform === 'win32' && Number(process.versions.node.split('.')[0]) >= 22,
     '请在内网 Windows 主机上使用 Node 22 或更高版本。')
   const { createPilot, pilotFile, checkPilotLocation, checkPilot, readPilot } =
@@ -94,14 +157,15 @@ export async function configurePilot(action, baseDir, ask) {
       const root = await ask('新建空目录的绝对路径（父目录须存在，示例 D:\\SMBotPilot）：')
       checkPilotLocation(baseDir, root)
       checkPilotLocation(repo, root)
-      ensure(await ask('请确认运行身份与原服务一致，启动配置没有全局目录开关。输入 ENABLE 写入试用：') === 'ENABLE', '已取消。')
+      ensure(await ask('请确认运行身份与原服务一致，启动配置没有全局目录开关。输入 ENABLE 创建两人空目录并开通：') === 'ENABLE', '已取消。')
       volume(root, true)
       const canonical = realpathSync.native(root)
       ensure(!readdirSync(canonical).length, '首开只接受空目录。已有文件未更改。')
       pilot = createPilot(baseDir, mode, canonical, names)
     }
-    await probe(pilot.root)
+    await probe(pilot)
     checkPilot(baseDir, pilot)
+    if (!saved) await provision(baseDir, pilot)
     publish(file, pilot)
     if (saved) unlinkSync(file + '.disabled')
     console.log('已写入两名普通成员的试用配置（' + pilot.mode + '）。' + restart + '重启后执行“验证”。')
@@ -109,25 +173,20 @@ export async function configurePilot(action, baseDir, ask) {
   }
   ensure(active, '未配置双人试用或已封存。')
   ensure(!readPilot(baseDir, true), '检测到未完成的封存或恢复，请先执行撤销。')
-  const names = checkPilot(baseDir, active)
+  if (action === 'verify') return verify(baseDir, active, uiPort)
+  checkPilot(baseDir, active)
   volume(active.root, false)
   console.log('PASS 本地双人配置、身份、目录和 ACL（' + active.mode + '）。尚未核验运行中的实例。')
-  if (action === 'verify') {
-    const { verifyPilotBrowser, PilotVerificationError } = await import('./assistant-pilot-browser.mjs')
-    try { await verifyPilotBrowser(names, active.id) } catch (error) {
-      if (error instanceof PilotVerificationError) throw new PilotError(error.message)
-      throw error
-    }
-  }
 }
 
 async function main() {
-  const input = createInterface({ input: process.stdin, output: process.stdout })
+  const direct = process.argv[2] === 'verify'
+  const input = direct ? undefined : createInterface({ input: process.stdin, output: process.stdout })
   const ask = async message => (await input.question(message)).trim()
   try {
     const actions = ['enable', 'verify', 'check', 'disable', 'test']
     const action = process.argv[2] ?? actions[Number(await ask(
-      '1 开通或恢复   2 双人登录验证   3 检查本地配置   4 撤销试用   5 离线自测\n请选择：')) - 1]
+      '1 开通或恢复   2 无人值守隔离验证   3 检查本地配置   4 撤销试用   5 离线自测\n请选择：')) - 1]
     ensure(actions.includes(action), '请选择 1 至 5。')
     if (action === 'test') {
       const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(SMBOT_|ACP_PREVIEW_)/i.test(k)))
@@ -138,10 +197,10 @@ async function main() {
     }
     const base = process.env.SMBOT_BASE_DIR?.trim() || repo
     console.log('请用原服务 Windows 账号运行。先核对 3111 的进程和启动配置。')
-    const dir = await ask('实际 SMBOT_BASE_DIR（回车使用 ' + base + '）：') || base
+    const dir = direct ? base : await ask('实际 SMBOT_BASE_DIR（回车使用 ' + base + '）：') || base
     ensure(isAbsolute(dir) && /^[a-z]:\\/i.test(dir), '必须使用本地绝对路径。')
-    await configurePilot(action, realpathSync.native(dir), ask)
-  } finally { input.close() }
+    process.exitCode = await configurePilot(action, realpathSync.native(dir), ask) ?? 0
+  } finally { input?.close() }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

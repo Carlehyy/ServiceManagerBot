@@ -43,6 +43,11 @@ function open(root: string) {
   } catch (error) { db.close(); throw error }
 }
 
+export function folderFingerprint(root: string, slot: string) {
+  return [join(root, "originals", slot), join(root, "staging", slot), join(root, "trash", slot), join(root, "versions")]
+    .map(dir => directory(dir, () => identity(lstatSync(dir, { bigint: true })))).join(":")
+}
+
 export class FolderIndex {
   readonly slot: string
   readonly originals: string
@@ -71,7 +76,7 @@ export class FolderIndex {
         for (const dir of [this.originals, this.staging, this.bin])
           directory(join(dir, ".."), () => mkdirSync(dir, { mode: 0o700 }))
       }
-      this.roots = this.fingerprint()
+      this.roots = folderFingerprint(root, this.slot)
       if (!row)
         this.db.prepare("INSERT INTO members VALUES(?,?,?,?)").run(member, owner, this.slot, this.roots)
       else if (row.roots !== this.roots) denied()
@@ -79,10 +84,6 @@ export class FolderIndex {
   }
 
   private account() { return this.db.prepare("SELECT * FROM members WHERE member=?").get(this.member) }
-  private fingerprint() {
-    return [this.originals, this.staging, this.bin, join(this.root, "versions")]
-      .map(dir => directory(dir, () => identity(lstatSync(dir, { bigint: true })))).join(":")
-  }
 
   guarded<T>(fn: () => T): T {
     const versions = join(this.root, "versions")
@@ -91,7 +92,7 @@ export class FolderIndex {
       const row = this.account()
       if (!index.isFile() || index.nlink !== 1n || identity(index) !== this.indexId ||
           !row || row.owner !== this.owner || row.slot !== this.slot || row.roots !== this.roots ||
-          this.fingerprint() !== this.roots) denied()
+          folderFingerprint(this.root, this.slot) !== this.roots) denied()
       const key = join(versions, "master.key")
       const st = lstatSync(key, { throwIfNoEntry: false })
       if (st && (!st.isFile() || st.nlink !== 1)) denied()
