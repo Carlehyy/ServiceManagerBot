@@ -89,7 +89,7 @@ export interface StreamManagerOptions {
  * Windows 上必须先 `taskkill /T` 再兜底 kill：ACP agent 常派生 node/electron 子进程，
  * 只结束直接子进程会留下失控的孤儿进程。
  */
-export function killProcessTree(pid: number, child: ChildProcess, platform: NodeJS.Platform = process.platform): void {
+export function killProcessTree(pid: number, child: ChildProcess, platform: NodeJS.Platform = process.platform, onTreeSignal?: () => void): void {
   if (child.exitCode !== null || child.signalCode !== null || pid <= 1 || child.pid !== pid) return
   if (platform === "win32") {
     try {
@@ -103,6 +103,7 @@ export function killProcessTree(pid: number, child: ChildProcess, platform: Node
       killer.once("close", code => {
         clearTimeout(timer)
         if (code !== 0) fallback()
+        else onTreeSignal?.()
       })
       return
     } catch {
@@ -110,7 +111,7 @@ export function killProcessTree(pid: number, child: ChildProcess, platform: Node
     }
   }
   if (platform !== "win32" && pid > 1) {
-    try { process.kill(-pid, "SIGKILL"); return } catch { /* already exited */ }
+    try { process.kill(-pid, "SIGKILL"); onTreeSignal?.(); return } catch { /* already exited */ }
   }
   try {
     child.kill("SIGKILL")

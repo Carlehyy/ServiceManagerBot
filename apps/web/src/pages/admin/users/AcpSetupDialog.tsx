@@ -40,6 +40,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { OperationsTrend, useOperations, type Operations } from './OperationsTrend'
 import { ComputerAttention, ComputerDetails, computerInventory, computerPriority, matchesInventory, type Computer } from './ComputerInsights'
 import { AcpPairingDialog } from './AcpPairingDialog'
+import { ComputerPolicy, useComputerHosts } from '@/components/computer-actions'
 import { AcpHostEditDialog } from './AcpHostEditDialog'
 import { requestId } from '@/lib/request-id'
 import { AcpCwdInput } from './AcpCwdInput'
@@ -180,7 +181,7 @@ function EnvironmentLoading() {
 export type AcpHostPendingAction = 'default' | 'autoUpgrade' | 'upgrade' | 'revoke'
 
 /** 「我的电脑」里的一行：名称、连接、自动升级、关联助手和管理动作。 */
-function hostCells({ item, operations, daemon, compact, disabled, pending, refresh, onInspect, onEdit, onSetDefault, onAutoUpgrade, onUpgrade, onRepair, onRevoke, onDelete }: {
+function hostCells({ onPolicy, item, operations, daemon, compact, disabled, pending, refresh, onInspect, onEdit, onSetDefault, onAutoUpgrade, onUpgrade, onRepair, onRevoke, onDelete }: {
   item: Computer
   operations?: Operations
   daemon: AcpDaemonInfo
@@ -192,6 +193,7 @@ function hostCells({ item, operations, daemon, compact, disabled, pending, refre
   onInspect: () => void
   onEdit: () => void
   onAutoUpgrade?: (() => void) | undefined
+  onPolicy: (() => void) | undefined
   onSetDefault: () => void
   onUpgrade: () => void
   onRepair: () => void
@@ -257,6 +259,7 @@ function hostCells({ item, operations, daemon, compact, disabled, pending, refre
           {upgrade.visible && <DropdownMenuItem disabled={disabled || upgradeBusy || pending === 'upgrade'} onSelect={onUpgrade}>
             <ArrowUpCircle />{upgradeBusy ? '升级中…' : upgrade.label}
           </DropdownMenuItem>}
+          {onPolicy && <DropdownMenuItem disabled={disabled || node?.state === 'revoked'} onSelect={onPolicy}>超级助理权限</DropdownMenuItem>}
           <DropdownMenuItem disabled={disabled} onSelect={onRepair}><RotateCcw />重新配对</DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem disabled={disabled || pending === 'revoke'} onSelect={onRevoke}><ShieldOff />撤销连接</DropdownMenuItem>
@@ -312,6 +315,8 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds =
   onRevoke: (host: AcpHost) => void
   onDelete: (host: AcpHost) => void
 }) {
+  const policyHosts = useComputerHosts(active, hosts.map(h => h.id).join(','))
+  const [policyHost, setPolicyHost] = useState<AcpHost>()
   const [query, setQuery] = useState('')
   const list = useResultList()
   const [status, setStatus] = useState('all')
@@ -353,6 +358,7 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds =
         onAutoUpgrade: () => onAutoUpgrade?.(host), onInspect: () => onInspect(host), onEdit: () => onEdit(host), onSetDefault: () => onSetDefault(host),
         // 升级开始后该电脑不再符合「可升级」，清除筛选以保留进度和结果。
         onUpgrade: () => { if (status === 'available') setStatus('all'); onUpgrade(host) },
+        onPolicy: policyHosts.includes(host.id) ? () => setPolicyHost(host) : undefined,
         onRepair: () => onRepair(host), onRevoke: () => onRevoke(host), onDelete: () => onDelete(host),
       })
     })
@@ -363,6 +369,7 @@ export function AcpHostPanel({ hosts, nodes, daemon, profiles, offlineAgentIds =
     <Plus data-icon="inline-start" aria-hidden />添加电脑
   </Button>
   return <div className="flex min-w-0 flex-col gap-4" ref={container}>
+    {policyHost && <ComputerPolicy name={policyHost.name} host={policyHost.id} close={() => setPolicyHost(undefined)} />}
     {toolbarHost && createPortal(add, toolbarHost)}
     {refresh && !target && <ComputerAttention inventory={searched} selected={status === 'affected'}
       onFilter={() => { setStatus(status === 'affected' ? 'all' : 'affected'); list.reveal() }} />}

@@ -267,6 +267,7 @@ export class DaemonClient {
     while (!this.stopped) {
       const result = await this.attempt()
       if (result !== "retry") {
+        this.rpc.close()
         this.turns?.close(result !== "replaced")
         this.stopped = true
         return result
@@ -292,6 +293,7 @@ export class DaemonClient {
     this.clearTimers()
     this.pull?.abort()
     this.update?.dispose()
+    this.rpc.close()
     this.turns?.close(reason !== "replaced")
     this.streams.closeAll(`本地停止 reason=${reason}`)
     this.settle?.(reason)
@@ -374,7 +376,7 @@ export class DaemonClient {
           ...(this.posixUpdate ? { posixUpdate: true } : {}),
           t: "hello", modelChanges: true,
           ...(this.turns ? {
-            turns: true, telemetry: true, ...(this.options.resources ? {healthV1:true} : {}), controlV1: true, controlV2: true, turnControl: true, turnRecovery: true,
+            turns: true, telemetry: true, ...(this.options.resources ? {healthV1:true} : {}), controlV1: true, controlV2: true, computersV1: true, turnControl: true, turnRecovery: true,
             ownerTurns: true, employeeTurns: true, employeeChecks: true, activityTurns: true, commandMonitoring: true,
             sessionGuards: true, sessionControls: true, isolatedSelection: true,
           } : {}),
@@ -873,7 +875,7 @@ export class DaemonClient {
       respond({ t: "rpc.result", id, ok: false, error: { code, message } })
     }
     if (request?.expired) return refuse(DAEMON_RPC_ERROR.TIMEOUT, "指令已过期")
-    if (!this.rpc.has(method) || (method === "refreshTelemetry" && !channel))
+    if (!this.rpc.has(method) || (method === "computer" && !channel?.generation) || (method === "refreshTelemetry" && !channel))
       return refuse(DAEMON_RPC_ERROR.NOT_SUPPORTED, "不支持的方法")
     if (this.pendingRpc.has(id) || this.recentRpc.has(id))
       return refuse(DAEMON_RPC_ERROR.FAILED, "重复的请求 id")

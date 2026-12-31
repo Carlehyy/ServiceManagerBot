@@ -12,6 +12,7 @@ import { ACP_PRESETS, ACP_PRESET_IDS } from "../../smbot/src/agent/acp/presets.j
 import { DAEMON_RPC_ERROR, type DaemonRpcMethod, type DaemonRpcResults } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { AGENT_CONFIG_TIMEOUT_MS, agentConfig, type AgentConfigOptions } from "./agent-config.js"
 import { createOpenBotRpc } from "./openbot.js"
+import { ComputerOperations } from "./computer.js"
 import { workspaceRpc } from "./workspace.js"
 import { inspectPosix } from "./posix.js"
 import { LIST_DIRS_TIMEOUT_MS, listDirs, type ListDirsOptions } from "./dirs.js"
@@ -56,6 +57,7 @@ export interface RpcDispatchOptions {
 }
 
 export interface DaemonRpcDispatch {
+  close(): void
   /** 方法名是否已登记；未登记的一律回 daemon_not_supported。 */
   has(method: unknown): method is DaemonRpcMethod
   /** 执行并套上该方法的处理超时。 */
@@ -94,7 +96,9 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
 }
 
 export function createRpcDispatch(options: RpcDispatchOptions): DaemonRpcDispatch {
+  const computers = new ComputerOperations()
   const table: DaemonRpcMethodTable = {
+    computer: { timeoutMs: 15000, handle: input => computers.run(input) },
     refreshTelemetry: {
       timeoutMs: 2000,
       handle: async params => {
@@ -148,6 +152,7 @@ export function createRpcDispatch(options: RpcDispatchOptions): DaemonRpcDispatc
   }
   const timeouts = options.timeouts ?? {}
   return {
+    close: () => computers.close(),
     // 只认表自己的键：`constructor`、`toString` 这类原型链上的名字不是方法。
     has: (method): method is DaemonRpcMethod => typeof method === "string" && Object.prototype.hasOwnProperty.call(table, method),
     run(method, params, onSettled) {

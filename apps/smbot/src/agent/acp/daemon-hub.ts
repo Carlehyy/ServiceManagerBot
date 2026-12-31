@@ -200,6 +200,7 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
       ...(frame.turns === true && frame.codexSettings === true && frame.personalSettings === true ? { personalSettings: true } : {}),
       ...(frame.turns === true && frame.codexSettings === true ? { codexSettings: true } : {}),
       ...(frame.sessionGuards === true && frame.isolatedZcodeProbe === true ? { isolatedZcodeProbe: true } : {}),
+      ...(frame.computersV1 === true && frame.controlV2 === true ? { computersV1: true } : {}),
       ...(frame.posixUpdate === true ? { posixUpdate: true } : {}),
       ...(frame.isolatedSelection === true ? { isolatedSelection: true } : {}),
       ...(frame.turns === true && frame.isolatedSelection === true && frame.desktopSettings === true ? { desktopSettings: true } : {}),

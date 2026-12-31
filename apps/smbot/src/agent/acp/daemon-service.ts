@@ -668,6 +668,33 @@ export class AcpDaemonService implements AcpDaemonChannel {
   // Keep chunk order within a pairing. A replacement must never inherit its predecessor’s queue.
   private readonly workspaceQueues = new Map<string, WorkspaceQueue>()
 
+  personalComputers(owner: number) {
+    const current = this.options.registry.workspace.read()
+    if (current.status !== "ready") return []
+    return current.hosts.filter(h => h.ownerId === owner).map(h => {
+      const node = this.nodes.byHost(h.id)
+      const valid = node && !node.revoked && node.ownerId === owner
+      const status = valid ? this.hub?.nodeStatus(node.nodeId) : undefined
+      return { id: h.id, name: h.name, os: h.os, generation: valid ? node.generation : 0,
+        pairing: valid ? createHash("sha256").update(node.nodeId).digest("hex") : "",
+        state: !valid ? "revoked" : !status?.online ? "offline" : status.hello?.computersV1 ? "online" : "upgrade" }
+    })
+  }
+
+  async computer(owner: number, host: string, generation: number, request: import("./computer.js").ComputerRequest) {
+    const node = this.nodeFor(host)
+    const verify = () => {
+      const current = this.nodeFor(host)
+      if (node.nodeId !== current.nodeId || current.generation !== generation || current.ownerId !== owner ||
+        !this.personalComputers(owner).some(h => h.id === host && h.state === "online" && h.generation === generation))
+        throw new DaemonHubError(DAEMON_RPC_ERROR.OFFLINE)
+    }
+    verify()
+    const result = await this.hub!.rpc(node.nodeId, "computer", request, 20000)
+    verify()
+    return result
+  }
+
   async workspace(hostId: string, params: import("./daemon-protocol.js").WorkspaceRequest, expectedGeneration?: number) {
     const { nodeId, generation, ownerId } = this.nodeFor(hostId)
     const verify = () => {

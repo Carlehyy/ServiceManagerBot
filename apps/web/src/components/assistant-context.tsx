@@ -8,6 +8,7 @@ export type AssistantMessage = {
   role: 'user' | 'assistant'
   content?: { version: number; blocks: { type: string; id?: string }[] }
   references?: import('../../../smbot/src/personal-assistant/references').ReplyReferences
+  computerJobs?:string[]
   qrCode?:string
   requestId?:string
   outcome?: {

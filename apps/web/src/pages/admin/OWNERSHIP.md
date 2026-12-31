@@ -194,6 +194,8 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 ### 超级助理
 
+`components/computer-actions.tsx` 管理输入框「我的电脑」、对话操作卡和逐机权限。`users/AcpSetupDialog.tsx` 在本人电脑菜单提供同一权限入口。配对与撤销仍归助手管理，超级助理使用成员会话查询、提交和核对操作。
+
 `components/assistant-artifacts.tsx` 按回复中的文件 ID 显示个人成果和历史版本。`personal-assistant/artifacts.ts` 负责本人版本、归属和请求关联。`components/file-preview/` 提供两个聊天入口共用的卡片、文档预览、只读加载与 PDF 渲染。各业务模块负责生成经授权的预览和下载地址。
 
 `components/personal-assistant.tsx` 展示团队私聊的纯文本确认预览，在设置中管理「自动概括新私聊」，通过助理状态接收本人未读摘要并跳转原会话。`personal-assistant/team-chat.ts` 负责按本人点名查私聊及准备发送，`chat-digests.ts` 按收件人设置和新消息编号分批概括，摘要不写入助理对话。另行开启「自动拟回复」后，同一次模型调用可参考该会话近期文字。`personal-assistant/chat-style.ts` 按会话筛选本人输入和已发送的改稿，统计个人表达习惯。`components/assistant-chat-replies.tsx` 展示摘要与可编辑草稿，核对原发件人后确认或丢弃。新消息使双方的旧稿失效，已读只清理摘要。

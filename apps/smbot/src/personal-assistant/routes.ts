@@ -1,3 +1,5 @@
+import { Computers, computerSkill } from "./computers.js"
+import type { AcpDaemonService } from "../agent/acp/daemon-service.js"
 import { existsSync } from "node:fs"
 import { teamChatStore } from "../admin/team-chat.js"
 import { chatReceipt, privateMessage, teamChatProvider } from "./team-chat.js"
@@ -147,6 +149,7 @@ export function registerAssistant(
   routing?: SmartRoutingRuntime | null,
   access = assistantAccess("isolated")!,
   observeTurn?: (id: number, room: string, request: string) => void,
+  daemon?: AcpDaemonService,
 ) {
   const projects = projectAccess(app, auth, runtimeDataPath(baseDir, "projects", access.mode), "超级助理")
   const briefs = routing && new DailyBriefs(routing.store.db, projects,
@@ -158,6 +161,7 @@ export function registerAssistant(
   if (briefs) app.addHook("onReady", async () => capture())
   const reviews = new PracticeReview(projects, (id) => auth.pluginIdentity?.(id)?.owner)
   const directoryPath = runtimeDataPath(baseDir, "personalAssistant", access.mode)
+  const computers = daemon && new Computers(directoryPath, daemon)
   const spaces = new ModelStorage(directoryPath)
   const activity = new AssistantActivity(directoryPath)
   const models = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", access.mode))
@@ -187,6 +191,7 @@ export function registerAssistant(
   app.addHook("preClose", async () => {
     if (timer) clearInterval(timer)
     clearInterval(chatTimer)
+    computers?.close()
     digests.close()
     reviews.close()
     scheduler.shutdown()
@@ -277,6 +282,17 @@ export function registerAssistant(
         const { change, day } = request.data
         if (change && !briefs.apply(id, change)) return deny(409, "日期或设置已变化，请刷新简报后再试")
         return briefs.view(id, day)
+      }
+      const remote = req.body as { action?: string; control?: unknown; username?: string } | null
+      const computerMember = owner && { id, owner, valid: () => valid() && auth.pluginIdentity(id)?.owner === owner }
+      if (remote?.action === "computers") {
+        if (!computerMember || !computers || !valid() || (remote.username !== undefined && remote.username !== user.username))
+          return deny(403, "电脑协同暂不可用")
+        try {
+          return await computers.control(computerMember, remote.control)
+        } catch (e) {
+          return deny(409, e instanceof TurnError ? e.message : "操作未完成，请刷新后检查电脑状态及权限设置。")
+        }
       }
       const parsed = command.safeParse(req.body)
       if (!parsed.success) return deny(400, "检查输入、文件名和大小后再试")
@@ -834,8 +850,13 @@ export function registerAssistant(
                 return
               }
               const scope = turnScope(main, current.messages)
-              const canDeliver = scope === "normal" && !intentOf(main).mutation && !cmd.readOnly && !selected && !todo && !continuation && !cmd.simulateRateLimit
-              const readingReport = (scope === "normal" || scope === "read") && !cmd.file && !selected && !continuation && !todo && !cmd.simulateRateLimit
+              const computerTurn = computerMember && !file && !cmd.edition && !selected && !todo && !continuation &&
+                !cmd.simulateRateLimit && (scope === "normal" || scope === "read")
+                ? await computers?.turn({ ...computerMember, valid: () => !signal.aborted && computerMember.valid() },
+                    main, !!cmd.readOnly || scope === "read", signal)
+                : undefined
+              const canDeliver = !computerTurn && scope === "normal" && !intentOf(main).mutation && !cmd.readOnly && !selected && !todo && !continuation && !cmd.simulateRateLimit
+              const readingReport = !computerTurn && (scope === "normal" || scope === "read") && !cmd.file && !selected && !continuation && !todo && !cmd.simulateRateLimit
               const focused = readingReport && cmd.edition
                 ? artifacts.list(state).find(f => f.room === current.id && f.id === cmd.edition && /\.md$/i.test(f.name)) : undefined
               if (cmd.edition && readingReport && !focused) throw new TurnError("所选报告已不可用，请重新打开。")
@@ -848,20 +869,21 @@ export function registerAssistant(
               const input = file ?? (context && { name: context.name, text: context.text })
               const delivery = report ? undefined : base ? "revision" : canDeliver && deliveryRequested(main) ? "new" : undefined
               if (scope !== "none" && !input && !cmd.simulateRateLimit) {
-                if (report) providers.push(await projectProvider(projects(id), check, signal, sources.capture))
+                if (computerTurn) providers.push(computerTurn.provider)
+                else if (report) providers.push(await projectProvider(projects(id), check, signal, sources.capture))
                 else await connect(state, signal, check, current.id, undefined, requestId)
-                if (!report && !selected && current.messages.length) providers.push(history.search(current))
+                if (!computerTurn && !report && !selected && current.messages.length) providers.push(history.search(current))
               }
               const result = await executeTurn(
                 state,
                 {
                   roomId: current.id,
                   scope,
-                  explicit: !!selected,
+                  explicit: !!selected || !!computerTurn,
                   httpAliases: snapshot?.extensions.httpAliases,
                   providers,
-                  delegates: report || input || selected || cmd.simulateRateLimit ? [] : roster(),
-                  skills: report || input || cmd.simulateRateLimit ? [] : skills(state),
+                  delegates: computerTurn || report || input || selected || cmd.simulateRateLimit ? [] : roster(),
+                  skills: computerTurn ? [computerSkill] : report || input || cmd.simulateRateLimit ? [] : skills(state),
                   report,
                   readOnly: report || (!!context && !base) || !!cmd.readOnly || !!todo,
                   summary: current.summary ?? "",
@@ -871,7 +893,7 @@ export function registerAssistant(
                   switched: (label) => switched.set(id, label),
                   ...history.workingSet(current),
                   text: main,
-                  eventBrief: scope !== "none" && routing && !selected && !input && !continuation && !cmd.simulateRateLimit
+                  eventBrief: !computerTurn && scope !== "none" && routing && !selected && !input && !continuation && !cmd.simulateRateLimit
                     ? (briefs && briefQuery(briefs, id, main, sources.capture)) ?? eventBrief(routing, projects(id), id, main) : undefined,
                   file: input,
                   delivery,
@@ -918,11 +940,17 @@ export function registerAssistant(
                   followUpEffect(state, current.id, prior.requestId, main)
                 trackDelivery(state, current.id, requestId, result.deliveries, result)
               }
+              const computerJobs = computerTurn?.jobs
+              if (computerJobs?.some(j => !j.started)) {
+                result.text = "请在下方操作卡中查看授权、进度和结果。"
+                result.outcome = { goal: "waiting", effect: "prepared", evidence: "provider" }
+              }
               observe(state, current.id, requestId, main, result.outcome)
               const answer = {
                 role: "assistant" as const,
                 requestId,
                 calls: result.calls,
+                computerJobs: computerJobs?.length ? computerJobs.map(j => j.id) : undefined,
                 drill:
                   (cmd.simulateRateLimit || followUp) && result.primaryLabel
                     ? { simulated: !!cmd.simulateRateLimit, primary: result.primaryLabel }

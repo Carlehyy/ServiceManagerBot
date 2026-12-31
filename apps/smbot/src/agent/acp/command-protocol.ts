@@ -9,6 +9,12 @@ export function commandLane(method: DaemonRpcMethod, params: unknown): Lane {
   switch (method) {
     case "refreshTelemetry": return "control"
     case "inspect": case "listDirs": case "agentConfig": return "read"
+    case "computer": {
+      const op = params && typeof params === "object" && "op" in params ? params.op : undefined
+      if (op === "status" || op === "cancel" || op === "abort") return "control"
+      if (op === "list" || op === "read" || op === "stat") return "workspaceRead"
+      return op === "system" ? "read" : "workspaceWrite"
+    }
     case "workspace": return action === "list" || action === "read" ? "workspaceRead" : "workspaceWrite"
     case "install": return "maintenance"
     default: return "write"

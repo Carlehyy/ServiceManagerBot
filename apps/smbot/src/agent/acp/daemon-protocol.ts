@@ -278,7 +278,7 @@ export interface DesktopSettingsRequest {
   thought?: string
 }
 
-export type DaemonRpcMethod = "refreshTelemetry" | "desktopSettings" | "codexSettings" | "openbot" | "workspace" | "inspect" | "install" | "listDirs" | "agentConfig"
+export type DaemonRpcMethod = "computer" | "refreshTelemetry" | "desktopSettings" | "codexSettings" | "openbot" | "workspace" | "inspect" | "install" | "listDirs" | "agentConfig"
 export type DaemonRpcParams = {
   refreshTelemetry: Record<string, never>
   desktopSettings: DesktopSettingsRequest
@@ -286,6 +286,7 @@ export type DaemonRpcParams = {
   openbot: OpenBotRequest
   inspect: Record<string, never>
   install: { preset: string }
+  computer: import("./computer.js").ComputerRequest
   workspace: WorkspaceRequest
   listDirs: DaemonListDirsParams
   agentConfig: DaemonAgentConfigParams
@@ -297,6 +298,7 @@ export type DaemonRpcResults = {
   openbot: OpenBotResult
   inspect: DaemonInspectResult
   install: DaemonInstallResult
+  computer: import("./computer.js").ComputerResult
   workspace: WorkspaceResult
   listDirs: DaemonListDirsResult
   agentConfig: DaemonAgentConfigResult
@@ -318,6 +320,7 @@ export type DaemonStreamErrorCode = (typeof DAEMON_STREAM_ERROR)[keyof typeof DA
 
 export interface DaemonHelloFrame {
   controlV1?: true
+  computersV1?: true
   controlV2?: true
   turnControl?: true
   turnRecovery?: true

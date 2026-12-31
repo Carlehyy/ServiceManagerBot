@@ -9,7 +9,7 @@ import type { CommandSummary, DeviceOverview } from '../../../../../smbot/src/ag
 const methods: Record<CommandSummary['method'], string> = {
   inspect: '环境检测', install: '安装程序', refreshTelemetry: '即时采样', listDirs: '列出目录',
   agentConfig: '读取助手配置', desktopSettings: '桌面设置', codexSettings: 'Codex 设置',
-  workspace: '工作区操作', openbot: 'OpenBot 操作',
+  computer: '电脑协同', workspace: '工作区操作', openbot: 'OpenBot 操作',
 }
 const states = {
   sent: '已下发', accepted: '已接收', succeeded: '已完成', rejected: '已拒绝',

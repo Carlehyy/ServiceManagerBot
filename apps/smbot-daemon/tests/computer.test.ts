@@ -1,0 +1,294 @@
+import "./fixtures/private-env.js"
+import { randomUUID, createHash } from "node:crypto"
+import {
+  mkdtempSync,
+  rmSync,
+  realpathSync,
+  writeFileSync,
+  readFileSync,
+  mkdirSync,
+  symlinkSync,
+  readdirSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { it, expect, vi, afterEach } from "vitest"
+import { startDaemonHarness } from "../../smbot/tests/fixtures/daemon-harness.js"
+import { Computers, type Card, type Policy } from "../../smbot/src/personal-assistant/computers.js"
+import { ComputerOperations } from "../src/computer.js"
+import { DaemonClient } from "../src/client.js"
+import { silentLogger } from "../src/log.js"
+import { parseServerAddress } from "../src/transport.js"
+import { DAEMON_VERSION } from "../src/version.js"
+
+function fixture() {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "pc-")))
+  const pc = new ComputerOperations()
+  const devices = ["a", "b"].map((id) => ({
+    id,
+    name: "电脑" + id,
+    state: "online",
+    os: process.platform === "win32" ? ("windows" as const) : ("macos" as const),
+    generation: 1,
+    pairing: id,
+  }))
+  const backend = {
+    personalComputers: (id: number) => (id === 1 ? devices : []),
+    computer: vi.fn(async (_owner: number, _host: string, _generation: number, p: unknown) => pc.run(p)),
+  }
+  const api = new Computers(home, backend)
+  const who = { id: 1, owner: "synthetic", valid: () => true }
+  const post = (body: unknown) => api.control(who, body)
+  afterEachCleanup.push(() => {
+    api.close()
+    pc.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+  return { home, pc, devices, backend, api, who, post }
+}
+const afterEachCleanup: Array<() => void> = []
+afterEach(() => {
+  for (const fn of afterEachCleanup.splice(0)) fn()
+})
+
+it("MCP 只准备命令，成员不能跨设备、跨配对或复用已撤销的授权", async () => {
+  const { post, api, backend, devices, who } = fixture()
+  expect(await api.turn(who, "不要操作电脑", false, new AbortController().signal)).toBeUndefined()
+  const turn = await api.turn(who, "在电脑a执行检查", false, new AbortController().signal)
+  const tool = turn!.provider.tools.find((t) => t.name === "prepare_command")!
+  try {
+    if (tool.effect === "write") throw Error()
+    await tool.execute({ host: "a", command: "echo 42", cwd: "~" }, [])
+    expect(backend.computer).not.toHaveBeenCalled()
+    const id = turn!.jobs[0]!.id
+    await expect(api.control({ ...who, id: 2 }, { op: "confirm", id, remember: false })).rejects.toThrow()
+    devices[0]!.pairing = "new"
+    await expect(post({ op: "confirm", id, remember: false })).rejects.toThrow()
+    devices[0]!.pairing = "a"
+    devices[0]!.generation++
+    await expect(post({ op: "confirm", id, remember: false })).rejects.toThrow()
+    expect(backend.computer).not.toHaveBeenCalled()
+    const read = await api.turn(who, "查看电脑", true, new AbortController().signal)
+    expect(read!.provider.tools.map((t) => t.name)).not.toContain("prepare_command")
+    await read!.provider.close?.()
+  } finally {
+    await turn!.provider.close?.()
+  }
+})
+it("设备授权按版本保存，排除目录及其链接不能读取，撤权阻断后续下载", async () => {
+  const { home, post, pc } = fixture()
+  const secret = join(home, "restricted")
+  mkdirSync(secret)
+  writeFileSync(join(secret, "test"), "private")
+  symlinkSync(secret, join(home, "alias"), "junction")
+  const file = join(home, "test")
+  writeFileSync(file, "public")
+  const policy = (await post({ op: "settings", host: "a" })) as Policy
+  const saved = (await post({ op: "save", policy: { ...policy, exclude: [secret], read: true } })) as Policy
+  await expect(post({ op: "save", policy })).rejects.toThrow()
+  for (const path of [join(home, "alias", "test"), join(secret, "test")])
+    expect(await pc.run({ op: "stat", path, exclude: [secret] })).toEqual({ state: "denied" })
+  const [card] = (await post({ op: "prepare", actions: [{ op: "download", host: "a", path: file }] })) as Card[]
+  expect(card!.result?.state).toBe("succeeded")
+  writeFileSync(file, "replacement")
+  expect(await post({ op: "fetch", id: card!.id, offset: 0 })).toEqual({ state: "changed" })
+  await post({ op: "save", policy: { ...saved, read: false } })
+  await expect(post({ op: "fetch", id: card!.id, offset: 0 })).rejects.toThrow()
+})
+it("双向分块传输二进制、空文件，覆盖与超限均拒绝", async () => {
+  const { home, post } = fixture()
+  for (const size of [0, 262144, 262145, 33554432]) {
+    const name = "样例 版本(" + size + ").bin",
+      data = Buffer.alloc(size, 0xff)
+    const [upload] = (await post({ op: "prepare", actions: [{ op: "upload", host: "a", path: home }] })) as Card[]
+    const id = upload!.id
+    await expect(post({ op: "attach", id, name, size: 33554433, offset: 0, data: "" })).rejects.toThrow()
+    for (let offset = 0; offset === 0 || offset < size; offset += 262144)
+      await post({
+        op: "attach",
+        id,
+        name,
+        size,
+        offset,
+        data: data.subarray(offset, offset + 262144).toString("base64"),
+      })
+    expect(await post({ op: "confirm", id, remember: false })).toMatchObject({ result: { state: "succeeded" } })
+    const file = join(home, name)
+    expect(readFileSync(file).equals(data)).toBe(true)
+    const [down] = (await post({ op: "prepare", actions: [{ op: "download", host: "a", path: file }] })) as Card[]
+    await post({ op: "confirm", id: down!.id, remember: false })
+    for (let offset = 0; offset === 0 || offset < size; offset += 262144)
+      expect(
+        ((await post({ op: "fetch", id: down!.id, offset })) as { data: string }).data ===
+          data.subarray(offset, offset + 262144).toString("base64"),
+      ).toBe(true)
+    const [dup] = (await post({ op: "prepare", actions: [{ op: "upload", host: "a", path: home }] })) as Card[]
+    await post({ op: "attach", id: dup!.id, name, size: 0, offset: 0, data: "" })
+    expect(await post({ op: "confirm", id: dup!.id, remember: false })).toMatchObject({ result: { state: "conflict" } })
+    expect(readFileSync(file).equals(data)).toBe(true)
+    await expect(post({ op: "rename", id: dup!.id, name: "../escape" })).rejects.toThrow()
+    await post({ op: "rename", id: dup!.id, name: name + ".new" })
+    expect(await post({ op: "confirm", id: dup!.id, remember: false })).toMatchObject({
+      result: { state: "succeeded" },
+    })
+    expect(readFileSync(file).equals(data)).toBe(true)
+    expect(readFileSync(file + ".new")).toHaveLength(0)
+  }
+  expect(readdirSync(home).some((f) => f.startsWith(".smbot-part"))).toBe(false)
+})
+it("提交后回执丢失且平台重启，仅查原编号，不重放，保留终态", async () => {
+  const { post, api, pc, backend, home, who } = fixture()
+  const [card] = (await post({
+    op: "prepare",
+    actions: [{ op: "command", host: "a", cwd: home, command: "echo recovered" }],
+  })) as Card[]
+  const id = card!.id
+  backend.computer.mockImplementationOnce(async (_u, _h, _g, p) => {
+    await pc.run(p)
+    throw Error("lost reply")
+  })
+  expect(await post({ op: "confirm", id, remember: false })).toMatchObject({ result: { state: "unknown" } })
+  api.close()
+  const next = new Computers(home, backend)
+  try {
+    const exec = (body: unknown) => next.control(who, body)
+    expect(await exec({ op: "recent" })).toEqual([id])
+    await expect(exec({ op: "confirm", id, remember: false })).rejects.toThrow()
+    await vi.waitFor(async () =>
+      expect(await exec({ op: "cards", ids: [id] })).toMatchObject([
+        { result: { state: "succeeded", output: expect.stringContaining("recovered") } },
+      ]),
+    )
+    backend.computer.mockResolvedValueOnce({ state: "unknown" })
+    expect(await exec({ op: "cards", ids: [id] })).toMatchObject([{ result: { state: "succeeded", code: 0 } }])
+    expect(backend.computer.mock.calls.filter((c) => (c[3] as { op: string }).op === "start")).toHaveLength(1)
+  } finally {
+    next.close()
+  }
+})
+it("摘要不匹配不交付且清理临时文件", async () => {
+  const { pc, home } = fixture()
+  const result = await pc.run({
+    op: "put",
+    id: randomUUID(),
+    path: join(home, "empty"),
+    exclude: [],
+    offset: 0,
+    size: 0,
+    data: "",
+    digest: createHash("sha256").update("other").digest("hex"),
+  })
+  expect(result.state).toBe("denied")
+  expect(readdirSync(home)).toHaveLength(0)
+})
+it("取消分块接收后清理临时文件，排除目录不可见且禁止写入", async () => {
+  const { home, pc } = fixture()
+  const dir = join(home, "hidden")
+  mkdirSync(dir)
+  const exclude = [dir]
+  const id = randomUUID()
+  const chunk = {
+    op: "put",
+    id,
+    offset: 0,
+    size: 2,
+    data: "YQ==",
+    digest: createHash("sha256").update("ab").digest("hex"),
+    exclude,
+  }
+  expect((await pc.run({ ...chunk, path: join(dir, "secret") })).state).toBe("denied")
+  expect((await pc.run({ op: "list", path: home, offset: 0, exclude })).entries).toEqual([])
+  expect((await pc.run({ ...chunk, path: join(home, "allowed") })).state).toBe("running")
+  await pc.run({ op: "abort", id })
+  expect(readdirSync(home)).toEqual(["hidden"])
+})
+it("长输出被截断，超时后停止进程树", async () => {
+  const { pc, home } = fixture()
+  const id = randomUUID()
+  const run = async (id: string, command: string) => pc.run({ op: "start", id, command, cwd: home })
+  const query = async (id: string) => pc.run({ op: "status", id })
+  const win = process.platform === "win32"
+  await run(id, win ? "'x' * 40000" : "printf '%040000d' 1")
+  await vi.waitFor(async () => expect(await query(id)).toMatchObject({ state: "succeeded", truncated: true }), {
+    timeout: 5000,
+  })
+  expect((await query(id)).output).toHaveLength(32768)
+  const slow = randomUUID()
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    await run(slow, win ? "Start-Sleep 30" : "sleep 30")
+    vi.advanceTimersByTime(120000)
+  } finally {
+    vi.useRealTimers()
+  }
+  await vi.waitFor(async () => expect((await query(slow)).state).toBe("timeout"), { timeout: 6000 })
+}, 15000)
+it("真实回环配对不依赖数字员工，核对退出码，重复确认不重放，可取消", async () => {
+  const { home } = fixture()
+  const h = await startDaemonHarness({ configDir: join(home, "config") })
+  const api = new Computers(home, h.service)
+  const post = (p: unknown) => api.control({ id: 1, owner: "synthetic", valid: () => true }, p)
+  const options = {
+    endpoint: parseServerAddress("ws://127.0.0.1:" + h.port),
+    platform: process.platform,
+    pin: "0".repeat(64),
+    version: DAEMON_VERSION,
+    computerName: "test",
+    log: silentLogger,
+    runner: async () => {
+      throw Error()
+    },
+    launch: async () => {
+      throw Error()
+    },
+  }
+  const clients: DaemonClient[] = []
+  try {
+    for (const name of ["test-a", "test-b"]) {
+      const pairing = h.service.createPairing(1, { name })
+      let nodeId = "",
+        token = ""
+      const pair = new DaemonClient({
+        ...options,
+        singleShot: true,
+        authorization: "Pair " + pairing.pairingCode,
+        onPaired: (v) => {
+          nodeId = v.nodeId
+          token = v.token
+        },
+      })
+      expect(await pair.run()).toBe("stopped")
+      const dir = join(home, name)
+      mkdirSync(dir)
+      const client = new DaemonClient({ ...options, authorization: "Bearer " + token, turns: { home: dir, nodeId } })
+      clients.push(client)
+      void client.run()
+    }
+    await vi.waitFor(() => expect(h.service.personalComputers(1).filter((d) => d.state === "online")).toHaveLength(2))
+    expect(h.service.personalComputers(2)).toEqual([])
+    const actions = h.service.personalComputers(1).map((d, i) => ({
+      host: d.id,
+      op: "command",
+      cwd: home,
+      command: i ? (process.platform === "win32" ? "Start-Sleep 30" : "sleep 30") : "echo marker; exit 7",
+    }))
+    const jobs = (await post({ op: "prepare", actions })) as Card[]
+    for (const { id } of jobs) {
+      await post({ op: "confirm", id, remember: false })
+      await expect(post({ op: "confirm", id, remember: false })).rejects.toThrow()
+    }
+    await post({ op: "cancel", id: jobs[1]!.id })
+    await vi.waitFor(
+      async () => {
+        const result = (await post({ op: "cards", ids: jobs.map((j) => j.id) })) as Card[]
+        expect(result[0]!.result).toMatchObject({ state: "failed", code: 7, output: expect.stringContaining("marker") })
+        expect(result[1]!.result?.state).toBe("cancelled")
+      },
+      { timeout: 5000 },
+    )
+  } finally {
+    api.close()
+    for (const c of clients) c.stop()
+    await h.close()
+  }
+}, 15000)

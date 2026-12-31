@@ -1,3 +1,5 @@
+import { ComputerCards, ComputerDialog } from './computer-actions'
+import { Monitor } from 'lucide-react'
 import { ChatNotices, type ChatNotice } from './assistant-chat-replies'
 import { AssistantPreview, ReplyArtifact, ReplyQr, usePreviewDock, type Artifact } from './assistant-artifacts'
 import { EventLinks } from "@/pages/admin/smart-routing/EventLinks"
@@ -308,6 +310,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
   const following = space?.tasks.find(t => t.id === follow && !t.done)
   const [file, setFile] = useState('')
   const [drafts, setDrafts] = useState(() => readDrafts(username))
+  const [computerOpen,openComputer]=useState(false)
   const [pane, setPane] = useState('对话')
   const [briefSource, setBriefSource] = useState<import('../../../smbot/src/personal-assistant/references').BriefSource>()
   const [strategy,setStrategy]=useState<string>()
@@ -950,12 +953,13 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
                         {!earlier && current?.chatPreview && i === current.messages.length - 1
                           ? <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{m.text}</BubbleContent>
                           : <AssistantMessageBody message={m} question={messages[i-1]?.role === 'user' ? messages[i-1]?.text : undefined} />}
+                        {m.computerJobs?.length ? <ComputerCards key={m.requestId} username={username} ids={m.computerJobs} readOnly={readOnly}/> : null}
                         {m.references && <Suspense fallback={<Skeleton className="min-h-20" aria-label="加载来源" />}>
                           <AssistantSources key={m.requestId} references={m.references} navigate={close}
                             open={value => { setBriefSource(value); changePane('简报') }} />
                         </Suspense>}
                         {m.content && <ReplyArtifact message={m} items={artifacts} show={showEdition} />}
-                        {m.outcome && current && <Outcome message={m} room={current.id} busy={busy}
+                        {m.outcome && !m.computerJobs?.length && current && <Outcome message={m} room={current.id} busy={busy}
                           submit={submit} archived={!!earlier} />}
                         {!earlier&&m.role==='assistant'&&current&&i===current.messages.length-1&&current.messages[i-1]?.role==='user'&&<EventLinks key={current.id+i} question={current.messages[i-1]!.text} navigate={close}/>}
                         {m.role === 'assistant' && m.qrCode && <ReplyQr key={m.requestId} value={m.qrCode}
@@ -1016,6 +1020,8 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
                 }} />
               <InputGroupAddon align="block-end">
                 <WindowAction label="工作文件" icon={Plus} onClick={() => changePane(pane === '文件' ? '对话' : '文件')} />
+                <WindowAction label="我的电脑" icon={Monitor} onClick={()=>openComputer(true)} />
+                {computerOpen&&<ComputerDialog username={username} readOnly={readOnly} close={()=>openComputer(false)}/>}
                 {readOnly && <Badge variant="outline">临时只读</Badge>}
                 <AssistantContext summary={current?.summary} summarized={current?.summarized} base={file ? space.fileContext : space.context} memory={space.memory} messages={current?.messages ?? []}
                   draft={draft} file={space.files.find(f => f.name === file)} model={space.models.find(m => m.id === space.model)} />
