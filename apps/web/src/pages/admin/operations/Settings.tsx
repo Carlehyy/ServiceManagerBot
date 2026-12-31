@@ -9,6 +9,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Spinner } from '@/components/spinner'
 import { SectionHead } from '@/components/layout'
 import { Diagnosis } from './Review'
+import { groupBudget } from '../../../../../smbot/src/operations/contract'
 import { Choice, root, time, type Finding, type Overview, type Save } from './shared'
 
 type Trial = { model: string; result: Finding; used: number }
@@ -41,6 +42,8 @@ export function Settings({
   const [groups, setGroups] = useState(a.groups ? '启用脱敏组分析' : '仅本地分组')
   const [history, setHistory] = useState('new')
   const semantic = current?.scope === 'signals' && method === '脱敏语义'
+  const reserve = current?.scope === 'private' || (semantic && groups === '启用脱敏组分析')
+  const full = a.used >= a.limit || a.automation.singleUsed >= a.automation.singleLimit
   const eligible = samples.filter((r) => r.eligible).map((r) => r.key)
   const labelled = samples.filter((s) => s.quality && !s.requested && s.verdict).map((s) => s.key)
   const recheck =
@@ -196,7 +199,19 @@ export function Settings({
         </Field>
       </div>
       <p className="text-sm text-muted-foreground">
-        最近成功 {time(a.last)} · 队列 {a.pending} · 失败 {a.failed} · 已停止重试 {a.skipped}
+        {reserve && Number.isInteger(Number(limit)) && Number(limit) > 0 && Number(limit) <= 500 && (
+          <span className="block">
+            每日单案 {Number(limit) - groupBudget(Number(limit))} 次 · 跨案例专用 {groupBudget(Number(limit))}{' '}
+            次
+          </span>
+        )}
+        {a.automation.groupLimit > 0 && (
+          <span className="block">
+            今日单案已用 {a.automation.singleUsed} 次 · 跨案例已用 {a.automation.groupUsed} 次 · 最近综合成功{' '}
+            {time(a.automation.lastGroup)}
+          </span>
+        )}
+        最近单案成功 {time(a.last)} · 队列 {a.pending} · 失败 {a.failed} · 已停止重试 {a.skipped}
       </p>
       <Button
         type="button"
@@ -258,16 +273,10 @@ export function Settings({
                 type="button"
                 variant="outline"
                 onClick={evaluate}
-                disabled={stale || busy || a.busy || running || !selected || a.used >= a.limit}
+                disabled={stale || busy || a.busy || running || !selected || full}
               >
                 {running && <Spinner data-icon="inline-start" />}
-                {running
-                  ? '正在试分析'
-                  : a.busy
-                    ? '其他分析进行中'
-                    : a.used >= a.limit
-                      ? '今日额度已用完'
-                      : '试分析'}
+                {running ? '正在试分析' : a.busy ? '其他分析进行中' : full ? '今日单案额度已用完' : '试分析'}
               </Button>
               {error && (
                 <Alert variant="warning">

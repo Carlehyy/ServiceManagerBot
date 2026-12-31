@@ -29,6 +29,7 @@ export interface Cohort extends Pattern {
   cases: Row[]
   controls: Row[]
   unknown: Row[]
+  scopes?: number
   scope: string
   signal: string
   falseAlarm: boolean
@@ -87,6 +88,7 @@ export function cohorts(s: Snapshot, cutoff: number) {
     .filter(
       (r): r is Row =>
         !!r.profile &&
+        !r.profile.exercise &&
         !r.parent &&
         !r.concealed &&
         !r.profile.hidden &&
@@ -529,6 +531,66 @@ export function cohorts(s: Snapshot, cutoff: number) {
     groups,
     visits,
     covered: available.length,
-    total: [...s.entries.values()].filter((r) => !r.parent && r.ref.at >= cutoff).length,
+    total: [...s.entries.values()].filter((r) => !r.parent && !r.profile?.exercise && r.ref.at >= cutoff)
+      .length,
+    separated: [...s.entries.values()].filter((r) => !r.parent && r.profile?.exercise && r.ref.at >= cutoff)
+      .length,
   }
+}
+
+// Combine only deterministic contracts with the same fix. Keep measured
+// baselines, model-only findings, and previously managed topics independent.
+export function consolidate(groups: Cohort[], pinned: Set<string>) {
+  const result: Cohort[] = []
+  const buckets = new Map<string, Cohort[]>()
+  for (const g of groups) {
+    const contract = g.signal.startsWith("check-") && g.signal !== "check-耗时异常"
+    const shared = ["file-gap", "failed", "rework"].includes(g.signal) && g.cases.length >= g.min
+    if (pinned.has(g.id) || !(contract || shared) || g.falseAlarm) {
+      result.push(g)
+      continue
+    }
+    const scope = hash(["contract", g.source, g.signal])
+    const bucket = buckets.get(scope) ?? []
+    bucket.push(g)
+    buckets.set(scope, bucket)
+  }
+  for (const [scope, parts] of buckets) {
+    const first = parts[0]!
+    const taken = new Set<string>()
+    const lane = (key: "cases" | "controls" | "unknown") => {
+      const rows = unique(
+        parts
+          .flatMap((g) => g[key])
+          .filter((r) => !taken.has(r.unit))
+          .sort((a, b) => a.ref.at - b.ref.at),
+      )
+      for (const r of rows) taken.add(r.unit)
+      return rows
+    }
+    const topics = [...new Set(parts.map((g) => g.topic))]
+    result.push({
+      ...first,
+      id: "OPS-" + scope.slice(0, 16).toUpperCase(),
+      scope,
+      scopes: parts.length,
+      title:
+        topics.length > 1
+          ? ((
+              {
+                "file-gap": "多类请求未交付可下载的文件",
+                failed: "多类任务执行失败，需保留可恢复的进度",
+                rework: "多类任务反复返工，保留已确认的要求",
+              } as Record<string, string>
+            )[first.signal] ?? first.title)
+          : first.title,
+      topic:
+        topics.length === 1 ? first.topic : topics.slice(0, 4).join("、") + (topics.length > 4 ? "等" : ""),
+      reviewKey: hash(parts.map((g) => [g.id, g.reviewKey]).sort(([a], [b]) => a!.localeCompare(b!))),
+      cases: lane("cases"),
+      unknown: lane("unknown"),
+      controls: lane("controls"),
+    })
+  }
+  return result
 }

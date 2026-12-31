@@ -35,7 +35,7 @@ it('shows up to three regular suggestions while keeping critical changes, follow
   const data = {
     days: 7,
     samples: [],
-    analysis: { limit: 30, used: 0, paused: true },
+    analysis: { limit: 30, used: 0, paused: true, automation: { warning: 'AI 分析已暂停' } },
     brief: { items, total: 10, covered: 7 },
   } as unknown as Overview
   const html = renderToStaticMarkup(

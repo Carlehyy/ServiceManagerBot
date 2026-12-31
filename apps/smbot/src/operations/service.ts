@@ -1,3 +1,4 @@
+import { Automation, today } from "./automation.js"
 import { HistoryIndex } from "./history-index.js"
 import { Advisor, type adviceCommand, type problemCommand } from "./advisor.js"
 import type { z } from "zod"
@@ -34,7 +35,6 @@ import { contextFor } from "./context.js"
 import { redactor } from "./semantic.js"
 import { signatureOf, hash, mask, sources } from "./sources.js"
 
-const today = (now: number) => Math.floor((now + 8 * 3600000) / day)
 const rubric = "语义核验 4.2"
 function canRun(r: Entry, s: Snapshot) {
   return r.benchmark ? !!r.label && !!r.ai && !r.concealed && !r.parent : eligible(r, s)
@@ -54,6 +54,7 @@ function candidates(s: Snapshot, r: Entry, semantic: boolean) {
     if (
       !d ||
       e.ref.source !== r.ref.source ||
+      e.profile?.exercise !== r.profile?.exercise ||
       !rows.some((x) => x.environment === r.environment) ||
       (v.change && rows.some((x) => x.unit === r.unit))
     )
@@ -81,7 +82,7 @@ function candidates(s: Snapshot, r: Entry, semantic: boolean) {
 }
 const signalVersion = 2
 function needsAnalysis(r: Entry, s: Snapshot, active?: Selection, semantic = false) {
-  if (r.concealed || r.parent) return false
+  if (r.concealed || r.parent || (r.profile?.exercise && !r.recheck)) return false
   if (!r.checked) return true
   if (semantic) return !!active && r.recheck === active.id && canRun(r, s)
   // Only retry inconclusive, unreviewed assessments on their original provider.
@@ -96,6 +97,8 @@ function needsAnalysis(r: Entry, s: Snapshot, active?: Selection, semantic = fal
 }
 export class Operations {
   private readonly history: HistoryIndex
+  private readonly automation: Automation
+  private readonly started: number
   private readonly advisor: Advisor
   private timer?: NodeJS.Timeout
   private active?: AbortController
@@ -110,6 +113,8 @@ export class Operations {
     private readonly platform?: PlatformModels,
     private readonly cloud?: PlatformModels,
   ) {
+    this.started = now()
+    this.automation = new Automation(ledger)
     this.history = new HistoryIndex(ledger)
     this.advisor = new Advisor(ledger, now())
   }
@@ -126,13 +131,43 @@ export class Operations {
       : undefined
   }
   decide(c: z.infer<typeof adviceCommand>) {
-    this.advisor.decide(this.expanded(), this.now(), c, this.modelKey())
+    const s = this.ledger.reconcile(this.now())
+    const full = this.expanded(s)
+    const now = this.now()
+    const key = this.modelKey()
+    if (c.action === "已读") {
+      const { alert } = this.health(s, now, this.advisor.brief(full, now, 7, key).readyAt)
+      if (alert && c.alerts.includes(alert)) this.automation.acknowledge(alert)
+    }
+    this.advisor.decide(full, now, c, key)
   }
   attention() {
     const now = this.now()
-    const board = this.advisor.brief(this.expanded(), now, 7, this.modelKey())
+    const s = this.ledger.reconcile(now)
+    const board = this.advisor.brief(this.expanded(s), now, 7, this.modelKey())
     const alerts = board.items.flatMap((i) => (i.alert ? [i.alert] : []))
+    const { alert } = this.health(s, now, board.readyAt)
+    if (alert) alerts.push(alert)
     return { count: alerts.length, revision: hash(alerts) }
+  }
+  private health(s: Snapshot, now: number, readyAt: number) {
+    const { selection, active, semantic } = this.catalog()
+    const pending = [...s.entries.values()].filter(
+      (r) => needsAnalysis(r, s, active, semantic) && r.tries < 3,
+    ).length
+    const stopped = [...s.entries.values()].filter(
+      (r) => !r.parent && !r.profile?.exercise && r.tries >= 3,
+    ).length
+    const stalled = !this.active && now - Math.max(readyAt, this.started) > 5 * 60000
+    return this.automation.report(
+      now,
+      this.modelKey(),
+      pending,
+      !!selection && !active,
+      semantic,
+      stalled,
+      stopped,
+    )
   }
   private catalog() {
     const { options, catalogError } = availableModels(this.model, this.platform, this.cloud)
@@ -150,10 +185,9 @@ export class Operations {
     const next = preview ? options.find((o) => o.id === m.id) : active
     return next?.id === m.id && next.revision === m.revision
   }
-  private charge() {
-    this.ledger.db
-      .prepare("INSERT INTO calls VALUES(?,1) ON CONFLICT(date) DO UPDATE SET n=n+1")
-      .run(today(this.now()))
+  private singles() {
+    const b = this.automation.budget(this.now(), !!this.modelKey())
+    return b.used < b.limit && b.singleUsed < b.singleLimit ? b.singleUsed : undefined
   }
   async trial(modelId: string, key: string, revision: number, semantic = false) {
     const settings = this.ledger.settings()
@@ -161,7 +195,7 @@ export class Operations {
     if (this.stopped || this.active) throw new AnalysisError("分析正在进行，请稍后再试")
     const chosen = this.catalog().options.find((m) => m.id === modelId)
     if (!chosen) throw new AnalysisError("所选模型已不可用，请刷新后重新选择")
-    if (this.used() >= Number(settings.quota)) throw new AnalysisError("已达到今日分析上限")
+    if (this.singles() === undefined) throw new AnalysisError("已达到今日单案分析上限")
     const s = this.ledger.reconcile(this.now())
     const entry = s.entries.get(key)
     if (entry?.parent) throw new AnalysisError("请选择原始案例")
@@ -172,7 +206,7 @@ export class Operations {
     const context = semantic ? contextFor(this.ledger.sources, s, entry, evidence) : undefined
     const controller = (this.active = new AbortController())
     try {
-      this.charge()
+      this.automation.charge(this.now())
       const result = await diagnose(
         chosen.model,
         entry.ref.source,
@@ -331,6 +365,7 @@ export class Operations {
     active: Selection,
     semantic: boolean,
     attempted: Set<string>,
+    focus: Set<string>,
   ) {
     const pending = [...s.entries.values()].filter(
       (r) =>
@@ -348,21 +383,60 @@ export class Operations {
       [...s.entries.values()].some((e) => e.recheck === active.id && canRun(e, s) && e.tries < 3)
     )
       return
-    const priority = pending.filter((e) => e.issue || e.signal)
+    const priority = pending.filter((e) => e.issue || e.signal || focus.has(e.key))
     const normal = pending.filter((e) => !e.issue && !e.signal && !["已取消", "已替代"].includes(e.status))
     // Reserve every fourth slot for ordinary traffic. Stratify by source, then sample a turn.
-    if (priority.length && (!normal.length || index % 4 !== 3)) return priority[0]
+    if (priority.length && (!normal.length || index % 4 !== 3))
+      return priority.find((e) => focus.has(e.key)) ?? priority[0]
     const pool = normal.length ? normal : pending
     const strata = [...new Set(pool.map((e) => e.ref.source))]
     if (!strata.length) return
     const subset = pool.filter((e) => e.ref.source === strata[Math.floor(index / 4) % strata.length])
     return subset[randomInt(subset.length)]
   }
+  private async synthesize(s: Snapshot, controller: AbortController) {
+    const { active } = this.catalog()
+    const key = this.modelKey()
+    const settings = this.ledger.settings()
+    if (!active || !key || settings.paused || s.missing.size || s.overflow || s.protected.size) return false
+    const now = this.now()
+    const b = this.automation.budget(now, true)
+    if (b.used >= b.limit || b.groupUsed >= b.groupLimit) return false
+    const job = this.advisor.prepare(s, key, now, active.label)
+    if (!job) return false
+    const id = this.automation.charge(now, key)!
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(145000)])
+    const data = JSON.stringify(job.input)
+    let received = false
+    try {
+      const text =
+        "infer" in active.model
+          ? await active.model.infer(groupInstruction, data, signal)
+          : await localRequest(active.model, data, signal, groupInstruction)
+      if (controller.signal.aborted) return true
+      if (signal.aborted || !this.current(active, Number(settings.revision))) throw new Error()
+      received = true
+      if (typeof text !== "string" || text.length > 65536) throw new Error()
+      const next = this.expanded()
+      const result =
+        next.overflow || next.missing.size || next.protected.size ? undefined : job.commit(next, text)
+      this.automation.finish(
+        id,
+        this.now(),
+        result === undefined ? "证据变化" : result ? "已形成建议" : "未发现共性",
+      )
+    } catch {
+      if (!controller.signal.aborted)
+        this.automation.finish(id, this.now(), received ? "结果校验失败" : "调用失败")
+    }
+    return true
+  }
   async run(manual = false, scheduled = false) {
     if (this.stopped || this.active) return
     const controller = (this.active = new AbortController())
     try {
       const db = this.ledger.db
+      db.prepare("DELETE FROM operations_syntheses WHERE date<?").run(today(this.now()) - 28)
       db.prepare("DELETE FROM calls WHERE date<?").run(today(this.now()) - 28)
       db.prepare("DELETE FROM searches WHERE date<?").run(today(this.now()) - 28)
       let s = this.ledger.reconcile(this.now())
@@ -372,14 +446,25 @@ export class Operations {
       if (controller.signal.aborted) return
       if (s.overflow) s = this.ledger.reconcile(this.now())
       this.advisor.tick(this.expanded(s), this.now())
+      // Run a ready topic before the slower single-case queue. If none was
+      // ready, the batch may supply the missing evidence for this same tick.
+      const ran = scheduled && (await this.synthesize(this.expanded(s), controller))
+      if (controller.signal.aborted) return
+      if (ran) s = this.ledger.reconcile(this.now())
+      const key = this.modelKey()
+      const label = this.catalog().active?.label
+      const focus =
+        scheduled && key && label && !this.ledger.settings().paused
+          ? this.advisor.priorities(this.expanded(s), this.now(), key, label)
+          : new Set<string>()
       const attempted = new Set<string>()
       for (let i = 0; i < 8 && !controller.signal.aborted; i++) {
         const { active, semantic } = this.catalog()
         if (!active) break
         const settings = this.ledger.settings(),
-          used = this.used()
-        if (settings.paused || used >= Number(settings.quota)) break
-        const entry = this.queue(s, used, manual, active, semantic, attempted)
+          used = this.singles()
+        if (settings.paused || used === undefined) break
+        const entry = this.queue(s, used, manual, active, semantic, attempted, focus)
         if (!entry) break
         const evidence = this.evidence(entry)
         if (!evidence) break
@@ -393,7 +478,7 @@ export class Operations {
         const attempt: Attempt = { status: "已发起" }
         entry.attempts = [...(entry.attempts ?? []).slice(-19), attempt]
         this.ledger.save(s)
-        this.charge()
+        this.automation.charge(this.now())
         const raw = await diagnose(
           active.model,
           entry.ref.source,
@@ -542,41 +627,7 @@ export class Operations {
         s = this.ledger.reconcile(this.now())
         s = this.expanded(s)
         this.advisor.tick(s, this.now())
-        const { active } = this.catalog()
-        const key = this.modelKey()
-        const settings = this.ledger.settings()
-        // At most one synthesis per scheduled cycle. No inference on page reads.
-        if (
-          scheduled &&
-          !this.error &&
-          active &&
-          key &&
-          !settings.paused &&
-          this.used() < Number(settings.quota) &&
-          !s.missing.size
-        ) {
-          const job = this.advisor.prepare(s, key, this.now(), active.label)
-          if (job) {
-            this.charge()
-            const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(145000)])
-            const data = JSON.stringify(job.input)
-            try {
-              const text =
-                "infer" in active.model
-                  ? await active.model.infer(groupInstruction, data, signal)
-                  : await localRequest(active.model, data, signal, groupInstruction)
-              if (
-                !signal.aborted &&
-                this.current(active, Number(settings.revision)) &&
-                typeof text === "string" &&
-                text.length <= 65536
-              )
-                job.commit(this.expanded(), text)
-            } catch {
-              if (!controller.signal.aborted) this.failure = "综合分析未完成，已保留本地分析。"
-            }
-          }
-        }
+        if (scheduled && !ran) await this.synthesize(s, controller)
       }
     } catch {
       this.error = true
@@ -739,13 +790,15 @@ export class Operations {
     const search = this.ledger.db
       .prepare("SELECT coalesce(sum(n),0) n,coalesce(sum(empty),0) empty FROM searches WHERE date>?")
       .get(today(now) - days)!
+    const brief = this.advisor.brief(this.expanded(s), now, days, this.modelKey())
     return {
-      brief: this.advisor.brief(this.expanded(s), now, days, this.modelKey()),
+      brief,
       since: this.ledger.since,
       days,
       issues,
       search: { total: Number(search.n), empty: Number(search.empty) },
       samples: rows.map((r) => ({
+        exercise: r.profile?.exercise,
         key: r.key,
         at: r.ref.at,
         source: r.ref.source,
@@ -766,7 +819,7 @@ export class Operations {
         checked: !!r.checked,
       })),
       coverage: sources.map((source) => {
-        const group = rows.filter((r) => r.ref.source === source)
+        const group = rows.filter((r) => !r.profile?.exercise && r.ref.source === source)
         const usage = new Map<string, Set<string>>()
         for (const r of group) {
           const tasks = usage.get(r.ref.owner) ?? new Set<string>()
@@ -793,6 +846,7 @@ export class Operations {
         }
       }),
       analysis: {
+        automation: this.health(s, now, brief.readyAt),
         groups: this.ledger.groups(),
         semantic,
         model: active?.label,
@@ -810,9 +864,9 @@ export class Operations {
         error: this.error,
         overflow: s.overflow,
         pending: entries.filter((r) => needsAnalysis(r, s, active, semantic) && r.tries < 3).length,
-        failed: entries.filter((r) => r.tries > 0).length,
-        skipped: entries.filter((r) => r.tries >= 3).length,
-        spot: rows.filter((r) => !r.signal && r.checked).length,
+        failed: entries.filter((r) => !r.profile?.exercise && r.tries > 0).length,
+        skipped: entries.filter((r) => !r.profile?.exercise && r.tries >= 3).length,
+        spot: rows.filter((r) => !r.profile?.exercise && !r.signal && r.checked).length,
       },
     }
   }

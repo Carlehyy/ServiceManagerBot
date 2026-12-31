@@ -56,6 +56,7 @@ export interface Quality {
   missing: string[]
 }
 export interface SampleRow extends CaseRef {
+  exercise?: string
   verdict?: string
   mode?: string
   requested?: boolean
@@ -77,6 +78,18 @@ export interface Overview {
   issues: Issue[]
   samples: SampleRow[]
   analysis: {
+    automation: {
+      singleLimit: number
+      singleUsed: number
+      groupLimit: number
+      groupUsed: number
+      completed: number
+      confirmed: number
+      lastGroup: number
+      status: string
+      warning?: string
+      alert?: string
+    }
     groups: boolean
     semantic: boolean
     model?: string
@@ -177,6 +190,7 @@ export type InsightState =
   | "已验证"
   | "待验收"
 export interface Insight {
+  scopes?: number
   id: string
   revision: string
   source: string
@@ -206,6 +220,7 @@ export interface Insight {
   model?: boolean
 }
 export interface Brief {
+  separated: number
   items: Insight[]
   readyAt: number
   total: number
@@ -282,4 +297,10 @@ export interface ProblemResponse {
   ok?: boolean
   instruction?: string
   detail?: ProblemDetail
+}
+
+// Keep a single total cap, including failed attempts. With a cap of one,
+// only a single case can run. A group needs two previous judgments.
+export function groupBudget(limit: number) {
+  return limit < 2 ? 0 : Math.max(1, Math.floor(limit / 5))
 }

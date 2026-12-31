@@ -172,8 +172,51 @@ export function ProblemAnalysis({ item: i, days, inspect, reload, busy }: Props)
   const { diagnosis: d, effect } = data
   const f = d.distribution
   const canAct = data.complete && !disabled
+  const exportAction = i.accepted ? '任务书' : '方案'
   return (
     <div className="grid min-w-0 gap-4 text-sm">
+      {(i.accepted || i.state === '待决定') && (
+        <div className="grid min-w-0 gap-3">
+          <h4 className="font-semibold tracking-tight">
+            Codex {i.accepted && (d.repairable || data.proof) ? '修复' : '调查'}任务书
+          </h4>
+          {data.proof && <p>已登记隔离复现 · {data.proof}</p>}
+          {!i.accepted && (
+            <p className="text-muted-foreground">可直接交给 Codex 隔离复现。复制不影响采纳状态。</p>
+          )}
+          {i.accepted && !d.repairable && !data.proof && (
+            <p className="text-muted-foreground">
+              先定位失效环节。核实合成复现后，登记测试提交号即可生成修复任务书。
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" disabled={!canAct} onClick={() => send(exportAction, {}, true)}>
+              {pending === exportAction && <Spinner data-icon="inline-start" />}复制给 Codex
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!canAct}
+              onClick={() => (book ? setBook('') : send(exportAction))}
+            >
+              {book ? '收起任务书' : '预览任务书'}
+            </Button>
+          </div>
+          {book && (
+            <Textarea
+              readOnly
+              value={book}
+              aria-label="Codex 任务书"
+              className="min-h-64"
+              onFocus={(e) => e.currentTarget.select()}
+            />
+          )}
+          {i.accepted && !d.repairable && !data.proof && (
+            <ArtifactField canAct={canAct} send={send} regression={false} />
+          )}
+        </div>
+      )}
       <Separator />
       <div className="grid gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -301,46 +344,6 @@ export function ProblemAnalysis({ item: i, days, inspect, reload, busy }: Props)
           历史版本 {v.version} · {time(v.since)} · {v.regression ? '回归' + v.regression : '未登记回归'}
         </p>
       ))}
-      <Separator />
-      {i.accepted ? (
-        <div className="grid min-w-0 gap-3">
-          <h4 className="font-semibold tracking-tight">
-            Codex {d.repairable || data.proof ? '修复' : '调查'}任务书
-          </h4>
-          {data.proof && <p>已登记隔离复现 · {data.proof}</p>}
-          {!d.repairable && !data.proof && (
-            <p className="text-muted-foreground">
-              先定位失效环节。核实合成复现后，登记测试提交号即可生成修复任务书。
-            </p>
-          )}
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" disabled={!canAct} onClick={() => send('任务书', {}, true)}>
-              {pending === '任务书' && <Spinner data-icon="inline-start" />}复制给 Codex
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={!canAct}
-              onClick={() => (book ? setBook('') : send('任务书'))}
-            >
-              {book ? '收起任务书' : '预览任务书'}
-            </Button>
-          </div>
-          {book && (
-            <Textarea
-              readOnly
-              value={book}
-              aria-label="Codex 任务书"
-              className="min-h-64"
-              onFocus={(e) => e.currentTarget.select()}
-            />
-          )}
-          {!d.repairable && !data.proof && <ArtifactField canAct={canAct} send={send} regression={false} />}
-        </div>
-      ) : (
-        <p className="text-muted-foreground">核对证据并采纳后，可在「改进跟踪」生成 Codex 任务书。</p>
-      )}
     </div>
   )
 }

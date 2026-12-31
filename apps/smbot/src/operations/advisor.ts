@@ -2,7 +2,7 @@ import { investigate, evidencePage, taskBook } from "./investigation.js"
 import { evaluate, freeze, type Watch } from "./effect.js"
 import { z } from "zod"
 import type { Brief, Dimension, Insight, InsightState, ProblemResponse } from "./contract.js"
-import { cohorts, type Cohort, percentile } from "./cohorts.js"
+import { consolidate, cohorts, type Cohort, percentile } from "./cohorts.js"
 import { Conflict, day, type Ledger, type Snapshot } from "./ledger.js"
 import { hash } from "./sources.js"
 import { basis, groupMaterial, parseGroup, type Synthesis } from "./synthesis.js"
@@ -25,6 +25,7 @@ const base = decision.pick({ id: true, revision: true, days: true })
 export const problemCommand = z.discriminatedUnion("action", [
   base.extend({ action: z.literal("查看"), page: z.int().min(0).max(25000) }),
   base.extend({ action: z.literal("任务书") }),
+  base.extend({ action: z.literal("方案") }),
   base.extend({ action: z.literal("复现"), artifact: proofId }),
   base.extend({ action: z.literal("回归"), artifact: proofId, result: z.enum(["通过", "失败"]) }),
   base.extend({ action: z.literal("验证通过") }),
@@ -236,9 +237,10 @@ function itemFor(
   const test = synthesis?.common ? synthesis.test + (g.urgent ? g.test : "") : g.test
   const attention =
     urgent ||
+    (state === "待决定" && !!synthesis?.common) ||
     ["待验收", "有改善迹象", "未见改善"].includes(state) ||
     (state === "待决定" && (impact || rising || grew))
-  const event = hash([g.id, state, w?.since])
+  const event = hash([g.id, state, w?.since, ...(synthesis?.common ? ["AI"] : [])])
   const unseen = attention && (record.seen?.event !== event || count >= record.seen.count * 2)
   const samples = (rows: Cohort["cases"], role: string) =>
     rows
@@ -250,6 +252,7 @@ function itemFor(
     (people > 1 || new Set(g.cases.map((r) => Math.floor((r.ref.at + 28800000) / day))).size >= 2)
   const item: Insight = {
     recurring,
+    scopes: g.scopes,
     unknown,
     accepted: record.action === "采纳" || !!w,
     id: g.id,
@@ -278,6 +281,7 @@ function itemFor(
     examples: [...samples(g.cases, "发现"), ...samples(g.controls, "对照")],
   }
   const score =
+    (synthesis?.common ? 28 : 0) +
     (recurring ? 18 : 0) +
     order[g.dimension] +
     Math.min(20, people * 3) +
@@ -324,12 +328,16 @@ export class Advisor {
       .filter((v): v is string => !!v)
   }
   private all(s: Snapshot, cutoff = 0) {
-    const exclusions = [...this.records()].flatMap(([id, r]) =>
-      r.excludes?.length ? [[id, r.excludes] as const] : [],
-    )
+    const records = [...this.records()]
+    const pinned = new Set([
+      ...Object.keys(this.release ?? {}),
+      ...records.flatMap(([id, r]) => (r.action || r.watch || r.excludes?.length || r.proof ? [id] : [])),
+    ])
+    const exclusions = records.flatMap(([id, r]) => (r.excludes?.length ? [[id, r.excludes] as const] : []))
     const window = cutoff ? 7 : 28
     const key = hash([
       exclusions,
+      [...pinned],
       s.archive,
       [...s.entries.values()].map((r, index) =>
         s.archive && index >= s.archive.first && index < s.archive.end
@@ -363,6 +371,7 @@ export class Advisor {
     const saved = this.cache.get(window)
     if (saved?.key === key) return saved.value
     const value = cohorts(s, cutoff)
+    value.groups = consolidate(value.groups, pinned)
     if (exclusions.length) {
       const index = new Map(exclusions)
       for (const g of value.groups) {
@@ -471,6 +480,7 @@ export class Advisor {
       readyAt: this.readyAt,
       total: recent.total,
       covered: recent.covered,
+      separated: recent.separated,
       partial: !!s.missing.size || !!s.protected.size || s.overflow,
       visits: recent.visits,
     }
@@ -483,7 +493,7 @@ export class Advisor {
         if (g.alert && seen.has(g.alert))
           this.persist(g.id, {
             ...records.get(g.id),
-            seen: { event: hash([g.id, g.state, g.since]), count: g.affected },
+            seen: { event: hash([g.id, g.state, g.since, ...(g.model ? ["AI"] : [])]), count: g.affected },
           })
       return
     }
@@ -545,6 +555,14 @@ export class Advisor {
       }
     }
     if (!complete) throw new Conflict()
+    const direction = {
+      confirmed: !!item.model,
+      strategy: item.model ? r.evaluation?.result?.strategy : undefined,
+    }
+    if (c.action === "方案") {
+      if (item.state !== "待决定") throw new Conflict()
+      return { instruction: taskBook(g, item.revision, undefined, { preview: true, ...direction }) }
+    }
     if (c.action === "拆出") {
       const entry = g.cases.find((e) => e.key === c.key)
       if (!entry || g.cases.length < 2 || r.watch) throw new Conflict()
@@ -558,7 +576,7 @@ export class Advisor {
       r.action = undefined
     } else {
       if (!item.accepted) throw new Conflict()
-      if (c.action === "任务书") return { instruction: taskBook(g, item.revision, proof) }
+      if (c.action === "任务书") return { instruction: taskBook(g, item.revision, proof, direction) }
       if (c.action === "复现") {
         r.proof = { artifact: c.artifact, basis: basis(g) }
       } else {
@@ -577,6 +595,21 @@ export class Advisor {
     r.revision = (r.revision ?? 0) + 1
     this.persist(c.id, r)
     return { ok: true }
+  }
+  // Spend ordinary slots on independent cases that can unlock a concrete
+  // comparison. Never replay a checked case or bypass the normal queue gates.
+  priorities(s: Snapshot, now: number, model: string, label: string) {
+    const records = this.records()
+    const focus = new Set<string>()
+    const mode = model.startsWith("semantic:") ? "脱敏语义" : "私有分析"
+    for (const g of this.all(s, now - 7 * day).groups) {
+      const r = records.get(g.id)
+      if (!active(g) || g.cases.length < 2 || r?.watch || r?.action) continue
+      const known = g.cases.filter((e) => e.ai && e.aiModel === label && e.mode === mode).length
+      if (known >= 2) continue
+      for (const entry of g.cases.filter((e) => !e.checked).slice(-(2 - known))) focus.add(entry.key)
+    }
+    return focus
   }
   prepare(s: Snapshot, model: string, now: number, label: string) {
     const identities = this.identities()
@@ -637,6 +670,7 @@ export class Advisor {
             return
           current.evaluation.result = parseGroup(text, input, identities)
           this.persist(g.id, current)
+          return current.evaluation.result.common
         },
       }
     }
