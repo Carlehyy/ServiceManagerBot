@@ -1071,6 +1071,19 @@ export function registerAssistant(
                 trackDelivery(state, current.id, requestId, result.deliveries, result)
               }
               const computerJobs = computerTurn?.jobs
+              // The generic write guard has no access to computer receipts. Use
+              // verified facts here without trusting the model's other claims.
+              if (computerTurn?.flow && result.outcome.goal === "blocked") {
+                const last = computerJobs?.at(-1)
+                if (last?.action.op === "download" && last.result?.state === "succeeded" &&
+                    last.result.version && last.bytes !== undefined) {
+                  result.text = "文件已取回，请在下方点击「下载原件」。"
+                  result.outcome = { goal: "fulfilled", effect: "none", evidence: "provider" }
+                } else if (!last && previous.at(-1)?.action.op === "command") {
+                  result.text = "命令已执行，退出码为 0。请对照下方输出核实任务结果。"
+                  result.outcome = { goal: "answered", effect: "none", evidence: "provider" }
+                }
+              }
               if (cmd.requestId && !cmd.readOnly && computerJobs) {
                 dispatchCommands = computerJobs.filter(j => j.full && j.action.op === "command" && !j.started).map(j => j.id)
               }

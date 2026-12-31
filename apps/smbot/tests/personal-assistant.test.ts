@@ -1636,6 +1636,8 @@ it.each([false, true])("连续电脑任务只用原卡回执，重复请求不�
     const cards = await control({ op: "cards", ids: last().computerJobs })
     expect(cards.map((c: { action: { op: string } }) => c.action.op)).toEqual(["command", "command", "download"])
     expect(cards[2].result).toMatchObject({ state: "succeeded", size: 7 })
+    expect(last().text).toContain("下载原件")
+    expect(last().outcome).toMatchObject({ goal: "fulfilled", evidence: "provider" })
     expect(computer).toHaveBeenCalledTimes(3)
     return
   }

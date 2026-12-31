@@ -548,3 +548,80 @@ it("完全控制区分所有文件和所有电脑，示例与仅要命令不会�
   expect(await jobs("在所有电脑上只生成命令")).toEqual([])
   expect(backend.computer).not.toHaveBeenCalled()
 })
+
+it.each([
+  ["整理一下「收件箱」文件夹，按类型归类，同名的都要保留", "prepare_command"],
+  ["把各项目最新的报告打成一个压缩包发给我", "download_file"],
+  ["汇总目录里的已审核开支，给我一张可下载的表格", "read_file"],
+  ["帮我查查日志文件夹里备份为什么失败，后来恢复了吗", "read_file"],
+])("文件任务只描述目标也能根据本人电脑的回执继续 %s", async (goal, required) => {
+  const { api, devices, backend, who } = fixture()
+  Object.assign(devices[0]!, { assistantControl: true })
+  const text = "在「电脑a」电脑上，" + goal
+  const open = (previous?: ReturnType<typeof api.completed>) =>
+    api.turn(who, text, false, new AbortController().signal, "normal", previous)
+  const t = (await open())!
+  try {
+    expect(t.flow).toBe(true)
+    expect(t.provider.tools.map(tool => tool.name)).toContain(required)
+    const command = t.provider.tools.find(tool => tool.name === "prepare_command")!
+    if (command.effect === "write") throw Error()
+    backend.computer.mockResolvedValue({ state: "succeeded", code: 0, output: "phase one" })
+    await command.execute({ command: "echo phase" }, [])
+    const id = t.jobs[0]!.id
+    const ticket = api.next(who, [id])!
+    expect(ticket).toBeTruthy()
+    expect(() => api.completed(who, [id], ticket)).toThrow()
+    await api.dispatch(who, id)
+    const resumed = (await open(api.completed(who, [id], ticket)))!
+    try {
+      expect(resumed.data).toContain("phase one")
+      const repeat = resumed.provider.tools.find(tool => tool.name === "prepare_command")!
+      if (repeat.effect === "write") throw Error()
+      await repeat.execute({ command: "echo phase" }, [])
+      expect(resumed.jobs).toHaveLength(0)
+      expect(backend.computer).toHaveBeenCalledTimes(1)
+    } finally { await resumed.provider.close?.() }
+  } finally { await t.provider.close?.() }
+})
+
+it.each([
+  ["在电脑a上执行 echo 整理文件夹", false],
+  ["在电脑a上汇总目录中的开支", true],
+  ["在电脑a和电脑b上整理目录", false],
+  ["在电脑a上上传文件到 ~/目录", false],
+  ["在电脑a上查看上次命令执行结果", false],
+])("单条命令、只读、多目标与直接传输不扩展为连续任务 %s", async (text, readOnly) => {
+  const { api, who } = fixture()
+  const t = await api.turn(who, text, readOnly, new AbortController().signal)
+  try {
+    expect(t?.flow).toBeFalsy()
+    if (readOnly) expect(t?.provider.tools.some(tool => tool.name === "prepare_command")).toBeFalsy()
+  } finally { await t?.provider.close?.() }
+})
+
+it("整理后复查同一目录读到新清单，不重复执行原命令", async () => {
+  const { api, devices, backend, who, home } = fixture()
+  Object.assign(devices[0]!, { assistantControl: true })
+  const open = (previous?: ReturnType<typeof api.completed>) =>
+    api.turn(who, "在电脑a上整理文件夹", false, new AbortController().signal, "normal", previous)
+  const t = (await open())!
+  try {
+    const list = t.provider.tools.find(x => x.name === "list_directory")!
+    const command = t.provider.tools.find(x => x.name === "prepare_command")!
+    if (list.effect === "write" || command.effect === "write") throw Error()
+    await list.execute({ path: home }, [])
+    backend.computer.mockResolvedValueOnce({ state: "succeeded", code: 0 })
+    await command.execute({ command: "echo ok" }, [])
+    const ids = t.jobs.map(j => j.id)
+    await api.dispatch(who, ids[1]!)
+    writeFileSync(join(home, "after.txt"), "ok")
+    const resumed = (await open(api.completed(who, ids, api.next(who, ids)!)))!
+    try {
+      const check = resumed.provider.tools.find(x => x.name === "list_directory")!
+      if (check.effect === "write") throw Error()
+      expect(await check.execute({ path: home }, [])).toContain("after.txt")
+      expect(backend.computer).toHaveBeenCalledTimes(3)
+    } finally { await resumed.provider.close?.() }
+  } finally { await t.provider.close?.() }
+})
