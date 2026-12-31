@@ -1,5 +1,5 @@
-import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { closestCenter, DndContext, KeyboardSensor, PointerSensor, pointerWithin, useSensor, useSensors, type DndContextProps, type UniqueIdentifier } from '@dnd-kit/core'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { closestCenter, DndContext, KeyboardSensor, PointerSensor, pointerWithin, useSensor, useSensors, type CollisionDetection, type DndContextProps, type DragEndEvent, type UniqueIdentifier } from '@dnd-kit/core'
 import { restrictToVerticalAxis } from '@dnd-kit/modifiers'
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
@@ -15,19 +15,26 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
 import { QUICK_INPUT_CONTENT_LIMIT, QUICK_INPUT_TITLE_LIMIT, type EmployeeQuickInput, type EmployeeQuickInputDraft, type EmployeeQuickInputsSnapshot } from '../../../../../smbot/src/admin/employee-quick-input-contract'
+import { EmployeeQuickInputTable } from './EmployeeQuickInputTable'
 import { reorderEmployeeQuickInputs } from './employeeQuickInputOrder'
 
 const emptyEditor = { title: '', content: '' }
-const sortingAccessibility: DndContextProps['accessibility'] = {
-  screenReaderInstructions: { draggable: '按空格键提起或放下条目，用上下方向键移动，按 Esc 取消' },
-  announcements: {
-    onDragStart: ({ active }) => `已提起 ${active.data.current?.title ?? '快捷内容'}`,
-    onDragOver: ({ over }) => over ? `移动到 ${over.data.current?.title ?? '条目'}` : '已移出列表',
-    onDragEnd: ({ active, over }) => over && over.id !== active.id ? '已放下条目' : '顺序未改变',
-    onDragCancel: () => '已取消排序',
-  },
+const collisionDetection: CollisionDetection = args => args.pointerCoordinates ? pointerWithin(args) : closestCenter(args)
+
+function sortingAccessibility(items: EmployeeQuickInput[]): DndContextProps['accessibility'] {
+  const title = (id: UniqueIdentifier) => items.find(item => item.id === id)?.title ?? '快捷内容'
+  return {
+    screenReaderInstructions: { draggable: '按空格键提起或放下条目，用上下方向键移动，按 Esc 取消' },
+    announcements: {
+      onDragStart: ({ active }) => `已提起 ${title(active.id)}`,
+      onDragOver: ({ over }) => over ? `移动到 ${title(over.id)}` : '已移出列表',
+      onDragEnd: ({ active, over }) => over && over.id !== active.id ? '已放下条目' : '顺序未改变',
+      onDragCancel: () => '已取消排序',
+    },
+  }
 }
 
 function SortableQuickInputRow({ item, position, disabled, children }: {
@@ -38,7 +45,6 @@ function SortableQuickInputRow({ item, position, disabled, children }: {
 }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging, transform, transition } = useSortable({
     id: item.id,
-    data: { title: item.title },
     disabled,
     attributes: { roleDescription: '可排序条目' },
   })
@@ -58,7 +64,7 @@ function SortableQuickInputRow({ item, position, disabled, children }: {
       <span className="truncate text-sm font-medium">{item.title}</span>
       <span className="truncate text-xs text-muted-foreground">{item.content}</span>
     </div>
-    <div className="flex shrink-0 items-center gap-1 text-muted-foreground">{children}</div>
+    {children}
   </li>
 }
 
@@ -72,7 +78,9 @@ export function EmployeeQuickInputSettings({ open, onClose, snapshot, onSave, re
   const [editor, setEditor] = useState<EmployeeQuickInputDraft | null>(null)
   const [deleting, setDeleting] = useState<EmployeeQuickInput | null>(null)
   const [saving, setSaving] = useState(false)
-  const [sorting, setSorting] = useState(false)
+  const mobile = useIsMobile()
+  const sorting = useRef(false)
+  useEffect(() => { sorting.current = false }, [mobile, open])
   const [pendingOrder, setPendingOrder] = useState<EmployeeQuickInput[] | null>(null)
   const [error, setError] = useState('')
   const [invalid, setInvalid] = useState<'title' | 'content' | null>(null)
@@ -147,6 +155,44 @@ export function EmployeeQuickInputSettings({ open, onClose, snapshot, onSave, re
     setPendingOrder(null)
   }
 
+  const showTable = !mobile && !editor && items.length > 0
+  const dragProps = {
+    accessibility: sortingAccessibility(items),
+    collisionDetection,
+    onDragStart: () => { sorting.current = true },
+    onDragCancel: () => { sorting.current = false },
+  }
+  function finishDrag({ active, over }: DragEndEvent) {
+    sorting.current = false
+    void move(active.id, over?.id)
+  }
+
+  function actions(item: EmployeeQuickInput, index: number) {
+    return <div className="flex shrink-0 items-center justify-center gap-1 text-muted-foreground">
+      <Button type="button" variant="ghost" size="icon-sm" disabled={saving}
+        aria-label={'编辑 ' + item.title} title="编辑" onClick={() => edit(item)}><Pencil /></Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button type="button" variant="ghost" size="icon-sm" disabled={saving}
+            aria-label={item.title + ' 的更多操作'} title="更多操作"><MoreHorizontal /></Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" onCloseAutoFocus={event => {
+          const target = menuDelete.current
+          if (!target) return
+          menuDelete.current = null
+          event.preventDefault()
+          setError('')
+          setDeleting(target)
+        }}>
+          <DropdownMenuItem disabled={index === 0} onSelect={() => { void move(item.id, items[index - 1]?.id) }}><ArrowUp />上移</DropdownMenuItem>
+          <DropdownMenuItem disabled={index === items.length - 1} onSelect={() => { void move(item.id, items[index + 1]?.id) }}><ArrowDown />下移</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onSelect={() => { menuDelete.current = item }}><Trash2 />删除</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  }
+
   return <>
     <Dialog open={open} onOpenChange={next => {
       if (next || lock.current) return
@@ -155,14 +201,14 @@ export function EmployeeQuickInputSettings({ open, onClose, snapshot, onSave, re
       setError('')
       onClose()
     }}>
-      <DialogContent className={cn('flex flex-col overflow-hidden sm:max-w-xl', !editor && !error && 'gap-0')}
+      <DialogContent className={cn('flex flex-col overflow-hidden', showTable ? 'sm:max-w-3xl' : 'sm:max-w-xl', !showTable && !editor && !error && 'gap-0')}
         aria-describedby={undefined} showCloseButton={false} returnFocusTo={returnFocusTo}
         onEscapeKeyDown={event => {
-          if (event.isComposing || lock.current || sorting) event.preventDefault()
+          if (event.isComposing || lock.current || sorting.current) event.preventDefault()
           else if (editor) { event.preventDefault(); showList() }
         }}>
         <DialogHeader className="shrink-0">
-          <div className={cn('flex items-center gap-2', !editor && 'border-b pb-3')}>
+          <div className={cn('flex items-center gap-2', !showTable && !editor && 'border-b pb-3')}>
             <DialogTitle className="flex flex-1 items-center gap-1">
               <span className="flex w-7 justify-center"><Zap aria-hidden className="size-4" /></span>
               快捷内容设置
@@ -199,41 +245,17 @@ export function EmployeeQuickInputSettings({ open, onClose, snapshot, onSave, re
             <Button type="button" variant="ghost" disabled={saving} onClick={showList}>取消</Button>
             <Button type="submit" disabled={saving}>{saving && <Spinner data-icon="inline-start" />}保存</Button>
           </DialogFooter>
-        </form> : <div className="-mx-1 -mb-3 min-h-0 overflow-y-auto overscroll-contain p-1">
+        </form> : <div className={cn('-mx-1 min-h-0 overflow-y-auto overscroll-contain p-1', showTable ? '-my-1' : '-mb-3')}>
           {items.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">还没有快捷内容</p> :
+            showTable ? <EmployeeQuickInputTable items={items} saving={saving} actions={actions}
+              sorting={{ ...dragProps, handleDragEnd: finishDrag }} /> :
             <DndContext id={fieldId + '-sorting'} sensors={sensors} modifiers={[restrictToVerticalAxis]}
-              accessibility={sortingAccessibility}
-              collisionDetection={args => args.pointerCoordinates ? pointerWithin(args) : closestCenter(args)}
-              onDragStart={() => setSorting(true)} onDragCancel={() => setSorting(false)}
-              onDragEnd={({ active, over }) => {
-                setSorting(false)
-                void move(active.id, over?.id)
-              }}>
+              {...dragProps} onDragEnd={finishDrag}>
               <SortableContext items={items.map(item => item.id)} strategy={verticalListSortingStrategy}>
                 <ol aria-label="快捷内容列表" aria-busy={saving} className="grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-2 divide-y divide-border" role="list">
                   {items.map((item, index) => <SortableQuickInputRow key={item.id} item={item} position={index + 1}
                     disabled={saving || items.length < 2}>
-                    <Button type="button" variant="ghost" size="icon-sm" disabled={saving}
-                      aria-label={'编辑 ' + item.title} title="编辑" onClick={() => edit(item)}><Pencil /></Button>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button type="button" variant="ghost" size="icon-sm" disabled={saving}
-                          aria-label={item.title + ' 的更多操作'} title="更多操作"><MoreHorizontal /></Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" onCloseAutoFocus={event => {
-                        const target = menuDelete.current
-                        if (!target) return
-                        menuDelete.current = null
-                        event.preventDefault()
-                        setError('')
-                        setDeleting(target)
-                      }}>
-                        <DropdownMenuItem disabled={index === 0} onSelect={() => { void move(item.id, items[index - 1]?.id) }}><ArrowUp />上移</DropdownMenuItem>
-                        <DropdownMenuItem disabled={index === items.length - 1} onSelect={() => { void move(item.id, items[index + 1]?.id) }}><ArrowDown />下移</DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem variant="destructive" onSelect={() => { menuDelete.current = item }}><Trash2 />删除</DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                    {actions(item, index)}
                   </SortableQuickInputRow>)}
                 </ol>
               </SortableContext>
