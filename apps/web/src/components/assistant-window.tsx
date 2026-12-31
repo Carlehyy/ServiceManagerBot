@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { Proportions, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
-  DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
+  DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuItem,
   DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu'
 import { dragWindow, fitsRatio, fitWindow, readWindowBox, type WindowBox, type Gesture, type Ratio } from '@/lib/assistantWindow'
@@ -139,12 +139,9 @@ export function useAssistantWindow(mode: WindowMode | null) {
     }
   }
 
-  const menu = mode === 'floating' && <DropdownMenu>
-    <DropdownMenuTrigger asChild>
-      <Button type="button" size="icon-sm" variant="ghost" className="text-muted-foreground" aria-label="窗口比例" title="窗口比例"><Proportions /></Button>
-    </DropdownMenuTrigger>
-    <DropdownMenuContent align="end" className="w-40">
-      <DropdownMenuLabel>窗口比例</DropdownMenuLabel>
+  const menu = mode === 'floating' && <DropdownMenuSub>
+    <DropdownMenuSubTrigger><Proportions />窗口比例</DropdownMenuSubTrigger>
+    <DropdownMenuSubContent className="w-40">
       <DropdownMenuRadioGroup value={box.ratio} onValueChange={value => {
         const ratio = value as Ratio
         save(fitWindow({ ...box, ratio, width: Math.max(box.width, ratio === '4:3' ? 640 : 0) }, view))
@@ -153,8 +150,8 @@ export function useAssistantWindow(mode: WindowMode | null) {
       </DropdownMenuRadioGroup>
       <DropdownMenuSeparator />
       <DropdownMenuItem onSelect={() => { setBar(undefined); save(null) }}><RotateCcw />恢复默认窗口</DropdownMenuItem>
-    </DropdownMenuContent>
-  </DropdownMenu>
+    </DropdownMenuSubContent>
+  </DropdownMenuSub>
 
   const handles = mode === 'floating' && <>
     {(['n', 's', 'w', 'e'] as const).map(edge => {

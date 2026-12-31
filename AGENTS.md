@@ -23,7 +23,7 @@
 2. **网关**：开发默认不连 WeLink 网关，不要设置 `SMBOT_CONNECT_GATEWAY=1`。
 3. **数据**：默认 `SMBOT_DATA_MODE=isolated`，运行数据写 `data/smbot-dev/`，发送只进发件箱 `data/smbot-dev/smbot-outbox.jsonl`；不覆盖现网 `data/`（`FAQ.md`、`state.json` 等）。本地自测只用临时目录与合成数据，不连接真实电脑。
 4. **凭据与运行态**：`eabot_config/` 下的活配置、令牌、密钥、节点登记、接入证书、团队账号文件，以及 `data/` 下的会话库和反馈数据，一律不入库、不截图、不外发，也不写进文档、CHANGELOG 或提交信息。代码、脚本、测试、归档材料里都不写真实的密钥、令牌和口令，一律从配置文件或环境变量读取。macOS 没有 DPAPI，密钥保护文件是明文落盘：macOS 开发实例只做自测，不登记真实凭据，不当现网。
-5. **安装产物**：`apps/web/src/components/ui/` 与 `components/reui/` 是组件安装产物，不手改、不写业务逻辑；组件只经 `npm run reui -- add <名称>` 安装。
+5. **安装产物**：`apps/web/src/components/ui/` 与 `components/reui/` 是组件安装产物，不手改、不写业务逻辑；这两处组件只经 `npm run reui -- add <名称>` 安装。超级助理聊天使用的 UI Stacks 官方源码单独维护，范围见 `DESIGN.md`。
 6. **回退材料**：`earobot.py`、`eabot/`、`tests/`（Python）、`requirements.txt`、`ecosystem.config.js`、`data/tasks.json` 等是 Python 回退所需，不删、不清理。已下线的能力（定时任务、消息监听、旧 FAQ 工作台、自动修复、Pi / http / codeagent 后端、SSH 主机）不恢复，除非任务明确要求。
 7. **目录名**：配置目录保持 `eabot_config/`，不改名为 `config/`（会和 WeLinkBot 的配置目录冲突）。仓库根的 `src/` 不是本 Bot 源码（WeITSM 工作区占位），不要往里放代码。
 
@@ -110,7 +110,7 @@
 
 `DESIGN.md` 是界面外观与写法的唯一事实来源，写界面之前读完它。五条最高优先级约束：
 
-1. 组件只来自 `@/components/reui/*` 与 `@/components/ui/*`：不手写面板、表格、弹窗，不用原生控件，不引入第二套组件库。
+1. 除超级助理聊天已登记的 UI Stacks 组件外，组件只来自 `@/components/reui/*` 与 `@/components/ui/*`：不手写面板、表格、弹窗，不用原生控件，不引入第二套组件库。
 2. 尺寸由风格拥有：部件上不写 `h-*`、`px-*`、`shadow-*`、字号类，密度用 `size` / `variant` / `spacing` 表达。
 3. 颜色只来自 `index.css` 的语义令牌：状态用 `Badge` / `Alert` 变体，不写色值，不写 `dark:` 覆盖。
 4. 间距用父级 `gap-*`，不用 `space-x/y-*`。

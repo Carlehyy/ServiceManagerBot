@@ -16,6 +16,11 @@ const CONFIG_TEXT = import.meta.glob('../../../components.json', { query: '?raw'
 
 /** 安装产物（components/ui、components/reui）负责渲染原生元素，不在此规则的扫描范围内；它们另有一条“不得手改”的检查。 */
 const LIBRARY_PREFIXES = ['./components/ui/', './components/reui/']
+// Only these localized UI Stacks sources may use their own controls and dimensions.
+const chatLibrary = new Set([
+  'approval-request', 'citation-row', 'context-meter', 'message', 'prompt-composer-docked',
+  'starter-cards', 'suggestions', 'thinking-state', 'tool-call',
+].map(name => './components/uistacks/' + name + '.tsx'))
 const isLibraryFile = (name: string) => LIBRARY_PREFIXES.some(prefix => name.startsWith(prefix))
 /** 主题切换器需要按 .dark 切换太阳 / 月亮图标（shadcn 官方 dark-mode 示例的做法）。 */
 const DARK_VARIANT_ALLOWLIST = new Set(['./components/theme-toggle.tsx'])
@@ -415,7 +420,7 @@ function checkJsxAst(name: string, source: string): AstViolation[] {
 describe('界面约定', () => {
   const all = Object.entries(SOURCES)
   const files = all
-    .filter(([name]) => !isLibraryFile(name) && !name.includes('.test.'))
+    .filter(([name]) => !isLibraryFile(name) && !chatLibrary.has(name) && !name.includes('.test.'))
     .map(([name, source]) => ({ name, source, lines: source.split(/\r?\n/) }))
 
   it('扫描到全部页面与共享组件源码', () => {
@@ -526,6 +531,22 @@ describe('界面约定', () => {
       expect(clipped(fixture("'min-w-0'", '<Textarea className="overflow-auto" />'))).toEqual([])
       expect(clipped(fixture("'min-w-0'").replace('<Modal>', '<Modal className="overflow-y-auto">'))).toEqual([])
     })
+  })
+
+  it('UI Stacks 只供超级助理聊天使用，组件内不接业务请求', () => {
+    const imports = /['"][^'"]*?\buistacks\//
+    for (const [name, source] of all) {
+      if (name.startsWith('./components/uistacks/')) {
+        expect(chatLibrary.has(name), name).toBe(true)
+        expect(source, name).toMatch(/^\/\/ UI Stacks Pro/)
+        expect(source, name).not.toMatch(/\bfetch\s*\(|\bimport\s*\(|\brequire\s*\(/)
+        for (const [, dependency] of source.matchAll(/\bfrom\s*['"]([^'"]+)['"]/g)) {
+          expect(['motion/react', 'react', 'lucide-react'], name).toContain(dependency)
+        }
+      } else if (!name.startsWith('./components/assistant-chat/')) {
+        expect(source, name).not.toMatch(imports)
+      }
+    }
   })
 
   it('安装产物不得手改', () => {

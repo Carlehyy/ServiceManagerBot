@@ -952,7 +952,13 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 }
 /* The window is non-modal and has no backdrop. Keep its edge visible over the workspace. */
 .assistant-window[data-slot="dialog-content"] {
-  background: color-mix(in srgb, var(--accent) 6%, var(--background));
+  --assistant-shadow-hairline: 0 0 0 1px var(--border);
+  --assistant-shadow-control: var(--assistant-shadow-hairline), 0 3px 12px color-mix(in srgb, var(--foreground) 5%, transparent);
+  --assistant-shadow-card: inset 0 0 0 1px var(--border), 0 2px 5px color-mix(in srgb, var(--foreground) 3%, transparent);
+  --assistant-shadow-btn-primary: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent);
+  --assistant-shadow-btn-secondary: inset 0 0 0 1px var(--border);
+  --assistant-fill: linear-gradient(var(--primary), var(--primary));
+  background: var(--background);
   outline: 1px solid color-mix(in srgb, var(--ring) 45%, var(--border));
 }
 .assistant-window[data-full="true"] {
@@ -961,6 +967,32 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
   border-radius: 0;
   outline: none;
   overscroll-behavior: none;
+}
+/* Chat density follows the window, including when the file viewer opens. */
+.assistant-thread .assistant-question, .assistant-thread .ai-content[data-appearance="assistant"] {
+  font-size: var(--text-sm);
+  line-height: 1.65;
+}
+.assistant-window[data-full="true"] .assistant-thread :is(.assistant-question, .ai-content[data-appearance="assistant"]) {
+  font-size: var(--text-base);
+  line-height: 1.7;
+}
+.assistant-question { background-color: color-mix(in srgb, var(--foreground) 6%, var(--card)); }
+.assistant-welcome { flex: 3 1 0; }
+.assistant-welcome .assistant-cat { width: 3rem; height: 3rem; }
+.assistant-window[data-full="true"] .assistant-welcome {
+  flex: 0 1 auto;
+  margin-block-start: auto;
+}
+.assistant-window[data-full="true"] [data-welcome="true"] .assistant-composer { margin-block-end: auto; }
+.assistant-thread [data-slot="message-scroller-viewport"] { scrollbar-gutter: auto; }
+@media (min-width: 64rem) {
+  .assistant-window[data-full="true"] .assistant-history {
+    background: color-mix(in srgb, var(--foreground) 2.5%, var(--background));
+    margin: -1rem 0 -1rem -1rem;
+    padding: 1rem;
+    overflow-y: auto;
+  }
 }
 .assistant-edge { inset: 1.5rem; }
 .assistant-edge:is([data-edge="n"], [data-edge="s"]) { height: .5rem; cursor: ns-resize; }
@@ -976,7 +1008,7 @@ body[data-dock*="b"] .island-shell { border-bottom-color: transparent; }
 .assistant-corner:not([data-corner="se"], :hover, :focus-visible) svg { visibility: hidden; }
 .assistant-window [data-slot="dialog-title"] { padding-inline-end: 0; }
 .assistant-window-heading {
-  background: color-mix(in srgb, var(--skin-mark) 18%, var(--card));
+  background: color-mix(in srgb, var(--skin-mark) 4%, var(--card));
   border-bottom: 1px solid color-mix(in srgb, var(--ring) 22%, var(--border));
   margin: -1rem -1rem 0;
   padding: .75rem 1rem;

@@ -32,8 +32,8 @@ export function AssistantMessageBody({ message, question }: { message: Assistant
   </Suspense>
 }
 
-export function ConversationList({ rooms, source, main, room, busy, select, forget }: {
-  rooms: Conversation[]; source?: HistorySource; main?: string; room?: string; busy: boolean
+export function ConversationList({ rooms, source, main, room, busy, sidebar, select, forget }: {
+  rooms: Conversation[]; source?: HistorySource; main?: string; room?: string; busy: boolean; sidebar?: boolean
   select: (id?: string, page?: number, match?: number) => void; forget: (id: string) => void
 }) {
   const search = useRef<HTMLInputElement>(null)
@@ -79,7 +79,7 @@ export function ConversationList({ rooms, source, main, room, busy, select, forg
     </InputGroup>}
     <div key={term} className="-mx-1 flex min-h-0 flex-col gap-1 overflow-auto overscroll-contain p-1">
       {!rows.length && !history.loading && !history.next && !history.error && <Empty><EmptyHeader><EmptyTitle>{term ? '没有匹配的会话' : '还没有对话'}</EmptyTitle></EmptyHeader>
-        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => term ? setQuery('') : select()}>
+        <Button type="button" size="sm" variant="outline" className={sidebar && !term ? 'lg:hidden' : undefined} disabled={busy} onClick={() => term ? setQuery('') : select()}>
           {term ? '清空搜索' : '开始对话'}
         </Button>
       </Empty>}
