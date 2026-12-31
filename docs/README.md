@@ -48,6 +48,7 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
+| [平台运行跨案例分析](design/platform-operations.md) | 生产方案评审稿，未落地 | 共性问题与证据、[生产架构与验收](design/platform-operations-production.md)、[跨版本规则复现及 Codex 任务书](design/platform-operations-codex.md) |
 | [开放社区自建热点话题](design/community-hot-topics.md) | 首版已开发 | AI HOT 源码分析、公网与全员内网信源、平台模型、精选与热榜、切换和验收 |
 | [日程管理模块产品设计](design/project-management.md) | 一期开发中 | 新手路径、对象联动、权限、项目生命周期、附件、助手执行、操作记录与指标 |
 | [日程管理模块开发计划](design/project-management-plan.md) | 一期开发中 | 四期交付、开发依赖、数据迁移、回退与验收条件 |
