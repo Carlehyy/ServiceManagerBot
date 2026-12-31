@@ -66,6 +66,22 @@ namespace Smbot {
         [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
         static extern bool CreateDirectoryW(string path, ref SecurityAttributes security);
 
+        [DllImport("advapi32.dll", SetLastError = true)]
+        static extern bool GetKernelObjectSecurity(SafeFileHandle handle, uint flags,
+            [Out] byte[] descriptor, uint length, out uint needed);
+
+        // Read owner and DACL from the pinned object. A second path lookup
+        // would also depend on the PowerShell host's security module.
+        public static byte[] Security(SafeFileHandle handle) {
+            uint needed;
+            GetKernelObjectSecurity(handle, 5, null, 0, out needed);
+            if (needed == 0 || needed > 1048576) throw new IOException();
+            var descriptor = new byte[needed];
+            if (!GetKernelObjectSecurity(handle, 5, descriptor, (uint)descriptor.Length, out needed))
+                throw new IOException();
+            return descriptor;
+        }
+
         public static string Canonical(SafeFileHandle handle) {
             var buffer = new StringBuilder(32768);
             uint count = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
@@ -74,10 +90,10 @@ namespace Smbot {
             return buffer.ToString(4, (int)count - 4);
         }
 
-        public static SafeFileHandle Pin(string path) {
+        public static SafeFileHandle Pin(string path, bool readSecurity) {
             // READ_ATTRIBUTES | LIST_DIRECTORY, SHARE_READ | SHARE_WRITE, OPEN_EXISTING,
             // BACKUP_SEMANTICS | OPEN_REPARSE_POINT. No sharing deletion.
-            var handle = CreateFileW(path, 0x81, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+            var handle = CreateFileW(path, readSecurity ? 0x20081u : 0x81u, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
             try {
                 AttributeTag tag;
                 if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, 9, out tag, 8) ||
@@ -110,11 +126,11 @@ namespace Smbot {
 '@
     }
     $failure = 'A parent is missing, inaccessible, redirected, or a reparse point. Use an existing local parent.'
-    $pins.Add([Smbot.PilotVolume]::Pin($root))
+    $pins.Add([Smbot.PilotVolume]::Pin($root, $false))
     $current = $root
     for ($i = 0; $i -lt $parts.Length - 1; $i++) {
         $current = [IO.Path]::Combine($current, $parts[$i])
-        $pins.Add([Smbot.PilotVolume]::Pin($current))
+        $pins.Add([Smbot.PilotVolume]::Pin($current, $false))
     }
     $target = [IO.Path]::Combine($current, $parts[-1])
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -130,18 +146,18 @@ namespace Smbot {
         [Smbot.PilotVolume]::CreateLeaf($target, $bytes)
     }
     $failure = 'Directory missing, inaccessible, redirected, or a reparse point. Use -Create only for a new dedicated directory.'
-    $leaf = [Smbot.PilotVolume]::Pin($target)
+    $leaf = [Smbot.PilotVolume]::Pin($target, $true)
     $pins.Add($leaf)
     $canonical = [Smbot.PilotVolume]::Canonical($leaf)
 
     # Inspect the raw DACL so that unusual or conditional ACEs cannot be dropped
     # by a high-level rules filter. Do not update or walk existing directories.
     $failure = 'Cannot read the directory security descriptor. No existing ACL was changed.'
-    $acl = Get-Acl -LiteralPath $canonical
-    $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+    $raw = [Security.AccessControl.RawSecurityDescriptor]::new([Smbot.PilotVolume]::Security($leaf), 0)
+    $protected = $raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected
     $failure = 'Unsafe owner or ACL. Require a protected ACL granting inheritable FullControl only to the platform account, SYSTEM and local Administrators. Extra principals are forbidden. No existing ACL was changed.'
     $dacl = $raw.DiscretionaryAcl
-    if ($raw.Owner.Value -notin $trusted -or !$acl.AreAccessRulesProtected -or $null -eq $dacl -or
+    if ($raw.Owner.Value -notin $trusted -or !$protected -or $null -eq $dacl -or
         $dacl.Count -ne $trusted.Count) { throw $failure }
     $required = [Security.AccessControl.AceFlags]'ObjectInherit, ContainerInherit'
     $seen = @{}
