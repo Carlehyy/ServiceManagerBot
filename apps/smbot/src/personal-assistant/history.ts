@@ -29,6 +29,8 @@ const message = z.strictObject({
   text: z.string().max(MAX_REPLY_CHARS),
   requestId: z.uuid().optional(),
   outcome: outcome.optional(),
+  attachments: z.array(z.uuid()).max(5).optional(),
+  excerpts: z.array(z.strictObject({ id: z.uuid(), pages: z.array(z.int().positive()).max(120) })).max(5).optional(),
   computerJobs: z.array(z.uuid()).max(16).optional(),
   qrCode: z.string().min(1).max(1024).optional(),
   fallbackLabel: z.string().max(512).optional(),

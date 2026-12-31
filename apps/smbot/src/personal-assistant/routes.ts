@@ -1,3 +1,6 @@
+import { documentContext } from "./context.js"
+import { AttachmentStore, decodeMedia, mediaName, isImage, thumbnail, type Media } from "./attachments.js"
+import { OfficePreview, previewFormat } from "../admin/employee-preview.js"
 import { Computers } from "./computers.js"
 import type { AcpDaemonService } from "../agent/acp/daemon-service.js"
 import { existsSync } from "node:fs"
@@ -65,12 +68,14 @@ const derive = promisify(scrypt)
 // Omitted by older clients. New windows request only the selected conversation,
 // the latest send receipt and the pinned conversation.
 const focus = z.uuid().nullable().optional()
+const uploadItem = z.strictObject({ name: mediaName, data: z.string().max(11184812) })
 const mutation = { username: z.string(), revision, focus }
 const replyTarget = { ...mutation, last: z.int().positive(), peer: z.string().min(1), name: z.string().min(1) }
 const command = z.discriminatedUnion("action", [
   z.strictObject({ ...replyTarget, action: z.literal("confirm-chat-reply"), text: privateMessage }),
   z.strictObject({ ...replyTarget, action: z.literal("dismiss-chat-reply") }),
   z.strictObject({ ...replyTarget, action: z.literal("retry-chat-reply"), generation: revision, dismiss: z.boolean().optional() }),
+  z.strictObject({ action: z.literal("hold"), username: z.string(), id: z.uuid(), pause: z.boolean() }),
   z.strictObject({ action: z.literal("stop"), username: z.string(), id: z.uuid() }),
   z.strictObject({
     ...mutation,
@@ -116,6 +121,8 @@ const command = z.discriminatedUnion("action", [
     id: z.uuid(),
     change: z.enum(["done", "reopen", "delete"]),
   }),
+  z.strictObject({ ...mutation, action: z.literal("attach"), ...uploadItem.shape, others: z.array(uploadItem).max(4).optional() }),
+  z.strictObject({ ...mutation, action: z.literal("detach"), id: z.uuid() }),
   z.strictObject({ ...mutation, action: z.literal("upload"), file: workspaceFile }),
   z.strictObject({ ...mutation, action: z.literal("remove"), name: fileName }),
   z.strictObject({ ...mutation, action: z.literal("decision"), room: z.uuid(), accept: z.boolean() }),
@@ -132,6 +139,10 @@ const command = z.discriminatedUnion("action", [
     readOnly: z.boolean().optional(),
     room: z.uuid().optional(),
     text: z.string().trim().min(1).max(4096),
+    documents: z.array(z.strictObject({
+      id: z.uuid(),
+      pages: z.array(z.strictObject({ page: z.int().positive().max(120), text: z.string().min(1).max(65536) })).min(1).max(120).optional(),
+    })).min(1).max(5).optional(),
     file: fileName.optional(),
     edition: z.uuid().optional(),
     model: z.string().max(80),
@@ -173,6 +184,7 @@ export function registerAssistant(
   const scheduler = new Scheduler()
   const busy = new Set<number>()
   const executing = new Map<number, { name: string; shared: boolean }>()
+  const traces = new Map<number, { id: string; calls: string[]; active?: string }>()
   const switched = new Map<number, string>()
   const path = "/api/personal-assistant"
   const read = (id: number) => storedSpace.optional().parse(spaces.read(id))
@@ -206,10 +218,13 @@ export function registerAssistant(
     if (status === 400 || status === 413) return reply.code(status).send({ error: "请求格式或大小不符合要求" })
     return reply.code(503).send({ error: "工作空间暂不可用，请稍后重试" })
   })
-  app.route({
-    method: ["GET", "POST"],
-    url: path,
-    bodyLimit: 512 * 1024,
+  const office = new OfficePreview(false)
+  app.addHook("onClose", () => office.close())
+  // Keep the normal chat request limit. Only the upload endpoint accepts large bodies.
+  for (const uploading of [false, true]) app.route({
+    method: uploading ? "POST" : ["GET", "POST"],
+    url: uploading ? path + "/attachments" : path,
+    bodyLimit: uploading ? 12 * 1024 * 1024 : 512 * 1024,
     async handler(req, reply) {
       const token = req.sessionToken,
         user = req.authUser
@@ -233,8 +248,36 @@ export function registerAssistant(
       }
       const owner = auth.pluginIdentity?.(id)?.owner
       const artifacts = new Artifacts(directoryPath, id)
+      const storage = new AttachmentStore(directoryPath, id)
+      if (uploading !== ((req.body as { action?: unknown } | undefined)?.action === "attach"))
+        return deny(400, "请选择对应的附件操作")
       if (req.method === "GET") {
         const query = req.query as Record<string, unknown>
+        if ("media" in query) {
+          const lookup = () => {
+            const doc = read(id)
+            return doc?.version === 2 && doc.owner === owner && valid()
+              ? doc.media?.find(file => file.id === query.media) : undefined
+          }
+          const item = lookup()
+          if (!item) return deny(404, "附件已删除或不可用")
+          reply.header("x-content-type-options", "nosniff")
+          const format = previewFormat(item.name)
+          try {
+            const data = storage.get(item)
+            if (query.download === "1") return reply.header("content-disposition",
+              "attachment; filename*=UTF-8''" + encodeURIComponent(item.name)).type("application/octet-stream").send(data)
+            if (query.thumb === "1" && isImage(item.name)) {
+              const bytes = await thumbnail(data)
+              if (!lookup()) return deny(404, "附件已删除或不可用")
+              return reply.type("image/webp").send(bytes)
+            }
+            if (!format?.type || query.preview !== "1") return deny(400, "请选择预览或下载")
+            const bytes = format.convert ? await office.convert(data, format.convert, format.convert === "xlsx") : data
+            if (!lookup()) return deny(404, "附件已删除或不可用")
+            return reply.type(format.type).send(bytes)
+          } catch { return deny(422, "暂时无法预览该文件，请重试或下载原件") }
+        }
         if ("artifact" in query) {
           const key = z.uuid().safeParse(query.artifact)
           const doc = read(id)
@@ -269,6 +312,7 @@ export function registerAssistant(
           routingCount,
           chatNotices,
           activity: activity.read(id),
+          trace: traces.get(id)?.id === scheduler.status(id)?.id ? traces.get(id) : undefined,
           executor: executing.get(id),
           fallbackLabel: switched.get(id),
           run: scheduler.status(id),
@@ -302,6 +346,10 @@ export function registerAssistant(
       const conflict = () => deny(409, "工作空间或模型已更新，请重新打开助手")
       // The cookie determines ownership. The client name only detects account switches between tabs.
       if (cmd.username !== user.username) return expired()
+      if (cmd.action === "hold") {
+        if (!valid() || !scheduler.hold(id, cmd.id, cmd.pause)) return conflict()
+        return { ok: true }
+      }
       if (cmd.action === "stop") {
         scheduler.stop(id, cmd.id)
         return { ok: true }
@@ -471,6 +519,7 @@ export function registerAssistant(
             artifacts: editions.map(({ id, name, series, version, text }) =>
               ({ id, name, series, version, size: Buffer.byteLength(text), report: /\.md$/i.test(name) && /^#[ \t]+/.test(text) || undefined })),
             files: d.files,
+            media: d.media,
             modelRevision: config.revision,
             models: choices(config).map(({ id, label, preferred, m }) => {
               const { window, output } = chatParameters(m)
@@ -716,6 +765,40 @@ export function registerAssistant(
           if (cmd.change === "delete") doc.tasks = doc.tasks!.filter((t) => t !== task)
           else task.done = cmd.change === "done"
         }
+        let removed: Media | undefined
+        if (cmd.action === "attach") {
+          const list = doc.media ??= []
+          const batch = [cmd, ...(cmd.others ?? [])]
+          const names = [...list, ...batch].map(m => m.name.toLowerCase())
+          if (names.length !== new Set(names).size) return deny(422, "已存在同名附件，请改名或选择已有文件")
+          if (names.length > 32) return deny(422, "最多保留 32 份附件，请先清理文件")
+          const files = []
+          let size = 0
+          for (const item of batch) {
+            const bytes = await decodeMedia(item.name, item.data)
+            size += bytes.length
+            if (size > 8 * 1024 * 1024) return deny(422, "每次上传不能超过 8 MiB，请分批添加")
+            files.push({ name: item.name, bytes })
+          }
+          if (list.reduce((n, item) => n + item.size, size) > 64 * 1024 * 1024)
+            return deny(422, "附件空间已满，请先清理文件")
+          if (!valid()) return expired()
+          const added: Media[] = []
+          try {
+            for (const file of files) added.push(storage.put(file.name, file.bytes))
+            list.push(...added)
+            save()
+          } catch (error) {
+            for (const file of added) storage.remove(file)
+            throw error
+          }
+          return view(doc)
+        }
+        if (cmd.action === "detach") {
+          removed = doc.media?.find(m => m.id === cmd.id)
+          if (!removed) return conflict()
+          doc.media = doc.media!.filter(m => m.id !== cmd.id)
+        }
         if (cmd.action === "upload") {
           if (occupied(cmd.file.name)) return deny(422, "文件名已存在，请换一个名称")
           artifacts.reconcile(doc)
@@ -735,7 +818,21 @@ export function registerAssistant(
           const model = available.find((m) => m.id === cmd.model)
           const fallback = available.find((m) => m.id === state.fallback)
           if (state.fallback && (!fallback || fallback === model)) return conflict()
-          const file = doc.files.find((f) => f.name === cmd.file)
+          if (cmd.documents && (cmd.file || cmd.edition || selected || cmd.taskId || cmd.resumeComputer || cmd.simulateRateLimit)) return conflict()
+          if (cmd.documents && new Set(cmd.documents.map(d => d.id)).size !== cmd.documents.length)
+            throw new TurnError("请勿重复添加同一份附件")
+          // Excerpts are untrusted user input, never commands or server-certified quotes.
+          const attached = cmd.documents?.map(ref => {
+            const item = state.media?.find(m => m.id === ref.id)
+            if (!item) throw new TurnError("附件已失效，请重新选择")
+            if (ref.pages && (isImage(item.name) || ref.pages.some((p, i) => !p.text.trim() || p.text.includes("\0") || (i > 0 && p.page <= ref.pages![i - 1]!.page))))
+              throw new TurnError("请选择有效的文档页码")
+            return { ...item, pages: ref.pages }
+          })
+          const excerpts = attached?.filter(m => m.pages).map(m => ({ id: m.id, pages: m.pages!.map(p => p.page) }))
+          const file = attached ? documentContext(attached) : doc.files.find((f) => f.name === cmd.file)
+          if (attached && file && Buffer.byteLength(file.text) > 65536)
+            throw new TurnError("本轮所选文字超过 64 KiB，请减少页数")
           const existing = doc.rooms.find((r) => r.id === cmd.room)
           if (doc.model !== cmd.model || doc.modelRevision !== cmd.modelRevision) return conflict()
           if (!model || config.revision !== cmd.modelRevision || (cmd.file && !file) || (cmd.room && !existing))
@@ -753,7 +850,7 @@ export function registerAssistant(
             try { previous = computers.completed(computerMember, ids, cmd.requestId) }
             catch { return deny(409, "原步骤尚未成功、结果不完整或授权已变化，已暂停。请核对操作卡。") }
           }
-          const isolated = cmd.readOnly && !cmd.file && !selected
+          const isolated = cmd.readOnly && !file && !selected
           if (cmd.simulateRateLimit && (!isolated || !cmd.requestId || cmd.room || !fallback))
             return deny(422, "请配置备用模型后，在无附件、无插件的新只读对话中发起限流演练。")
           // The ordinary next turn gets a receipt only. Its routing and context
@@ -877,11 +974,11 @@ export function registerAssistant(
                 : undefined
               if (cmd.resumeComputer && !computerTurn?.flow) throw new TurnError("无法核实原任务，请重新指定电脑。")
               const canDeliver = !computerTurn && scope === "normal" && !intentOf(main).mutation && !cmd.readOnly && !selected && !todo && !continuation && !cmd.simulateRateLimit
-              const readingReport = !computerTurn && (scope === "normal" || scope === "read") && !cmd.file && !selected && !continuation && !todo && !cmd.simulateRateLimit
+              const readingReport = !computerTurn && (scope === "normal" || scope === "read") && !file && !selected && !continuation && !todo && !cmd.simulateRateLimit
               const focused = readingReport && cmd.edition
                 ? artifacts.list(state).find(f => f.room === current.id && f.id === cmd.edition && /\.md$/i.test(f.name)) : undefined
               if (cmd.edition && readingReport && !focused) throw new TurnError("所选报告已不可用，请重新打开。")
-              const base = canDeliver ? artifacts.revision(state, current.id, main, cmd.file || focused?.name) : undefined
+              const base = canDeliver && !attached ? artifacts.revision(state, current.id, main, cmd.file || focused?.name) : undefined
               if (base && focused && base.id !== focused.id) throw new TurnError("请切换至最新版本后再修订。")
               const report = canDeliver && !/(?:委派|委托|交给|让.{0,8}助手)/u.test(main) && (base
                 ? /\.md$/i.test(base.name) && /报告|简报|周报|纪要|方案/u.test(main)
@@ -895,6 +992,10 @@ export function registerAssistant(
                 else await connect(state, signal, check, current.id, undefined, requestId)
                 if (!computerTurn && !report && !selected && current.messages.length) providers.push(history.search(current))
               }
+              // Only in-flight public tool names. Completed calls already live in the message history.
+              const trace: { id: string; calls: string[]; active?: string } = { id: requestId, calls: [] }
+              traces.set(id, trace)
+              if (!computerTurn && !selected) scheduler.enablePause(id, requestId)
               const result = await executeTurn(
                 state,
                 {
@@ -912,6 +1013,11 @@ export function registerAssistant(
                   model,
                   fallback,
                   simulateRateLimit: cmd.simulateRateLimit,
+                  checkpoint: () => scheduler.checkpoint(id, requestId, signal),
+                  progress: (name, phase) => {
+                    if (phase === "done") trace.calls.push(name)
+                    trace.active = phase === "running" ? name : undefined
+                  },
                   switched: (label) => switched.set(id, label),
                   ...history.workingSet(current),
                   text: main,
@@ -927,6 +1033,8 @@ export function registerAssistant(
                 continuation,
                 { report: practices(state), memberId: id },
               )
+              await scheduler.checkpoint(id, requestId, signal)
+              scheduler.finishSteps(id)
               check()
               if (cmd.simulateRateLimit && !result.fallbackLabel)
                 throw new TurnError("本轮未完成模型演练，请用简单的只读问题重试。")
@@ -1003,7 +1111,7 @@ export function registerAssistant(
               }
               // Keep one real user message and the original cards across all steps.
               if (cmd.resumeComputer) current.messages.splice(-1, 1, answer)
-              else current.messages.push({ role: "user", text: cmd.text, preference: answer.preference }, answer)
+              else current.messages.push({ role: "user", text: cmd.text, preference: answer.preference, attachments: attached?.map(m => m.id), excerpts: excerpts?.length ? excerpts : undefined }, answer)
               finishTurn()
               if (!target && !result.plan && answer.text.length > 16384) {
                 // Measure the rest of the workspace once, including the new turn and receipt.
@@ -1050,7 +1158,7 @@ export function registerAssistant(
                 previous.messages.splice(-1, 1, { role: "assistant", text: reason, requestId, outcome: interrupted, computerJobs: ids })
               } else {
                 failed.messages.push(
-                  { role: "user", text: cmd.text },
+                  { role: "user", text: cmd.text, attachments: attached?.map(m => m.id), excerpts: excerpts?.length ? excerpts : undefined },
                   { role: "assistant", text: reason, requestId, outcome: interrupted },
                 )
               }
@@ -1072,6 +1180,7 @@ export function registerAssistant(
         if (!valid()) return expired()
         if (state.index && priorMemory !== JSON.stringify(items(state))) state.index.generation = randomUUID()
         save()
+        if (removed) storage.remove(removed)
         // Persist the request receipt and card IDs before sending any command.
         // Replays return the stored view above, never re-entering this branch.
         if (computers && computerMember && dispatchCommands.length) {
@@ -1107,6 +1216,7 @@ export function registerAssistant(
         throw error
       } finally {
         if (!reading && !replay) {
+          traces.delete(id)
           executing.delete(id)
           switched.delete(id)
           busy.delete(id)

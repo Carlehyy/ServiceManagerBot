@@ -258,6 +258,7 @@ try {
     await click('确认执行',assistant)
     await button('确认执行',assistant).waitFor({state:'hidden'})
     await ask('查询统计演练项目')
+    await click('4 个来源',assistant)
     await click('查看进度图',assistant)
     await assistant.getByText(/平台查询 · 当前记录/).first().waitFor()
     assert.equal(await assistant.getByRole('link',{name:'任务详情'}).count(),3)

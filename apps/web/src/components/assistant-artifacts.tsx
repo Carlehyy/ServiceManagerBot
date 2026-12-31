@@ -73,11 +73,16 @@ function LocalPreview({ file, docked, close }: { file: WorkingFile | { name: str
   return source ? <FilePreview path={file.name} docked={docked} url={source} previewUrl={source} close={close} /> : null
 }
 
-export function AssistantPreview({ item, items, file, docked, choose, close }: {
+export function AssistantPreview({ item, items, file, media, initialPage, docked, choose, close }: {
+  initialPage?: number
+  media?: { id: string; name: string }
   item?: Artifact; items: Artifact[]; file?: WorkingFile | { name: string; image: Blob }; docked: boolean; choose: (id: string) => void; close: () => void
 }) {
+  const previous = item && items.find(i => i.series === item.series && i.version === item.version - 1)
   return <Suspense fallback={<Skeleton className="min-h-0 flex-1" aria-label="打开预览" />}>
-    {item ? <FilePreview key={item.id} path={item.name} url={resource(item.id)} docked={docked} close={close}
+    {media ? <FilePreview key={media.id + String(initialPage)} initialPage={initialPage} path={media.name} url={'/api/personal-assistant?media=' + encodeURIComponent(media.id)} docked={docked} close={close} />
+      : item ? <FilePreview key={item.id} path={item.name} url={resource(item.id)} docked={docked} close={close}
+      previousUrl={previous && resource(previous.id) + '&preview=1'}
       versions={items.filter(i => i.series === item.series)} selected={item.id} choose={choose} />
       : file && <LocalPreview key={file.name} file={file} docked={docked} close={close} />}
   </Suspense>

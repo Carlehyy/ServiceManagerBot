@@ -27,7 +27,7 @@ export function ChatNoticeSlot({ register, className, welcome }: {
       register(null)
     }
   }, [register])
-  return <div ref={ref} className={cn(
+  return <div ref={ref} data-chat-notices="" className={cn(
     'min-w-0 overflow-y-auto overscroll-contain empty:hidden',
     welcome ? 'max-h-[27%] shrink-0' : 'min-h-14 max-h-fit flex-[2]',
     className,

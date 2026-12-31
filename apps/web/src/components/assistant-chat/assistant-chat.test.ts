@@ -88,6 +88,17 @@ describe('超级助理消息与操作', () => {
     expect(html).toContain('aria-expanded="false"')
   })
 
+  it('运行记录只属于当前请求，未知工具名不进入页面', () => {
+    const status = { username: 'preview', assistantName: '助理', activity: null, run: { id: 'a', state: 'running' as const } }
+    const active = (id: string) => render(createElement(RunningTurn, { text: '', status: {
+      ...status, trace: { id, calls: ['list_projects'], active: 'unverified_name' },
+    } }))
+    expect(active('a')).toContain('查询项目')
+    expect(active('a')).not.toContain('unverified_name')
+    expect(active('b')).not.toContain('查询项目')
+    expect(turn({message:{...message, calls:['deliver_file']}})).toContain('展开执行过程')
+  })
+
   it('等待、切换模型和共享委派均展示对应的运行信息', () => {
     const status = { username: 'preview', assistantName: '助理', activity: null }
     expect(render(createElement(RunningTurn, { text: '问题', status: { ...status, run: { id: 'r', state: 'queued' } } }))).toContain('正在排队')

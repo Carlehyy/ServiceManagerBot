@@ -39,10 +39,11 @@ function ExpandedTable({ rows }: { rows: string[][] }) {
   </>
 }
 
-export function TableView({ node, children }: { node?: Element; children: ReactNode }) {
+export function TableView({ node, children, assistant }: { assistant?: boolean; node?: Element; children: ReactNode }) {
   const rows = useMemo(() => node ? tableRows(node) : [], [node])
   if (!node || !rows[0]?.length) return <Table>{children}</Table>
-  return <div className="flex min-w-0 flex-col gap-1">
+  const preview = assistant && rows.length > 21
+  return <div data-table-preview={preview || undefined} className="flex min-w-0 flex-col gap-1">
     <div className="flex items-center justify-end gap-1">
       <span className="mr-auto text-xs tabular-nums text-muted-foreground">{rows.length - 1} 行 · {rows[0].length} 列</span>
       <Button type="button" size="icon-xs" variant="ghost" aria-label="复制到 Excel" title="复制到 Excel"
@@ -52,7 +53,10 @@ export function TableView({ node, children }: { node?: Element; children: ReactN
       <Button type="button" size="icon-xs" variant="ghost" aria-label="下载 CSV" title="下载 CSV"
         onClick={() => downloadContent(serializeTable(rows, 'csv'), 'table.csv', 'text/csv')}><Download /></Button>
       <Dialog>
-        <DialogTrigger asChild><Button type="button" size="icon-xs" variant="ghost" aria-label="放大表格" title="放大表格"><Maximize2 /></Button></DialogTrigger>
+        <DialogTrigger asChild><Button type="button" size={preview ? 'sm' : 'icon-xs'} variant="ghost"
+            aria-label={preview ? undefined : '放大表格'} title="放大表格">
+            <Maximize2 />{preview && '查看全部 ' + (rows.length - 1) + ' 行'}
+          </Button></DialogTrigger>
         <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-[94vw]" aria-describedby={undefined}>
           <DialogTitle>表格详情</DialogTitle>
           <ExpandedTable rows={rows} />

@@ -1,3 +1,4 @@
+import { Badge } from '@/components/reui/badge'
 import { toast } from 'sonner'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
@@ -41,13 +42,16 @@ type Content = { image: string; width: number; height: number } | { text: string
 
 export type PreviewProps = {
   path: string; url: string; previewUrl?: string; close: () => void
+  previousUrl?: string
+  initialPage?: number
   docked?: boolean
   versions?: { id: string; version: number }[]
   selected?: string
   choose?: (id: string) => void
 }
 
-export function FilePreview({ path, url, close, previewUrl, docked, versions, selected, choose }: PreviewProps) {
+export function FilePreview({ path, url, close, previewUrl, docked, versions, selected, choose, initialPage, previousUrl }: PreviewProps) {
+  const [compare, setCompare] = useState(false)
   const [full, setFull] = useState(false)
   const [retry, setRetry] = useState(0)
   const [content, setContent] = useState<Content>()
@@ -104,14 +108,17 @@ export function FilePreview({ path, url, close, previewUrl, docked, versions, se
       try { return { pdf: await task.promise } }
       catch { throw Error('无法打开 PDF，请检查文件是否损坏或加密') }
     }
-    void load().then(result => { if (!signal.aborted) setContent(result) })
+    void load().then(result => { if (!signal.aborted) {
+        if (initialPage && 'pdf' in result) setPage(Math.min(result.pdf.numPages, Math.max(1, initialPage)))
+        setContent(result)
+      } })
       .catch(reason => { if (!signal.aborted) setError(reason.message || '预览失败') })
     return () => {
       controller.abort()
       if (image) URL.revokeObjectURL(image)
       void destroy?.()
     }
-  }, [url, previewUrl, name, retry])
+  }, [url, previewUrl, name, retry, initialPage])
 
   const pdf = content && 'pdf' in content ? content.pdf : undefined
   const side = docked && !full
@@ -127,6 +134,10 @@ export function FilePreview({ path, url, close, previewUrl, docked, versions, se
           <SelectTrigger size="sm" aria-label="成果版本"><SelectValue /></SelectTrigger>
           <SelectContent>{versions.map(item => <SelectItem key={item.id} value={item.id}>第 {item.version} 版</SelectItem>)}</SelectContent>
         </Select>}
+        {previousUrl && content && 'text' in content &&
+          <Button type="button" size="sm" variant="outline" aria-pressed={compare} onClick={() => setCompare(!compare)}>
+            {compare ? '返回正文' : '对比上一版'}
+          </Button>}
         {pdf && <>
           <Button type="button" variant="ghost" size="icon-sm" aria-label="上一页" disabled={page <= 1} onClick={() => setPage(page - 1)}><ChevronLeft /></Button>
           <span className="text-xs tabular-nums">{page} / {pdf.numPages}</span>
@@ -159,7 +170,8 @@ export function FilePreview({ path, url, close, previewUrl, docked, versions, se
           : 'pdf' in content ? <PdfPage pdf={content.pdf} page={page} zoom={zoom} fail={setError} />
           : <div className="mx-auto min-h-full max-w-3xl rounded-lg bg-background p-5 leading-relaxed">
               <Suspense fallback={<Skeleton aria-label="正在排版文档" className="min-h-24" />}>
-                <DocumentText name={name} text={content.text} />
+                {previousUrl && compare ? <VersionDiff url={previousUrl} text={content.text} />
+                  : <DocumentText name={name} text={content.text} />}
               </Suspense>
             </div>}
       </div>
@@ -192,4 +204,33 @@ function PdfPage({ pdf, page, zoom, fail }: { pdf: PDFDocumentProxy; page: numbe
     return () => { cancelled = true; task?.cancel() }
   }, [pdf, page, zoom, fail])
   return <canvas ref={canvas} aria-label={'第 ' + page + ' 页'} className="mx-auto" style={{ width: zoom * 100 + '%' }} />
+}
+
+function VersionDiff({ url, text }: { url: string; text: string }) {
+  const [lines, setLines] = useState<import('diff').Change[]>()
+  const [error, setError] = useState('')
+  const [retry, refresh] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    const signal = controller.signal
+    setError('')
+    void Promise.all([workspaceRead(url,signal).then(r => r.text()), import('diff')])
+      .then(([old,lib]) => {
+        if (signal.aborted) return
+        const changes = lib.diffLines(old, text, { timeout: 180, maxEditLength: 4096 })
+        if (!changes) setError('差异较大，请下载两个版本后对照。')
+        else setLines(changes)
+      })
+      .catch(() => { if (!signal.aborted) setError('上一版暂不可用，请重新打开核对。') })
+    return () => controller.abort()
+  },[url,text,retry])
+  if (error) return <div role="alert">{error} <Button variant="outline" size="sm" onClick={() => refresh(retry+1)}>重试</Button></div>
+  if (!lines) return <Skeleton className="min-h-24" aria-label="正在比对版本" />
+  if (lines.every(l => !l.added && !l.removed)) return <p>两版内容相同</p>
+  return <div className="flex flex-col gap-2 text-sm whitespace-pre-wrap wrap-anywhere" aria-label="版本变化">
+    {lines.map((line,i) => <div key={i} className="flex items-start gap-2">
+      {line.added ? <Badge variant="success-light">新增</Badge> : line.removed ? <Badge variant="destructive-light">移除</Badge> : null}
+      <span className={line.removed ? 'text-muted-foreground line-through' : ''}>{line.value}</span>
+    </div>)}
+  </div>
 }

@@ -17,6 +17,7 @@ import { Diagram } from './Diagram'
 const DataChart = lazy(() => import('./DataChart'))
 const Question = createContext('')
 const Formula = lazy(() => import('./Formula'))
+const Assistant = createContext(false)
 const Streaming = createContext(false)
 
 class Boundary extends Component<{ children: ReactNode; fallback: ReactNode }, { failed: boolean }> {
@@ -53,7 +54,7 @@ const components: Components = {
   a: ({ href, children }) => link(href, children),
   img: ({ src, alt }) => link(src, alt || '图片'),
   hr: () => <Separator />,
-  table: ({ node, children }) => <TableView node={node}>{children}</TableView>,
+  table: function AnswerTable({ node, children }) { return <TableView assistant={useContext(Assistant)} node={node}>{children}</TableView> },
   thead: ({ children }) => <TableHeader>{children}</TableHeader>,
   tbody: ({ children }) => <TableBody>{children}</TableBody>,
   tr: ({ children }) => <TableRow>{children}</TableRow>,
@@ -94,7 +95,7 @@ export const AIContent = memo(function AIContent({ text, question = '', streamin
   return <div data-appearance={appearance} className="ai-content flex min-w-0 max-w-full flex-col gap-3 wrap-anywhere">
     <Boundary key={streaming ? 'stream' : text} fallback={plain}>
       <Streaming.Provider value={streaming}>
-        <Question.Provider value={question}><Body text={text} /></Question.Provider>
+        <Question.Provider value={question}><Assistant.Provider value={appearance === 'assistant'}><Body text={text} /></Assistant.Provider></Question.Provider>
       </Streaming.Provider>
     </Boundary>
   </div>

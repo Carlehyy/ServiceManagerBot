@@ -50,6 +50,12 @@ function projectStep(
     if (!file?.text.includes("第一批 25 件")) return "未收到原报告"
     return text.startsWith("修订") ? file.text + "\n\n合计 100 件。" : "第一批共 25 件。"
   }
+  if (context.includes("本轮附件.txt")) {
+    if (context.includes("Forecast: 23 tasks")) return "第 2 页预测有 23 项任务。"
+    if (context.includes("仅预览，未读取内容")) return "附件可预览，本轮没有收到原件内容。"
+    return "已收到选中的附件内容。"
+  }
+  if (text === "演示工具处理过程") return toolText ? "工具处理结束。" : { name: "list_projects", args: { q: "统计演练" } }
   if (text === "查询统计演练项目") {
     if (!toolText) return { name: "list_projects", args: { q: "统计演练" } }
     const item = JSON.parse(toolText).items?.[0]
@@ -226,6 +232,7 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
     'const sum = file.text.trim().split(/[,\\s]+/).reduce((s,n)=>s+Number(n),0); return {text:String(sum),file:{name:"合计.txt",text:String(sum)}}'
   const content = messages.findLast((m: { role: string }) => m.role === "user").content
   const text = typeof content === "string" ? content : content[0].text
+  if (result && text === "演示工具处理过程") await delay(3800, undefined, { signal: init?.signal ?? undefined })
   if (text === "模拟慢回复") await delay(5000, undefined, { signal: init?.signal ?? undefined })
   if (text === "模拟限流" && model === "离线演示") return new Response(null, { status: 429 })
   const batch = text.match(/^把我负责的逾期任务进度更新为(\d+)%$/)
@@ -364,7 +371,8 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
       name: "prepare_command", args: { host: d.id, command: "echo BOTH > batch.txt" },
     }))
   }
-  const step = computerBatch() ?? chatStep() ?? routing() ?? eventAnswer() ?? replyExample(text) ?? (text === "展示 Markdown 示例" ? [
+  const sample = text === "生成滚动样本十二行" ? 12 : text === "生成滚动样本八十行" ? 80 : 0
+  const step = (sample ? ["|序号|名称|", "|---|---|", ...Array.from({ length: sample }, (_, i) => `|${i+1}|样本${i+1}|`)].join("\n") : undefined) ?? computerBatch() ?? chatStep() ?? routing() ?? eventAnswer() ?? replyExample(text) ?? (text === "展示 Markdown 示例" ? [
     "## 本周进展", "", "**已完成** 2 个事项。", "",
     "- 复核交付", "- 归档记录", "",
     "| 项目 | 进度 |", "| --- | --- |", "| 验收 | 100% |", "",

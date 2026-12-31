@@ -1,5 +1,8 @@
-import { lazy, Suspense, type ReactNode } from 'react'
-import { ClipboardList, Copy, FileClock, FolderKanban, Mail, Wrench } from 'lucide-react'
+import { lazy, useState, Suspense, type ReactNode } from 'react'
+import { Pause, Play, ClipboardList, Copy, FileClock, FolderKanban, Mail, Wrench } from 'lucide-react'
+import { MessageAttachment } from './AssistantFiles'
+import type { Space } from '../personal-assistant'
+import { AssistantProcess, FileChoices } from './AssistantProcess'
 import { Message } from '@/components/uistacks/message'
 import { ThinkingState } from '@/components/uistacks/thinking-state'
 import { ToolCall } from '@/components/uistacks/tool-call'
@@ -39,17 +42,34 @@ export function AssistantTool({ row, detail = false }: { row: Call; detail?: boo
     output={detail ? receipt.join('\n') : undefined} />
 }
 
-export function RunningTurn({ status, text }: { status: Observation | null; text: string }) {
+export function RunningTurn({ status, text, hold }: { hold?: (id: string, pause: boolean) => Promise<void>; status: Observation | null; text: string }) {
+  const [waiting, setWaiting] = useState(false)
+  const run = status?.run
+  const paused = run?.pause === 'paused'
+  const trace = status?.trace && status.trace.id === status.run?.id ? status.trace : undefined
   const executor = status?.executor
   const label = executor ? executor.name + ' 正在执行…' : status?.run?.state === 'queued' ? '正在排队…'
     : status?.fallbackLabel ? '已切换至 ' + status.fallbackLabel + '，继续处理…' : '正在处理…'
   return <>
     {text && <Message role="user" content={text} />}
+    {trace && <AssistantProcess {...trace} running paused={paused} />}
     {status?.pluginCalls?.map(row => <AssistantTool key={row.id} row={row} />)}
-    <div className="flex min-w-0 items-center gap-2">
+    {!paused && (!trace || (!trace.calls.length && !trace.active) || executor || status?.fallbackLabel) && <div className="flex min-w-0 items-center gap-2">
       <ThinkingState label={label} className="min-w-0 wrap-anywhere" />
       {executor?.shared && <Badge variant="outline">共享</Badge>}
-    </div>
+    </div>}
+    {run?.pause && hold && <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" type="button" variant="outline" disabled={waiting}
+        onClick={() => {
+          setWaiting(true)
+          void hold(run.id, run.pause === 'available').finally(() => setWaiting(false))
+        }}>
+        {run.pause === 'available' ? <><Pause />暂停</> : <><Play />{paused ? '继续处理' : '取消暂停'}</>}
+      </Button>
+      {run.pause !== 'available' && <span role="status" className="text-xs text-muted-foreground">
+        {paused ? '已暂停，仍按原任务时限计时' : '当前步骤结束后暂停'}
+      </span>}
+    </div>}
   </>
 }
 
@@ -77,12 +97,19 @@ type TurnProps = {
   privateChat: boolean; pending: boolean; expired: boolean; decide: (accept: boolean) => Promise<void>
   submit: (action: string, args: object) => Promise<void>; resume: (ticket: string) => void
   calls?: Call[]; artifacts: Artifact[]; show: (id: string) => void; showImage: (image: Blob) => void
+  media?: Space['media']; previewMedia?: (id: string, page?: number) => void
+  choose?: (text: string, artifact: Artifact) => void
   navigate: () => void; brief: (value: NonNullable<AssistantMessage['references']>['brief']) => void
 }
 
 export function AssistantTurn({ message: m, question, room, username, full, last, archived, busy, readOnly, ticket,
-  privateChat, pending, expired, decide, submit, resume, calls, artifacts, show, showImage, navigate, brief }: TurnProps) {
-  if (m.role === 'user') return <Message role="user" content={m.text} />
+  privateChat, pending, expired, decide, submit, resume, calls, artifacts, show, showImage, navigate, brief, choose, media, previewMedia }: TurnProps) {
+  const [source, showSource] = useState(false)
+  const file = artifacts.find(a => a.id === m.content?.blocks?.find(block => block.type === 'file')?.id)
+  if (m.role === 'user') return <div className="flex min-w-0 flex-col items-end gap-2">
+    {m.attachments?.map(id => <MessageAttachment key={id} item={media?.find(item => item.id === id)} pages={m.excerpts?.find(row => row.id === id)?.pages} preview={page => previewMedia?.(id, page)} />)}
+    <Message role="user" className="w-full" content={m.text} />
+  </div>
   const plugins = m.requestId ? calls?.filter(c => c.room === room && c.requestId === m.requestId) : undefined
   const body = privateChat ? <div className="whitespace-pre-wrap wrap-anywhere">{m.text}</div>
     : <AssistantMessageBody message={m} question={question} />
@@ -94,10 +121,16 @@ export function AssistantTurn({ message: m, question, room, username, full, last
         <span className="wrap-anywhere">执行助手 · {m.executor.name}</span>
         {m.executor.shared && <Badge variant="outline">共享</Badge>}
       </div>}
+      {!!m.calls?.length && !privateChat && !plugins?.length && <AssistantProcess calls={m.calls} pending={pending} />}
       {plugins?.map(row => <AssistantTool key={row.id} row={row} detail />)}
       {pending ? <AssistantApproval privateChat={privateChat} expired={expired} busy={busy} readOnly={readOnly} decide={decide}>
         <Bubble variant="ghost" className="w-full">{body}</Bubble>
-      </AssistantApproval> : body}
+      </AssistantApproval> : file && m.duplicateArtifact && !privateChat ? <>
+        <p>已生成 {file.name}，可预览或下载。</p>
+        <Button size="sm" type="button" variant="ghost" aria-expanded={source} className="self-start"
+          onClick={() => showSource(!source)}>{source ? '收起原文' : '查看原文'}</Button>
+        {source && body}
+      </> : body}
       {!!m.computerJobs?.length && <ComputerCards key={m.requestId} username={username} ids={m.computerJobs}
         readOnly={readOnly} ticket={ticket} onComplete={resume} />}
       {references && count > 0 && <CitationRow label={count + ' 个来源'}
@@ -108,6 +141,7 @@ export function AssistantTurn({ message: m, question, room, username, full, last
         </Suspense>
       </CitationRow>}
       {m.content && <ReplyArtifact message={m} items={artifacts} show={show} />}
+      {file && choose && last && !archived && !pending && !busy && !privateChat && <FileChoices choose={text => choose(text, file)} />}
       {last && question && <EventLinks question={question} navigate={navigate} />}
       {m.qrCode && <ReplyQr key={m.requestId} value={m.qrCode} show={showImage} />}
       {plugins?.some(c => c.effect === 'write' && c.status === 'ok') && <Receipt text={m.text} />}

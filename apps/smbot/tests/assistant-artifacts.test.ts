@@ -56,3 +56,16 @@ it("retains original text and hides inaccessible or unknown snapshots", () => {
   expect(() => store.prepare(doc, id, request, file)).toThrow()
   expect(doc.files).toEqual([])
 })
+
+it("folds only duplicate file text, preserving warnings and the original body", () => {
+  const { file, id, request, reply } = fixture()
+  const items = [{ ...file, id: randomUUID(), series: randomUUID(), version: 1, room: id, request }]
+  const fenced = ["```tsv", file.text, "```"].join("\n")
+  for (const text of [file.text, fenced]) {
+    expect(fileBlocks(items, id, { ...reply, text })).toMatchObject({ text, duplicateArtifact: true })
+  }
+  for (const text of ["注意，数据不完整。\n" + fenced, file.text + "\n附注"]) {
+    expect(fileBlocks(items, id, { ...reply, text })).not.toMatchObject({ duplicateArtifact: true })
+  }
+  expect(fileBlocks(items, randomUUID(), { ...reply, text: file.text })).not.toMatchObject({ duplicateArtifact: true })
+})

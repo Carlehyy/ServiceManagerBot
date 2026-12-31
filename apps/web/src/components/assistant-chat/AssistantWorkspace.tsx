@@ -1,3 +1,4 @@
+import { documentContext } from '../../../../smbot/src/personal-assistant/context'
 import { lazy, Suspense, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, ChevronUp, Download, Eye, FolderOpen, History, Maximize2, Minimize2, Minus, Settings, SquarePen, X, type LucideIcon } from 'lucide-react'
 import { toast } from 'sonner'
@@ -25,22 +26,23 @@ import { FollowUps, Remove } from '../assistant-learning'
 import { ComputerDialog } from '../computer-actions'
 import { ChatNotices } from '../assistant-chat-replies'
 import type { Space, WorkspaceProps } from '../personal-assistant'
+import type { PageText } from './documentSelection'
+import { Attachment } from '@/components/uistacks/attachment'
+import { accepted, encodeFile, kind, MediaTray, mediaUrl } from './AssistantFiles'
 import { AssistantComposer } from './AssistantComposer'
 import { AssistantWelcome } from './AssistantWelcome'
 import { AssistantTurn, RunningTurn } from './AssistantTurn'
 import type { AssistantMessage } from '../assistant-context'
 import { AssistantContext } from './AssistantContext'
 import { AssistantMenu, AssistantNavigation } from './AssistantNavigation'
-import {
-  MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem,
-  MessageScrollerProvider, MessageScrollerViewport,
-} from '@/components/ui/message-scroller'
+import { JumpToLatest } from '@/components/uistacks/jump-to-latest'
 import { requestId } from '@/lib/request-id'
 import { editDraft, readDrafts, reconcileDrafts, saveDrafts } from '@/lib/assistantDrafts'
 import { lastAssistantRoom, rememberAssistantRoom, restoreAssistantRoom } from '@/lib/assistantRoom'
 import { recoverAssistantTurn, type SendingTurn } from '@/lib/assistantTurn'
 
 const AssistantItems = lazy(() => import('../assistant-items').then(m => ({ default: m.AssistantItems })))
+const DocumentIntake = lazy(() => import('./DocumentIntake'))
 const url = '/api/personal-assistant'
 
 function download(file: Space['files'][number]) {
@@ -82,7 +84,27 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   const [room, setRoom] = useState<string>()
   const [follow, setFollow] = useState<string>()
   const following = space?.tasks.find(t => t.id === follow && !t.done)
-  const [file, setFile] = useState('')
+  const [textFile, setTextFile] = useState('')
+  const [documents, setDocuments] = useState<{ id: string; pages?: PageText[] }[]>([])
+  const [readingId, readDocument] = useState('')
+  const reading = space?.media?.find(m => m.id === readingId)
+  const file = textFile || documents[0]?.id || ''
+  function setFile(name: string) {
+    setTextFile(name)
+    setDocuments([])
+    readDocument('')
+  }
+  function addMedia(ids: string[]) {
+    setTextFile('')
+    setDocuments(list => [...list, ...ids.filter(id => !list.some(d => d.id === id)).map(id => ({ id }))])
+    setPane('对话')
+  }
+  const [uploading, setUploading] = useState<File>()
+  const [failedFile, failFile] = useState<File[]>()
+  const selectedMedia = documents.length > 0
+  const contextFile = selectedMedia ? documentContext(documents.map(d => ({
+    name: space?.media?.find(m => m.id === d.id)?.name ?? '', pages: d.pages,
+  }))) : space?.files.find(f => f.name === file)
   const [drafts, setDrafts] = useState(() => readDrafts(username))
   const [computerOpen, openComputer] = useState(false)
   const [pane, setPane] = useState('对话')
@@ -93,6 +115,8 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   const [error, setError] = useState('')
   const [task, setTask] = useState('')
   const active = useRef<AbortController | null>(null)
+  const positions = useRef(new Map<string, number>())
+  const [sent, setSent] = useState(0)
   const [hit, setHit] = useState<number>()
   const matched = useRef<HTMLDivElement>(null)
   const sending = useRef<SendingTurn | undefined>(undefined)
@@ -106,18 +130,26 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   }))
   const [earlier, setEarlier] = useState<{ index: number; messages: AssistantMessage[] }>()
   const running = task === 'send' || !!space?.run
-  const busy = !!task || running
+  const busy = !!task || running || !!uploading
   const current = space?.rooms.find(r => r.id === room)
-  const [preview, setPreview] = useState<{ id?: string; name?: string; room?: string; image?: Blob }>()
+  const [preview, setPreview] = useState<{ id?: string; name?: string; room?: string; image?: Blob; media?: string; initialPage?: number }>()
   const docked = usePreviewDock(full)
   const artifacts = space?.artifacts ?? []
   const activePreview = !minimized && preview?.room === room && (pane === '对话' || pane === '文件')
   const edition = activePreview ? artifacts.find(item => item.id === preview?.id) : undefined
   const localFile = !activePreview ? undefined : preview?.image ? { name: '二维码.png', image: preview.image }
     : space?.files.find(item => item.name === preview?.name)
-  const showing = !!edition || !!localFile
+  const mediaPreview = activePreview ? space?.media?.find(item => item.id === preview?.media) : undefined
+  const previewMedia = (media: string, initialPage?: number) => setPreview({ media, room, initialPage })
+  const showing = !!edition || !!localFile || !!mediaPreview
   const showEdition = (id: string) => { setPane('对话'); setPreview({ id, room }) }
   const draft = drafts.texts.get(current?.id ?? 'new') ?? ''
+  function suggest(text: string) {
+    const combined = draft ? draft + '\n' + text : text
+    if (combined.length > 4096) return toast.error('草稿已满，请先精简内容')
+    setDraft(combined)
+    composer.current?.focus({ preventScroll: true })
+  }
   function setDraft(text: string) {
     setDrafts(previous => editDraft(previous, current?.id, text))
   }
@@ -296,7 +328,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
     setHit(undefined)
     setTask(action)
     try {
-      const next = await api<Space>('POST', url, { action, username, revision: space?.revision, focus: room ?? null, ...args }, { signal: controller.signal })
+      const next = await api<Space>('POST', action === 'attach' ? url + '/attachments' : url, { action, username, revision: space?.revision, focus: room ?? null, ...args }, { signal: controller.signal })
       if (controller.signal.aborted) return
       if (action === 'open') {
         setPhrase('')
@@ -311,7 +343,9 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
         if (edition && delivered && next.artifacts?.some(i => i.id === delivered.id && i.series === edition.series))
           setPreview({ id: delivered.id, room })
       }
-      if (action === 'remove' || action === 'upload') setPreview(undefined)
+      if (['remove','upload','attach','detach'].includes(action)) setPreview(undefined)
+      if (action === 'attach') addMedia(next.media!.filter(m => !space?.media?.some(f => f.id === m.id)).map(m => m.id))
+      if (action === 'detach') setDocuments(list => list.filter(d => next.media?.some(m => m.id === d.id)))
       if (action === 'forget') {
         setDrafts(previous => {
           const restored = reconcileDrafts(previous, next)
@@ -323,7 +357,8 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
       if (action === 'send' || action === 'forget') setEarlier(undefined)
       if (action === 'send' && !('resumeComputer' in args)) clearComposer()
       if (action === 'upload') { setFile(next.files.at(-1)!.name); setPane('对话') }
-      if (action === 'remove' && !next.files.some(f => f.name === file)) setFile('')
+      if (action === 'remove' && !selectedMedia && !next.files.some(f => f.name === file)) setFile('')
+      return true
     } catch (e) {
       if (controller.signal.aborted) setError('已停止等待，重新打开可核对保存结果')
       else if (space && e instanceof ApiError && e.status === 403) close()
@@ -336,15 +371,33 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
     } finally { sending.current = undefined; active.current = null; setTask('') }
   }
 
-  async function upload(input: HTMLInputElement) {
-    const selected = input.files?.[0]
-    input.value = ''
-    if (!selected) return
-    if (selected.size > 65536) return setError('文件不能超过 64 KiB')
+  async function upload(files: File[]) {
+    const selected = files[0]
+    if (!selected || busy || active.current) return
+    failFile(undefined)
+    if (plugin || following) return setError('请先移除已关联的插件或跟进事项')
+    const extensions = accepted.split(',')
+    if (files.some(f => !extensions.some(ext => f.name.toLowerCase().endsWith(ext)))) return setError('暂不支持这种文件格式')
+    const text = files.some(f => /\.(txt|csv|tsv|json|md)$/i.test(f.name))
+    if ((text && (files.length > 1 || selectedMedia)) || (!text && textFile)) return setError('文本工作文件需单独使用，请先移除本轮附件')
+    if (documents.length + files.length > 5) return setError('每轮最多选择五份图片或文档')
+    if (files.reduce((size, file) => size + file.size, 0) > (text ? 65536 : 8 * 1024 * 1024))
+      return setError(text ? '文本文件不能超过 64 KiB' : '每次上传不能超过 8 MiB，请分批添加')
+    setUploading(selected)
+    const name = selected.name
     try {
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(await selected.arrayBuffer())
-      await submit('upload', { file: { name: selected.name, text } })
-    } catch { setError('请选择 UTF-8 文本文件') }
+      const ok = text
+        ? await submit('upload', { file: { name, text: new TextDecoder('utf-8', { fatal: true }).decode(await selected.arrayBuffer()) } })
+        : await submit('attach', { name, data: await encodeFile(selected),
+            others: await Promise.all(files.slice(1).map(async f => ({ name: f.name, data: await encodeFile(f) }))) })
+      if (!ok) failFile(files)
+    } catch {
+      failFile(files)
+      setError(text ? '请选择 UTF-8 文本文件' : '读取失败，请重新选择文件')
+    } finally { setUploading(undefined) }
+  }
+  function receive(files: FileList) {
+    void upload(Array.from(files))
   }
   async function openConversation(id?: string, page?: number, match?: number) {
     if (!id) return select()
@@ -374,6 +427,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   }
 
   function select(id?: string, match?: number) {
+    failFile(undefined)
     setHit(match)
     setFollow(undefined)
     setEarlier(undefined)
@@ -392,17 +446,24 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   }
   function send(message = draft, ordinary = false) {
     if (!space?.model || busy || active.current || !message.trim()) return
+    if (failedFile) return setError('请重试或移除上传失败的附件')
+    if (documents.some(d => !space.media?.some(m => m.id === d.id))) return setError('附件已失效，请重新选择')
+    if (selectedMedia && contextFile && new TextEncoder().encode(contextFile.text).length > 65536)
+      return setError('本轮所选文字超过 64 KiB，请减少页数')
     if(!ordinary && itemCount!==undefined && !readOnly && !following && !plugin && !file && message===draft && isStrategyIntent(message)){
       setStrategy(message)
       return
     }
     setEarlier(undefined)
     const turn = { id: requestId(), room: current?.id, stopping: false }
+    positions.current.delete(JSON.stringify([room, undefined]))
+    setSent(n => n + 1)
     sending.current = turn
     setDrafts(previous => ({ ...previous, pending: { ...turn } }))
     const selectedReport = !file && !plugin && !following && edition && /\.md$/i.test(edition.name) &&
       /(?:这份|该|这版|当前|正在看|打开的)(?:[^，。\n]{0,8})(?:报告|简报|周报|纪要|方案)/u.test(message) ? edition.id : undefined
-    void submit('send', { edition: selectedReport, taskId: !file && !plugin ? following?.id : undefined, installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: message, room: turn.room, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
+    void submit('send', { edition: selectedReport, taskId: !file && !plugin ? following?.id : undefined, installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: message, room: turn.room, file: !selectedMedia && file || undefined,
+      documents: selectedMedia ? documents : undefined, model: space.model, modelRevision: space.modelRevision })
   }
 
   function resumeComputer(ticket: string) {
@@ -430,6 +491,8 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   function toggleFull() {
     setMode(full ? 'floating' : 'full')
   }
+  const positionKey = JSON.stringify([room, earlier?.index])
+  const lastReply = current?.messages.at(-1)
   const welcome = !current && !running
   const canCreate = !busy && !!(current || file || plugin || following || pane !== '对话')
   const navigation = {
@@ -527,6 +590,9 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
             disabled={busy} onClick={navigation.settings}><Settings />超级助理设置</Button>}
         </section>
         <section aria-label="当前对话" data-welcome={welcome}
+          onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
+          onDrop={e => { if (e.dataTransfer.files.length) { e.preventDefault(); receive(e.dataTransfer.files) } }}
+          onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); receive(e.clipboardData.files) } }}
           className={layout('对话') + ' assistant-thread mx-auto w-full max-w-3xl overflow-y-auto p-1'}>
           {strategy !== undefined && <StrategyPlan initial={strategy} onClose={published => {
             setStrategy(undefined)
@@ -541,23 +607,26 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
           {welcome ? <div className="assistant-welcome flex min-h-0 flex-col overflow-y-auto p-1">
             <AssistantWelcome full={full} name={displayName !== username ? displayName : undefined}
               file={!!file} delegate={!!space.delegateCount && !readOnly && !plugin} busy={busy}
-              choose={text => { setDraft(text); composer.current?.focus() }} />
-          </div> : <MessageScrollerProvider key={JSON.stringify([room, earlier?.index])}
-            autoScroll={!earlier && hit === undefined} defaultScrollPosition={earlier || hit !== undefined ? 'start' : 'end'}>
-            <MessageScroller className={transcriptSpace}>
-              <MessageScrollerViewport role="log" aria-label="助理消息">
-                <MessageScrollerContent className={full ? 'gap-8 p-2' : 'gap-5 p-1'}>
+              choose={suggest} />
+          </div> : <JumpToLatest key={positionKey} height="100%" className={transcriptSpace}
+              initialTop={hit !== undefined ? 0 : positions.current.get(positionKey) ?? (earlier ? 0 : undefined)}
+              remember={top => {
+                if (top === undefined) positions.current.delete(positionKey)
+                else positions.current.set(positionKey, top)
+              }}
+              jumpKey={sent} replyKey={lastReply?.requestId + '/' + current?.messages.length}>
+              <div className={'flex min-w-0 flex-col ' + (full ? 'gap-8 p-2' : 'gap-5 p-1')}>
                   {!!current?.pages && <div className="flex flex-wrap items-center gap-2">
                     {(earlier ? earlier.index > 1 : true) && <Button type="button" size="sm" variant="ghost" disabled={busy}
                       onClick={() => void loadPage(earlier ? earlier.index - 1 : current.pages!)}>更早消息</Button>}
                     {earlier && earlier.index < current.pages && <Button type="button" size="sm" variant="ghost" disabled={busy}
                       onClick={() => void loadPage(earlier.index + 1)}>后续消息</Button>}
-                    {earlier && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setHit(undefined); setEarlier(undefined) }}>回到最新</Button>}
+                    {earlier && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { positions.current.delete(JSON.stringify([room, undefined])); setHit(undefined); setEarlier(undefined) }}>回到最新</Button>}
                   </div>}
                   {current && (earlier?.messages ?? current.messages).map((m, i, messages) => {
                     const last = !earlier && i === messages.length - 1
                     const prev = messages[i - 1]
-                    return <MessageScrollerItem key={m.requestId ? m.requestId + m.role + i : i} messageId={String(i)}>
+                    return <div className="min-w-0" key={m.requestId ? m.requestId + m.role + i : i}>
                       <div ref={hit === i ? matched : undefined}>
                         <AssistantTurn message={m} question={prev?.role === 'user' ? prev.text : undefined}
                           room={current.id} username={username} full={full} last={last} archived={!!earlier}
@@ -570,31 +639,56 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
                             if (accept && expired()) return refreshExpiry(n => n + 1)
                             await submit('decision', { room: current.id, accept })
                           }}
-                          submit={submit} calls={space.pluginCalls} artifacts={artifacts} show={showEdition}
+                          media={space.media} previewMedia={previewMedia}
+                          choose={!file && !plugin && !following && !draft && !readOnly ? (text, item) => {
+                            if (artifacts.some(a => a.series === item.series && a.version > item.version)
+                              || !space.files.some(f => f.name === item.name)) return toast.error('请先选择最新版本')
+                            setFile(item.name)
+                            suggest(text)
+                          } : undefined}
+                          submit={async (action,args) => { await submit(action,args) }} calls={space.pluginCalls} artifacts={artifacts} show={showEdition}
                           showImage={image => { setPane('对话'); setPreview({ image, room }) }}
                           navigate={close} brief={value => { setBriefSource(value); changePane('简报') }} />
                       </div>
-                    </MessageScrollerItem>
+                    </div>
                   })}
-                  {running && <RunningTurn status={status} text={space.run?.text ?? draft} />}
-                </MessageScrollerContent>
-              </MessageScrollerViewport>
-              <MessageScrollerButton aria-label="回到最新消息" title="回到最新消息" />
-            </MessageScroller>
-          </MessageScrollerProvider>}
+                  {running && <RunningTurn hold={async (id,pause) => {
+                    try { await api('POST',url,{action:'hold',id,pause,username}); refreshStatus() }
+                    catch { toast.error('任务状态已变化，请核对当前进度'); refreshStatus() }
+                  }} status={status?.run?.id === (space.run?.id ?? sending.current?.id) ? status : null} text={space.run?.text ?? draft} />}
+                </div>
+            </JumpToLatest>}
           {!minimized && (pane === '对话' || (full && (pane === '文件' || pane === '历史'))) &&
             <ChatNoticeSlot register={slot} />}
           {space.chatSummaries && !minimized && <ChatNotices username={username} revision={space.revision}
             notices={status?.username === username ? status.chatNotices : undefined} enabled={space.chatReplies}
             busy={busy} readOnly={readOnly} refresh={refreshStatus} close={close} />}
+          {uploading ? <Attachment name={uploading.name} status="uploading" kind={kind(uploading.name)} />
+            : failedFile ? <Attachment name={failedFile[0]!.name} status="error" kind={kind(failedFile[0]!.name)}
+                onRemove={() => { failFile(undefined); setError('') }} onRetry={() => void upload(failedFile)} /> : null}
+          {selectedMedia && !running && <div className="flex max-h-36 shrink-0 flex-col gap-2 overflow-auto p-1" aria-label="本轮附件">
+            {documents.map(d => {
+              const item = space.media?.find(m => m.id === d.id)
+              const remove = () => setDocuments(list => list.filter(m => m.id !== d.id))
+              return item ? <MediaTray key={d.id} item={item} busy={busy} preview={() => previewMedia(d.id)}
+                remove={remove} read={() => readDocument(d.id)} count={d.pages?.length} />
+                : <Button key={d.id} type="button" variant="outline" size="sm" onClick={remove}>移除不可用附件</Button>
+            })}
+          </div>}
+          {reading && <Suspense fallback={<Spinner />}><DocumentIntake item={reading} key={reading.id}
+            previous={documents.find(d => d.id === reading.id)?.pages} close={() => readDocument('')}
+            confirm={pages => {
+              setDocuments(list => list.map(d => d.id === reading.id ? { id: d.id, pages: pages.length ? pages : undefined } : d))
+              readDocument('')
+            }} /></Suspense>}
           <AssistantComposer input={composer} full={full} busy={busy} running={running} readOnly={readOnly}
             model={space.model} name={assistantName} draft={draft} edit={setDraft} send={() => send()} stop={() => void stop()}
-            file={file} toggleFiles={() => changePane(pane === '文件' ? '对话' : '文件')} removeFile={() => setFile('')}
+            file={selectedMedia ? '' : file} hasMedia={!!selectedMedia} toggleFiles={() => changePane(pane === '文件' ? '对话' : '文件')} removeFile={() => setFile('')}
             computer={() => openComputer(true)} plugins={space.plugins} plugin={plugin} selectPlugin={setPlugin}
             follow={following?.text} removeFollow={() => setFollow(undefined)}
             context={<AssistantContext summary={current?.summary} summarized={current?.summarized}
               base={file ? space.fileContext : space.context} memory={space.memory} messages={current?.messages ?? []}
-              draft={draft} file={space.files.find(f => f.name === file)} model={space.models.find(m => m.id === space.model)} />} />
+              draft={draft} file={contextFile} model={space.models.find(m => m.id === space.model)} />} />
           {computerOpen && <ComputerDialog username={username} readOnly={readOnly} chooseTargets={prefix => {
             setDraft(prefix + draft.replace(/^在「[^」]+」(?:和「[^」]+」)*电脑上，/u, ''))
             requestAnimationFrame(() => composer.current?.focus())
@@ -603,10 +697,22 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
         <section aria-label="工作文件" className={showing && docked ? 'hidden' : layout('文件') + ' overflow-auto' + (full ? ' lg:border-l lg:pl-4' : '')}>
           {back}
           <Label htmlFor="private-file">工作文件</Label>
-          <Input id="private-file" type="file" accept=".txt,.csv,.tsv,.json,.md" disabled={busy} onChange={e => void upload(e.target)} />
-          <p className="text-xs text-muted-foreground">UTF-8 的 TXT、CSV、TSV、JSON 或 MD，单个不超过 64 KiB。点击文件名附到本轮对话。</p>
+          <Input id="private-file" type="file" multiple accept={accepted} disabled={busy} onChange={e => { if (e.target.files?.length) receive(e.target.files); e.target.value = '' }} />
+          <p className="text-xs text-muted-foreground">图片、PDF、DOCX、XLSX、PPTX 每轮可选 5 份，每次上传共 8 MiB 以内。UTF-8 文本、CSV、TSV、JSON、MD 单独使用，最多 64 KiB。可拖入对话或粘贴截图。</p>
+          {space.media?.map(m => <div key={m.id} className="flex min-w-0 items-center gap-1">
+            <Button type="button" size="sm" className="min-w-0 flex-1 justify-start" disabled={busy || !!plugin || !!following}
+              variant={documents.some(d => d.id === m.id) ? 'secondary' : 'ghost'} onClick={() => {
+                if (textFile) return toast.error('请先移除本轮文本文件')
+                if (documents.length >= 5 && !documents.some(d => d.id === m.id)) return toast.error('每轮最多选择五份图片或文档')
+                addMedia([m.id])
+              }}>
+              <span className="truncate">{m.name}</span></Button>
+            <Button type="button" size="icon-sm" variant="ghost" aria-label={'预览 ' + m.name} onClick={() => previewMedia(m.id)}><Eye /></Button>
+            <Button size="icon-sm" variant="ghost" asChild><a href={mediaUrl(m.id) + '&download=1'} download={m.name} aria-label={'下载 ' + m.name}><Download /></a></Button>
+            <Remove title={m.name} busy={busy} remove={() => void submit('detach', { id: m.id })} />
+          </div>)}
           {space.files.map(f => <div key={f.name} className="flex items-center gap-1">
-            <Button type="button" size="sm" className="min-w-0 flex-1 justify-start" disabled={busy} variant={file === f.name ? 'secondary' : 'ghost'} onClick={() => { setFile(f.name); setPane('对话') }}><span className="truncate">{f.name}</span></Button>
+            <Button type="button" size="sm" className="min-w-0 flex-1 justify-start" disabled={busy} variant={file === f.name ? 'secondary' : 'ghost'} onClick={() => { if (selectedMedia) return toast.error('请先移除本轮图片或文档'); setFile(f.name); setPane('对话') }}><span className="truncate">{f.name}</span></Button>
             <Button type="button" size="icon-sm" variant="ghost" aria-label={'预览 ' + f.name} onClick={() => {
               const latest = artifacts.filter(item => item.name === f.name).at(-1)
               setPreview(latest ? { id: latest.id, room } : { name: f.name, room })
@@ -615,7 +721,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
             <Remove title={f.name} busy={busy} remove={() => void submit('remove', { name: f.name })} />
           </div>)}
         </section>
-        {showing && <AssistantPreview item={edition} items={artifacts} file={localFile} docked={docked}
+        {showing && <AssistantPreview media={mediaPreview} initialPage={preview?.initialPage} item={edition} items={artifacts} file={localFile} docked={docked}
           choose={id => setPreview({ id, room })} close={() => setPreview(undefined)} />}
       </div>
     </div>

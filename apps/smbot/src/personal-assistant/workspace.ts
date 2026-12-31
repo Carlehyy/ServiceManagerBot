@@ -1,3 +1,4 @@
+import { mediaEntry } from "./attachments.js"
 import { practices } from "./practices.js"
 import { insights, reflectReceipt } from "./reflection.js"
 import { sampleWindow } from "./quality.js"
@@ -47,6 +48,7 @@ export const space = z.strictObject({
   memories: memories.optional(),
   rooms: z.array(room),
   archive: z.array(z.uuid()).optional(),
+  media: z.array(mediaEntry).max(32).optional(),
   files: z.array(workspaceFile).max(32),
 })
 export const storedSpace = z.discriminatedUnion("version", [

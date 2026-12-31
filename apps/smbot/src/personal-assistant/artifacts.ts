@@ -135,5 +135,10 @@ export function fileBlocks(items: Edition[], room: string, message: Workspace["r
   if (message.qrCode) return { ...message, content: { version: 1, blocks: [{ type: "markdown" }, { type: "image", source: "qrCode" }] } }
   if (message.outcome?.evidence !== "artifact") return message
   const item = items.find(i => i.room === room && i.request === message.requestId)
-  return { ...message, content: { version: 1, blocks: [{ type: "markdown" }, { type: "file", id: item?.id }] } }
+  // Fold only the exact content of this immutable edition. Never hide a mixed answer.
+  const body = message.text.trim()
+  const fenced = /^```[\w-]*\n([\s\S]*?)\n```$/u.exec(body)
+  const duplicate = item && (body === item.text.trim() || (fenced && fenced[1]!.trim() === item.text.trim()))
+  return { ...message, duplicateArtifact: duplicate || undefined,
+    content: { version: 1, blocks: [{ type: "markdown" }, { type: "file", id: item?.id }] } }
 }

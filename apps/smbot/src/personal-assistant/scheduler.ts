@@ -4,11 +4,44 @@ import { TurnError } from "./registry.js"
 export class Scheduler {
   private active = 0
   private queue: (() => void)[] = []
+  // A request can be held at a cooperative boundary. The original deadline still applies.
+  private holds = new Map<number, { id: string; state: "available" | "requested" | "paused"; release?: () => void }>()
   private tasks = new Map<number, { id: string; state: "queued" | "running"; cancel: AbortController }>()
   constructor(private capacity = 4) {}
   status(member: number) {
     const task = this.tasks.get(member)
-    return task && { id: task.id, state: task.state }
+    return task && { id: task.id, state: task.state, pause: this.holds.get(member)?.state }
+  }
+  enablePause(member: number, id: string) {
+    if (this.tasks.get(member)?.id === id) this.holds.set(member, { id, state: "available" })
+  }
+  hold(member: number, id: string, pause: boolean) {
+    const gate = this.holds.get(member)
+    if (gate?.id !== id || this.tasks.get(member)?.cancel.signal.aborted) return false
+    if (!pause) {
+      gate.state = "available"
+      gate.release?.()
+    } else if (gate.state === "available") gate.state = "requested"
+    return true
+  }
+  async checkpoint(member: number, id: string, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const gate = this.holds.get(member)
+    if (gate?.id !== id || gate.state !== "requested") return
+    gate.state = "paused"
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => { gate.release = undefined; reject(signal.reason) }
+      gate.release = () => {
+        gate.release = undefined
+        signal.removeEventListener("abort", abort)
+        resolve()
+      }
+      signal.addEventListener("abort", abort, { once: true })
+    })
+    signal.throwIfAborted()
+  }
+  finishSteps(member: number) {
+    this.holds.delete(member)
   }
   stop(member: number, id: string) {
     const task = this.tasks.get(member)
@@ -49,6 +82,7 @@ export class Scheduler {
       signal.throwIfAborted()
       return await work(signal)
     } finally {
+      this.holds.delete(member)
       this.tasks.delete(member)
       if (task.state === "running") {
         this.active--

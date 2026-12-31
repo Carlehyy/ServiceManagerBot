@@ -173,10 +173,12 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
   const [completed, complete] = useState(false)
   const [seen, acknowledge] = useState<Set<string>>()
   const typing = useEditing()
-  const short = useShortViewport()
+  const smallViewport = useShortViewport()
+  const inAssistant = !!slot?.closest('.assistant-thread')
+  const short = smallViewport || inAssistant
   const [showShort, setShowShort] = useState(false)
   useEffect(() => { if (!short) setShowShort(false) }, [short])
-  const compact = minimized || typing || (short && !showShort)
+  const compact = minimized || (typing && !inAssistant) || (short && !showShort)
   const listing = expanded && rows.length > 1
   const available = active && !busyElsewhere && !timeline && !opened && !reading
   const visible = available && !compact && !listing

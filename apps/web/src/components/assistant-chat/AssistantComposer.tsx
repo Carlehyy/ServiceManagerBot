@@ -7,10 +7,10 @@ import { PromptComposerDocked, type DockedAttachment } from '@/components/uistac
 import type { Space } from '../personal-assistant'
 
 export function AssistantComposer({ input, full, busy, running, readOnly, model, name, draft, edit, send, stop, file,
-  toggleFiles, removeFile, computer, plugins = [], plugin, selectPlugin, follow, removeFollow, context }: {
+  toggleFiles, removeFile, hasMedia, computer, plugins = [], plugin, selectPlugin, follow, removeFollow, context }: {
   input: RefObject<HTMLTextAreaElement | null>; full: boolean; busy: boolean; running: boolean; readOnly: boolean
   model: string; name: string; draft: string; edit: (text: string) => void; send: () => void; stop: () => void
-  file: string; toggleFiles: () => void; removeFile: () => void; computer: () => void
+  hasMedia?: boolean; file: string; toggleFiles: () => void; removeFile: () => void; computer: () => void
   plugins: Space['plugins']; plugin: string; selectPlugin: (id: string) => void
   follow?: string; removeFollow: () => void; context: ReactNode
 }) {
@@ -25,7 +25,7 @@ export function AssistantComposer({ input, full, busy, running, readOnly, model,
     selectPlugin(id)
     input.current?.focus()
   }
-  const available = !file && !plugin && plugins.length > 0
+  const available = !hasMedia && !file && !plugin && plugins.length > 0
   return <div className="assistant-composer flex min-w-0 shrink-0 flex-col gap-2">
     {available && draft.endsWith('@') && !busy &&
       <div className="flex max-h-24 flex-wrap gap-2 overflow-auto p-1" role="group" aria-label="选择插件">

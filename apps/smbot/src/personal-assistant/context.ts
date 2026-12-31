@@ -7,6 +7,16 @@ type Base = { system: number; tools: number; mcp?: number; skills?: number }
 
 export { estimate }
 
+// Assemble the exact excerpt payload used by both the context meter and the model.
+export function documentContext(files: { name: string; pages?: { page: number; text: string }[] }[]) {
+  return {
+    name: "本轮附件.txt",
+    text: files.map(m => m.name + (m.pages
+      ? "\n" + m.pages.map(p => "第 " + p.page + " 页\n" + p.text).join("\n")
+      : "（仅预览，未读取内容）")).join("\n\n"),
+  }
+}
+
 // Never pass proposal text, tool metadata, or request IDs to the summarizer.
 export function transcript(history: Message[]) {
   return history.filter(m => !m.preference).map(({ role, text, executor }) => ({ role, text, executor }))

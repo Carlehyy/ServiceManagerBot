@@ -33,3 +33,7 @@
 .ai-content [data-slot="table-container"] { max-height: 24rem; }
 .ai-content [data-slot="table-head"] { position: sticky; top: 0; background: var(--muted); }
 .ai-content [data-slot="table-cell"] { min-width: 5rem; max-width: 24rem; white-space: normal; }
+
+/* Only chat replies share the transcript's vertical scroll. Wide tables still pan horizontally. */
+.assistant-thread .ai-content [data-slot="table-container"] { max-height: none; }
+.assistant-thread [data-table-preview] tbody tr:nth-child(n+7) { display: none; }

@@ -154,6 +154,44 @@ it("denies non-member sessions, mixed bearer and cross-origin requests", async (
   expect((await app.inject({ url })).statusCode).toBe(401)
 })
 
+it("keeps binary attachments private, immutable and separate from chat bodies", async () => {
+  const { revision } = (await openSpace()).json()
+  await openSpace(other)
+  const raw = Buffer.from("%PDF-1.7\n" + "x".repeat(1100000) + "\n%%EOF")
+  const attach = (name: string, data: Buffer, rev = revision, others?: { name: string; data: string }[]) => app.inject({
+    url: url + "/attachments", method: "POST", headers: { cookie: owner },
+    payload: { action: "attach", revision: rev, username: "t00900011", name, data: data.toString("base64"), others },
+  })
+  for (const name of ["invalid.jpg", "invalid.xlsx", "../demo.pdf", "bad.exe"]) {
+    expect([400,422]).toContain((await attach(name, Buffer.from("not a file"))).statusCode)
+  }
+  const invalid = await attach("文档.pdf", raw, revision, [{ name: "损坏.png", data: "AAAA" }])
+  expect(invalid.statusCode).toBe(422)
+  expect((await openSpace()).json().revision).toBe(revision)
+  const response = await attach("文档.pdf", raw)
+  expect(response.statusCode).toBe(200)
+  expect(response.body).not.toContain(raw.toString("base64").slice(0, 64))
+  const item = response.json().media.at(-1)
+  expect(item).toEqual({ id: expect.any(String), name: "文档.pdf", size: raw.length })
+  const get = (cookie: string) => app.inject({ url: url + "?media=" + item.id + "&download=1", headers: { cookie } })
+  expect((await get(other)).statusCode).toBe(404)
+  expect((await get(admin)).statusCode).toBe(403)
+  expect((await get(owner)).rawPayload.equals(raw)).toBe(true)
+  expect((await attach("另一个.pdf", raw)).statusCode).toBe(409)
+  const attached = { ...send(response.json()), documents: [{ id: item.id }] }
+  const calls = transport.mock.calls.length
+  expect((await post({ ...attached, file: "demo.txt" })).statusCode).toBe(409)
+  for (const documents of [
+    [{ id: randomUUID() }], [attached.documents[0], attached.documents[0]],
+    [{ id: item.id, pages: [{ page: 2, text: "B" }, { page: 1, text: "A" }] }],
+    [{ id: item.id, pages: [{ page: 1, text: "界".repeat(22000) }] }],
+  ]) expect((await post({ ...attached, documents })).statusCode).toBe(422)
+  expect((await post({ ...attached, documents: Array(6).fill({ id: item.id }) })).statusCode).toBe(400)
+  expect(transport.mock.calls.length).toBe(calls)
+  expect((await post({ action: "detach", revision: response.json().revision, id: item.id })).statusCode).toBe(200)
+  expect((await get(owner)).statusCode).toBe(404)
+})
+
 it("opens with the platform session, scopes files and revisions to the member and rejects paths and overrides", async () => {
   const [first, second] = await Promise.all([openSpace(), openSpace(other)])
   expect([first.statusCode, second.statusCode]).toEqual([200, 200])
@@ -168,8 +206,8 @@ it("opens with the platform session, scopes files and revisions to the member an
   expect((await post({ ...payload, file: { name: "a.txt", text: "界".repeat(22000) } })).statusCode).toBe(400)
   expect((await post(payload)).statusCode).toBe(200)
   expect((await post(payload)).statusCode).toBe(409)
-  expect((await post({ ...payload, revision: 1 })).statusCode).toBe(422)
-  const b = await post({ ...payload, username: "t00900012", file: { ...payload.file, text: "8" } }, other)
+  expect((await post({ ...payload, revision: revision + 1 })).statusCode).toBe(422)
+  const b = await post({ ...payload, revision: second.json().revision, username: "t00900012", file: { ...payload.file, text: "8" } }, other)
   expect(b.json().files).toEqual([{ name: "数据.csv", text: "8" }])
   expect((await openSpace()).json().files).toEqual([payload.file])
   expect((await post({ action: "open", username: "t00900011" }, other)).statusCode).toBe(403)

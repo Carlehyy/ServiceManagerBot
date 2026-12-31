@@ -18,6 +18,11 @@ const CONFIG_TEXT = import.meta.glob('../../../components.json', { query: '?raw'
 const LIBRARY_PREFIXES = ['./components/ui/', './components/reui/']
 // Only these localized UI Stacks sources may use their own controls and dimensions.
 const chatLibrary = new Set([
+  'file-intake',
+  'attachment',
+  'clarifying-question',
+  'run-card',
+  'jump-to-latest',
   'approval-request', 'citation-row', 'context-meter', 'message', 'prompt-composer-docked',
   'starter-cards', 'suggestions', 'thinking-state', 'tool-call',
 ].map(name => './components/uistacks/' + name + '.tsx'))
@@ -112,7 +117,7 @@ const LINE_RULES: LineRule[] = [
     id: 'content-image',
     pattern: /<img\b/,
     hint: '头像用 Avatar，只有聊天附件正文展示原图，保留原图比例和浏览器懒加载',
-    allowlist: new Set(['./pages/admin/projects/team-chat/Attachment.tsx']),
+    allowlist: new Set(['./pages/admin/projects/team-chat/Attachment.tsx', './components/assistant-chat/AssistantFiles.tsx']),
   },
   {
     id: 'loader-icon',

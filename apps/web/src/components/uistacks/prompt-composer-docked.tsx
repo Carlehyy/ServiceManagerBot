@@ -3,7 +3,7 @@
 
 import { useLayoutEffect, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { AnimatePresence, motion, useReducedMotion, useReducedMotionConfig } from "motion/react";
-import { ArrowUp, Plus, Square, X } from "lucide-react";
+import { ArrowUp, ChevronsDownUp, ChevronsUpDown, Plus, Square, X } from "lucide-react";
 
 // Controlled variant. The host owns the draft, attachments, and the result of submission.
 export interface DockedAttachment {
@@ -87,13 +87,18 @@ export function PromptComposerDocked({
 }: PromptComposerDockedProps) {
   const reduce = useReduce();
   const [focused, setFocused] = useState(false);
+  const [expanded, expand] = useState(false);
+  const [longDraft, setLongDraft] = useState(false);
   const canSend = !streaming && !disabled && !submitDisabled && !!text.trim();
   const compact = size === "compact";
   const beam = streaming ? "run" : focused && text.length > 0 ? "rest" : "off";
   const fit = (el: HTMLTextAreaElement | null) => {
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, compact ? 120 : 184)}px`;
+    const long = compact && el.scrollHeight > 72;
+    setLongDraft(long);
+    if (!long) expand(false);
+    el.style.height = `${Math.min(el.scrollHeight, compact && !expanded ? 72 : 184)}px`;
   };
   useLayoutEffect(() => {
     const el = ref.current;
@@ -108,7 +113,7 @@ export function PromptComposerDocked({
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [ref, compact, text]);
+  }, [ref, compact, text, expanded]);
 
   const submit = () => { if (canSend) onSubmit(); };
   return (
@@ -205,6 +210,11 @@ export function PromptComposerDocked({
               </motion.button>
             {tools}
             <div className="ml-auto flex shrink-0 items-center gap-2">
+              {longDraft && <button type="button" aria-label={expanded ? "收起编辑" : "展开编辑"}
+                aria-expanded={expanded} className={`grid size-8 place-items-center rounded-full text-muted-foreground hover:bg-muted ${ring}`}
+                onClick={() => { expand(!expanded); ref.current?.focus({ preventScroll: true }); }}>
+                {expanded ? <ChevronsDownUp size={16}/> : <ChevronsUpDown size={16}/>}
+              </button>}
               {trailing}
               <motion.button
                 key="send"
