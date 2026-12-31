@@ -292,3 +292,52 @@ it("真实回环配对不依赖数字员工，核对退出码，重复确认不�
     await h.close()
   }
 }, 15000)
+
+it("指定唯一电脑运行命令时无需用户提供编号，目标重名或错配时不自动选择", async () => {
+  const { api, backend, devices, who } = fixture()
+  devices[0]!.name = "测试苹果甲"
+  const prepare = async (args: Record<string, string>) => {
+    const turn = await api.turn(
+      who,
+      "在测试苹果甲电脑运行命令 echo 42 ，工作目录填 ~",
+      false,
+      new AbortController().signal,
+    )
+    try {
+      if (devices[0]!.name !== devices[1]!.name)
+        expect(turn!.provider.tools.map((t) => t.name)).toEqual(["prepare_command"])
+      const tool = turn!.provider.tools.find((t) => t.name === "prepare_command")!
+      if (tool.effect === "write") throw Error()
+      await tool.execute({ command: "echo 42", ...args }, [])
+      return turn!.jobs.map((j) => j.action)
+    } finally {
+      await turn!.provider.close?.()
+    }
+  }
+  expect(await prepare({})).toEqual([{ op: "command", host: "a", command: "echo 42", cwd: "~" }])
+  await expect(prepare({ host: "b" })).rejects.toThrow()
+  devices[1]!.name = devices[0]!.name
+  expect(await prepare({ host: "a" })).toEqual([])
+  expect(backend.computer).not.toHaveBeenCalled()
+})
+
+it("指定电脑和完整路径的收发请求只提供对应的工具，不提供正文给模型", async () => {
+  const { api, who, backend } = fixture()
+  for (const [text, name, op] of [
+    ["从电脑a取回文件 ~/report.txt 给我下载", "download_file", "download"],
+    ["上传文件到电脑a的 ~/report 目录", "upload_file", "upload"],
+  ] as const) {
+    const turn = await api.turn(who, text, false, new AbortController().signal)
+    try {
+      expect(turn!.provider.tools.map((t) => t.name)).toEqual([name])
+      const tool = turn!.provider.tools[0]!
+      if (tool.effect === "write") throw Error()
+      const path = op === "download" ? "~/report.txt" : "~/report"
+      await tool.execute({ path }, [])
+      expect(turn!.jobs.map((j) => j.action)).toEqual([{ op, host: "a", path }])
+    } finally {
+      await turn!.provider.close?.()
+    }
+  }
+  expect(backend.computer).not.toHaveBeenCalled()
+})

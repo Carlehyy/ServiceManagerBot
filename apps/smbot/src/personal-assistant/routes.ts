@@ -1,4 +1,4 @@
-import { Computers, computerSkill } from "./computers.js"
+import { Computers } from "./computers.js"
 import type { AcpDaemonService } from "../agent/acp/daemon-service.js"
 import { existsSync } from "node:fs"
 import { teamChatStore } from "../admin/team-chat.js"
@@ -883,7 +883,7 @@ export function registerAssistant(
                   httpAliases: snapshot?.extensions.httpAliases,
                   providers,
                   delegates: computerTurn || report || input || selected || cmd.simulateRateLimit ? [] : roster(),
-                  skills: computerTurn ? [computerSkill] : report || input || cmd.simulateRateLimit ? [] : skills(state),
+                  skills: computerTurn ? [computerTurn.skill] : report || input || cmd.simulateRateLimit ? [] : skills(state),
                   report,
                   readOnly: report || (!!context && !base) || !!cmd.readOnly || !!todo,
                   summary: current.summary ?? "",
