@@ -1,7 +1,7 @@
 import { fork } from "node:child_process"
 import { resolve } from "node:path"
 import sharp from "sharp"
-import { previewFormat, type OfficePreview } from "../admin/employee-preview.js"
+import { previewFormat } from "../admin/employee-preview.js"
 import { isImage, type AttachmentStore, type Media } from "./attachments.js"
 import { TurnError } from "./registry.js"
 import { MAX_VISUALS, type VisualSource } from "./context.js"
@@ -62,7 +62,8 @@ function render(data: Buffer, pages: number[], signal: AbortSignal, accept: (pag
   })
 }
 
-export async function prepareVisuals(items: Selected[], storage: AttachmentStore, office: OfficePreview,
+export async function prepareVisuals(items: Selected[], storage: AttachmentStore,
+  convertAttachment: (item: Media, data: Buffer, ext: string) => Promise<Buffer>,
   signal: AbortSignal, progress: (label: string) => void) {
   const visuals: Visual[] = []
   const total = visualSources(items).length
@@ -87,7 +88,7 @@ export async function prepareVisuals(items: Selected[], storage: AttachmentStore
           .flatten({ background: "white" }).jpeg({ quality: 92, chromaSubsampling: "4:4:4" }).toBuffer())
       } else {
         const { convert } = previewFormat(item.name)
-        const pdf = convert ? await office.convert(data, convert, convert === "xlsx") : data
+        const pdf = convert ? await convertAttachment(item, data, convert) : data
         await render(pdf, pages, signal, add)
       }
     } catch (error) {

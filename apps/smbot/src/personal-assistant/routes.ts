@@ -231,6 +231,9 @@ export function registerAssistant(
     return reply.code(503).send({ error: "工作空间暂不可用，请稍后重试" })
   })
   const office = new OfficePreview(false)
+  // Auto-read, preview and send can overlap. Share only an in-flight conversion of
+  // the same immutable attachment. Every caller still checks access independently.
+  const conversions = new Map<string, Promise<Buffer>>()
   app.addHook("onClose", () => office.close())
   // Only endpoints that accept file uploads need large bodies.
   for (const endpoint of ["", "/attachments", "/folders"]) app.route({
@@ -263,6 +266,14 @@ export function registerAssistant(
       const root = !pilot || (owner && pilot.allows(id, owner)) ? configuredRoot : undefined
       const artifacts = new Artifacts(directoryPath, id)
       const storage = new AttachmentStore(directoryPath, id)
+      const convertAttachment = (item: Media, data: Buffer, ext: string) => {
+        const key = id + ":" + item.id
+        const active = conversions.get(key)
+        if (active) return active
+        const pending = office.convert(data, ext, ext === "xlsx").finally(() => conversions.delete(key))
+        conversions.set(key, pending)
+        return pending
+      }
       const currentSpace = () => {
         if (!owner || !valid() || auth.pluginIdentity(id)?.owner !== owner) return
         const d = read(id)
@@ -299,7 +310,7 @@ export function registerAssistant(
               return reply.type("image/webp").send(bytes)
             }
             if (!format?.type || query.preview !== "1") return deny(400, "请选择预览或下载")
-            const bytes = format.convert ? await office.convert(data, format.convert, format.convert === "xlsx") : data
+            const bytes = format.convert ? await convertAttachment(item, data, format.convert) : data
             if (!lookup()) return deny(404, "附件已删除或不可用")
             return reply.type(format.type).send(bytes)
           } catch { return deny(422, "暂时无法预览该文件，请重试或下载原件") }
@@ -1092,7 +1103,7 @@ export function registerAssistant(
               const trace: { id: string; calls: string[]; active?: string; visualStatus?: string } = { id: requestId, calls: [] }
               traces.set(id, trace)
               if (!computerTurn && !selected) scheduler.enablePause(id, requestId)
-              const visuals = pictures.length ? await prepareVisuals(attached!, storage, office, signal,
+              const visuals = pictures.length ? await prepareVisuals(attached!, storage, convertAttachment, signal,
                 label => { trace.visualStatus = label }) : undefined
               check()
               if (visuals) trace.visualStatus = "正在分析 " + visuals.length + " 张图像…"

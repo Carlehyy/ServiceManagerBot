@@ -4,7 +4,6 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import sharp from "sharp"
 import { PDFDocument } from "pdf-lib"
-import { OfficePreview } from "../src/admin/employee-preview.js"
 import { AttachmentStore } from "../src/personal-assistant/attachments.js"
 import { expect, it } from "vitest"
 import { supportsImages } from "../src/model-config/parameters.js"
@@ -68,7 +67,6 @@ it("blocks a text-only fallback before exposing pixels and keeps them through a 
 
 it("flushes large scanned pages before closing the renderer and rejects missing pages", async () => {
   const root = mkdtempSync(join(tmpdir(), "vision-pages-"))
-  const office = new OfficePreview(false)
   try {
     const store = new AttachmentStore(root, 1)
     const pdf = await PDFDocument.create()
@@ -79,7 +77,7 @@ it("flushes large scanned pages before closing the renderer and rejects missing 
     const item = store.put("pages.pdf", Buffer.from(await pdf.save()))
     const read = (...numbers: number[]) => prepareVisuals([{ ...item,
       pages: numbers.map(page => ({ page, visual: true, text: "" })),
-    }], store, office, AbortSignal.timeout(20000), () => {})
+    }], store, async () => { throw Error("PDF should not use Office") }, AbortSignal.timeout(20000), () => {})
     const images = await read(1, 2)
     expect(images.map(p => p.label)).toEqual(["pages.pdf 第 1 页", "pages.pdf 第 2 页"])
     for (const image of images) {
@@ -91,7 +89,6 @@ it("flushes large scanned pages before closing the renderer and rejects missing 
     store.remove(item)
     await expect(read(1)).rejects.toThrow(/核对页码/)
   } finally {
-    await office.close()
     rmSync(root, { recursive: true, force: true })
   }
 }, 45000)

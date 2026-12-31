@@ -192,6 +192,33 @@ it("keeps binary attachments private, immutable and separate from chat bodies", 
   expect((await get(owner)).statusCode).toBe(404)
 })
 
+it("shares only the active conversion between automatic reading and immediate Office preview", async () => {
+  const { zipSync } = await import("fflate")
+  const { OfficePreview } = await import("../src/admin/employee-preview.js")
+  const doc = zipSync({ "[Content_Types].xml": new Uint8Array(), "word/document.xml": new Uint8Array() })
+  const upload = await app.inject({ url: url + "/attachments", method: "POST", headers: { cookie: owner },
+    payload: { action: "attach", revision: (await openSpace()).json().revision, username: "t00900011",
+      name: "report.docx", data: Buffer.from(doc).toString("base64") } })
+  expect(upload.statusCode).toBe(200)
+  const item = upload.json().media.at(-1)
+  const get = (cookie: string) => app.inject({ url: url + "?media=" + item.id + "&preview=1", headers: { cookie } })
+  const convert = vi.spyOn(OfficePreview.prototype, "convert")
+  onTestFinished(() => { convert.mockRestore() })
+  convert.mockImplementation(async () => {
+    await new Promise(resolve => setTimeout(resolve, 80))
+    return Buffer.from("%PDF-shared")
+  })
+  const [auto, preview, denied] = await Promise.all([get(owner), get(owner), get(other)])
+  expect(denied.statusCode).toBe(404)
+  expect([auto.body, preview.body]).toEqual(["%PDF-shared", "%PDF-shared"])
+  expect(convert).toHaveBeenCalledTimes(1)
+  convert.mockRejectedValueOnce(Error("busy"))
+  expect((await get(owner)).statusCode).toBe(422)
+  expect((await get(owner)).body).toBe("%PDF-shared")
+  expect(convert).toHaveBeenCalledTimes(3)
+  expect((await post({ action: "detach", revision: upload.json().revision, id: item.id })).statusCode).toBe(200)
+})
+
 it("opens with the platform session, scopes files and revisions to the member and rejects paths and overrides", async () => {
   const [first, second] = await Promise.all([openSpace(), openSpace(other)])
   expect([first.statusCode, second.statusCode]).toEqual([200, 200])
