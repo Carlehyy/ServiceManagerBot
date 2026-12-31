@@ -1,11 +1,34 @@
 import { useCallback, useEffect, useState } from 'react'
 import { chatRoot, type Inbox } from '../../../smbot/src/admin/team-chat-contract'
 import { api, ApiError } from './api'
+import { isPageDeparting, watchPageDeparture } from './page-departure'
 
 export { messageLimit, chatRoot, chatFileBytes, chatFileCount } from '../../../smbot/src/admin/team-chat-contract'
 export type { ChatAttachment, QuotedMessage, Contact, RecentChat, ChatMessage, MessagePage } from '../../../smbot/src/admin/team-chat-contract'
 
-export function chatRequest<T>(action: string, viewer: string, data: object, signal?: AbortSignal) {
+// A debounced search or lazy thread read can become due while WebKit is already
+// navigating. Keep only reads whose component and query still exist on return.
+function waitForReturn(signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    signal.throwIfAborted()
+    const unwatch = watchPageDeparture(() => {}, () => {
+      unwatch()
+      signal.removeEventListener('abort', cancel)
+      resolve()
+    })
+    function cancel() {
+      unwatch()
+      reject(signal.reason)
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+  })
+}
+
+export async function chatRequest<T>(action: string, viewer: string, data: object, signal?: AbortSignal) {
+  if (signal && isPageDeparting() && ['search', 'directory', 'messages', 'find'].includes(action)) {
+    await waitForReturn(signal)
+    signal.throwIfAborted()
+  }
   const timeout = AbortSignal.timeout(action === 'send' ? 90_000 : 12_000)
   return api<T>('POST', chatRoot + '/' + action, { ...data, viewer }, {
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -78,8 +101,6 @@ export function useChatInbox(viewer: string | undefined, onUnread: (count: numbe
         schedule()
       }
     }
-    // WebKit can emit pagehide before visibilitychange. Neither event may
-    // start a fetch in a departing document, including a cached history entry.
     function suspend() {
       suspended = true
       cancel()
@@ -91,14 +112,12 @@ export function useChatInbox(viewer: string | undefined, onUnread: (count: numbe
     }
     function dispose() {
       suspend()
-      window.removeEventListener('pagehide', suspend)
-      window.removeEventListener('pageshow', resume)
+      unwatch()
       window.removeEventListener('focus', sync)
       window.removeEventListener('online', sync)
       document.removeEventListener('visibilitychange', sync)
     }
-    window.addEventListener('pagehide', suspend)
-    window.addEventListener('pageshow', resume)
+    const unwatch = watchPageDeparture(suspend, resume)
     window.addEventListener('focus', sync)
     window.addEventListener('online', sync)
     document.addEventListener('visibilitychange', sync)

@@ -10,6 +10,7 @@ import { Separator } from '@/components/ui/separator'
 import { Message, MessageContent, MessageFooter } from '@/components/ui/message'
 import { Skeleton } from '@/components/ui/skeleton'
 import { chatRequest, type ChatMessage, type MessagePage, type RecentChat, type ChatAttachment } from '@/lib/team-chat'
+import { isPageDeparting, watchPageDeparture } from '@/lib/page-departure'
 import { Attachment } from './Attachment'
 import { messageParts, type SharedWork } from './conversation'
 import { status, taskDate, type Row } from '../model'
@@ -105,10 +106,10 @@ function useReadReceipts(list: React.RefObject<HTMLDivElement | null>, viewer: s
     let timer: number
     function schedule(delay = 300) {
       window.clearTimeout(timer)
-      if (!pending && !stopped && !document.hidden) timer = window.setTimeout(send, delay)
+      if (!pending && !stopped && !document.hidden && !isPageDeparting()) timer = window.setTimeout(send, delay)
     }
     async function send() {
-      if (document.hidden || stopped || !root?.clientHeight) return
+      if (document.hidden || stopped || isPageDeparting() || !root?.clientHeight) return
       if (document.querySelector('[role="dialog"],[role="alertdialog"]')) return schedule(600)
       const viewport = root.getBoundingClientRect()
       const ids: number[] = []
@@ -130,6 +131,7 @@ function useReadReceipts(list: React.RefObject<HTMLDivElement | null>, viewer: s
       finally { pending = false; schedule(2000) }
     }
     const toggle = () => schedule()
+    const unwatch = watchPageDeparture(toggle, toggle)
     const observer = new ResizeObserver(toggle)
     observer.observe(root)
     root.addEventListener('scroll', toggle)
@@ -137,6 +139,7 @@ function useReadReceipts(list: React.RefObject<HTMLDivElement | null>, viewer: s
     schedule()
     return () => {
       root.removeEventListener('scroll', toggle)
+      unwatch()
       stopped = true
       window.clearTimeout(timer)
       observer.disconnect()
