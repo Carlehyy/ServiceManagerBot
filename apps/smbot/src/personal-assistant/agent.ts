@@ -1,3 +1,4 @@
+import { observeRequest, type Profile } from "../smart-routing/telemetry.js"
 import { chartGuidance } from "../chart-guidance.js"
 import { deliveryGuidance } from "./writing.js"
 import { commandText, requestedClauses, turnScope } from "./action-scope.js"
@@ -536,7 +537,7 @@ export async function respond(turn: Turn) {
 
 // Independent tool-free job. It gets no ambient chat, credentials or plugins.
 export async function extractMethod(model: Choice, system: string, data: string, signal: AbortSignal, previewFetch?: typeof fetch, task: "提炼已采用的个人技能"|"反思表达偏好"|"处理事件中枢事项"|"生成用户画像"|"复核用户画像"|"概括新私聊"|"概括并拟回复"="提炼已采用的个人技能",
-  beforeRequest?: () => void, observeUsage?: (stream: string) => void) {
+  beforeRequest?: () => void, observeUsage?: (stream: string) => void, profile?: Profile) {
   const spec = modelSpec(model)
   let requested = false
   const reply = await runWorker({ ...spec, system, data, tools: [], text: task }, signal, async event => {
@@ -551,9 +552,11 @@ export async function extractMethod(model: Choice, system: string, data: string,
       body.response_format = { type: "json_object" }
     try {
       beforeRequest?.()
+      const timing = profile && observeRequest(profile, body)
       const response = previewFetch
         ? await previewFetch("https://model.invalid", { method: "POST", body: JSON.stringify(body), signal })
-        : await requestModelStream({ ...model.p, model: model.m.name, apiMode: model.m.apiMode }, body, signal)
+        : await requestModelStream({ ...model.p, model: model.m.name, apiMode: model.m.apiMode }, body, signal, timing?.chunk)
+      timing?.done()
       if (!response.ok) throw InferenceError.http(response.status)
       const text = await response.text()
       if (!text.trim()) throw new InferenceError("model_incomplete")

@@ -221,3 +221,29 @@ it("流式用量只取平台返回的非负整数，不保存正文、地址或�
   collectUsage('data: {"usage":null}\ndata: [DONE]', missing)
   expect(missing).toEqual({})
 })
+
+it.each([
+  ["api.minimaxi.com","MiniMax-M4",{},"high",8192],
+  ["open.bigmodel.cn","glm-5.4",{reasoning:"low",maxTokens:5000},"low",5000],
+  ["open.bigmodel.cn","glm-5.3-flash",{contextWindow:10240},"high",4096],
+] as const)("复杂决策按真实请求记录档位，成员限制不变 %s %s",async(host,name,params,effort,budget)=>{
+  const dir=mkdtempSync(join(tmpdir(),"routing-adaptive-"))
+  try {
+    seedAssistantModel(dir,1)
+    const catalog = new ModelStorage(runtimeDataPath(dir,"modelConfig","isolated"))
+    const config = documentSchema.parse(catalog.read(1))
+    const provider=config.providers[0]!
+    provider.endpoint="https://"+host+"/v1"
+    Object.assign(provider.models[0]!,params,{name})
+    catalog.write(1,config)
+    const {finish,transport,store}=start(()=>stream(),()=>stream(),dir)
+    await finish()
+    const body=JSON.parse(String(transport.mock.calls[0]![1]?.body))
+    expect(body.reasoning_effort).toBe(effort)
+    expect(body.max_tokens ?? body.max_completion_tokens).toBe(budget)
+    const row=store.db.prepare("SELECT profile FROM sr_model_attempts").get()!
+    expect(JSON.parse(String(row.profile))).toMatchObject({phase:"plan",tier:3,effort,
+      source:"reasoning" in params?"成员指定":"事件策略",validation:expect.any(Number)})
+    expect(catalog.read(1)).toEqual(config)
+  } finally {rmSync(dir,{recursive:true,force:true})}
+},20000)

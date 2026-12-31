@@ -1,3 +1,4 @@
+import { analysisStats } from "./telemetry.js"
 import { statement } from "./statements.js"
 import { PERSONAL, type Assignment, type Supervisor } from "./assistant.js"
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite"
@@ -145,7 +146,7 @@ export class WorkItems {
       page,
       total,
       pageSize: PAGE_SIZE,
-      overview: { decisions, intake, counts, all, following, nextWakeAt, sources, messages, asOf, hours, recent },
+      overview: { analysis: analysisStats(this.db, owner, asOf), decisions, intake, counts, all, following, nextWakeAt, sources, messages, asOf, hours, recent },
     }
   }
 

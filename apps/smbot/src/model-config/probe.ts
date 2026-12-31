@@ -51,7 +51,7 @@ const publicLookup: LookupFunction = (hostname, _options, callback) => {
   })
 }
 
-function request(input: ProbeInput, suffix: string, payload?: object, streamSignal?: AbortSignal): Promise<unknown> {
+function request(input: ProbeInput, suffix: string, payload?: object, streamSignal?: AbortSignal, observe?: (chunk: Buffer) => void): Promise<unknown> {
   const { endpoint, protocol, kind, apiKey } = input
   const anthropic = protocol === "anthropic"
   if (
@@ -110,6 +110,7 @@ function request(input: ProbeInput, suffix: string, payload?: object, streamSign
           for await (const chunk of response) {
             bytes += chunk.length
             if (bytes > (streamSignal ? MAX_STREAM_BYTES : MAX_BYTES)) throw new ProbeError("服务响应过大")
+            observe?.(chunk)
             chunks.push(chunk)
           }
           const data = Buffer.concat(chunks).toString("utf8")
@@ -191,7 +192,7 @@ export async function listModels(input: ProbeInput): Promise<string[]> {
 
 // Pi supplies only the request body. Rebuild the target, headers and TLS connection
 // from the saved provider using the same pinned address policy as model probes.
-export async function requestModelStream(input: ProbeInput, body: object, signal: AbortSignal): Promise<Response> {
+export async function requestModelStream(input: ProbeInput, body: object, signal: AbortSignal, observe?: (chunk: Buffer) => void): Promise<Response> {
   const path = input.protocol === "anthropic" ? "/messages" : input.apiMode === "responses" ? "/responses" : "/chat/completions"
-  return await request(input, path, body, signal) as Response
+  return await request(input, path, body, signal, observe) as Response
 }

@@ -1,3 +1,4 @@
+import { readProfile } from "./telemetry.js"
 import { reasonText } from "./models.js"
 import type { DatabaseSync } from "node:sqlite"
 
@@ -133,11 +134,11 @@ export function trace(db: DatabaseSync, owner: number, ref: string, after: numbe
     matching: JSON.parse(String(steps ?? "[]")),
     payload: payload ? JSON.parse(String(payload)) : null,
     steps: rows.slice(0, 50).map(row => Object.assign(row, {
-      attempts: row.kind === "开始办理" ? db.prepare(`SELECT ordinal,role,started,elapsed,model,provider,
+      attempts: row.kind === "开始办理" ? db.prepare(`SELECT ordinal,role,started,elapsed,model,provider,profile,
         budget,input,output,reasoning,reason,coalesce(action,CASE WHEN EXISTS(
           SELECT 1 FROM smart_routing_runs WHERE id=? AND status='running') THEN '进行中' ELSE '已中断' END) action
         FROM sr_model_attempts WHERE step=? ORDER BY ordinal`).all(row.run!, row.seq!)
-        .map(a => ({ ...a, reason: reasonText(String(a.reason)) })) : undefined,
+        .map(a => ({ ...a, profile: readProfile(a.profile), reason: reasonText(String(a.reason)) })) : undefined,
     })),
     next: rows.length > 50 ? rows[49]!.seq : null,
   }

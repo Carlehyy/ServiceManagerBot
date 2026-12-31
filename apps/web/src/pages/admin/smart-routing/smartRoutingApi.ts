@@ -245,6 +245,10 @@ export type ActivityCounts = Record<Exclude<ItemFilter, 'all'>, number>
 export interface ItemOverview {
   decisions?: { id: string; title: string; source: string; agentName?: string; createdAt: number; urgent: boolean
     question?: string; recommendation?: string; summary: string }[]
+  analysis?: {
+    tier: number; total: number; firstPass: number; backup: number; escalated: number; failed: number
+    reported: number; meanReasoning: number | null; p50: number; p95: number
+  }[]
   intake?: { received: number; sources: number }
   asOf: number
   messages: number

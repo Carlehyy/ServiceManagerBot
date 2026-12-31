@@ -7,6 +7,7 @@ import { hashText, multiline, revisionSchema, RoutingError } from "./models.js"
 // Outside the ACP id alphabet. Never selectable as a delegate or direct rule target.
 export const PERSONAL = "@personal"
 export interface AttemptMetrics {
+  profile?: import("./telemetry.js").Profile
   model?: string
   provider?: string
   budget?: number

@@ -18,6 +18,10 @@ import { Timeline } from './Workbench'
 import { Pages, QueryState } from './LiveList'
 
 type ModelAttempt = {
+  profile?: {
+    tier?: number; signals?: string[]; urgent?: boolean; source?: string; effort?: string
+    firstByte?: number; firstText?: number; response?: number; validation?: number
+  }
   ordinal: number
   role: string
   model: string | null
@@ -32,6 +36,13 @@ type ModelAttempt = {
 }
 
 function Attempt({ attempt: a }: { attempt: ModelAttempt }) {
+  const p = a.profile
+  const timing = [
+    p?.firstByte != null && '首包 ' + p.firstByte + ' ms',
+    p?.firstText != null && '首段正文 ' + p.firstText + ' ms',
+    p?.response != null && '完整响应 ' + p.response + ' ms',
+    p?.validation != null && '校验 ' + p.validation + ' ms',
+  ].filter(Boolean)
   const detail = [
     a.elapsed != null && (a.elapsed / 1000).toFixed(1) + ' 秒',
     a.budget != null && '输出上限 ' + a.budget,
@@ -42,9 +53,15 @@ function Attempt({ attempt: a }: { attempt: ModelAttempt }) {
   return <div className="flex min-w-0 flex-col gap-1 wrap-anywhere">
     <div className="flex flex-wrap items-center gap-2">
       <Badge variant="outline">第 {a.ordinal} 次 · {a.role}</Badge>
+      {p?.tier && <Badge variant="outline">L{p.tier} · {['', '普通', '标准', '复杂'][p.tier]}</Badge>}
+      {p?.urgent && <Badge variant="warning-light">紧急</Badge>}
       <span>{[a.model, a.provider].filter(Boolean).join(' · ')}</span>
       <span className="font-medium">{a.action}</span>
     </div>
+    {p && <p className="text-xs text-muted-foreground">
+      {[p.effort && ('请求档位 ' + (p.effort === 'default' ? '默认' : p.effort)), p.source, p.signals?.join('、')].filter(Boolean).join(' · ')}
+    </p>}
+    {timing.length > 0 && <p className="text-xs text-muted-foreground tabular-nums">{timing.join(' · ')}</p>}
     {detail.length > 0 && <p className="text-xs text-muted-foreground">{detail.join(' · ')}</p>}
     {a.reason && <p>{a.reason}</p>}
   </div>

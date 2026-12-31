@@ -1570,3 +1570,71 @@ it("精简请示保留依据、取舍与批准范围，未核实的引用仍不�
     }
   }
 })
+
+it("推理升级受补试预算限制，紧急标志独立，统计按本人、首轮等级和完整用量聚合", async () => {
+  const seen: Array<number | undefined> = []
+  const w = world({personal: () => ({
+    id:"@personal", name:"助理", fingerprint:"model",
+    async infer(_prompt, _signal, _topic, _mode, metrics) {
+      seen.push(metrics?.profile?.tier)
+      metrics!.reasoning = 200
+      return {text: '{"action":"escalate","reasons":["authorization"]}'}
+    },
+    fallback:{id:"backup",async infer(_prompt, _signal, _topic, _mode, metrics) {
+      seen.push(metrics?.profile?.tier)
+      return {text:'{"action":"ask","reason":"请确认授权","options":["内部核对","暂缓"]}'}
+    }},
+  })})
+  enable(w, [])
+  w.store.saveAssistant(OWNER,{...w.store.assistant(OWNER), enabled:true, agentId:"@personal",
+    reminder:"first", urgentKeywords:"加急"})
+  const run=w.runtime.ingest(OWNER,{...event(),title:"加急整理清单"})
+  expect((await settle(w.store,run.id))?.status).toBe("completed")
+  expect(seen).toEqual([1,3,3])
+  const first=w.store.db.prepare("SELECT profile FROM sr_model_attempts WHERE ordinal=1").get()
+  expect(JSON.parse(String(first!.profile))).toMatchObject({tier:1,urgent:true})
+  const stats=()=>w.store.items.list(OWNER,1).overview.analysis
+  expect(stats()).toMatchObject([{tier:1,total:1,firstPass:0,escalated:1,backup:1,failed:0,reported:0,meanReasoning:null}])
+  expect(w.store.items.list(OTHER,1).overview.analysis).toEqual([])
+  w.store.db.exec("UPDATE sr_model_attempts SET reasoning=100 WHERE ordinal=3")
+  expect(stats()[0]).toMatchObject({reported:1,meanReasoning:500})
+  w.store.db.exec("UPDATE sr_model_attempts SET profile='{' WHERE ordinal=1")
+  expect(stats()).toEqual([])
+  expect(w.store.pendingCount(OWNER)).toBe(1)
+  expect(w.executor.calls).toHaveLength(0)
+})
+
+it.each(["限流","遗漏代价"])("内部方案比较遇到%s，保留本人决定边界且只发一次请示", async scenario => {
+  const seen: Array<boolean | undefined> = []
+  const ask = (cost:string) => JSON.stringify({
+    action:"ask", reason:"请复核发布窗口",
+    brief:{
+      question:"选择哪个安排？", whyYou:"资源取舍", recommendation:"先核对窗口", recommended:0, evidenceIds:["F1"],
+      options:["单独发版","随常规版本"].map(label=>({label, benefit:"完成修复", tradeoff:cost, scope:"回归通过后安排"})),
+    },
+  })
+  const w=world({personal:()=>({
+    id:"@personal", name:"助理", fingerprint:"active",
+    async infer(_prompt,_signal,_topic,_mode,metrics) {
+      seen.push(metrics?.profile?.comparison)
+      if(scenario==="限流") throw InferenceError.http(429)
+      return { text: ask(seen.length===1?"占用资源":"占用资源，其他项目顺延") }
+    },
+    fallback:{id:"backup", async infer(_prompt,_signal,_topic,_mode,metrics) {
+      seen.push(metrics?.profile?.comparison)
+      return {text:ask("其他项目顺延")}
+    }},
+  })})
+  enable(w,[])
+  w.store.saveAssistant(OWNER,{...w.store.assistant(OWNER),enabled:true,agentId:"@personal"})
+  const {id}=w.runtime.ingest(OWNER,{ ...event(),title:"发版计划",
+    body:"昨天 15:00 前请本人决定，单独发版会占用资源，其他项目顺延。也可以随常规版本，仅限内部决策。" })
+  expect((await settle(w.store,id))?.status).toBe("completed")
+  expect(seen).toEqual([true,scenario==="限流"])
+  expect(w.store.pendingCount(OWNER)).toBe(1)
+  const card=w.store.listAttention(OWNER,1).items[0]!
+  expect(card.summary).toContain("已过")
+  expect(card.brief?.evidence[0]?.quote).toContain("占用资源")
+  expect(card.brief?.options.every(o=>o.scope.includes("不授权执行或外发。须先复核窗口"))).toBe(true)
+  expect(w.executor.calls).toHaveLength(0)
+})

@@ -342,6 +342,25 @@ describe("事件受理与投递", () => {
     expect(second.nextAccepted([])?.id).toBe(queued.id)
   })
 
+  it("升级旧模型调用表不改写原决策卡，缺失的档位不参加统计", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "sr-attempts-"))
+    dirs.push(dir)
+    const file = path.join(dir, "routing.db")
+    const first = new SmartRoutingStore(file)
+    const { id } = accept(first)
+    first.startRun(id, "fp")
+    first.settle(id, { status: "decision", summary: "是否重新排期？", options: ["改期", "保留"] })
+    const original = first.listAttention(OWNER, 1).items[0]!
+    first.db.exec(`ALTER TABLE sr_model_attempts DROP COLUMN profile;
+      INSERT INTO sr_model_attempts(step,ordinal,role,elapsed,action)
+      SELECT seq,1,'主模型',1250,'完成' FROM sr_steps WHERE kind='开始办理'`)
+    first.close()
+    const next = open(file)
+    expect(next.listAttention(OWNER, 1).items[0]).toEqual(original)
+    expect(next.db.prepare("SELECT profile,elapsed FROM sr_model_attempts").get()).toEqual({profile:null,elapsed:1250})
+    expect(next.items.list(OWNER,1).overview.analysis).toEqual([])
+  })
+
   it("重开旧库时撤下已被同毫秒新消息覆盖的方案，后续重启不重复更换待办", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "sr-decision-"))
     dirs.push(dir)

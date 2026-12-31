@@ -6,6 +6,7 @@
  * - needed：普通完成不打扰，只在助手明确需要你处理、运行失败或排队超时时生成一条待办。
  * 首版没有任何出站消息：结果与待办都只在站内，助手不能借自动事件对外发言。
  */
+import { assess, checkComparison, limitComparison, missingTimeChoice, deadlineNote, escalation, evidenceMap, restoreEvidence, type Analysis } from "./analysis.js"
 import { z } from "zod"
 import { setTimeout as delay } from "node:timers/promises"
 import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
@@ -15,7 +16,7 @@ import { log } from "../logger.js"
 import { acpBinding, AcpRoutingExecutor, type RoutingExecutor, type RoutingStage } from "./executor.js"
 import { PERSONAL, type PersonalLead, type AttemptMetrics, type AssistantSettings } from "./assistant.js"
 import { DECISION_EXAMPLE, DECISION_GUIDANCE } from "./decision.js"
-import { dataLine, draftPrompt, optimizePrompt, parseOptimized, planPrompt, parseDraft, parsePlan, planNeedsRetry, type Plan } from "./intelligence.js"
+import { dataLine, draftPrompt, optimizePrompt, parseOptimized, planPrompt, parseDraft, parsePlan, planNeedsRetry, readPlan, type Plan } from "./intelligence.js"
 import { matchRoutingRule, routingTrace } from "./matcher.js"
 import {
   REASONS, RoutingError, eventDigest, parseRoutingOutcome, readReceipt,
@@ -346,7 +347,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
 
   // Only the personal model is tool-free. A retry must never replay a delegated action.
   async function inferPersonal(run: Pick<PendingRun, "event" | "phase" | "context" | "rule"> & { id?: string }, agent: PersonalLead,
-    prompt: string, signal: AbortSignal, principles: string, authorize: () => Worker, allowDraft = false) {
+    prompt: string, signal: AbortSignal, principles: string, authorize: () => Worker, allowDraft = false, analysis?: Analysis) {
     const history: Array<{ kind: string; text: string }> = JSON.parse(run.context || "[]")
     const source = [run.event.title, run.event.body, run.event.summary, JSON.stringify(run.event.data),
       ...history.filter(h => h.kind === "event" || h.kind === "answer").map(h => h.text),
@@ -356,23 +357,41 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       .replace(/(\d{1,2})[ \t　]*月[ \t　]*(\d{1,2})[ \t　]*日/gu, "$1月$2日")
       .match(/(?:今|明|昨|后|前)(?:天|日)?(?:凌晨|早上?|上午|中午|下午|傍晚|晚上?|夜)|(?:[01]?\d|2[0-3]):[0-5]\d|\d{1,2}月\d{1,2}日|(?:下下|上上|下|上|本|这)?(?:周|星期)[一二三四五六日天末]|\d+(?:\.\d+)?(?:%|万元|元)/gu) ?? []
     const allowed = new Set(facts(source))
-    const constraint = "\n草稿只用外部原文和本人决定已明确的事实。仅在本人要求说明原因而原文未提及时写原因待核实，不要自行补上事故类型、故障、服务中断等背景。选项和建议也不得自行提出减免比例、金额、具体日期或承诺。时间只可照录原消息与本人决定。未确认的时间写待确认，不改写相对日期或凭空补充时刻。历史安排和助手提议均不能作为事实依据。"
+    const constraint = analysis && !run.context && !allowDraft
+      ? "\n仅依据原文和处理原则，不自行提出比例、金额、日期、具体时刻或承诺。包括收益和代价在内，所有时间逐字照录原文，不能联想其他日期、星期或时段。未知写待核实。"
+      : "\n草稿只用外部原文和本人决定已明确的事实。仅在本人要求说明原因而原文未提及时写原因待核实，不要自行补上事故类型、故障、服务中断等背景。选项和建议也不得自行提出减免比例、金额、具体日期或承诺。时间只可照录原消息与本人决定。未确认的时间写待确认，不改写相对日期或凭空补充时刻。历史安排和助手提议均不能作为事实依据。"
+    const fragments = analysis ? evidenceMap(run.event) : undefined
     return inferToolFree(agent, prompt + constraint, signal, authorize, {
-      id: run.id, phase: run.phase, topic: run.event.title,
+      id: run.id, phase: run.phase, topic: run.event.title, analysis,
       review(text, last) {
+        if (fragments) {
+          try { text = restoreEvidence(text, fragments) }
+          catch { return { correction: "\n原文编号无效，只能选择本次实际存在的编号，不要同时提供 evidence 和 evidenceIds。" } }
+        }
         const draft = allowDraft ? readReceipt(text) : null
         if (allowDraft && (!last || run.id)) {
           if (draft?.status === "completed" && (!draft.evidence || draft.options))
             return { correction: "\n完成草稿必须提供可核对的业务依据。仅填写 status、summary、evidence。若资料不足请按原协议请示。" }
         }
         if (run.phase !== "execute" && draft?.status !== "completed" && planNeedsRetry(text)) return last && !run.id ? { text } : { correction: retryPlan }
+        if (analysis && !run.context) {
+          const plan = readPlan(text)
+          if (plan?.action === "ask") {
+            if (plan.brief && missingTimeChoice(run.event, plan.brief))
+              return { correction: "\n请在不同选项中逐字保留原文中的两个完整候选时段，不能删减或另选时间。" }
+            const issue = analysis.comparison && checkComparison(run.event, plan.brief)
+            if (issue) return { correction: "\n" + issue }
+          }
+        }
         if (run.phase === "execute" && (!last || run.id)) {
           const receipt = readReceipt(text)
           if (!receipt || receipt.evidence === "")
             return { correction: "\n上次回执格式或完成依据不符合要求。只根据原文和已确认的决定整理一条有效回执，summary 只放可直接使用的正文，不加栏目标签，evidence 单列能核对的业务事实，操作要求不能充当依据。不要添加新事实。上次内容仅供核对：" + dataLine(text.slice(0, 4000)) }
         }
-        if (facts(text).every(t => allowed.has(t))) return { text }
-        if (!last) return { correction: "\n上轮有无依据的时间、金额或比例，请删去推断，改为先核实或提请审批，重新按协议输出。" }
+        const unsupported = facts(text).filter(t => !allowed.has(t))
+        if (!unsupported.length) return { text }
+        if (!last) return { correction: "\n上轮有无依据的时间、金额或比例，请删去推断，改为先核实或提请审批，重新按协议输出。" +
+          (analysis ? "删去这些无依据的表达：" + dataLine([...new Set(unsupported)].slice(0, 8)) : "") }
         return { text: run.phase === "execute"
           ? JSON.stringify({ status: "blocked", summary: "无法核实时间或费用，请核对原消息并补充要求。" })
           : JSON.stringify({ action: "ask", reason: "助理提出的时间、金额或比例无法与原文核对。是否先整理已知事实？", options: ["仅整理已确认的事实", "列出需要核实的信息"] }) }
@@ -385,7 +404,8 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
   // The current member must still have the same primary and fallback
   // before any event data can be passed to the secondary model.
   async function inferToolFree(agent: PersonalLead, prompt: string, signal: AbortSignal, authorize: () => Worker,
-    job: { id?: string; phase: string; topic: string; review?: (text: string, last: boolean) => { text: string } | { correction: string } }) {
+    job: { id?: string; phase: PendingRun["phase"] | "draft" | "clarify"; topic: string; analysis?: Analysis; review?: (text: string, last: boolean) => { text: string } | { correction: string } }) {
+    let analysis = job.analysis
     let correction = ""
     let retryMode: "truncated" | "compact" | undefined
     let switched: "fallback_rate" | "fallback_busy" | "fallback_recovery" | undefined
@@ -405,22 +425,33 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       const remaining = limit - ordinal
       const timeout = job.id && remaining ? AbortSignal.timeout(Math.max(1, Math.floor((end - started) / (remaining + 1)))) : undefined
       const bounded = timeout ? AbortSignal.any([signal, timeout]) : signal
-      const metrics: AttemptMetrics = {}
+      const metrics: AttemptMetrics = job.id && job.phase !== "draft" && job.phase !== "clarify" ? { profile: { phase: job.phase,
+        tier: analysis?.tier, comparison: analysis?.comparison && (ordinal === 1 || (ordinal === 2 && switched === "fallback_rate")), signals: analysis?.signals, urgent: analysis?.urgent } } : {}
+      let returned: number | undefined
       const row = job.id && store.db.prepare(`INSERT INTO sr_model_attempts(step,ordinal,role,started)
         SELECT seq,?,?,? FROM sr_steps WHERE run=? AND kind='开始办理' RETURNING step`)
         .get(ordinal, switched ? "备用模型" : "主模型", started, job.id)
       const record = (action: string, reason?: ReasonCode) => {
         if (row) store.db.prepare(`UPDATE sr_model_attempts SET elapsed=?,model=?,provider=?,budget=?,input=?,output=?,
-          reasoning=?,reason=?,action=? WHERE step=? AND ordinal=?`).run(Math.max(0, Date.now() - started),
+          reasoning=?,reason=?,action=?,profile=? WHERE step=? AND ordinal=?`).run(Math.max(0, Date.now() - started),
           metrics.model ?? null, metrics.provider ?? null, metrics.budget ?? null, metrics.input ?? null,
-          metrics.output ?? null, metrics.reasoning ?? null, reason ?? null, action, row.step!, ordinal)
+          metrics.output ?? null, metrics.reasoning ?? null, reason ?? null, action, JSON.stringify({
+            ...metrics.profile, validation: returned === undefined ? undefined : Math.max(0, Date.now() - returned),
+          }), row.step!, ordinal)
       }
       let failure: unknown
       let fix: string | undefined
       try {
         const result = await model.infer(prompt + correction, bounded, job.topic, retryMode, metrics)
+        returned = Date.now()
         bounded.throwIfAborted()
         select()
+        if (analysis && (analysis.tier < 3 || analysis.comparison) && ordinal === 1 && escalation(result.text)) {
+          record("升级分析")
+          analysis = { ...analysis, comparison: false, tier: 3, signals: [...analysis.signals, "模型请求深入分析"] }
+          correction = "\n本轮已升级，核对约束、相互冲突的目标和审批边界。不要再次升级，依据不足请示本人。"
+          continue
+        }
         const reviewed = job.review?.(result.text, !remaining || !!switched) ?? result
         if ("text" in reviewed) {
           if (switched && job.id) store.recordFallback(job.id, switched)
@@ -452,15 +483,17 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
         throw failure
       } else if (fix) correction = fix
       else if (code === "model_output_limit" || code === "model_context_limit") {
+        const reasoningBound = metrics.reasoning !== undefined && metrics.output && metrics.reasoning >= metrics.output * 0.9
         if (job.id) retryMode = code === "model_output_limit" ? "truncated" : "compact"
         correction = "\n精简表述，保留必要字段和本人的限制。直接给出所选动作的完整 JSON，不复述推理过程。"
+          + (reasoningBound ? "上轮推理已耗尽大部分输出额度。只核对影响决定的关键事实与授权，合并重复分析，保留不同方案的代价。" : "")
           + (job.phase === "execute" ? "本人已经决定的事项只按批准范围给出结果。除非本人要求详细内容，优先用简短清单。" : "")
       } else if (!job.id) await delay(500, undefined, { signal })
     }
     throw new RoutingError(422, "invalid_plan", REASONS.invalid_plan)
   }
 
-  async function runAssistant(run: PendingRun, agent: Worker, prompt: string, signal: AbortSignal, allowDraft = false) {
+  async function runAssistant(run: PendingRun, agent: Worker, prompt: string, signal: AbortSignal, allowDraft = false, analysis?: Analysis) {
     // No token, prompt, tool output or partial response is retained. A model call
     // includes any permitted correction, and a first text chunk is never a receipt.
     const parts: string[] = []
@@ -473,7 +506,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     try {
       if ("infer" in agent) {
         const result = await inferPersonal(run, agent, prompt, signal, store.assistant(run.ownerId).principles,
-          () => assertAuthorized(run), allowDraft)
+          () => assertAuthorized(run), allowDraft, analysis)
         mark("模型回复")
         return result
       }
@@ -494,8 +527,13 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       recovery || run.rule?.action === "assistant"
         ? dataLine({ original: run.rule?.instruction, completion: run.rule?.completion, lastTask: run.instruction })
         : ""
+    const analysis = "infer" in agent ? {
+      ...assess(run.event, run.context, recovery, run.rule?.instruction), urgent: run.attention === "urgent",
+    } : undefined
+    const now = options.now?.() ?? Date.now()
+    const time = analysis ? deadlineNote(run.event, run.receivedAt ?? now, now) : ""
     const prompt =
-      planPrompt(run.event, profile.principles + decisionBoundary(profile), delegates, run.context, recovery) +
+      planPrompt(run.event, profile.principles + decisionBoundary(profile), delegates, run.context, recovery, analysis, time) +
       (goal ? "\n原工作目标及上轮安排（不得扩大授权）：" + goal : "")
     // Only the personal secretary may combine triage with a private written reply,
     // on the already registered task. Direct assignments and recovery keep their worker.
@@ -506,7 +544,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       "本人已答复。遵守处理原则和委派边界。若本人已明确要求起草、事实充分且应由你自行处理，优先在本轮直接交稿，用以下 completed 回执代替 handle。只写私稿，不能实施或发送。仍需请示、委派或不应起草时，沿用上面的动作。",
       ...writing,
     ].join("\n") : prompt
-    const result = await runAssistant(run, agent, request, signal, allowDraft)
+    const result = await runAssistant(run, agent, request, signal, allowDraft, analysis)
     const text = allowDraft ? scopedDraft(result.text, run) : result.text
     signal.throwIfAborted()
     assertAuthorized(run)
@@ -520,7 +558,17 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     }
     const plan = parsePlan(text, delegates, recovery)
     if (plan.action === "ignore") return store.planResult(run, "无需处理：" + plan.reason)
-    if (plan.action === "ask") return store.planResult(run, plan.reason, undefined, plan.options, plan.brief)
+    if (plan.action === "ask") {
+      const checked = analysis ? deadlineNote(run.event, run.receivedAt ?? now, options.now?.() ?? Date.now()) : ""
+      const note = checked.includes("已过") || checked.includes("待核实") ? checked + " " : ""
+      if (note && plan.brief && !plan.brief.recommendation.includes("截止时间已过")) {
+        const reminder = checked.includes("已过") ? "原截止时间已过，先复核现状。" : "请先核实时区与期限。"
+        if (plan.brief.recommendation.length + reminder.length <= 180)
+          plan.brief.recommendation = reminder + plan.brief.recommendation
+      }
+      const brief = analysis?.comparison && plan.brief ? limitComparison(plan.brief, !!note) : plan.brief
+      return store.planResult(run, note + plan.reason, undefined, plan.options, brief)
+    }
     const target = plan.action === "handle" ? agent : delegates.find(d => d.agentId === plan.agentId)!
     const agentId = plan.action === "handle" ? agent.id : plan.agentId
     const summary = plan.action === "handle" ? "超级助理自行处理" : "超级助理委派给「" + target.name + "」"

@@ -1,3 +1,4 @@
+import { tune } from "../smart-routing/analysis.js"
 import { events } from "../smart-routing/ledger.js"
 import {eventQuery} from "../smart-routing/eventQuery.js"
 import type { Projects } from "../admin/projects.js"
@@ -76,20 +77,28 @@ export function personalLead(baseDir: string, auth: AuthService, previewFetch?: 
         const data = prompt + "\n个人偏好：" + JSON.stringify(memory)
         // Leave room for the worker's message envelope. extractMethod also checks the serialized request.
         const maxTokens = 2 * DEFAULT_OUTPUT
-        const expand = retry === "truncated" && choice.m.maxTokens === undefined &&
+        const profile = metrics?.profile
+        const host = new URL(choice.p.endpoint).hostname
+        const configured = choice.m.reasoning ?? "auto"
+        const chat = choice.p.protocol === "openai" && choice.m.apiMode !== "responses"
+        const reasoning = profile?.tier && chat ? tune(host, choice.m.name, profile.tier, configured, profile.comparison) : configured
+        if (profile) profile.source = configured !== "auto" ? "成员指定" :
+          reasoning !== "auto" ? "事件策略" : "服务默认"
+        const adaptive = profile?.tier === 3 && reasoning !== "auto" && chat &&
+          tune(host, choice.m.name, 3, "auto") !== "auto"
+        const expand = (retry === "truncated" || adaptive) && choice.m.maxTokens === undefined &&
           estimate(JSON.stringify([system, data])) + maxTokens + 1024 <= chatParameters(choice.m).window
-        const current = expand ? { ...choice, m: { ...choice.m, maxTokens } } : choice
+        const current = { ...choice, m: { ...choice.m, reasoning, maxTokens: expand ? maxTokens : choice.m.maxTokens } }
         if (metrics) {
           const name = choice.m.name
           metrics.model = /^[\p{L}\d_.:+/-]{1,64}$/u.test(name) && !/sk-|[a-z0-9]{24}|:\/\//i.test(name)
             && (!choice.p.apiKey || !name.includes(choice.p.apiKey)) ? name : "自定义模型"
-          const host = new URL(choice.p.endpoint).hostname
           metrics.provider = host === "open.bigmodel.cn" ? "智谱" :
             host === "api.minimaxi.com" ? "MiniMax" : choice.p.protocol
           metrics.budget = chatParameters(current.m).output
         }
         const text = await extractMethod(current, system, data, signal, previewFetch, "处理事件中枢事项",
-          undefined, metrics ? stream => collectUsage(stream, metrics) : undefined)
+          undefined, metrics ? stream => collectUsage(stream, metrics) : undefined, metrics?.profile)
         return { text }
       }
       return {

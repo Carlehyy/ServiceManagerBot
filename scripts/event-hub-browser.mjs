@@ -269,6 +269,14 @@ try {
       await record.getByText(/输出上限 8192/).first().waitFor()
       await record.getByText('停止', { exact: true }).first().waitFor()
       assert(await record.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+      await record.getByText(/请求档位.*服务默认/).first().waitFor()
+      await record.getByText(/完整响应/).first().waitFor()
+      await page.keyboard.press('Escape')
+      await open('#overview')
+      await click('处理统计')
+      await page.getByText('助理分析 · 近 24 小时').waitFor()
+      await page.getByText(/首次通过.*未通过/).first().waitFor()
+      assert(await page.getByRole('dialog').first().evaluate(el => el.scrollWidth <= el.clientWidth + 1))
       console.log('length -> assistance -> manual reanalysis -> same history, desktop/mobile light/dark PASS')
       return
     }

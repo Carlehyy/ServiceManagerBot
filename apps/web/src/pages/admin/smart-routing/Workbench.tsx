@@ -294,6 +294,15 @@ export function Workbench({ view, onCount, go }: {
         </DialogHeader>
         <div className="-mx-1 flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain px-1 py-1">
           <RoutingOverview overview={overview} select={fromStats} />
+          {!!overview.analysis?.length && <Frame dense spacing="sm">
+            <FrameHeader><FrameTitle>助理分析 · 近 24 小时</FrameTitle></FrameHeader>
+            {overview.analysis.map(g => <FramePanel key={g.tier} className="flex flex-wrap items-center gap-2 tabular-nums">
+              <Badge variant="outline">L{g.tier} · {['', '普通', '标准', '复杂'][g.tier]}</Badge>
+              <span>{g.total} 轮 · 首次通过 {g.firstPass} · 升级 {g.escalated} · 切换备用 {g.backup} · 未通过 {g.failed}</span>
+              <span className="text-xs text-muted-foreground">中位 {(g.p50 / 1000).toFixed(1)} 秒 · P95 {(g.p95 / 1000).toFixed(1)} 秒</span>
+              {g.meanReasoning != null && <span className="text-xs text-muted-foreground">平均推理 {g.meanReasoning} tokens（{g.reported} 轮有完整用量）</span>}
+            </FramePanel>)}
+          </Frame>}
           <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
             <RoutingActivity overview={overview} refresh={refresh} showRuns={() => go('runs')} showItems={() => fromStats('all')} />
             <div className="flex min-w-0 flex-col gap-4">

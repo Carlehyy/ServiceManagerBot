@@ -116,6 +116,7 @@ export interface AttentionView { excerpt?: string; reanalyze?:boolean; retry?:bo
 export interface PendingRun {
   itemId: string
   ticket?: import("../admin/event-tasks.js").Ticket
+  receivedAt?: number
   phase: "plan" | "execute" | "recover"
   assistantRevision: string | null
   instruction: string | null
@@ -243,6 +244,9 @@ export class SmartRoutingStore {
           step INTEGER REFERENCES sr_steps(seq) ON DELETE CASCADE, ordinal INTEGER, role TEXT,
           started INTEGER, elapsed INTEGER, model TEXT, provider TEXT, budget INTEGER, input INTEGER,
           output INTEGER, reasoning INTEGER, reason TEXT, action TEXT, PRIMARY KEY(step,ordinal))`)
+        if (!this.db.prepare("PRAGMA table_info(sr_model_attempts)").all().some(c => c.name === "profile"))
+          this.db.exec("ALTER TABLE sr_model_attempts ADD COLUMN profile TEXT")
+        this.db.exec("CREATE INDEX IF NOT EXISTS sr_steps_owner_kind_at ON sr_steps(owner,kind,at)")
         this.db.exec(`CREATE TABLE IF NOT EXISTS sr_step_answers(
           step INTEGER PRIMARY KEY REFERENCES sr_steps(seq) ON DELETE CASCADE,
           history INTEGER REFERENCES sr_history(seq) ON DELETE CASCADE)`)
@@ -870,7 +874,7 @@ export class SmartRoutingStore {
     const row = statement(
       this.db,
       `SELECT r.item_id, r.rule_json, r.id, r.owner_id, r.agent_id, r.attention,
-      r.rule_name, r.rule_revision, e.payload_json, i.key_id, c.phase, c.revision AS assistant_revision,
+      r.rule_name, r.rule_revision, e.payload_json, e.received_at, i.key_id, c.phase, c.revision AS assistant_revision,
       c.instruction, c.supervisor_id,
       CASE WHEN c.phase='execute' THEN c.worker_fingerprint
         WHEN c.item_id IS NOT NULL THEN c.supervisor_fingerprint ELSE i.fingerprint END AS fingerprint
@@ -902,6 +906,7 @@ export class SmartRoutingStore {
       ownerId: Number(row.owner_id),
       agentId: String(row.agent_id),
       attention: row.attention as AttentionPolicy,
+      receivedAt: Number(row.received_at),
       phase: (row.phase ?? "execute") as PendingRun["phase"],
       assistantRevision: text(row.assistant_revision),
       instruction: text(row.instruction),
