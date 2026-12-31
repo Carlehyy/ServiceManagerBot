@@ -1,6 +1,7 @@
 import { lazy, type ComponentType, type ElementType, type LazyExoticComponent } from 'react'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { Button } from '@/components/ui/button'
+import { MOBILE_LOGIN } from '@/lib/mobile-access'
 import { normalizeRoute, type RoutePath } from '@/lib/router'
 
 /** 已发起过的预取：同一加载函数只预取一次；预取失败则允许下次再试。 */
@@ -85,11 +86,11 @@ for (const path of Object.keys(routeChunks) as RoutePath[]) ROUTE_PAGES[path] = 
 /** 只下载某个路由的分包，不渲染：用于侧栏悬停、聚焦这类“即将进入”的时机。 */
 export const prefetchRoute = routePrefetch(routeChunks)
 
-/**
- * 身份确认前就把当前地址对应的页面分包和侧栏分包并行拉下来：
- * 已有会话时省掉等登录态的那一轮；需要登录时，正好在用户输入账号期间把登录后要用的代码备好。
- */
-export function prefetchWorkspaceChunks(pathname: string): void {
+type Connection = { saveData?: boolean; effectiveType?: string }
+
+/** 只在登录表单开始输入后预热。扫码完成前没有目标页，节流网络直接等实际导航。 */
+export function prefetchWorkspaceChunks(pathname: string, connection = (navigator as Navigator & { connection?: Connection }).connection): void {
+  if (pathname === MOBILE_LOGIN || connection?.saveData || connection?.effectiveType === 'slow-2g' || connection?.effectiveType === '2g') return
   prefetchRoute(normalizeRoute(pathname))
   sidebarChunk.prefetch()
 }

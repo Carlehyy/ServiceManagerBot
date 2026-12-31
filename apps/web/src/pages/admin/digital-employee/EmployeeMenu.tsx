@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
@@ -12,8 +12,12 @@ import { Button } from '@/components/ui/button'
 import { botApi } from '@/lib/botApi'
 import { api } from '@/lib/api'
 import type { AcpWorkspaceView } from '../users/acpWorkspace'
-import { AcpWorkspaceProvider, AssistantShortcut } from '../users/AcpWorkspacePanels'
+import { Spinner } from '@/components/spinner'
 import { DIGITAL_EMPLOYEE_PATH, type DigitalEmployeeAgent } from './digitalEmployeeApi'
+
+// 只有打开管理弹窗时才加载助手管理模块，名册和聊天不依赖它。
+const AcpWorkspaceProvider = lazy(() => import('../users/AcpWorkspacePanels').then(m => ({ default: m.AcpWorkspaceProvider })))
+const AssistantShortcut = lazy(() => import('../users/AcpWorkspacePanels').then(m => ({ default: m.AssistantShortcut })))
 
 type Action = 'enable' | 'disable' | 'delete' | 'create'
 export function AgentMenu({ agent, children, create, reload, edit, archives, target, groups = [] }: {
@@ -86,12 +90,14 @@ export function AgentMenu({ agent, children, create, reload, edit, archives, tar
         </form>
       </DialogContent>
     </Dialog>}
-    {dialog && <AcpWorkspaceProvider workspace={dialog.workspace} disabled={false} onChange={async () => {
-      const workspace = await read()
-      setDialog(current => current && { ...current, workspace })
-      reload()
-    }}>
-      <AssistantShortcut agentId={agent?.id ?? ''} action={dialog.action} close={() => { setDialog(undefined); reload() }} />
-    </AcpWorkspaceProvider>}
+    {dialog && <Suspense fallback={<Spinner className="fixed left-1/2 top-1/2" aria-label="正在加载助手管理" />}>
+      <AcpWorkspaceProvider workspace={dialog.workspace} disabled={false} onChange={async () => {
+        const workspace = await read()
+        setDialog(current => current && { ...current, workspace })
+        reload()
+      }}>
+        <AssistantShortcut agentId={agent?.id ?? ''} action={dialog.action} close={() => { setDialog(undefined); reload() }} />
+      </AcpWorkspaceProvider>
+    </Suspense>}
   </>
 }
