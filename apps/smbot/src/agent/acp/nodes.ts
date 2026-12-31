@@ -20,6 +20,8 @@ const waitArray = new Int32Array(new SharedArrayBuffer(4))
 const NODES_CORRUPT = "节点登记文件（acp-nodes.json）已损坏"
 
 export interface AcpNodeRecord {
+  /** Only the enrollment that the owner explicitly authorized. */
+  assistantControl?: true
   nodeId: string
   ownerId: number
   hostId: string
@@ -57,6 +59,7 @@ function short(value: unknown, max: number): value is string {
 
 function parseNode(value: unknown): AcpNodeRecord {
   if (!isRecord(value)) throw new Error("节点记录无效")
+  if (value.assistantControl !== undefined && value.assistantControl !== true) throw new Error("节点授权无效")
   if (!short(value.nodeId, 64) || !short(value.hostId, 64) || !/^[0-9a-f]{64}$/.test(String(value.tokenHash))) throw new Error("节点记录无效")
   if (!Number.isSafeInteger(value.ownerId) || (value.ownerId as number) < 1) throw new Error("节点记录无效")
   if (!Number.isSafeInteger(value.generation) || (value.generation as number) < 1 || typeof value.revoked !== "boolean") throw new Error("节点记录无效")
@@ -159,11 +162,12 @@ export class AcpNodeStore {
   }
 
   /** 首次配对：新节点、代次 1。 */
-  create(input: { ownerId: number; hostId: string }): { node: AcpNodeRecord; token: string } {
+  create(input: { ownerId: number; hostId: string; assistantControl?: true }): { node: AcpNodeRecord; token: string } {
     this.assertWritable()
     if (this.doc.nodes.some(node => node.hostId === input.hostId)) throw new Error("该主机已有节点登记")
     const token = randomBytes(TOKEN_BYTES).toString("base64url")
     const node: AcpNodeRecord = {
+      ...(input.assistantControl === true ? { assistantControl: true as const } : {}),
       nodeId: randomBytes(9).toString("base64url"), ownerId: input.ownerId, hostId: input.hostId, generation: 1,
       tokenHash: createHash("sha256").update(token, "utf8").digest("hex"), revoked: false,
       createdAt: (this.options.now?.() ?? new Date()).toISOString(),
@@ -183,6 +187,7 @@ export class AcpNodeStore {
       ...this.doc.nodes[index]!, generation: this.doc.nodes[index]!.generation + 1,
       tokenHash: createHash("sha256").update(token, "utf8").digest("hex"), revoked: false,
     }
+    delete next.assistantControl
     this.doc.nodes[index] = next
     this.save()
     return { node: next, token }
@@ -291,6 +296,7 @@ export interface AcpPairing {
   ownerId: number
   /** 主机记录的 ID：新电脑在生成配对码时就分配，配对成功后才写进工作区。 */
   hostId: string
+  assistantControl?: true
   /** 新电脑的名称；重新配对时为 null。 */
   name: string | null
   expiresAt: number

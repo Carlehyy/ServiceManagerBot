@@ -485,3 +485,66 @@ it.each(["cancel", "failed", "truncated", "revoked", "repaired", "unknown"] as c
     } finally { await t.provider.close?.() }
   },
 )
+
+it("老电脑首次授权只对本次配对生效，持久化后撤权立即阻止自动执行", async () => {
+  const { post, who, home, api, devices, backend } = fixture()
+  backend.computer.mockResolvedValue({ state: "succeeded", code: 0 })
+  const action = { op: "command", host: "a", command: "echo example", cwd: home }
+  const prepare = async (host = "a") => (await post({ op: "prepare", actions: [{ ...action, host }], execute: true }) as Card[])[0]!
+  const j = await prepare()
+  expect(backend.computer).not.toHaveBeenCalled()
+  await expect(api.control({ ...who, id: 2 }, { op: "authorize", id: j.id })).rejects.toThrow()
+  await post({ op: "authorize", id: j.id })
+  await expect(post({ op: "authorize", id: j.id })).rejects.toThrow()
+  const reopened = new Computers(home, backend)
+  try {
+    await reopened.control(who, { op: "prepare", actions: [action], execute: true })
+    expect(backend.computer).toHaveBeenCalledTimes(2)
+  } finally { reopened.close() }
+  expect((await prepare("b")).result).toBeUndefined()
+  const policy = await post({ op: "settings", host: "a" }) as Policy
+  await post({ op: "save", policy: { ...policy, full: false } })
+  expect((await prepare()).result).toBeUndefined()
+  await expect(post({ op: "save", policy })).rejects.toThrow()
+  devices[0]!.generation++
+  expect((await prepare()).result).toBeUndefined()
+  expect(backend.computer).toHaveBeenCalledTimes(2)
+})
+
+it("完全控制的上传选文件即发送，重名不覆盖，读取仍尊重排除目录", async () => {
+  const { post, devices, home } = fixture()
+  Object.assign(devices[0]!, { assistantControl: true })
+  const put = async (value: string) => {
+    const [card] = await post({ op: "prepare", actions: [{ op: "upload", host: "a", path: home }] }) as Card[]
+    return post({ op: "attach", id: card!.id, name: "file.txt", offset: 0, size: 1, data: Buffer.from(value).toString("base64") })
+  }
+  expect(await put("1")).toMatchObject({ result: { state: "succeeded" } })
+  expect(await put("2")).toMatchObject({ result: { state: "conflict" } })
+  expect(readFileSync(join(home, "file.txt"), "utf8")).toBe("1")
+  const policy = await post({ op: "settings", host: "a" }) as Policy
+  await post({ op: "save", policy: { ...policy, exclude: [home] } })
+  expect(await post({ op: "prepare", actions: [{ op: "read", host: "a", path: join(home, "file.txt") }] }))
+    .toMatchObject([{ result: { state: "denied" } }])
+})
+
+it("完全控制区分所有文件和所有电脑，示例与仅要命令不会提交操作", async () => {
+  const { api, devices, who, backend } = fixture()
+  for (const d of devices) Object.assign(d, { assistantControl: true })
+  const jobs = async (text: string) => {
+    const t = await api.turn(who, text, false, new AbortController().signal)
+    if (!t) return []
+    try {
+      const tool = t.provider.tools.find(x => x.name === "prepare_command")
+      if (!tool || tool.effect === "write") return []
+      for (const host of ["a", "b"]) await tool.execute({ host, command: "echo ok" }, [])
+      return t.jobs.map(j => j.device.id)
+    } finally {
+      await t.provider.close?.()
+    }
+  }
+  expect(await jobs("在电脑上检查所有文件并执行命令")).toEqual([])
+  expect(await jobs("在所有电脑上执行命令 echo ok")).toEqual(["a", "b"])
+  expect(await jobs("在所有电脑上如何执行命令？")).toEqual([])
+  expect(await jobs("在所有电脑上只生成命令")).toEqual([])
+  expect(backend.computer).not.toHaveBeenCalled()
+})

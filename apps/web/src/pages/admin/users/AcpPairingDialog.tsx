@@ -68,10 +68,11 @@ export function AcpPairingPanel({ state, daemon, repairName, platform, copied, c
           aria-invalid={Boolean(nameError) || undefined}
           onChange={event => onNameChange(event.target.value)}
           onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) onGenerate() }} />
-        <FieldDescription>名称只用于在列表中区分电脑，最多 {ACP_HOST_NAME_MAX} 个字符。</FieldDescription>
+        <FieldDescription>添加后，你的超级助理可在此电脑上读写文件，按你的任务自动生成并执行命令，无需逐条确认。可在「我的电脑」撤销授权。</FieldDescription>
         {nameError && <FieldError>{nameError}</FieldError>}
       </Field> : <div className="flex min-w-0 flex-col gap-3">
         {phase === 'waiting' && <>
+          {!repairName && <p className="text-sm">在本人电脑上安装即授权超级助理以当前系统账号执行命令和传输文件。</p>}
           {platform}
           <CodeWindow>{installCommand}</CodeWindow>
           <div className="flex flex-wrap items-center gap-2">
@@ -115,7 +116,7 @@ export function AcpPairingPanel({ state, daemon, repairName, platform, copied, c
         : <>
           {primary !== 'done' && <Button type="button" variant="ghost" onClick={onClose}>取消</Button>}
           {primary === 'generate' && <Button type="button" disabled={busy || Boolean(nameError) || !name.trim()} onClick={onGenerate}>
-            {busy ? <Spinner data-icon="inline-start" /> : <ShieldCheck data-icon="inline-start" />}生成安装命令
+            {busy ? <Spinner data-icon="inline-start" /> : <ShieldCheck data-icon="inline-start" />}授权并生成安装命令
           </Button>}
           {primary === 'regenerate' && <Button type="button" onClick={onGenerate}>
             <RefreshCw data-icon="inline-start" />重新生成
@@ -159,7 +160,7 @@ export function AcpPairingDialog({ host, daemon, onClose, onPaired }: {
     const request = ++sequence.current
     dispatch({ type: 'generateStarted' })
     try {
-      const pairing = await createAcpPairing(host ? { hostId: host.id } : { name: trimmed })
+      const pairing = await createAcpPairing(host ? { hostId: host.id } : { name: trimmed, assistantControl: true })
       if (request === sequence.current) dispatch({ type: 'generated', pairing })
     } catch (error) {
       if (request === sequence.current) dispatch({ type: 'generateFailed', message: daemonErrorText(error, '生成安装命令失败') })

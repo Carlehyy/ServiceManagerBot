@@ -632,3 +632,20 @@ it("电脑遥测只接受本人或管理员读取，刷新拒绝自选方法，�
   expect(response.headers["cache-control"]).toBe("no-store")
   expect(response.json().overview).toMatchObject({ state: "unsupported", connection: { transport: "websocket" }, gaps: 0, commands: [] })
 })
+
+it("只有机主明确的新增配对授权生效，旧请求与重新配对不继承", async () => {
+  const w = await setup()
+  const api = w.daemon!.service
+  const first = await w.post(w.member, pairingUrl, { name: "办公机", assistantControl: true })
+  expect(first.statusCode).toBe(200)
+  const { hostId, pairingCode } = first.json()
+  expect(api.nodes.byHost(hostId)).toBeUndefined()
+  await w.connect(pairingCode, { computerName: "MY-PC" })
+  await waitUntil(() => api.pairingStatus(pairingCode).state === "paired")
+  expect(api.personalComputers(w.memberId).find(d => d.id === hostId)).toMatchObject({ assistantControl: true })
+  expect((await w.post(w.admin, pairingUrl, { hostId, assistantControl: true })).statusCode).not.toBe(200)
+  const repair = (await w.post(w.admin, pairingUrl, { hostId })).json()
+  await w.connect(repair.pairingCode, { computerName: "MY-PC" })
+  await waitUntil(() => api.pairingStatus(repair.pairingCode).state === "paired")
+  expect(api.personalComputers(w.memberId).find(d => d.id === hostId)?.assistantControl).not.toBe(true)
+})

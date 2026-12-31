@@ -401,7 +401,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
 
   // ----- 配对 -----------------------------------------------------------------
 
-  createPairing(ownerId: number, input: { name?: unknown; hostId?: unknown }): AcpPairingView {
+  createPairing(ownerId: number, input: { name?: unknown; hostId?: unknown; assistantControl?: unknown }): AcpPairingView {
     if (this.hub === null || this.listen === null) throw new AcpDaemonError(503, "daemon_disabled", DISABLED)
     // 节点登记文件损坏时无法登记新节点：明确不可用，不生成一条注定配对失败的命令。
     if (this.nodes.corruptReason !== null) throw new AcpDaemonError(503, "daemon_disabled", NODES_CORRUPT)
@@ -415,6 +415,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
         pairing = this.pairings.create(ownerId, { hostId: input.hostId })
       } else {
         pairing = this.pairings.create(ownerId, { name: hostName(input.name) })
+        if (input.assistantControl === true) pairing.assistantControl = true
       }
     } catch (error) {
       if (error instanceof AcpDaemonError) throw error
@@ -489,7 +490,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
         })
         const result = commitWorkspace(this.options.registry.configDir, next, undefined, this.options.secrets)
         if (!result.ok) throw new Error(`工作区提交失败 ${result.error}`)
-        ;({ node: record, token } = this.nodes.create({ ownerId: pairing.ownerId, hostId: pairing.hostId }))
+        ;({ node: record, token } = this.nodes.create({ ownerId: pairing.ownerId, hostId: pairing.hostId, assistantControl: pairing.assistantControl }))
       }
       this.pairings.finish(code)
       this.options.registry.catalog()
@@ -676,6 +677,7 @@ export class AcpDaemonService implements AcpDaemonChannel {
       const valid = node && !node.revoked && node.ownerId === owner
       const status = valid ? this.hub?.nodeStatus(node.nodeId) : undefined
       return { id: h.id, name: h.name, os: h.os, generation: valid ? node.generation : 0,
+        ...(valid && node.generation === 1 && node.assistantControl ? { assistantControl: true as const } : {}),
         pairing: valid ? createHash("sha256").update(node.nodeId).digest("hex") : "",
         state: !valid ? "revoked" : !status?.online ? "offline" : status.hello?.computersV1 ? "online" : "upgrade" }
     })

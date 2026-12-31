@@ -56,12 +56,15 @@ export function registerAcpDaemonRoutes(app: FastifyInstance, deps: AdminDeps): 
     if (!access.ok) return reject(access.status, access.error)
     const { operator } = access
     if (!service) return reject(503, DISABLED)
-    const input = bodyOf(req, ["name", "hostId"])
+    const input = bodyOf(req, ["name", "hostId", "assistantControl"])
     if (!input || (typeof input.hostId !== "string" && typeof input.name !== "string")) return reject(400, "请填写电脑名称，或选择要重新配对的电脑")
     const target = typeof input.hostId === "string" ? host(operator, input.hostId) : null
     if (typeof input.hostId === "string" && !target) return reject(404, NO_HOST)
     const ownerId = target?.ownerId ?? creationOwner(operator, deps)
     if (ownerId === null) return reject(403, OWNER_UNRESOLVED)
+    if (input.assistantControl !== undefined &&
+        (input.assistantControl !== true || input.hostId !== undefined || operator.userId !== ownerId || req.adminBearer))
+      return reject(400, "只有机主在添加新电脑时可以授权超级助理")
     let pairing
     try {
       pairing = service.createPairing(ownerId, input)
@@ -69,7 +72,7 @@ export function registerAcpDaemonRoutes(app: FastifyInstance, deps: AdminDeps): 
       if (error instanceof AcpDaemonError) return reject(error.status, error.message, error.code)
       throw error
     }
-    audit(operator.label, "acp-host-pairing", true, target ? `重新配对 ${target.id}` : "新电脑")
+    audit(operator.label, "acp-host-pairing", true, target ? `重新配对 ${target.id}` : input.assistantControl ? "新电脑（授权超级助理）" : "新电脑")
     return { ok: true, ...pairing }
   })
 
