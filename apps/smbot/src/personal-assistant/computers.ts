@@ -467,14 +467,27 @@ export class Computers {
     return this.view(j)
   }
   async turn(w: Who, text: string, readOnly: boolean, signal: AbortSignal) {
-    const request = requestedClauses(commandText(text))
+    // Keep quotes opaque to intent detection. Only an explicit device position
+    // can contribute a literal name, and only if the clause survives filtering.
+    const quoted: string[] = []
+    const masked = commandText(text.replaceAll("\0", " "), (quote, offset) => {
+      if (!/(?:在|从|到|向|给|对|电脑|主机)\s*$/u.test(text.slice(0, offset))) return "◇"
+      quoted.push(quote.slice(1, -1).trim())
+      return "\0" + quoted.length + "\0"
+    })
+    const allowed = requestedClauses(masked)
+    const targets = new Set<string>()
+    const request = allowed.replace(/\x00(\d+)\x00/gu, (_, n: string) => {
+      targets.add(quoted[Number(n) - 1]!)
+      return "◇"
+    })
     if (/(?:不要|别|禁止|无需|请勿)(?:再|去)?(?:操作|访问|连接|使用|控制|查看)(?:我的|这台)?电脑/u.test(text)) return
     if (!/(电脑|远程主机|macbook|windows|macos|daemon|远程命令|执行|运行|上传|下载|取回|目录|命令结果)/iu.test(request))
       return
     const devices = this.devices(w)
     if (
       !/(电脑|远程主机|macbook|windows|macos|daemon|远程命令)/iu.test(request) &&
-      !devices.some((d) => request.includes(d.name))
+      !devices.some((d) => request.includes(d.name) || targets.has(d.name) || targets.has(d.id))
     )
       return
     if (
@@ -483,8 +496,10 @@ export class Computers {
       )
     )
       return
+    const byId = (d: Device) => request.includes(d.id) || targets.has(d.id)
     const matches = (d: Device) =>
-      request.includes(d.id) || (request.includes(d.name) && devices.filter((x) => x.name === d.name).length === 1)
+      byId(d) ||
+      ((request.includes(d.name) || targets.has(d.name)) && devices.filter((x) => x.name === d.name).length === 1)
     const named = devices.filter(matches)
     // Never infer a preview target from previous messages or the default computer.
     const target = named.length === 1 && named[0]?.state === "online" ? named[0] : undefined
@@ -504,6 +519,7 @@ export class Computers {
     const permitted = (d: Device) =>
       matches(d) ||
       (!named.length &&
+        !targets.size &&
         (devices.length === 1 ||
           /(所有|全部|每台|各台|每一台)/u.test(request) ||
           (devices.length === 2 && /两台/u.test(request))))
@@ -576,7 +592,7 @@ export class Computers {
         const d = devices.find((d) => d.id === a.data.host)
         if (!d || !permitted(d)) return "请用户指定电脑编号"
         if (
-          !request.includes(d.id) &&
+          !byId(d) &&
           devices.some((x) => x.id !== d.id && x.name === d.name) &&
           !/(所有|全部|每台|两台)/u.test(request)
         )

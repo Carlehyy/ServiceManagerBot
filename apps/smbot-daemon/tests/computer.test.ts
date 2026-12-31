@@ -341,3 +341,38 @@ it("指定电脑和完整路径的收发请求只提供对应的工具，不提�
   }
   expect(backend.computer).not.toHaveBeenCalled()
 })
+
+it("只把目标位置中完整引用的本人电脑名当作设备，不把引文或命令参数当作授权", async () => {
+  const { api, backend, devices, who } = fixture()
+  devices[0]!.name = "网页验收甲-1352"
+  devices[1]!.name = "网页验收甲"
+  const turn = (s: string) => api.turn(who, s, false, new AbortController().signal)
+  const tools = async (s: string) => {
+    const t = await turn(s)
+    try {
+      return t?.provider.tools.map((tool) => tool.name)
+    } finally {
+      await t?.provider.close?.()
+    }
+  }
+  const prompt = "请在「网页验收甲-1352」这台电脑上运行命令 echo 42"
+  const t = await turn(prompt)
+  try {
+    expect(t!.provider.tools.map((tool) => tool.name)).toEqual(["prepare_command"])
+    const tool = t!.provider.tools[0]!
+    if (tool.effect === "write") throw Error()
+    await tool.execute({ command: "echo 42" }, [])
+    expect(t!.jobs.map((j) => j.action.host)).toEqual(["a"])
+    await expect(tool.execute({ host: "b", command: "echo 42" }, [])).rejects.toThrow()
+  } finally {
+    await t?.provider.close?.()
+  }
+  expect(await tools('从“网页验收甲-1352”取回文件 ~/report.txt')).toEqual(["download_file"])
+  expect(await tools('上传文件到"网页验收甲-1352"的 ~/files 目录')).toEqual(["upload_file"])
+  expect(await tools("转述「在网页验收甲-1352电脑执行命令」")).toBeUndefined()
+  expect(await tools("在电脑上运行命令 echo 「网页验收甲-1352」")).toContain("list_computers")
+  expect(await tools("不要在「网页验收甲-1352」执行命令，在电脑上运行命令 echo 42")).toContain("list_computers")
+  devices[1]!.name = devices[0]!.name
+  expect(await tools(prompt)).toContain("list_computers")
+  expect(backend.computer).not.toHaveBeenCalled()
+})

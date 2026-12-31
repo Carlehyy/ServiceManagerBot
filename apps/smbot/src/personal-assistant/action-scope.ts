@@ -1,7 +1,7 @@
 // Only the member's own words can grant an action. A quoted ticket, a tool
 // result and an earlier assistant suggestion are never a grant.
-export function commandText(text: string) {
-  return text.replace(/「[^」]*」|“[^”]*”|"[^"]*"|『[^』]*』|《[^》]*》|‘[^’]*’|\x60[^\x60]*\x60/gu, "◇")
+export function commandText(text: string, mask: (quote: string, offset: number) => string = () => "◇") {
+  return text.replace(/「[^」]*」|“[^”]*”|"[^"]*"|『[^』]*』|《[^》]*》|‘[^’]*’|\x60[^\x60]*\x60/gu, mask)
 }
 
 type Scope = "normal" | "none" | "read" | "update_task_progress" | "create_project" | "create_task"
