@@ -1,132 +1,194 @@
 import type { CatPose } from '@/lib/assistantCat'
 
+const ink = 'var(--cat-ink)'
+const gold = 'var(--cat-gold)'
+const cream = 'var(--cat-cream)'
+const shade = 'var(--cat-shade)'
+const blush = 'var(--cat-blush)'
+
+function Tail({ pose }: { pose: CatPose }) {
+  if (pose === 'loaf' || pose === 'nap') return <g className="cat-wrap">
+    <path d="M92 58C112 60 118 79 105 86Q98 91 83 90L51 89C40 89 41 77 51 77L83 78Q98 78 92 58" />
+    <path fill={shade} stroke="none" d="M99 62Q103 67 100 72L94 70L93 59ZM110 74Q111 77 108 81L100 78Q103 76 102 72ZM96 78Q100 82 99 87L92 89Q94 83 90 79ZM80 79Q84 84 81 89H74Q78 84 73 79Z" />
+    <path fill={cream} stroke="none" d="M58 78Q54 83 58 88H51C42 88 43 78 51 78Z" />
+  </g>
+  if (pose === 'gift' || pose === 'greet') return <g className="cat-tail-up">
+    <path d="M84 67C105 61 87 32 101 19C114 7 125 24 116 29Q113 31 108 28C103 41 118 74 90 81Z" />
+    <path fill={shade} stroke="none" d="M112 16Q107 19 109 27Q114 31 117 26Q120 20 112 16M97 29Q101 26 107 30L106 36Q101 33 96 36ZM96 43Q103 39 107 43L108 50Q102 47 96 51ZM95 58Q102 54 108 58L106 65Q101 61 93 64Z" />
+  </g>
+  return <g className="assistant-tail">
+    <path d="M77 69Q99 68 96 50C92 32 114 31 115 46Q119 81 85 81Z" />
+    <path fill={shade} stroke="none" d="M97 49C94 34 113 32 114 47Q107 43 97 49M97 54Q105 49 114 52L113 58Q106 55 96 60M94 65Q102 61 111 64L107 70Q101 67 91 70" />
+  </g>
+}
+
+/** The toe lines move with the pad. The chest behind them has no second pair of front feet. */
+function Paws({ kneading }: { kneading: boolean }) {
+  return <>
+    <g className={kneading ? 'cat-knead' : undefined} fill={cream}>
+      <path d="M41 78Q34 74 24 74C12 74 9 86 18 86H35Q43 86 41 78" />
+      <path d="M20 86q-1-2 1-4m5 4v-3" strokeWidth="1.4" fill="none" />
+    </g>
+    <g className={kneading ? 'cat-knead cat-near' : undefined} fill={cream}>
+      <path d="M64 75Q68 87 57 87H45C36 87 39 76 49 75Q58 73 64 75" />
+      <path d="M46 87q-1-2 1-4m5 4v-3" strokeWidth="1.4" fill="none" />
+    </g>
+  </>
+}
+
+function Body({ pose }: { pose: CatPose }) {
+  const curled = pose === 'loaf' || pose === 'nap'
+  const prone = pose === 'nap' || pose === 'knead' || pose === 'stretch'
+  const running = pose === 'dash'
+  return <>
+    {!curled && <Tail pose={pose} />}
+    {running && [33, 77].map(x => <g key={x} transform={`translate(${x} 62)`}>
+      <path className="cat-stride" fill={shade} d="M-7 0L-6 16Q-13 23 -2 23H3Q9 23 7 12L7 0Z" />
+    </g>)}
+    <g className="cat-torso">
+      <path d={running ? 'M25 61Q35 38 70 43Q96 44 97 63Q99 77 82 77H41Q24 77 25 61Z'
+        : 'M23 66Q35 37 70 43Q94 44 98 65Q100 75 95 78Q96 85 87 85H77L74 81H38Q19 82 23 66Z'} />
+      <path stroke="none" fill={shade} d="M75 46Q77 55 71 59L69 46M82 48Q84 56 78 62Q78 52 76 46M90 54Q92 61 86 65L86 50" />
+      {running ? [46, 87].map(x => <g key={x} transform={`translate(${x} 62)`}>
+        <g className="cat-stride cat-near">
+          <path d="M-7 0L-6 14Q-13 24 -2 24H2Q9 24 7 13L7 0" />
+          <path fill={cream} stroke="none" d="M-6 16Q2 13 6 16Q8 23 1 23H-3Q-10 23 -6 16" />
+        </g>
+      </g>) : <>
+        {!prone && <path fill={cream} d="M25 57Q18 67 24 77Q20 85 31 85H36Q42 85 42 80Q48 82 57 79Q69 75 64 57" />}
+        {!prone && !curled && pose !== 'wash' && <>
+          <path d="M64 65Q67 71 63 78Q63 86 56 86H50Q43 85 46 78L46 73" />
+          <path fill={cream} stroke="none" d="M47 79Q54 75 62 79Q62 85 56 85H50Q45 85 47 79Z" />
+          <path strokeWidth="1.35" fill="none" d="M51 85v-3m4 3v-2" />
+        </>}
+        {!prone && <path strokeWidth="1.35" d="M29 84v-3m4 3v-2" />}
+        <path fill={cream} stroke="none" d="M77 80Q83 76 94 79Q94 84 87 84H78Z" />
+        <path strokeWidth="1.35" d="M81 84v-2m4 2v-2" />
+      </>}
+    </g>
+    {curled && <Tail pose={pose} />}
+    {pose !== 'nap' && <g className="cat-collar">
+      <path fill={blush} d="M25 57Q46 64 62 54L59 63Q42 71 26 64Z" />
+      <circle cx="40" cy="68" r="5" fill={gold} strokeWidth="1.5" />
+      <path d="M40 72v-3m-1-1h2" strokeWidth="1.5" />
+    </g>}
+  </>
+}
+
+function Head({ pose, portrait }: { pose: CatPose; portrait: boolean }) {
+  const sleepy = pose === 'nap' || pose === 'loaf' || pose === 'stretch'
+  const closed = sleepy || pose === 'wash' || pose === 'purr' || pose === 'knead' || pose === 'gift'
+  const wide = pose === 'stalk' || pose === 'hunt' || pose === 'box' || pose === 'watch'
+  return <g className="cat-head">
+    <g className="cat-nod">
+      <path d="M48 13Q56 13 64 20L68 33" />
+      <g className="cat-ear">
+        <path d="M44 18Q63 2 67 6Q72 13 70 31" />
+        <path fill={blush} stroke="none" d="M55 17Q60 11 65 11Q67 16 66 25Q62 19 55 17" />
+      </g>
+      <path d="M70 31C82 52 64 62 40 62S-1 51 10 31Q8 15 14 5Q17 1 31 13Q40 11 50 13" />
+      <path fill={blush} stroke="none" d="M14 25Q13 16 16 10Q20 11 25 17Q18 20 14 25" />
+      <path fill={shade} stroke="none" d="M35 13Q40 12 44 13Q42 24 40 24Q37 23 35 13M26 17L31 14Q36 26 33 25ZM48 14L53 16Q47 27 46 25ZM9 35L17 38L8 40M71 35L64 38L72 40" />
+      <path fill={cream} stroke="none" d="M8 43Q14 39 26 43Q32 45 36 41Q40 37 44 41Q49 45 54 43Q65 39 73 43Q71 61 40 61Q12 61 8 43" />
+      <g fill={blush} opacity=".7" stroke="none">
+        <ellipse cx="19" cy="45" rx="5" ry="2.7" /><ellipse cx="61" cy="45" rx="5" ry="2.7" />
+      </g>
+      <g className={closed ? undefined : 'cat-eyes'}>
+        {[26, 54].map(x => <g key={x} transform={`translate(${x} 36)`}>
+          {closed ? <path d={sleepy ? 'M-6 0Q0 5 6 0' : 'M-6 1Q0 -6 6 1'} strokeWidth="2.6" fill="none" /> : <>
+            <ellipse rx={wide ? 6.8 : 6.1} ry={wide ? 7.9 : 7.3} fill="var(--cat-iris)" />
+            <g className="cat-pupil" stroke="none">
+              <ellipse cy="-.6" rx={wide ? 5.8 : 4.9} ry={wide ? 6.8 : 6.1} fill={ink} />
+              <circle cx="-1.8" cy="-3" r={wide ? 1.7 : 2} fill={cream} />
+              <circle cx="2.8" cy="1.6" r=".9" fill={cream} />
+            </g>
+          </>}
+        </g>)}
+      </g>
+      {pose === 'greet' && <path className="cat-lids" opacity="0" d="M20 36q6 5 12 0M48 36q6 5 12 0" strokeWidth="2.6" fill="none" />}
+      {pose === 'wash' && <path className="cat-lick" fill={blush} strokeWidth="1.4" d="M37 47Q36 56 41 56Q46 56 44 47Z" />}
+      {pose === 'stretch' && <g className="cat-yawn">
+        <path fill={ink} d="M33 47C32 61 48 61 47 47Q40 49 33 47Z" />
+        <path fill={blush} stroke="none" d="M35 53Q40 50 45 53Q40 60 35 53" />
+      </g>}
+      {!portrait && (pose === 'gift' || pose === 'carry') && <g className="cat-gift">
+        <path fill={blush} d="M24 54Q31 44 44 49L50 53L58 48Q56 54 58 60L50 56Q35 66 24 54Z" />
+        <path fill={cream} stroke="none" d="M27 55Q35 58 47 56Q35 63 27 55" />
+        <path fill="none" strokeWidth="1.3" d="M35 49Q38 54 35 58M42 52l-1 3m4-2-1 2" />
+        <circle cx="30" cy="53" r="1.5" fill={ink} stroke="none" />
+      </g>}
+      <path strokeWidth="1.55" d="M40 43V46Q37 50 34 46M40 46Q43 50 46 46" fill="none" />
+      <path fill={blush} strokeWidth="1.25" d="M37 42Q40 40 43 42Q40 47 37 42Z" />
+      <path strokeWidth="1.4" d="M13 45L3 43M14 49L4 51M67 45L77 43M66 49L76 51" />
+    </g>
+  </g>
+}
+
+function Foreground({ pose }: { pose: CatPose }) {
+  switch (pose) {
+    case 'nap':
+    case 'knead':
+    case 'stretch':
+      return <>
+        <g className="cat-paws"><Paws kneading={pose === 'knead'} /></g>
+        {pose === 'nap' && <g fill="none" strokeWidth="3" stroke="var(--accent-foreground)">
+          <path className="cat-snooze" d="M76 29h8l-8 9h8" />
+          <path className="cat-snooze" d="M90 13h12L90 26h12" />
+        </g>}
+      </>
+    case 'wash':
+      return <g className="cat-wash">
+        <path d="M66 68Q58 63 56 52Q54 46 48 49Q38 52 44 62L52 76Q59 87 65 77" />
+        <path fill={cream} stroke="none" d="M46 64L44 60Q40 53 48 50Q55 47 56 56L57 59Q50 59 46 64" />
+        <path fill="none" strokeWidth="1.4" d="M46 50l2 3m3-4 1 3" />
+      </g>
+    case 'snack':
+      return <g>
+        <ellipse cx="36" cy="72" rx="24" ry="6" fill={cream} />
+        <g fill={shade} strokeWidth="1.3">
+          {[21, 28, 35, 42, 49].map((x, i) => <circle key={x} cx={x} cy={71 - i % 2 * 3} r="4" />)}
+        </g>
+        <path fill={blush} d="M12 72Q34 78 60 72L65 85Q38 91 7 85Z" />
+        <path fill={cream} stroke="none" d="M28 81Q33 75 41 81Q33 87 28 81M40 81L45 77V85Z" />
+      </g>
+    case 'watch':
+      return <g className="cat-bird" strokeWidth="1.6">
+        <path fill="var(--cat-iris)" d="M82 15L88 16Q91 8 98 13L102 15L99 17Q96 26 86 20Z" />
+        <path className="cat-wing" fill={cream} d="M94 17Q92 10 84 9Q84 18 94 17Z" />
+        <circle fill={ink} cx="96" cy="15" r=".5" />
+      </g>
+    case 'purr':
+      return <g className="cat-purr" fill="none" stroke={blush} strokeWidth="2.5">
+        <path d="M83 32q6-6 0-12" /><path d="M91 35q9-9 0-18" /><path d="M99 38q12-12 0-24" />
+      </g>
+    case 'idle':
+      return <path stroke="none" d="M90 5C91 12 93 14 99 15Q91 16 90 25Q89 16 81 15Q89 14 90 5M106 17Q107 22 112 23Q107 24 106 30Q105 24 100 23Q105 22 106 17" />
+    default:
+      return null
+  }
+}
+
 /** Keep the portrait recognizable at icon size. Props and limbs belong only to the full illustration. */
 export function AssistantCat({ portrait = false, pose = 'idle', working = false, resting = false }: {
   portrait?: boolean; pose?: CatPose; working?: boolean; resting?: boolean
 }) {
-  const ink = 'var(--cat-ink)'
-  const gold = 'var(--cat-gold)'
-  const cream = 'var(--cat-cream)'
-  const shade = 'var(--cat-shade)'
-  const blush = 'var(--cat-blush)'
-  const shown: CatPose = resting ? 'box' : working ? 'hunt' : pose
-  const sleeping = shown === 'nap'
-  const loafing = shown === 'loaf' || shown === 'stretch'
-  const sprinting = shown === 'dash'
-  const lying = sleeping || shown === 'knead'
-  const wide = shown === 'stalk' || shown === 'hunt' || shown === 'box'
-  const carrying = shown === 'gift' || shown === 'carry'
-  const happy = shown === 'purr' || shown === 'knead' || shown === 'stretch' || shown === 'gift'
-  // 吃东西和摸够了都睁着眼；闭眼只留给睡觉、洗脸和高兴的时候。
-  const closed = loafing || sleeping || happy || shown === 'wash'
-  const tailUp = shown === 'gift' || shown === 'greet'
-  const sulking = shown === 'enough'
+  const shown = resting ? 'box' : working ? 'hunt' : pose
   return <svg aria-hidden="true" viewBox={portrait ? '2 -5 76 76' : '-4 -7 128 104'}
     className={portrait ? 'assistant-cat size-7' : 'assistant-cat size-full'}
-    data-pose={shown} data-mood={resting ? 'rest' : working ? 'work' : 'idle'}
+    data-pose={shown} data-portrait={portrait || undefined} data-mood={resting ? 'rest' : working ? 'work' : 'idle'}
     stroke={ink} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill={gold}>
     {!portrait && <ellipse className="cat-shadow" cx="60" cy="85" rx="50" ry="4" stroke="none" fill="currentColor" opacity=".09" />}
     <g className="cat-actor">
-      {!portrait && <>
-        {sprinting && [38, 82].map(x => <g key={x} transform={`translate(${x} 63)`}>
-          <path className="cat-stride" fill={shade} d="M-7 0L-6 17Q-11 24 1 23Q8 23 7 13L7 0Z" />
-        </g>)}
-        {tailUp ? <path className="cat-tail-up" fill="none" stroke={gold} strokeWidth="10" d="M90 72Q104 58 100 38Q99 26 108 24" />
-          : loafing ? null : <g className="assistant-tail">
-          <path d="M77 69Q99 68 96 50C92 32 114 31 115 46Q119 81 85 81Z" />
-          <path fill={shade} stroke="none" d="M97 49C94 34 113 32 114 47Q107 43 97 49M97 54Q105 49 114 52L113 58Q106 55 96 60M94 65Q102 61 111 64L107 70Q101 67 91 70" />
-        </g>}
-        <g className="cat-torso">
-          <path d="M27 63Q37 37 70 43Q94 44 98 65Q100 75 95 78Q96 85 87 85H77L74 81H41Z" />
-          <path stroke="none" fill={shade} d="M75 46Q77 55 71 59L69 46M82 48Q84 56 78 62Q78 52 76 46M90 54Q92 61 86 65L86 50" />
-          {sprinting ? [48, 83].map(x => <g key={x} transform={`translate(${x} 62)`}>
-            <g className="cat-stride cat-near">
-              <path d="M-7 0L-6 14Q-13 24 -2 24H2Q9 24 7 13L7 0" />
-              <path fill={cream} stroke="none" d="M-6 16Q2 13 6 16Q8 23 1 23H-3Q-10 23 -6 16" />
-            </g>
-          </g>) : loafing ? (shown === 'loaf' && <path fill={cream} d="M22 85Q24 80 31 80Q37 80 38 85Z" />) : <>
-            <path fill={cream} d="M25 57Q18 67 24 77Q20 85 31 85H36Q42 85 42 80Q48 82 57 79Q69 75 64 57" />
-            {shown !== 'wash' && <>
-              <path fill={gold} d="M64 65Q67 71 63 78Q63 86 56 86H50Q43 85 46 78L46 73" />
-              <path fill={cream} stroke="none" d="M47 79Q54 75 62 79Q62 85 56 85H50Q45 85 47 79Z" />
-              <path strokeWidth="1.35" fill="none" d="M51 85v-3m4 3v-2" />
-            </>}
-            <path fill={cream} stroke="none" d="M77 80Q83 76 94 79Q94 84 87 84H78Z" />
-            <path strokeWidth="1.35" fill="none" d="M29 84v-3m4 3v-2M81 84v-2m4 2v-2" />
-          </>}
-        </g>
-        {loafing && <path className="cat-wrap" d="M92 62Q110 70 108 80Q106 90 84 91L42 90Q36 90 37 84Q38 79 44 80L82 81Q94 81 92 62Z">
-          <path fill={shade} stroke="none" d="M98 70Q102 74 100 80L94 80Q96 75 92 68ZM86 82Q90 85 86 89L80 89Q84 85 80 82Z" />
-        </path>}
-        <g className="cat-collar">
-          <path fill={blush} d="M25 57Q46 64 62 54L59 63Q42 71 26 64Z" />
-          <circle cx="40" cy="68" r="5" fill={gold} strokeWidth="1.5" />
-          <path d="M40 72v-3m-1-1h2" strokeWidth="1.5" />
-        </g>
-        {shown === 'watch' && <path className="cat-bird" fill="none" d="M0 0q6-7 12 0q6-7 12 0" />}
-        {sleeping ? <g fill="none" strokeWidth="3.5" className="cat-snooze" stroke="var(--accent-foreground)">
-          <path d="M71 24h9l-9 10h9M88 6h14L88 20h14" />
-        </g> : !sprinting && !happy && !loafing && !wide && !lying && !carrying && !sulking && <path fill={gold} stroke="none" d="M90 5C91 12 93 14 99 15Q91 16 90 25Q89 16 81 15Q89 14 90 5M106 17Q107 22 112 23Q107 24 106 30Q105 24 100 23Q105 22 106 17" />}
-      </>}
-      <g className="cat-head">
-        <path d="M10 31Q8 15 14 5Q17 1 31 13Q40 11 50 13Q63 2 67 6Q72 13 70 31C82 52 64 62 40 62S-1 51 10 31Z" />
-        <path fill={blush} stroke="none" d="M14 25Q13 16 16 10Q20 11 25 17Q18 20 14 25M55 17Q60 11 65 11Q67 16 66 25Q62 19 55 17" />
-        <path fill={shade} stroke="none" d="M35 13Q40 12 44 13Q42 24 40 24Q37 23 35 13M26 17L31 14Q36 26 33 25ZM48 14L53 16Q47 27 46 25ZM9 35L17 38L8 40M71 35L64 38L72 40" />
-        <path fill={cream} stroke="none" d="M8 43Q14 39 26 43Q32 45 36 41Q40 37 44 41Q49 45 54 43Q65 39 73 43Q71 61 40 61Q12 61 8 43" />
-        <g fill={blush} opacity=".7" stroke="none">
-          <ellipse cx="19" cy="45" rx="5" ry="2.7" /><ellipse cx="61" cy="45" rx="5" ry="2.7" />
-        </g>
-        <g className={closed ? undefined : 'cat-eyes'}>
-          {[26, 54].map(x => <g key={x} transform={`translate(${x} 36)`}>
-            {closed ? <path d={sleeping || loafing ? 'M-6 0Q0 5 6 0' : 'M-6 1Q0 -6 6 1'} strokeWidth="2.6" fill="none" /> : <g className="cat-pupil">
-              <ellipse rx={wide ? 6.8 : 6.1} ry={wide ? 7.9 : 7.3} fill="var(--cat-iris)" />
-              <ellipse cy="-1" rx={wide ? 6 : 4.9} ry={wide ? 7 : 6.1} fill={ink} stroke="none" />
-              <circle cx="-1.8" cy="-3" r={wide ? 1.7 : 2} fill={cream} stroke="none" />
-              <circle cx="2.8" cy="1.6" r=".9" fill={cream} stroke="none" />
-            </g>}
-          </g>)}
-        </g>
-        {(shown === 'wash' || shown === 'snack') && <path className="cat-lick" fill={blush} strokeWidth="1.4" d="M36 47Q35 56 40 56Q45 56 44 47Z" />}
-        {shown === 'stretch' && <path className="cat-yawn" fill={blush} stroke="none" d="M33 47Q40 64 47 47Q40 52 33 47Z" />}
-        <path strokeWidth="1.55" d="M40 43V46Q37 50 34 46M40 46Q43 50 46 46" fill="none" />
-        <path fill={blush} strokeWidth="1.25" d="M37 42Q40 40 43 42Q40 47 37 42Z" />
-        <path strokeWidth="1.4" d="M13 45L3 43M14 49L4 51M67 45L77 43M66 49L76 51" />
-      </g>
-      {sleeping && <g fill={cream}>
-        <path d="M12 85Q14 72 35 78Q43 78 43 85ZM43 85Q42 76 54 77Q68 77 69 85Z" />
-        <path d="M20 85v-3m5 3v-4m26 4v-3m5 3v-3" strokeWidth="1.4" />
-      </g>}
-      {shown === 'knead' && <g fill={cream}>
-        <path className="cat-knead" d="M12 85Q14 72 35 78Q43 78 43 85Z" />
-        <path className="cat-knead cat-near" d="M43 85Q42 76 54 77Q68 77 69 85Z" />
-        <path d="M20 85v-3m5 3v-4m26 4v-3m5 3v-3" strokeWidth="1.4" />
-      </g>}
+      {!portrait && <Body pose={shown} />}
+      <Head pose={shown} portrait={portrait} />
+      {!portrait && <Foreground pose={shown} />}
     </g>
-    {shown === 'snack' && <g>
-      <ellipse cx="36" cy="72" rx="24" ry="6" fill={cream} />
-      <g fill={shade} strokeWidth="1.3">
-        {[21, 28, 35, 42, 49].map((x, i) => <circle key={x} cx={x} cy={71 - i % 2 * 3} r="4" />)}
-      </g>
-      <path fill={blush} d="M12 72Q34 78 60 72L65 85Q38 91 7 85Z" />
-      <path fill={cream} stroke="none" d="M28 81Q33 75 41 81Q33 87 28 81M40 81L45 77V85Z" />
-    </g>}
-    {carrying && <g className="cat-gift">
-      <g transform="rotate(58 40 51) translate(40 51) scale(1.2) translate(-40 -51)">
-        <path fill={blush} d="M31 51Q38 45 46 51L54 46V56L46 51Q38 57 31 51Z" />
-        <path fill={cream} stroke="none" d="M35 51Q38 49 41 51Q38 53 35 51Z" />
-        <circle cx="34.5" cy="50" r="1.1" fill={ink} stroke="none" />
-      </g>
-      <path strokeWidth="1.55" d="M40 43V46Q37 50 34 46M40 46Q43 50 46 46" fill="none" />
-    </g>}
-    {shown === 'purr' && !portrait && <g className="cat-purr" fill="none" stroke={blush} strokeWidth="2.2">
-      <path d="M88 32q6-6 0-12" /><path d="M96 35q9-9 0-18" /><path d="M104 38q12-12 0-24" />
-    </g>}
     {shown === 'box' && <g className="cat-box">
       {portrait ? <>
         <path fill={shade} d="M-6 58h92v14H-6z" />
         <path fill={cream} stroke="none" d="M-6 58h92v3H-6z" />
       </> : <>
-        <path fill={gold} d="M14 52L2 42 26 46Z" />
+        <path fill={gold} d="M14 52L2 43 14 45Z" />
         <path fill={gold} d="M106 52l14-10-26 4Z" />
         <path fill={shade} d="M14 52h92v33H14z" />
         <path fill={cream} stroke="none" d="M14 52h92v3H14z" />

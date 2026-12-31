@@ -1,3 +1,4 @@
+import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
@@ -68,5 +69,29 @@ describe('超级助理常驻入口', () => {
     expect(cat('nap')).not.toContain('cat-eyes')
     expect(cat('nap')).toContain('Q0 5 6 0')
     expect(cat('wash')).toContain('Q0 -6 6 1')
+  })
+  function parts(root: DefaultTreeAdapterTypes.ParentNode, name: string): DefaultTreeAdapterTypes.Element[] {
+    return root.childNodes.flatMap(child => {
+      if (!('attrs' in child)) return []
+      const classes = child.attrs.find(attr => attr.name === 'class')?.value.split(' ')
+      return classes?.includes(name) ? [child] : parts(child, name)
+    })
+  }
+  it('洗脸有抬起的前爪，踩奶时每只爪子带着自己的趾线', () => {
+    const wash = parseFragment(renderToStaticMarkup(createElement(AssistantCat, { pose: 'wash' })))
+    expect(parts(wash, 'cat-wash')).toHaveLength(1)
+    expect(parts(wash, 'cat-lick')).toHaveLength(1)
+    const knead = parseFragment(renderToStaticMarkup(createElement(AssistantCat, { pose: 'knead' })))
+    const paws = parts(knead, 'cat-knead')
+    expect(paws).toHaveLength(2)
+    for (const paw of paws) {
+      expect(paw.childNodes.some(node => 'attrs' in node && node.attrs.some(a => a.name === 'fill' && a.value === 'none'))).toBe(true)
+    }
+  })
+  it.each(['gift', 'carry'] as const)('%s 的鱼跟着头动，收起侧栏只保留头像', pose => {
+    const full = parseFragment(renderToStaticMarkup(createElement(AssistantCat, { pose })))
+    const [head] = parts(full, 'cat-nod')
+    expect(parts(head, 'cat-gift')).toHaveLength(1)
+    expect(renderToStaticMarkup(createElement(AssistantCat, { pose, portrait: true }))).not.toContain('cat-gift')
   })
 })
