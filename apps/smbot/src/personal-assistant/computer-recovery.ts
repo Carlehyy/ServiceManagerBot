@@ -24,7 +24,7 @@ function commandFailure(command: string, code: number, output: string) {
     return "工具或启动程序不可用，请换用其他工具或系统自带的版本。"
   if (!/^(?:[\w./-]+\/)?(?:df|du|zip|unzip|ditto|tar|gzip|iconv|file|awk|sed|find|sort|jq|ls|stat|grep|date|head|tail|wc)(?: |$)/i.test(invocation)) return
   if (/\b(?:illegal|invalid|unrecognized|unknown|unsupported|bad) (?:option|flag)\b|无效选项|不支持的选项/i.test(output))
-    return "当前工具不支持该选项，请按目标系统调整参数，或换用系统自带的工具。"
+    return "工具选项不兼容，改路径无法解决。若报错选项不在原命令里，请换用其他工具或语言标准库。"
   if (/^(?:[\w./-]+\/)?(?:file|ls|stat|grep|head|tail|wc)(?: |$)/i.test(invocation) &&
       /no such file or directory|没有那个文件/i.test(output))
     return "读取路径不存在，请重新核对目录和文件名。"

@@ -15,6 +15,8 @@ import { join } from "node:path"
 import { it, expect, vi, afterEach } from "vitest"
 import { startDaemonHarness } from "../../smbot/tests/fixtures/daemon-harness.js"
 import { Computers, type Card, type Policy } from "../../smbot/src/personal-assistant/computers.js"
+import { DaemonHubError } from "../../smbot/src/agent/acp/daemon-hub.js"
+import { DAEMON_RPC_ERROR } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { ComputerOperations } from "../src/computer.js"
 import { DaemonClient } from "../src/client.js"
 import { silentLogger } from "../src/log.js"
@@ -744,4 +746,47 @@ it("用户指定的命令即使有完全控制也不自动改写", async () => {
   } finally { await turn.provider.close?.() }
   expect((await run("zip a.zip a", absent)).repair).toBeUndefined()
   expect(resume).toThrow()
+})
+
+it.each(["unsent", "lost", "revoked"] as const)("自动纠错遇到通道异常 %s，只有明确未发出的请求可重新提交", async reason => {
+  const { open, post, backend, api, who } = recoveryFlow()
+  const { turn, call } = await open()
+  try {
+    await call("prepare_command", { command: "echo result" })
+    const id = turn.jobs[0]!.id
+    backend.computer.mockImplementationOnce(async () => {
+      if (reason === "revoked") await post({ op: "save", policy: await post({ op: "settings", host: "a" }) })
+      throw new DaemonHubError(reason === "lost" ? DAEMON_RPC_ERROR.TIMEOUT : DAEMON_RPC_ERROR.BUSY)
+    })
+    backend.computer.mockResolvedValueOnce({ state: "running" })
+    await api.dispatch(who, id)
+    const starts = backend.computer.mock.calls.map(c => c[3])
+    expect(starts).toHaveLength(reason === "unsent" ? 2 : 1)
+    expect(starts.every(p => (p as { id: string }).id === id)).toBe(true)
+    if (reason === "revoked") {
+      expect(() => api.completed(who, [id], api.next(who, [id])!)).toThrow()
+      return
+    }
+    backend.computer.mockReset()
+    backend.computer.mockResolvedValueOnce({ state: "unknown" })
+    backend.computer.mockResolvedValueOnce({ state: "succeeded", code: 0 })
+    const cards = await post({ op: "cards", ids: [id] }) as Card[]
+    expect(cards[0]?.result?.state).toBe("succeeded")
+    expect(backend.computer.mock.calls.map(c => c[3])).toEqual([{ op: "status", id }, { op: "status", id }])
+  } finally { await turn.provider.close?.() }
+})
+
+it.skipIf(process.platform !== "darwin")("Mac 自动汇总时按中文状态准确筛选，未结算和撤销不计入", async () => {
+  const { open, home, who, api, post } = recoveryFlow("请汇总目录下已结算的订单，给我一张可下载的表格")
+  writeFileSync(join(home, "orders.csv"), "已结算,12\n未结算,80\n已撤销,20\n")
+  const { turn, call } = await open()
+  try {
+    await call("prepare_command", { cwd: home, command: `awk -F, '$1=="已结算"{total+=$2} END{print total}' orders.csv` })
+    const id = turn.jobs[0]!.id
+    await api.dispatch(who, id)
+    await vi.waitFor(async () => {
+      const [c] = await post({ op: "cards", ids: [id] }) as Card[]
+      expect(c?.result).toMatchObject({ state: "succeeded", code: 0, output: "12\n" })
+    })
+  } finally { await turn.provider.close?.() }
 })
