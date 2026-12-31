@@ -88,7 +88,11 @@ export interface SmartRoutingRuntime {
   close(): Promise<void>
 }
 
-const DEFAULT_MAX_ACTIVE = 2
+// Keep the two existing worker slots. Only tool-free personal planning can
+// use the extra background capacity. One member can occupy at most 1 + 2.
+const WORKER_LIMIT = 2
+const PLAN_LIMIT = 2
+const DEFAULT_MAX_ACTIVE = WORKER_LIMIT + PLAN_LIMIT
 const DEFAULT_RUN_TIMEOUT_MS = 10 * 60_000
 const INTERACTIVE_TIMEOUT_MS = 90_000
 // The personal model may need a second pass to correct an ungrounded or malformed decision.
@@ -148,6 +152,13 @@ function scopedDraft(text: string, run: Pick<PendingRun, "event" | "context">) {
   return JSON.stringify({ ...receipt, summary: receipt.summary.slice(0, suffix.index) + "。" })
 }
 
+// Writing constraints guide the wording only. They never authorize a reply or a send.
+const customerReply = [
+  "以下三条仅适用于直接写给客户的回复，内部纪要和进度同步沿用本人的格式。客户提出的申请或期望不能写成已获批或已安排。按事实简短回应具体诉求，说明已知状态，再礼貌提出本人选定的下一步。没有的环节不补。",
+  "用自然、完整的短句。确认收件时可写“您好，已收到您……的申请。”把对象和必要数量写完整。索取材料直接用“烦请您补充……”并酌情致谢。不照抄示例、不留省略号。“不承诺”约束写作，不要直接写“无法承诺”或附免责声明，除非本人明确要求。原文如属尚未审批，说明一次即可。",
+  "交稿前默读一遍，只输出通顺的定稿。删掉重复的“目前”、生硬的套话和多余解释。不要编造审批流程、材料用途、联系人、后续动作或时间。保留本人指定的原句和必要事实。",
+]
+
 const writing = [
   "起草时，summary 是直接交给目标读者的成稿。脱离事件卡也要看得懂，点明业务对象，以收件人能理解的口吻直接写结论和事实。不写“按本人决定”、审批过程、助手视角、字数说明或自评，不另设 draft。业务本身的审批状态须如实保留。",
   "若要求说明依据，把支持结论的业务事实自然写进句子。平台已分栏，除非本人明确要求，正文不加标题、前言或“正文：”“依据：”等标签。遵守最新决定指定的字数、句数和格式，标点和空格计入字数。相同决定和下一步各写一次，不另加步骤。",
@@ -174,6 +185,7 @@ export function buildPrompt(event: RoutingEvent, ruleName: string, rule?: Routin
   if (draft) return [
     ...input,
     "本人已答复。先核对批准范围。只用原文和本人确认的事实，不推测原因或承诺。不要调用工具、读取文件或实施。仅输出一个 JSON，简短成稿直接写结果，不展示推理或试稿。",
+    ...customerReply,
     ...writing,
     "有新增取舍、仍需授权时不得擅自决定，返回 needs_attention（含 summary 与 brief）。brief 用短句写 question、background、analysis、whyYou、defer、recommendation、recommended（从0计的推荐序号）、evidence（原文摘录数组）、options（2至5个含 label、benefit、tradeoff、scope 的方案）。",
     "仅缺客观事实可用 needs_attention 加 clarification:true 代替 brief。确需复查用 waiting 加 checkAfterMinutes（1至1440的整数），受阻用 blocked，均须提供 status、summary。",
@@ -182,6 +194,7 @@ export function buildPrompt(event: RoutingEvent, ruleName: string, rule?: Routin
     ...input,
     "从以下四种回执中选一种，只输出一个合法 JSON 对象。严格使用对应字段，不增加字段或输出示例占位文字。",
     "summary 是中文结果（最多 4000 字）。满足本轮完成条件时在 evidence 提供可核对的依据（最多 1000 字）。不猜测总量、日期、投递次数或签收状态。完成起草不代表已发送或已交付。",
+    ...(rule?.goal === "draft" ? customerReply : []),
     ...writing,
     '{"status":"needs_attention","summary":"一句话结论","brief":' + DECISION_EXAMPLE + '}',
     DECISION_GUIDANCE,
@@ -218,8 +231,10 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
   const maxActive = Math.max(1, Math.floor(options.maxActive ?? DEFAULT_MAX_ACTIVE))
   const runTimeoutMs = Math.max(1_000, options.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS)
   const active = new Set<string>()
-  const activeOwners = new Set<number>()
-  const analyses = new Map<number, number>()
+  const exclusiveOwners = new Set<number>()
+  const computers = new Set<number>()
+  const analyses = new Map<string, number>()
+  const canWork = () => exclusiveOwners.size + computers.size < WORKER_LIMIT
   const controllers = new Map<string, AbortController>()
   const pending = new Set<Promise<void>>()
   let pumping = false
@@ -255,7 +270,9 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     preview?: { event?: RoutingEvent; profile: AssistantSettings }, validate?: (text: string) => boolean): Promise<string> {
     const independent = agentId === PERSONAL && !preview
     const id = (independent ? "consult-" : "interactive-") + ownerId
-    if (closed || (independent ? active.has(id) : activeOwners.has(ownerId) || analyses.has(ownerId)) || active.size >= maxActive) {
+    const busy = independent ? active.has(id)
+      : !canWork() || exclusiveOwners.has(ownerId) || computers.has(ownerId) || [...analyses.values()].includes(ownerId)
+    if (closed || busy || active.size >= maxActive) {
       throw new RoutingError(429, "agent_busy", "智能路由正在处理其他请求，请稍后再试")
     }
     const request = { ownerId, agentId, keyId: null, fingerprint: null }
@@ -265,7 +282,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     const { controller, clear } = deadline(Math.min(runTimeoutMs, INTERACTIVE_TIMEOUT_MS))
     const { signal } = controller
     active.add(id)
-    if (!independent) activeOwners.add(ownerId)
+    if (!independent) exclusiveOwners.add(ownerId)
     controllers.set(id, controller)
     const work = Promise.resolve().then(async () => {
       if (!("infer" in agent)) return executor.run({ agent, fingerprint: agent.fingerprint, prompt, signal })
@@ -301,7 +318,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       pending.delete(tracked)
       controllers.delete(id)
       active.delete(id)
-      if (!independent) activeOwners.delete(ownerId)
+      if (!independent) exclusiveOwners.delete(ownerId)
       tick()
     }
   }
@@ -555,6 +572,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     const request = allowDraft ? [
       prompt,
       "本人已答复。遵守处理原则和委派边界。若本人已明确要求起草、事实充分且应由你自行处理，优先在本轮直接交稿，用以下 completed 回执代替 handle。只写私稿，不能实施或发送。仍需请示、委派或不应起草时，沿用上面的动作。",
+      ...customerReply,
       ...writing,
     ].join("\n") : prompt
     const result = await runAssistant(run, agent, request, signal, allowDraft, analysis)
@@ -698,8 +716,10 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     if (!store.startRun(run.id, agent.fingerprint, reselected)) return
     active.add(run.id)
     const parallel = run.agentId === PERSONAL && run.phase === "plan"
-    if (parallel) analyses.set(run.ownerId, (analyses.get(run.ownerId) ?? 0) + 1)
-    else activeOwners.add(run.ownerId)
+    const computer = run.agentId !== PERSONAL && run.phase === "execute"
+    if (parallel) analyses.set(run.id, run.ownerId)
+    else if (computer) computers.add(run.ownerId)
+    else exclusiveOwners.add(run.ownerId)
     const planTimeout = run.agentId === PERSONAL ? PERSONAL_PLAN_TIMEOUT_MS : INTERACTIVE_TIMEOUT_MS
     const { controller, clear } = deadline(run.phase === "execute" ? runTimeoutMs : Math.min(runTimeoutMs, planTimeout))
     controllers.set(run.id, controller)
@@ -709,11 +729,9 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       .finally(() => {
         clear()
         active.delete(run.id)
-        if (parallel) {
-          const left = (analyses.get(run.ownerId) ?? 1) - 1
-          if (left) analyses.set(run.ownerId, left)
-          else analyses.delete(run.ownerId)
-        } else activeOwners.delete(run.ownerId)
+        if (parallel) analyses.delete(run.id)
+        else if (computer) computers.delete(run.ownerId)
+        else exclusiveOwners.delete(run.ownerId)
         controllers.delete(run.id)
         pending.delete(done)
         tick()
@@ -728,12 +746,12 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       if(options.projects)store.flush(options.projects)
       store.wakeDue()
       store.expireStale()
-      // 只有独立的个人模型判断可重叠。执行、恢复、ACP 和交互预览仍独占账号。
-      while (!closed && active.size < maxActive) {
-        const exclusive = [...activeOwners]
-        const shared: number[] = []
-        for (const [owner, count] of analyses) (count >= 2 ? exclusive : shared).push(owner)
-        const run = store.nextAccepted(exclusive, shared)
+      // 协调恢复、个人模型执行和交互预览仍独占成员。只允许独立分诊与电脑执行重叠。
+      while (!closed && active.size < maxActive && (canWork() || analyses.size < PLAN_LIMIT)) {
+        const run = store.nextAccepted([...exclusiveOwners], {
+          analyzing: [...analyses.values()], computers: [...computers],
+          canAnalyze: analyses.size < PLAN_LIMIT, canWork: canWork(),
+        })
         if (!run) break
         start(run)
       }
