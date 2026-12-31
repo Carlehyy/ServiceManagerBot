@@ -23,7 +23,7 @@ export const sections = groups.flatMap(group => [...group.items])
 export const sectionIds = sections.map(item => item.id)
 export type SectionId = typeof sectionIds[number]
 
-export function SettingsNavigation({ section }: { section: SectionId }) {
+export function SettingsNavigation({ section, dirty = [] }: { section: SectionId; dirty?: SectionId[] }) {
   const nav = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     nav.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -38,6 +38,7 @@ export function SettingsNavigation({ section }: { section: SectionId }) {
           <Button key={id} asChild size="sm" variant={section === id ? 'secondary' : 'ghost'} className="justify-start @3xl/assistant:gap-2">
             <a href={'#' + id} aria-current={section === id ? 'location' : undefined}>
               <Icon aria-hidden="true" data-icon="inline-start" />{label}
+              {dirty.includes(id) && <span role="img" aria-label="未保存" className="size-1.5 shrink-0 rounded-full bg-primary @3xl/assistant:ml-auto" />}
             </a>
           </Button>)}
       </div>

@@ -566,6 +566,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
                           privateChat={last && !!current.chatPreview} pending={last && !!current.pending}
                           expired={expired()} decide={async accept => {
                             // A background tab may not have received the expiry timer yet.
+                            if (accept && readOnly) return
                             if (accept && expired()) return refreshExpiry(n => n + 1)
                             await submit('decision', { room: current.id, accept })
                           }}
