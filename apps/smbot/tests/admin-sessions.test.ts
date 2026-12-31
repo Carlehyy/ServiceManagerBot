@@ -489,6 +489,37 @@ describe("admin sessions api", () => {
     await app.close()
   })
 
+  it("pairs repeated trimmed questions in file order, keeping unpaired rows and refreshing both views", async () => {
+    const { app, base } = await appAt({ withData: false })
+    try {
+      const dir = path.join(base, "data", "smbot-dev", "records")
+      mkdirSync(dir, { recursive: true })
+      const chatKey = `dm_${PERSON_A}`
+      const line = (data: object) => JSON.stringify({ sender: PERSON_A, chatKey, ts: "2026-11-29 09:00:00", ...data }) + "\n"
+      writeFileSync(path.join(dir, "chat.jsonl"), [" A", "missing", "A ", "B"].map((content, i) =>
+        line({ content, msgId: String(i) })).join(""))
+      const qa = path.join(dir, "questions.jsonl")
+      writeFileSync(qa, "bad\n[]\n" + ["B", " A ", "X", "A", "A", "Y"].map((question, i) =>
+        line({ question, answer: String(i), from_kb: i === 3 })).join(""))
+      const read = async (suffix = "") => (await app.inject({ url: "/api/admin/sessions" + suffix, headers: AUTH })).json()
+      const list = await read()
+      expect(list.items[0].counts).toMatchObject({ turns: 7, user: 4, bot: 6 })
+      expect(list.diagnostics.skipped.recordsLines).toBe(2)
+      const detail = () => read("/detail?key=" + chatKey)
+      const first = await detail()
+      expect(first.turns.map((t: { outbound: { text: string } }) => t.outbound.text))
+        .toEqual(["1", "", "3", "0", "2", "4", "5"])
+      expect(first.turns[2].outbound.fromKb).toBe(true)
+      expect((await detail()).turns).toEqual(first.turns)
+      appendFileSync(qa, line({ question: "missing", answer: "late" }))
+      expect((await detail()).turns[1].outbound.text).toBe("late")
+      expect((await read()).items[0].counts).toMatchObject({ turns: 7, bot: 7 })
+    } finally {
+      await app.close()
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
   it("returns 400 for group-level, system and unknown keys; slot and canonical keys are equivalent", async () => {
     const { app } = await appAt()
     const groupLevel = await app.inject({ method: "GET", url: `/api/admin/sessions/detail?key=${encodeURIComponent(`group_${GID}`)}`, headers: AUTH })

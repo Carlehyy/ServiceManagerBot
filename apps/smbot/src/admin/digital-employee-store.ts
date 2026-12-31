@@ -161,6 +161,8 @@ CREATE TABLE IF NOT EXISTS digital_employee_messages (
   UNIQUE(conversation_id, client_message_id)
 );
 CREATE INDEX IF NOT EXISTS idx_de_message_conversation_created ON digital_employee_messages(conversation_id, created_at, id);
+-- 反向扫描按时间降序、同秒按 id 升序。仅索引角色，回复完成时无需维护状态索引。
+CREATE INDEX IF NOT EXISTS idx_de_assistant_time ON digital_employee_messages(created_at, id DESC) WHERE role='assistant';
 CREATE TABLE IF NOT EXISTS digital_employee_asks (
   id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES digital_employee_conversations(id) ON DELETE CASCADE,
   message_id TEXT NOT NULL, request_id_json TEXT NOT NULL, payload_json TEXT NOT NULL, status TEXT NOT NULL, created_at REAL NOT NULL,

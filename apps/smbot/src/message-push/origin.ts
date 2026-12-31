@@ -4,7 +4,7 @@ export function isSameOrigin(req: FastifyRequest): boolean {
   const origin = req.headers.origin
   if (origin === undefined) return true
   if (typeof origin !== "string" || !req.headers.host) return false
-  // 经 TLS 终止代理时按 x-forwarded-proto 还原协议（与 admin/auth 的同源判定一致），
+  // 后台与推送共用同源判定。经 TLS 终止代理时按 x-forwarded-proto 还原协议，
   // 否则公网 HTTPS 部署下浏览器 Origin 为 https 而 req.protocol 为 http 会被误拒。
   const forwarded = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]!.trim().toLowerCase()
   const protocol = forwarded === "https" || req.protocol === "https" ? "https" : "http"
