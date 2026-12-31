@@ -100,7 +100,7 @@ export function withOperations(
                 "kind" in data
                   ? data.kind === "group"
                     ? groupInstruction
-                    : semanticInstruction
+                    : semanticInstruction(data.material)
                   : signalInstruction,
             },
             { role: "user", content: JSON.stringify(data) },

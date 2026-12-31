@@ -144,7 +144,18 @@ export interface Detail {
   change?: { version: string; at: number; description: string; expected: string; passed?: boolean }
 }
 export type Attempt = {
-  status: "已发起" | "成功" | "格式错误" | "引用无效" | "超时" | "限流" | "调用失败" | "上下文变化"
+  status:
+    | "已发起"
+    | "成功"
+    | "格式错误"
+    | "引用无效"
+    | "引用不可见字段"
+    | "引用证据不足"
+    | "引用关联无效"
+    | "超时"
+    | "限流"
+    | "调用失败"
+    | "上下文变化"
   ms?: number
 }
 export interface Original {

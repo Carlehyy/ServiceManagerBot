@@ -686,25 +686,35 @@ export class Advisor {
           order[b.dimension] - order[a.dimension] ||
           b.cases.length - a.cases.length,
       )
+    let cached = false
+    let cooling = false
+    let insufficient = false
     for (const g of candidates) {
       const r = records.get(g.id) ?? {}
       const decided =
         r.action === "采纳" || r.action === "不适用" || (r.action === "暂缓" && (r.until ?? 0) > now)
-      if (
-        decided ||
-        r.watch ||
-        (r.evaluation?.key === basis(g) &&
-          r.evaluation.model === model &&
-          (r.evaluation.result || now - r.evaluation.at < (r.evaluation.retry ? day : 5 * 60000)))
-      )
-        continue
+      if (decided || r.watch || g.cases.length < 2) continue
+      const evaluation = r.evaluation
+      if (evaluation?.key === basis(g) && evaluation.model === model) {
+        if (evaluation.result) {
+          cached = true
+          continue
+        }
+        if (now - evaluation.at < (evaluation.retry ? day : 5 * 60000)) {
+          cooling = true
+          continue
+        }
+      }
       const input = groupMaterial(
         g,
         identities,
         model.startsWith("semantic:") ? "脱敏语义" : "私有分析",
         label,
       )
-      if (!input) continue
+      if (!input) {
+        insufficient = true
+        continue
+      }
       const key = basis(g)
       const revision = r.revision
       const previous = r.evaluation
@@ -712,6 +722,7 @@ export class Advisor {
       r.evaluation = { model, key, at: now, retry }
       this.persist(g.id, r)
       return {
+        idle: undefined,
         input,
         commit: (next: Snapshot, text: string) => {
           const updated = this.all(next, week.has(g.id) ? now - 7 * day : 0).groups.find(
@@ -734,5 +745,14 @@ export class Advisor {
         },
       }
     }
+    return {
+      idle: cooling
+        ? "等待自动重试"
+        : insufficient
+          ? "等待同一模型的单案证据"
+          : cached
+            ? "可分析的组合已处理，等待新证据"
+            : "等待新增同类案例",
+    } as const
   }
 }

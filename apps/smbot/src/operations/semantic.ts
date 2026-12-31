@@ -16,6 +16,9 @@ export type Context = {
 }
 
 const hidden = "（敏感内容已隐藏）"
+export const visibleField = (t?: string) =>
+  !!t?.trim() && t.trim().normalize("NFKC") !== hidden.normalize("NFKC")
+
 // One alias table per call. Redact before clipping so a partial credential
 // can't survive truncation, and preserve line breaks for format checks.
 export function redactor(identities: string[] = []) {
@@ -103,11 +106,7 @@ export const semanticRequest = z
       )
       .max(8),
   })
-  .refine((d) =>
-    [d.material.question, d.material.answer].some(
-      (t) => t.trim() && t !== hidden && t !== hidden.normalize("NFKC"),
-    ),
-  )
+  .refine((d) => [d.material.question, d.material.answer].some(visibleField))
 
 export function semanticData(source: Source, e: Evidence, list: Candidate[], context: Context) {
   const redact = redactor(context.identities)
@@ -120,6 +119,9 @@ export function semanticData(source: Source, e: Evidence, list: Candidate[], con
   const receipt = text(
     [
       e.receipt.replace(/完成 (\d+)\/(\d+)(?= · |$)/, "完成 $1 项，共 $2 项"),
+      ...(e.receipt.trim() && answer && !visibleField(answer)
+        ? ["本轮答复已遮盖，无法核实其内容，执行状态不能证明交付结果。"]
+        : []),
       ...(context.checks ?? []),
       ...(context.draft ? ["另列依据（不计入正文）：" + text(context.draft.evidence, 400)] : []),
     ].join("\n"),
@@ -128,22 +130,29 @@ export function semanticData(source: Source, e: Evidence, list: Candidate[], con
   const trail = e.steps
     ?.replace(/(^|\n)\d{4}-\d\d-\d\dT[\d:.]+Z /g, "$1")
     .replace(/\{[^{}\n]*\}/g, "〔结构数据省略〕")
-  const steps = [
-    trail && text(trail, 2400),
-    context.previous?.length ? "仅附部分历史，不代表会话起点。" : undefined,
-    ...(context.previous ?? [])
-      .slice(-2)
-      .map(
-        (p, i) =>
-          "最近片段" + (i + 1) + "提问：" + text(p.question, 300) + "\n此前回复：" + text(p.answer, 440),
-      ),
-  ]
-    .filter(Boolean)
-    .join("\n")
+  const steps = redact(
+    [
+      trail && text(trail, 2400),
+      context.previous?.length ? "仅附部分历史，不代表会话起点。" : undefined,
+      ...(context.previous ?? [])
+        .slice(-2)
+        .map(
+          (p, i) =>
+            "最近片段" + (i + 1) + "提问：" + text(p.question, 300) + "\n此前回复：" + text(p.answer, 440),
+        ),
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  )
   return semanticRequest.parse({
     kind: "semantic",
     source,
-    material: { question, answer, receipt, steps: steps ? redact(steps) : undefined },
+    material: {
+      question: visibleField(question) ? question : "",
+      answer: visibleField(answer) ? answer : "",
+      receipt: visibleField(receipt) ? receipt : "",
+      steps: visibleField(steps) ? steps : undefined,
+    },
     candidates: list.map((c, i) => ({
       index: i + 1,
       category: c.category,
