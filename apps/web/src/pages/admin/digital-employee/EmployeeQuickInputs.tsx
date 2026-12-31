@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { lazy, Suspense, useRef, useState } from 'react'
 import { RefreshCw, Settings2, Zap } from 'lucide-react'
 import { Alert, AlertTitle } from '@/components/reui/alert'
 import { Button } from '@/components/ui/button'
@@ -7,7 +7,9 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/lib/api'
 import { island } from '@/lib/island'
 import { EMPLOYEE_QUICK_INPUTS_PATH, type EmployeeQuickInputDraft, type EmployeeQuickInputsSnapshot } from '../../../../../smbot/src/admin/employee-quick-input-contract'
-import { EmployeeQuickInputSettings } from './EmployeeQuickInputSettings'
+import { Spinner } from '@/components/spinner'
+
+const EmployeeQuickInputSettings = lazy(() => import('./EmployeeQuickInputSettings').then(m => ({ default: m.EmployeeQuickInputSettings })))
 
 type QuickInputsState =
   | { status: 'loading' }
@@ -92,7 +94,9 @@ export function EmployeeQuickInputs({ username, disabled, onInsert }: {
         </>}
       </DropdownMenuContent>
     </DropdownMenu>
-    {snapshot && <EmployeeQuickInputSettings open={settingsOpen} onClose={() => setSettingsOpen(false)}
-      snapshot={snapshot} onSave={save} returnFocusTo={() => trigger.current} />}
+    {snapshot && <Suspense fallback={settingsOpen ? <Spinner className="fixed left-1/2 top-1/2" aria-label="正在加载快捷内容设置" /> : null}>
+      <EmployeeQuickInputSettings open={settingsOpen} onClose={() => setSettingsOpen(false)}
+        snapshot={snapshot} onSave={save} returnFocusTo={() => trigger.current} />
+    </Suspense>}
   </>
 }

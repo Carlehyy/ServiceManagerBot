@@ -8,7 +8,7 @@ import { hasUnread } from './employeeInbox'
 import { island, islandActivity } from '@/lib/island'
 import './employee.css'
 import { Frame } from '@/components/reui/frame'
-import { EmployeeSettings } from './EmployeeSettings'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useEmployeeSettings } from './useEmployeeSettings'
 import { Dialog, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
@@ -17,7 +17,7 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { EmployeeColumns } from './EmployeeRail'
 import type { NoticeTarget } from '../smart-routing/ChatNoticeSlot'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/reui/badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/reui/alert'
@@ -35,6 +35,8 @@ import { employeeNoticeText, isConversationActive } from './digitalEmployeeFlow'
 import { useEmployeeDrafts } from './useEmployeeDrafts'
 import { useEmployeeStream } from './useEmployeeStream'
 import { useEmployeeWorkspace } from './useEmployeeWorkspace'
+
+const EmployeeSettings = lazy(() => import('./EmployeeSettings').then(m => ({ default: m.EmployeeSettings })))
 
 type DialogTarget = { id: string; title: string } | null
 
@@ -249,9 +251,11 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
             choose={chooseDirectory} visible={!wide || !collapsed} revision={fileRevision} status={selectedConversationStatus} agent={workspaceAgent} />}
       </TabsContent>}
       {configAgent && <TabsContent value="config" className="flex min-h-0 flex-col">
-        <EmployeeSettings key={configAgent.id} agent={configAgent} settings={settings}
-          archiveCount={archiveCount}
-          onArchives={() => showArchives(configAgent.id)} />
+        <Suspense fallback={<Skeleton role="status" aria-label="正在加载助手配置" className="h-48" />}>
+          <EmployeeSettings key={configAgent.id} agent={configAgent} settings={settings}
+            archiveCount={archiveCount}
+            onArchives={() => showArchives(configAgent.id)} />
+        </Suspense>
       </TabsContent>}
     </Tabs>
   </Frame>

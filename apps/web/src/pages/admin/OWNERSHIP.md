@@ -31,7 +31,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | 不在侧栏 | 会话记录 | `/sessions` | 页面不变，经 Ctrl+K「更多页面」可达 | `sessions/` |
 | 不在侧栏 | 消息推送 | `/push` | 页面不变，经 Ctrl+K「更多页面」可达 | `push/` |
 
-导航结构定义在 `lib/nav.ts`（分组、页内分区与图标），路由表与重定向在 `lib/router.ts`，侧栏渲染在 `components/app-sidebar.tsx`。页面与侧栏分包的懒加载和预取统一在 `lib/route-chunks.tsx`：`App.tsx` 挂载时、未登录时和侧栏入口被悬停或键盘聚焦时只下载不渲染，预取失败不触发整页刷新（`main.tsx`）。数字员工、日程管理与开放社区均不配侧栏二级菜单，点击后直接进入页面；数字员工旧 `#schedule` / `#materials` 锚点不再对应任何导航或占位分区。开放社区页内标签由 `community/CommunityPage.tsx` 渲染，标签与地址栏锚点的同步在 `hooks/use-hash-tabs.ts`：切换标签改写锚点并新增一条浏览历史，可后退，刷新与深链保持当前标签；同页再点侧栏入口时由壳层派发锚点事件（`lib/router.ts` 的 `needsAnchorNotify`）通知页面回到默认标签，运行期出现未登记的锚点（如「跳到主要内容」）不改变当前标签。页内不设页头（页面名在顶栏面包屑，只留读屏用的隐藏标题），标签图标按模块用主题里的语义色区分（热点话题 `warning`、优秀实践 `success`，按界面约定写成深浅色成对，页面里不写调色板色号）；切换标签时新面板原位淡入（200ms），首次进入不播；系统减少动效时缩短至 150ms（这块面板特意不被全局的减少动效规则压成即时）。深链刷新由 `apps/smbot/src/http/server.ts` 的 SPA 回退处理。
+导航结构定义在 `lib/nav.ts`（分组、页内分区与图标），路由表与重定向在 `lib/router.ts`，侧栏渲染在 `components/app-sidebar.tsx`。页面与侧栏分包的懒加载和预取统一在 `lib/route-chunks.tsx`：`Login.tsx` 在开始输入时预取当前地址对应的页面和侧栏，扫码入口、灵动岛、省流量模式和 2G 连接跳过。已有会话时直接按授权路由加载。侧栏悬停或聚焦仍可预取目标页。预取失败不触发整页刷新（`main.tsx`）。看板先展示指标与图表，下方广告表格独立加载，连接弹层首次打开时加载。数字员工、日程管理与开放社区均不配侧栏二级菜单，点击后直接进入页面；数字员工旧 `#schedule` / `#materials` 锚点不再对应任何导航或占位分区。开放社区页内标签由 `community/CommunityPage.tsx` 渲染，标签与地址栏锚点的同步在 `hooks/use-hash-tabs.ts`：切换标签改写锚点并新增一条浏览历史，可后退，刷新与深链保持当前标签；同页再点侧栏入口时由壳层派发锚点事件（`lib/router.ts` 的 `needsAnchorNotify`）通知页面回到默认标签，运行期出现未登记的锚点（如「跳到主要内容」）不改变当前标签。页内不设页头（页面名在顶栏面包屑，只留读屏用的隐藏标题），标签图标按模块用主题里的语义色区分（热点话题 `warning`、优秀实践 `success`，按界面约定写成深浅色成对，页面里不写调色板色号）；切换标签时新面板原位淡入（200ms），首次进入不播；系统减少动效时缩短至 150ms（这块面板特意不被全局的减少动效规则压成即时）。深链刷新由 `apps/smbot/src/http/server.ts` 的 SPA 回退处理。
 
 ### 团队沟通（成员 `/todo#members`）
 
@@ -180,7 +180,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 ## 团队配置（管理员）
 
 - 登录页面与作战地图共用 `team/TeamPage.tsx` 的居中布局、读取和保存逻辑。旧链接 `/admin/team` 和 `/admin/team#login` 转到登录页面，`/admin/team#map` 转到作战地图。地图内容仅通过 CSV 文件更新，`team/mapCsv.ts` 负责导出、读取和校验。操作栏下方直接展示已发布地图，待发布文件使用独立弹窗预览。两份地图的 DOM 标识隔离，避免搜索与焦点串到另一份地图。`map/configured.ts` 为预览、成员地图与搜索生成同一版式。内置条目的详细资料按固定标识引用，可关闭。
-- `lib/team-name.ts` 读取公开名称 `GET /api/auth/team-name`。地图 `GET /api/team/map` 要求登录并完成首次改密。`GET/PATCH /api/admin/team` 只允许管理员浏览器会话，每次带 revision 保存名称或发布地图。校验和存储见 `apps/smbot/src/admin/team-contract.ts` 与 `team.ts`。
+- `lib/team-name.ts` 接管入口 HTML 预先发出的公开名称请求，重新聚焦时重新读取 `GET /api/auth/team-name`。地图 `GET /api/team/map` 要求登录并完成首次改密。`GET/PATCH /api/admin/team` 只允许管理员浏览器会话，每次带 revision 保存名称或发布地图。校验和存储见 `apps/smbot/src/admin/team-contract.ts` 与 `team.ts`。
 - 团队名称预览标记未保存状态，通过站内导航离开草稿会要求确认。地图发布确认同时展示当前与候选范围，按条目标识统计新增和移除。实践话题编辑区预览保存后立即生效和下一次轮换的话题。
 
 ## 工作区壳层与账户

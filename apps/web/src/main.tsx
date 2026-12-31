@@ -13,7 +13,7 @@ import './index.css'
 window.addEventListener('vite:preloadError', (event) => {
   // WebKit 可能在整页跳转中取消分包下载，旧页面自动刷新会打断新导航。
   if (isPageDeparting()) { event.preventDefault(); return }
-  // 预取（悬停、聚焦、身份确认前的提前下载）失败不刷新：用户并没有要进入那个页面，
+  // 预取（悬停、聚焦、登录表单输入）失败不刷新：用户并没有要进入那个页面，
   // 真正进入时再按下面的逻辑处理。阻止默认行为后 Vite 也不会把它当成加载错误抛出。
   if (chunkPrefetchInFlight()) { event.preventDefault(); return }
   const key = 'smbot:asset-retry'
