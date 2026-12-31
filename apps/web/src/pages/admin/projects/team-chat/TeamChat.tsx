@@ -19,7 +19,6 @@ import { SaveFile } from './SaveFile'
 import { Thread } from './Thread'
 
 type Props = {
-  noticeSlot?: (node: HTMLDivElement | null) => void
   viewer: string
   onUnread: (count: number) => void
   peer: string
@@ -48,11 +47,11 @@ export default function TeamChat(props: Props) {
     if (fromList.current) history.back()
     else location.replace(chatAddress())
   }
-  return <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_fit-content(25%)] gap-x-4 @min-[42rem]/chat:grid-cols-[clamp(18rem,28%,21rem)_minmax(0,1fr)]">
+  return <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-1 gap-x-4 @min-[42rem]/chat:grid-cols-[clamp(18rem,28%,21rem)_minmax(0,1fr)]">
     <Contacts input={input} viewer={viewer} peer={peer} recent={recent} select={select} failed={failed} refresh={refresh}
       projects={data?.projects ?? []} drafts={all} current={contact} retryProjects={props.failedProjects ? props.refreshProjects : undefined} />
     <Frame spacing="sm" dense role="region" aria-label="私聊"
-      className={'@container/thread min-w-0 overflow-hidden @min-[42rem]/chat:col-start-2 @min-[42rem]/chat:row-span-2 @min-[42rem]/chat:row-start-1 '
+      className={'@container/thread min-w-0 overflow-hidden '
         + (peer ? 'flex' : 'hidden @min-[42rem]/chat:flex')}>
       {!peer ? <>
         <FrameHeader>
@@ -73,7 +72,6 @@ export default function TeamChat(props: Props) {
         </FramePanel> :
         <Conversation key={peer} {...props} contact={contact} back={back} chat={chat} refresh={refresh} failed={failed} draft={all.get(peer)} />}
     </Frame>
-    <div ref={props.noticeSlot} className="no-scrollbar! col-start-1 row-start-2 min-h-0 min-w-0 overflow-y-auto overscroll-contain pt-2 empty:hidden" />
   </div>
 }
 
