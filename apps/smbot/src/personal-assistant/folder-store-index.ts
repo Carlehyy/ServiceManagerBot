@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from "node:crypto"
 import { lstatSync, mkdirSync, readdirSync } from "node:fs"
 import { extname, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { pathToFileURL } from "node:url"
 import { AccountCipher } from "../config/account-storage.js"
 import type { FolderEntry, FolderResult } from "./folder-contract.js"
 import { changed, denied, digest, directory, fold, identity, MiB, type Item } from "./folder-store-fs.js"
@@ -9,8 +10,7 @@ import { winFiles } from "./folder-store-win.js"
 import { TurnError } from "./registry.js"
 
 type Receipt = { binding: string; result: string | null }
-const schema = `
-  CREATE TABLE members (member INTEGER PRIMARY KEY, owner TEXT NOT NULL, slot TEXT UNIQUE NOT NULL, roots TEXT NOT NULL) STRICT;
+const activity = `
   CREATE TABLE keycheck (member INTEGER PRIMARY KEY, marker TEXT NOT NULL) STRICT;
   CREATE TABLE requests (member INTEGER NOT NULL, request TEXT NOT NULL, binding TEXT NOT NULL, result TEXT,
     PRIMARY KEY(member,request)) STRICT;
@@ -23,8 +23,34 @@ const schema = `
   CREATE INDEX snapshot_series ON snapshots(member, series);
   CREATE TABLE bin (member INTEGER NOT NULL, version TEXT NOT NULL, path TEXT NOT NULL, slot TEXT NOT NULL,
     stamp TEXT, directory INTEGER NOT NULL, size INTEGER NOT NULL, bytes INTEGER NOT NULL, modified INTEGER NOT NULL,
-    PRIMARY KEY(member, version)) STRICT;
+    PRIMARY KEY(member, version)) STRICT;`
+const schema = `
+  CREATE TABLE members (member INTEGER PRIMARY KEY, owner TEXT NOT NULL, slot TEXT UNIQUE NOT NULL, roots TEXT NOT NULL) STRICT;
+  ${activity}
   PRAGMA user_version=1;`
+
+// Keep the real members table and the exact per-member directories. Shadow
+// activity tables on this connection only. No receipts, keys or versions are
+// persisted. Hold the lock only around the synchronous filesystem checks.
+export function withPilotIndex(root: string, run: (db: DatabaseSync) => void) {
+  const file = join(root, "index.sqlite")
+  const pin = winFiles()?.pin(file, false, false, true)
+  try {
+    const st = lstatSync(file, { bigint: true })
+    if (!st.isFile() || st.nlink !== 1n || (pin && pin.inode !== st.ino)) denied()
+    const unlock = winFiles()?.acquire(digest(identity(st)))
+    try {
+      const db = new DatabaseSync(pathToFileURL(file).href + "?mode=ro", { readOnly: true, allowExtension: false })
+      try {
+        db.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY")
+        if (db.prepare("PRAGMA user_version").get()?.user_version !== 1 ||
+            identity(st) !== identity(lstatSync(file, { bigint: true }))) denied()
+        db.exec(activity.replaceAll("CREATE TABLE ", "CREATE TEMP TABLE "))
+        run(db)
+      } finally { db.close() }
+    } finally { unlock?.() }
+  } finally { pin?.release() }
+}
 
 function open(root: string) {
   const file = join(root, "index.sqlite")
@@ -58,19 +84,19 @@ export class FolderIndex {
   private readonly roots: string
   private readonly indexId: string
 
-  constructor(private root: string, readonly member: number, private owner: string) {
-    this.db = open(root)
+  constructor(private root: string, readonly member: number, private owner: string, probe?: DatabaseSync) {
+    this.db = probe ?? open(root)
     try {
       this.indexId = identity(lstatSync(join(root, "index.sqlite"), { bigint: true }))
       const row = this.account()
-      if (row && row.owner !== this.owner) denied()
+      if (row ? row.owner !== this.owner : probe) denied()
       this.slot = row ? String(row.slot) : randomUUID()
       if (!/^[a-f0-9-]{36}$/.test(this.slot)) denied()
       this.originals = join(root, "originals", this.slot)
       this.staging = join(root, "staging", this.slot)
       this.bin = join(root, "trash", this.slot)
       const keyDir = join(root, "versions")
-      this.cipher = new AccountCipher(keyDir, "assistant-attachment")
+      this.cipher = new AccountCipher(probe ? null : keyDir, "assistant-attachment")
       if (!row) {
         for (const part of ["originals", "staging", "trash", "versions"]) directory(join(root, part), () => {}, true)
         for (const dir of [this.originals, this.staging, this.bin])
@@ -80,12 +106,17 @@ export class FolderIndex {
       if (!row)
         this.db.prepare("INSERT INTO members VALUES(?,?,?,?)").run(member, owner, this.slot, this.roots)
       else if (row.roots !== this.roots) denied()
-    } catch (error) { this.db.close(); throw error }
+    } catch (error) { if (!probe) this.db.close(); throw error }
   }
 
   private account() { return this.db.prepare("SELECT * FROM members WHERE member=?").get(this.member) }
 
   guarded<T>(fn: () => T): T {
+    const unlock = winFiles()?.acquire(digest(this.indexId))
+    try { return this.verifyAndRun(fn) } finally { unlock?.() }
+  }
+
+  private verifyAndRun<T>(fn: () => T): T {
     const versions = join(this.root, "versions")
     return directory(versions, () => {
       const index = lstatSync(join(this.root, "index.sqlite"), { bigint: true })

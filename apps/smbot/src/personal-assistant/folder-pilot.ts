@@ -68,6 +68,7 @@ export function checkPilot(baseDir: string, pilot: Pilot) {
 }
 
 const runtime = z.strictObject({
+  liveCheck: z.literal(1).optional(),
   run: z.uuid(), pid: z.int().positive(), port: z.int().min(1).max(65535),
   recordedAt: z.int().positive(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
 })
@@ -80,7 +81,7 @@ export function recordPilotRuntime(baseDir: string, port: number, access?: Assis
   const run = randomUUID()
   try {
     const receipt = runtime.parse({
-      run, port, pid: process.pid, recordedAt: Date.now(), fingerprint: access.folderPilot.fingerprint,
+      run, port, pid: process.pid, recordedAt: Date.now(), fingerprint: access.folderPilot.fingerprint, liveCheck: 1,
     })
     atomicWriteText(file, JSON.stringify(receipt), 1024, 0o600)
     return () => {
@@ -100,6 +101,21 @@ export function readPilotRuntime(baseDir: string, pilot: Pilot, port: number) {
   return receipt
 }
 
+export function pilotMembership(pilot: Pilot) {
+  const enrolled = (id: number, owner?: string) =>
+    !!owner && pilot.members.some(m => m.id === id && m.owner === digest(owner))
+  const folderPilot = {
+    id: pilot.id,
+    fingerprint: digest(JSON.stringify(pilot)),
+    allows(id: number, owner: string) {
+      if (!enrolled(id, owner)) return false
+      // Never initialize a fresh tree if the configured root was replaced.
+      try { return rootIdentity(pilot.root) === pilot.volumeEntry } catch { return false }
+    },
+  }
+  return { enrolled, folderPilot }
+}
+
 // Applied at startup like the two existing environment variables. A pilot
 // can add two assistants, but never grants folders to the baseline allowlist.
 export function assistantPolicy(baseDir: string, mode: DataMode | undefined, env: NodeJS.Dict<string>, auth: AuthService):
@@ -114,22 +130,13 @@ export function assistantPolicy(baseDir: string, mode: DataMode | undefined, env
     if (!pilot) return { access, root }
     if (root || pilot.mode !== mode || (ids && !access)) throw Error()
     checkPilot(baseDir, pilot)
-    const enrolled = (id: number, owner?: string) =>
-      !!owner && pilot.members.some(m => m.id === id && m.owner === digest(owner))
+    const { enrolled, folderPilot } = pilotMembership(pilot)
     return {
       root: pilot.root,
       access: {
         mode,
         allows: id => !!access?.allows(id) || enrolled(id, auth.pluginIdentity(id)?.owner),
-        folderPilot: {
-          id: pilot.id,
-          fingerprint: digest(JSON.stringify(pilot)),
-          allows(id, owner) {
-            if (!enrolled(id, owner)) return false
-            // Never let the first request after a root replacement initialize a fresh tree.
-            try { return rootIdentity(pilot.root) === pilot.volumeEntry } catch { return false }
-          },
-        },
+        folderPilot,
       },
     }
   } catch {
