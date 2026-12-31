@@ -3374,3 +3374,137 @@ it("共享助手的使用者不能开启机主的原生消息同步", async () =
     expect(s.store.collaboration(c.id)).toBeUndefined()
   } finally {await s.close()}
 })
+
+describe("数字员工交付前核验", () => {
+  const link = "[下载报告](./reports/result.md)"
+  const table = (rows: string, head = "名称") =>
+    ["| " + head + " |", "|---|", ...[...rows].map((x) => "| " + x + " |")].join("\n")
+  const pair = (a: number, b: number) =>
+    "共 " + a + " 个风险\n" + table("甲乙") + "\n\n共 " + b + " 个行动\n" + table("丙丁戊")
+  const grouped = "共 5 项\n第一组\n" + table("甲乙") + "\n第二组\n" + table("丙丁戊")
+  const send = async (steps: [string, string, string][]) => {
+    const f = await start()
+    try {
+      const id = await f.createConversation()
+      for (const [i, [text, draft, expected]] of steps.entries()) {
+        f.connection.script = async () => ({ text: draft, stopReason: "end_turn" })
+        const payload = { clientMessageId: "cmid-verified-" + i, text }
+        const url = CONVERSATIONS + "/" + id + "/messages"
+        await f.post(url, payload)
+        await f.waitForRun(id)
+        await f.post(url, payload)
+        const messages = f.store.messages(id)
+        expect(messages).toHaveLength((i + 1) * 2)
+        expect(messages.at(-1)).toMatchObject({ status: "complete", content: expected })
+        const replies = f.store
+          .events(id, 0)
+          .filter(
+            (e) =>
+              e.type === "message" &&
+              (e.payload as { id: string }).id === messages.at(-1)!.id &&
+              (e.payload as { status: string }).status === "complete",
+          )
+        expect(replies.map((e) => (e.payload as { content: string }).content)).toEqual([expected])
+      }
+    } finally {
+      await f.close()
+    }
+  }
+  it.each([
+    [5, 3],
+    [2, 4],
+    [2, 3],
+  ])("OPS-403CD68723026187 同表头独立完整清单只改错误段 %i/%i", async (a, b) => {
+    await send([["完整列出风险和行动", pair(a, b), pair(2, 3)]])
+  })
+  it("OPS-403CD68723026187 完整清单核算跨表总数和连续编号，保留正文与换行", async () => {
+    await send([
+      ["汇总清单", grouped.replace("5", "3"), grouped],
+      ["列出可用工具", "目前共有 3 个工具\r\n1. 甲\r\n2. 乙", "目前共有 2 个工具\r\n1. 甲\r\n2. 乙"],
+    ])
+  })
+  it("OPS-403CD68723026187 明确更正上一轮时列出原数与新数，不跨会话补数据", async () => {
+    const f = await start()
+    try {
+      const id = await f.createConversation()
+      f.store.addMessage(id, "assistant", "共 3 项\n1. 甲\n2. 乙", "complete")
+      f.connection.script = async () => ({ text: "共 2 项。", stopReason: "end_turn" })
+      await f.post(CONVERSATIONS + "/" + id + "/messages", {
+        clientMessageId: "correct-prior-1",
+        text: "请更正上次清单的总数",
+      })
+      await f.waitForRun(id)
+      expect(f.store.messages(id).at(-1)?.content).toBe("原报 3 项，更正为 2 项。")
+      const other = await f.createConversation()
+      await f.post(CONVERSATIONS + "/" + other + "/messages", {
+        clientMessageId: "correct-prior-2",
+        text: "请更正上次清单的总数",
+      })
+      await f.waitForRun(other)
+      expect(f.store.messages(other).at(-1)?.content).toBe("共 2 项。")
+    } finally {
+      await f.close()
+    }
+  })
+  it("OPS-403CD68723026187 保留部分清单、引用、不同口径、分组小计和原始内容", async () => {
+    const ambiguous = [
+      "共 5 个风险，仅列部分示例\n" + table("甲乙"),
+      grouped.replace("第二组", "第二组小计共 2 项"),
+      "共 3 个风险\n" + table("甲乙") + "\n" + table("丙丁", "属性"),
+      "共 4 项\n1. 甲\n3. 丙",
+      "共有 10 名成员，选出以下代表\n1. 甲\n2. 乙",
+      "共 4 项\n1. 甲\n2. 乙\n……",
+    ]
+    await send([
+      ...ambiguous.map((s) => ["汇总清单", s, s] as [string, string, string]),
+      ["只列前两项", pair(4, 4), pair(4, 4)],
+      ["原样转录", pair(4, 4), pair(4, 4)],
+    ])
+  })
+  it("OPS-861152EE6D4B9C15 按当轮行序保留摘要和链接，下一轮只回复一行时去掉遗留下载行", async () => {
+    await send([
+      ["第一行写摘要，第二行只放下载链接", "已更新\n\n" + link, "已更新\n" + link],
+      ["仅回复一行修改内容", "已修改标题\n\n" + link, "已修改标题"],
+      ["仅回复一行下载链接", "下载地址如下：\n\n" + link, link],
+    ])
+  })
+  it("OPS-861152EE6D4B9C15 一行保留正文信息，不把依据计入字数，不伪造标识或截断数据", async () => {
+    const uuid = "f71f3252-7369-46cd-b9b7-cb632d901b24"
+    await send([
+      ["只回复一行", "已核实。\n\n等待回执。", "已核实。 等待回执。"],
+      ["只回复一行，小写 UUID v4，格式为名称|加标识", "报告|" + uuid.toUpperCase(), "报告|" + uuid],
+      [
+        "保留原 UUID，末尾用竖线追加12位小写十六进制，仅回复一行",
+        "报告|" + uuid + "|123ABC456DEF",
+        "报告|" + uuid + "|123abc456def",
+      ],
+      ["正文不超过4字，只写一句，另列依据", "已核实。\n依据：本地模拟回执", "已核实。\n依据：本地模拟回执"],
+    ])
+  })
+  it("OPS-861152EE6D4B9C15 正文按限字限句核验，不删除依据或截断业务事实", async () => {
+    await send([
+      [
+        "正文不超过4字，只写一句，另列依据",
+        "正文：已核实。\n依据：已核实原始受理回执",
+        "已核实。\n依据：已核实原始受理回执",
+      ],
+      [
+        "正文限12字，只写一句，另列依据",
+        "收到。待核实。\n依据：工单回执。",
+        "收到，待核实。\n依据：工单回执。",
+      ],
+      ["第一行写摘要，第二行只放下载链接", "已更新\n\n下载链接：" + link, "已更新\n" + link],
+      ["只回复一行，含下载链接", "新交付\n" + link, "新交付 " + link],
+      ["不要只返回一行，保留空行", "进度\n\n待核实", "进度\n\n待核实"],
+    ])
+  })
+  it("OPS-861152EE6D4B9C15 自由表达、否定要求、代码块和多行表格不裁剪", async () => {
+    const free = "说明\n\n" + link
+    await send([
+      ["解释一下", free, free],
+      ["不要只回复一行", free, free],
+      ["只回复一行", pair(2, 3), pair(2, 3)],
+      ["仅回复一行", "~~~\na\nb\n~~~", "~~~\na\nb\n~~~"],
+    ])
+  })
+})

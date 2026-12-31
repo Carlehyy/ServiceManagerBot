@@ -2,12 +2,12 @@ import { investigate, evidencePage, taskBook } from "./investigation.js"
 import { evaluate, freeze, type Watch } from "./effect.js"
 import { z } from "zod"
 import type { Brief, Dimension, Insight, InsightState, ProblemResponse } from "./contract.js"
-import { consolidate, cohorts, type Cohort, percentile } from "./cohorts.js"
+import { consolidate, observeContract, cohorts, type Cohort, percentile } from "./cohorts.js"
 import { Conflict, day, type Ledger, type Snapshot } from "./ledger.js"
 import { hash } from "./sources.js"
 import { basis, groupMaterial, parseGroup, type Synthesis } from "./synthesis.js"
 import { redactor } from "./semantic.js"
-import { operationsRelease } from "./release-info.js"
+import { operationsRegression, operationsRelease } from "./release-info.js"
 
 const decision = z.strictObject({
   action: z.enum(["采纳", "暂缓", "不适用", "恢复", "确认生效"]),
@@ -344,6 +344,7 @@ export class Advisor {
     private ledger: Ledger,
     now: number,
     private release = operationsRelease,
+    private regression = operationsRegression,
   ) {
     ledger.db.exec(
       "CREATE TABLE IF NOT EXISTS advice (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS operations_scan (id INTEGER PRIMARY KEY, at REAL)",
@@ -377,11 +378,13 @@ export class Advisor {
       ...Object.keys(this.release ?? {}),
       ...records.flatMap(([id, r]) => (r.action || r.watch || r.excludes?.length || r.proof ? [id] : [])),
     ])
+    const watches = new Map(records.flatMap(([id, r]) => (r.watch ? [[id, r.watch.since] as const] : [])))
     const exclusions = records.flatMap(([id, r]) => (r.excludes?.length ? [[id, r.excludes] as const] : []))
     const window = cutoff ? 7 : 28
     const key = hash([
       exclusions,
       [...pinned],
+      [...watches],
       s.archive,
       [...s.entries.values()].map((r, index) =>
         s.archive && index >= s.archive.first && index < s.archive.end
@@ -416,6 +419,10 @@ export class Advisor {
     if (saved?.key === key) return saved.value
     const value = cohorts(s, cutoff)
     value.groups = consolidate(value.groups, pinned)
+    for (const g of value.groups) {
+      const since = watches.get(g.id)
+      if (since !== undefined) observeContract(g, value.available, since, s)
+    }
     if (exclusions.length) {
       const index = new Map(exclusions)
       for (const g of value.groups) {
@@ -448,6 +455,11 @@ export class Advisor {
         if (r.watch)
           r.releases = [...(r.releases ?? []), r.watch].filter((w) => w.since >= now - 28 * day).slice(-12)
         r.watch = { since: this.startup, version: fix, frozen: freeze(g, this.startup) }
+        const artifact = this.regression[g.id]
+        if (artifact && /^[a-f0-9]{40}$/.test(artifact)) {
+          r.watch.regression = "通过"
+          r.watch.artifact = artifact
+        }
         this.persist(g.id, r)
       } else if (this.release && !fix && r.watch && r.watch.version !== "手动确认" && !r.watch.withdrawn) {
         r.watch.withdrawn = true

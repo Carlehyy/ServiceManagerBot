@@ -1097,6 +1097,17 @@ export class SmartRoutingStore {
     if (reason && ["service_stopped","service_restarted","model_rate","model_busy","model_connection",
       "model_reply","model_incomplete","timeout","invalid_plan"].includes(reason)
       && this.deferPersonal(id, reasonText(reason)?.split(/[，。]/)[0] || "暂时无法处理")) return
+    // Keep the original item and history. An operator can use the existing
+    // answer path once the binding matches again. No automatic ACP replay.
+    if (reason === "agent_changed" || reason === "host_revoked" || reason === "assistant_changed" ||
+        reason === "agent_disabled" || reason === "agent_unavailable" || reason === "personal_changed") {
+      const recovery = reason === "agent_changed" || reason === "host_revoked"
+        ? "请核对原电脑、配对和工作目录"
+        : "请核对原助手和执行授权"
+      const summary = reasonText(reason) + "。" + recovery +
+        "。保留原事项，先查已有结果，确认未执行且仍需办理后再答复续办。结束跟进不会重新派发。"
+      return this.items.finish(id, { status: "blocked", summary, options: [] })
+    }
     // 已发送后失联、超时或格式错误均不能推断是否完成，不盲目重跑。
     const recoverable = reason === "agent_host_offline" || reason === "agent_busy" || reason === "model_unavailable"
     this.items.finish(id, { status: "blocked", summary: reasonText(reason) ?? "处理未完成", options: [], recoverable })
