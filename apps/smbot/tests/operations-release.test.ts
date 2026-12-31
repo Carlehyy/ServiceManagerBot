@@ -22,9 +22,10 @@ it("ships only active explicit operations trailers, following a revert and a lat
       { cwd, encoding: "utf8" },
     ).trim()
   git("init", "-q")
-  const manifest = () =>
+  const manifest = (checks = "") =>
     execFileSync(process.execPath, [resolve("scripts/operations-release.mjs"), "--print"], {
       cwd,
+      env: { ...process.env, SMBOT_VERIFIED_REGRESSIONS: checks },
       encoding: "utf8",
     })
   const id = "OPS-1234567890ABCDEF"
@@ -40,4 +41,12 @@ it("ships only active explicit operations trailers, following a revert and a lat
   commit("fixed again\n\nOperations-Fix: " + id)
   expect(manifest()).toContain(git("rev-parse", "HEAD"))
   expect(manifest()).not.toContain(old)
+  const tip = git("rev-parse", "HEAD")
+  const checks = (sha: string) =>
+    manifest(sha + "," + id + ",OPS-0000000000000000").split("operationsRegression")[1]
+  expect(checks(old)).not.toContain(id)
+  expect(checks(tip)).toContain(id)
+  expect(checks(tip)).not.toContain("OPS-0000000000000000")
+  commit("cancel\n\nOperations-Revert: " + id)
+  expect(checks(git("rev-parse", "HEAD"))).not.toContain(id)
 })

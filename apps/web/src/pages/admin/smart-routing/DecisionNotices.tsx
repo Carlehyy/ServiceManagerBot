@@ -8,6 +8,7 @@ import { Badge } from '@/components/reui/badge'
 import { CardTitle, CardContent, CardFooter } from '@/components/ui/card'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { NoticeDeck } from './NoticeDeck'
+import { noticeTarget, type NoticeSlots } from './decisionSlot'
 import { useEditing, useShortViewport } from './useNoticeActivity'
 import { useDecisionPopup, usePopupReceipt, type PopupLease } from './useDecisionPopup'
 import { DecisionDialog } from './DecisionReview'
@@ -115,12 +116,9 @@ function useFeed(username: string, focus: string) {
   return { batch, active, after, defer, revision, refresh: () => refresh((v) => v + 1) }
 }
 
-export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
-  username: string
-  slot: HTMLElement | null
-  workspaceSlot?: HTMLElement | null
-  footerSlot?: HTMLElement | null
-}) {
+export function DecisionNotices(props: NoticeSlots & { username: string }) {
+  const { username, slot, workspaceSlot, footerSlot } = props
+  const target = noticeTarget(props)
   const [focus, select] = useState('')
   const [expanded, expand] = useState(false)
   const [reading, read] = useState<{ entry: Delivery; edit: boolean }>()
@@ -159,13 +157,10 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
   useEffect(() => { if (!short) setShowShort(false) }, [short])
   const compact = minimized || (typing && !inAssistant) || (short && !showShort)
   const listing = expanded && rows.length > 1
-  const available = active && !busyElsewhere && !timeline && !opened && !reading
+  const available = !!target && active && !busyElsewhere && !timeline && !opened && !reading
   const visible = available && !compact && !listing
   const additions = new Set(rows.filter(row => seen && !seen.has(row.key) && row.key !== key).map(row => row.key))
-  // Phone cards and folded reminders reserve their own space above navigation.
-  const target = slot ?? workspaceSlot ?? footerSlot
-  const surface = slot ? 'chat' : workspaceSlot
-    ? workspaceSlot.closest('[aria-label="当前聊天"]') ? 'employee' : 'team'
+  const surface = slot ? 'chat' : workspaceSlot ? 'employee'
     : typeof window === 'undefined' || window.matchMedia('(min-width: 768px)').matches ? 'workspace' : 'mobile'
 
   // Keep the selected identity stable across reordering, paging and foreground changes.
@@ -319,7 +314,7 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
   const newUrgent = rows.some(row => additions.has(row.key) && row.kind === '紧急')
   const age = waitLabel(batch.asOf - (chosen ?? rows[0]!).at)
   const card = (
-    <NoticeDeck floating={!!footerSlot && target === footerSlot} rows={rows} now={batch.asOf} current={key} compact={compact}
+    <NoticeDeck floating={target === footerSlot} rows={rows} now={batch.asOf} current={key} compact={compact}
       listing={listing} saving={saving} minimize={value => {
         if (!value && typing && document.activeElement instanceof HTMLElement) document.activeElement.blur()
         if (short) setShowShort(!value)
@@ -384,7 +379,5 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
       </> : <CardContent role="status">正在读取提醒…</CardContent>}
     </NoticeDeck>
   )
-  return target ? createPortal(card, target) : (
-    <div className="fixed inset-x-3 bottom-20 z-40 md:inset-x-auto md:end-6 md:bottom-6 md:w-96">{card}</div>
-  )
+  return createPortal(card, target)
 }

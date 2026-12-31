@@ -6,7 +6,7 @@ import type { CalendarMemory } from './Schedules'
 import { routeLabel } from '@/lib/router'
 import { isValid, parseISO } from 'date-fns'
 import { projectRequest } from './request'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CalendarDays, ChartNoAxesCombined, FolderPlus, ListChecks, Plus, MessagesSquare } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
@@ -47,15 +47,19 @@ function Loading() {
   )
 }
 
-type Props = { noticeSlot?: (node: HTMLDivElement | null) => void; drafts: ChatDrafts; username: string; unread: number; onUnread: (count: number) => void }
+type Props = { onTabChange?: (tab?: Tab) => void; drafts: ChatDrafts; username: string; unread: number; onUnread: (count: number) => void }
 
 export default function ProjectsPage(props: Props) {
   return <DraftProvider username={props.username}><ProjectsContent {...props} /></DraftProvider>
 }
 
-function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Props) {
+function ProjectsContent({ username, unread, onUnread, drafts, onTabChange }: Props) {
   const [route, select] = useHashTabs(tabs, 'overview')
   const tab = route === 'mine' ? 'projects' : route
+  useLayoutEffect(() => {
+    onTabChange?.(tab)
+    return () => onTabChange?.(undefined)
+  }, [tab, onTabChange])
   const chatting = tab === 'members'
   const [address, setAddress] = useState(() => (typeof window === 'undefined' ? '' : location.hash))
   const lastChat = useRef('')
@@ -260,7 +264,7 @@ function ProjectsContent({ username, unread, onUnread, drafts, noticeSlot }: Pro
         >
           {chatting ? (
             <Suspense fallback={<Skeleton className="flex-1" />}>
-              <TeamChat noticeSlot={noticeSlot} viewer={username} onUnread={onUnread} peer={chatPeer(address)} drafts={drafts}
+              <TeamChat viewer={username} onUnread={onUnread} peer={chatPeer(address)} drafts={drafts}
                 data={data} failedProjects={failed} edit={edit} refreshProjects={refresh} />
             </Suspense>
           ) : failed ? (

@@ -13,6 +13,8 @@ concurrency:
 jobs:
   windows-daemon:
     runs-on: windows-2025
+    outputs:
+      verified: ${{ steps.regression.outputs.verified }}
     timeout-minutes: 12
     permissions:
       contents: read
@@ -24,6 +26,9 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
+      - name: Verify operations regressions
+        id: regression
+        run: node scripts/operations-regression.mjs
       - name: Check web UI conventions
         run: npx vitest run apps/web/src/ui-conventions.test.ts
       - name: Check pilot ACLs in Windows PowerShell and PowerShell 7
@@ -80,6 +85,7 @@ jobs:
         id: image
         env:
           ISLAND_KEY: ${{ secrets.SMBOT_ISLAND_SIGNING_KEY }}
+          SMBOT_VERIFIED_REGRESSIONS: ${{ needs.windows-daemon.outputs.verified }}
           REGISTRY_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail

@@ -1,3 +1,4 @@
+import { employeeReply } from "./employee-reply.js"
 import type { DesktopPair, SessionCheck } from "../agent/acp/turn-protocol.js"
 import { deliverySchema, indexOutputs } from "./employee-deliveries.js"
 import { deliveryRefs, type Output } from "../agent/acp/deliveries.js"
@@ -871,6 +872,18 @@ export class DigitalEmployeeStore {
       this.setConversationStatus(conversationId, "running")
       return { kind: "started", userMessage, replyMessage }
     })
+  }
+
+  // Only live, successful replies pass this boundary. Preserve the raw
+  // transcript of imports, past runs, failed attempts and interruptions.
+  finalReply(conversationId: string, messageId: string, draft: string) {
+    if (draft.length > 64_000) return draft
+    const page = this.messagePage(conversationId, 2, messageId)
+    const request = page?.messages.at(-1)
+    if (request?.role !== "user" || request.status !== "complete" || request.quoteId) return draft
+    const previous = page?.messages.at(-2)
+    return employeeReply(attachmentSummary(request.content), draft,
+      previous?.role === "assistant" && previous.status === "complete" ? previous.content : undefined)
   }
 
   /**

@@ -176,7 +176,7 @@ function modelSpec({ p, m }: Choice): ModelSpec {
 type Turn = {
   computerData?: string
   scope?: ReturnType<typeof turnScope>
-  eventBrief?: string | { notice: string }
+  eventBrief?: string | { notice: string } | (() => string)
   explicit?: boolean
   httpAliases?: Record<string, string[]>
   providers: Provider[]
@@ -288,6 +288,12 @@ export async function respond(turn: Turn) {
   if (folder && (scope === "none" || projectOnly || turn.eventBrief))
     return blocked("本轮未获准使用个人目录工具，请单独说明要操作的文件和范围。")
   // Missing or inaccessible reports are authoritative local results. Never reconstruct them from chat.
+  if (typeof turn.eventBrief === "function") {
+    if (scope === "none") return blocked("本轮已禁用工具，未读取工作事项。")
+    turn.signal.throwIfAborted()
+    turn.check()
+    return { ...blocked(turn.eventBrief()), blocked: false }
+  }
   if (typeof turn.eventBrief === "object") return blocked(turn.eventBrief.notice)
   if (!turn.explicit && !turn.file && (wanted.length > 1 || (market && note)))
     return blocked("请用 @ 选择一个插件，分开发送请求。")
