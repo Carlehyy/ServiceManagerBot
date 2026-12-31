@@ -1,4 +1,5 @@
 // Run from the repository root after building the web client. Uses only the synthetic ACP preview.
+import { replyExample } from '../apps/smbot/tests/fixtures/reply-examples.mjs'
 import { DatabaseSync } from "node:sqlite"
 import { PDFDocument } from "pdf-lib"
 import { dirname } from "node:path"
@@ -46,7 +47,7 @@ try {
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
-  page.setDefaultTimeout(9000)
+  page.setDefaultTimeout(18000)
   const button = (name, scope = page) => scope.getByRole('button', { name, exact: true })
   const click = (name, scope) => button(name, scope).click()
   const panel = page.getByRole('complementary', { name: '成果预览' })
@@ -87,6 +88,15 @@ try {
       const files = {
         '复核.md': Buffer.from('# 数字员工报告\n\n## 复核\n\n按**期**完成。\n\n' + '合成数据。\n\n'.repeat(45) +
           '## 复核\n\n按期完成。\n\n~~~txt\n# 示例代码\n~~~\n\n' + '合成数据。\n\n'.repeat(42)),
+        '汇报.md': Buffer.from([
+          '# 交付质量汇报', '', '## 通过率与流程', '', replyExample('展示图表'), '',
+          'V52 执行结果 ✅  ·  预算 $5 到 $10  ·  进度 ≥ 75%  ·  🧑‍💻', '',
+          '## 明细记录', '', '| 工单序号 | 交付结果 | 复核人 |', '| --- | --- | --- |',
+          ...Array.from({ length: 65 }, (_, i) => '| 编号' + (i + 101) + ' | 已完成 | 甲 |'),
+          '| 备注 | ' + '合成数据'.repeat(350) + '末行标记 | 乙 |', '',
+          '## 异常输入', '', '~~~mermaid', 'not-a-diagram', '~~~', '',
+          '$$', '\\unknownCommand{x}', '$$', '', '结束标记',
+        ].join('\n')),
         '说明.pdf': await pdf.save(),
         '示意图.png': Buffer.from(image, 'base64'),
         '配置.json': Buffer.from('{"rows":[1,2]}'),
@@ -139,6 +149,55 @@ try {
     await click('定位原消息',sources)
     await wide.waitFor({state:'hidden'})
     console.log('Employee report, split inline search, duplicate sections, full-screen continuity and message origin PASS')
+    const { getDocument, OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
+    const downloadPdf = async (name, trigger) => {
+      const [file] = await Promise.all([page.waitForEvent('download',{timeout:30000}), trigger()])
+      const bytes = readFileSync(await file.path())
+      if (process.env.ARTIFACT_SCREENSHOTS) writeFileSync(join(process.env.ARTIFACT_SCREENSHOTS,name+'.pdf'),bytes)
+      const task = getDocument({data:new Uint8Array(bytes),useSystemFonts:true})
+      const doc = await task.promise
+      const pages = []
+      try {
+        for (let i = 1; i <= doc.numPages; i++) {
+          const sheet = await doc.getPage(i)
+          assert(Math.abs(sheet.view[2] - 595) < 1 && Math.abs(sheet.view[3] - 842) < 1)
+          const { items } = await sheet.getTextContent()
+          const text = items.map(item => item.str).join('').replace(/\s/g, '')
+          assert(text.endsWith(i+'/'+doc.numPages))
+          for (const item of items.filter(item => item.str.trim())) {
+            const [, , , , x, y] = item.transform
+            assert(x > 40 && x + item.width < 555 && y > 20 && y < 820, 'Outside page margins: ' + item.str)
+          }
+          const { fnArray } = await sheet.getOperatorList()
+          const body = items.filter(item => item.transform[5] > 50 && item.transform[5] < 790)
+            .map(item => item.str).join('').replace(/\s/g, '')
+          pages.push({ text, body, images: fnArray.filter(op => op === OPS.paintImageXObject).length,
+            paths: fnArray.filter(op => op === OPS.constructPath).length })
+        }
+        const links = await (await doc.getPage(1)).getAnnotations()
+        for (const link of links) assert(await doc.getPageIndex(link.dest[0]) > 0)
+        return { pages, links, text: pages.map(p => p.text).join(''), title: (await doc.getMetadata()).info.Title }
+      } finally { await task.destroy() }
+    }
+    await click('预览 汇报.md',chat)
+    const rich = await downloadPdf('report', () => click('导出 PDF',panel))
+    assert(rich.pages.every(p => p.text.includes('报告/第1版')))
+    assert(rich.links.length >= 4 && rich.pages[0].text.includes('目录'))
+    assert(rich.pages[1].images >= 3)
+    assert(rich.text.includes('V52执行结果'))
+    assert.doesNotMatch(rich.text,/flowchart|\\frac|p=9\/12/)
+    assert.match(rich.text,/流程图未能绘制，保留原文not-a-diagram/)
+    assert.match(rich.text,/公式未能绘制，保留原文\\unknownCommand/)
+    assert.match(rich.text,/末行标记.*结束标记.*报告来源.*云端交付副本/)
+    const content = rich.pages.slice(1).map(p => p.body).join('')
+    const longCell = content.split('备注')[1].split('末行标记')[0]
+    assert.equal(longCell.replaceAll('工单序号交付结果复核人','').replace('乙',''), '合成数据'.repeat(350))
+    assert.equal((rich.text.match(/编号1\d\d/g) ?? []).length,65)
+    for (const p of rich.pages.filter(p => /编号1\d\d|合成数据/.test(p.text))) {
+      assert.match(p.text,/工单序号交付结果复核人/)
+    }
+    console.log('Employee A4 report, contents, diagram, equations, long rows, repeated headers and fallback PASS')
+    await click('关闭预览',panel)
     await click('预览 记录.csv')
     await panel.getByRole('cell',{name:'测试,一'}).waitFor()
     await verifyWidth(panel)
@@ -251,6 +310,18 @@ try {
     await verifySummary(employeeHistory,'交付对照 bar')
     await verifySummary(roster,'交付对照 bar')
     console.log('Employee comparison, legend, full SVG, CSV and table PASS')
+    const transcript = await downloadPdf('transcript',async () => {
+      await employeeHistory.getByRole('button').filter({hasText:'展示成果样例'}).first().click({button:'right'})
+      await page.getByRole('menuitem',{name:'导出会话'}).hover()
+      await page.getByRole('menuitem',{name:'PDF',exact:true}).click()
+    })
+    const chartPage = transcript.pages.findIndex(p => p.body.includes('图08交付对照bar') && !p.body.startsWith('目录') && p.paths > 20)
+    assert(chartPage > 0 && transcript.pages[0].text.includes('图08交付对照bar' + (chartPage + 1)))
+    assert.match(transcript.text,/数据附录.*一月1210.*二月1819/)
+    assert.match(transcript.text,/数据点来自本轮输入/)
+    assert(transcript.text.includes('{"version":2,"type":"unknown"}'))
+    assert.equal((transcript.text.match(/图\d\d交付对照/g) ?? []).length,9)
+    console.log('Employee transcript with seven chart types and multi-series appendix PASS')
     await draft.fill('保留草稿')
     await click('预览 示意图.png')
     await panel.getByRole('img',{name:'示意图.png'}).waitFor()
@@ -344,23 +415,14 @@ try {
     await report.getByText(/合计 100 件/).waitFor()
     await click('退出全屏预览',report)
     await panel.getByText(/合计 100 件/).waitFor()
-    const pdfReady = page.waitForEvent('download',{timeout:30000})
-    await click('导出 PDF',panel)
-    const bytes = readFileSync(await (await pdfReady).path())
-    const exported = await PDFDocument.load(bytes)
-    assert(exported.getPageCount() > 0)
-    assert.equal(exported.getTitle(),'交付统计')
-    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
-    const task = getDocument({data:new Uint8Array(bytes),useSystemFonts:true})
-    const doc = await task.promise
-    try {
-      const content = await (await doc.getPage(1)).getTextContent()
-      const text = content.items.map(item => item.str).join('').replace(/\s/g, '')
-      assert(text.includes('交付统计') && text.includes('核对范围') && text.includes('合计100件'))
-      assert(text.includes('计划') && text.includes('实际') && text.includes('一月1210') && text.includes('二月1819'))
-      assert(!text.includes('#') && !text.includes('smbot-chart'))
-      assert(text.includes('数据未核实') && text.includes('报告来源') && !text.includes('修订这份报告'))
-    } finally { await task.destroy() }
+    const exported = await downloadPdf('assistant', () => click('导出 PDF',panel))
+    const { text } = exported
+    assert.equal(exported.title,'交付统计')
+    assert(text.includes('交付统计') && text.includes('核对范围') && text.includes('合计100件'))
+    assert(text.includes('计划') && text.includes('实际') && text.includes('一月1210') && text.includes('二月1819'))
+    assert(!text.includes('#') && !text.includes('smbot-chart'))
+    assert(text.includes('数据未核实') && text.includes('报告来源') && !text.includes('修订这份报告'))
+    assert(text.includes('第2版') && text.includes('数据附录'))
     await click('来源',panel)
     await sources.getByText('修订这份报告，增加合计').waitFor()
     await click('定位原消息',sources)
@@ -416,6 +478,10 @@ try {
       await verifyWidth(area)
       if (process.env.ARTIFACT_SCREENSHOTS) await page.screenshot({path:join(process.env.ARTIFACT_SCREENSHOTS, "file-"+width+"-"+theme+".png")})
       if (width === 390) assert((await area.boundingBox()).height >= 838)
+      if (width === 390 && theme === 'dark') {
+        const mobile = await downloadPdf('mobile', () => click('导出 PDF', area))
+        assert(mobile.text.includes('复核通过') && mobile.text.includes('第2版'))
+      }
       await click('关闭预览',area)
       await click('关闭超级助理')
       await verifyCharts(chat)

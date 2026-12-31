@@ -1,198 +1,177 @@
-import { printBlocks, type PrintBlock } from './employeePdfBlocks'
-import { grayscale, PDFDocument, type PDFImage } from 'pdf-lib'
-import { unzlibSync } from 'fflate'
-import fontkit from '@pdf-lib/fontkit'
-import fontUrl from '@fontsource/noto-sans-sc/files/noto-sans-sc-chinese-simplified-400-normal.woff?url'
-
-// Convert the bundled WOFF 1.0 asset to sfnt once. PDF readers require
-// unwrapped font data, and subsetting this CJK font drops some glyphs.
-function unpackFont(bytes: Uint8Array) {
-  const woff = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const count = woff.getUint16(12)
-  const result = new Uint8Array(woff.getUint32(16))
-  const out = new DataView(result.buffer)
-  out.setUint32(0, woff.getUint32(4))
-  out.setUint16(4, count)
-  const power = Math.floor(Math.log2(count))
-  out.setUint16(6, 16 << power)
-  out.setUint16(8, power)
-  out.setUint16(10, 16 * count - (16 << power))
-  let offset = 12 + count * 16
-  for (let i = 0; i < count; i++) {
-    const src = 44 + i * 20
-    const dest = 12 + i * 16
-    const start = woff.getUint32(src + 4)
-    const length = woff.getUint32(src + 8)
-    const original = woff.getUint32(src + 12)
-    out.setUint32(dest, woff.getUint32(src))
-    out.setUint32(dest + 4, woff.getUint32(src + 16))
-    out.setUint32(dest + 8, offset)
-    out.setUint32(dest + 12, original)
-    const data = bytes.subarray(start, start + length)
-    result.set(length === original ? data : unzlibSync(data), offset)
-    offset += (original + 3) & ~3
-  }
-  return result
-}
+import { PDFDocument, PageSizes, type PDFPage } from 'pdf-lib'
+import { chartTable, unitOf } from '@/components/ai-content/chartData'
+import { printBlocks, type Paragraph, type PrintBlock } from './employeePdfBlocks'
+import { plots } from './employeePdfChart'
+import { figures } from './employeePdfFigures'
+import { tableSections, type Section } from './employeePdfTable'
+import { accent, hairline, ink, pale, secondary, typesetter, type Typesetter } from './employeePdfText'
 
 type PdfEntry = { text: string; question?: string }
+type Evidence = { version?: number; question?: string; summary: string }
+type Chart = Extract<PrintBlock, { kind: 'chart' }>
+
+const [paper, height] = PageSizes.A4
+const left = 48, right = paper - left, width = right - left
+const top = height - 65, bottom = 60
 
 export function transcriptPdf(title: string, blocks: PdfEntry[]) {
-  return createPdf(title, blocks)
+  return createPdf(title, blocks, false)
 }
 
-export function reportPdf(title: string, markdown: string, evidence?: { question?: string; summary: string }) {
-  return createPdf(title, [{ text: markdown, question: evidence?.question }], true, evidence?.summary)
+export function reportPdf(title: string, markdown: string, evidence?: Evidence) {
+  return createPdf(title, [{ text: markdown, question: evidence?.question }], true, evidence)
 }
 
-async function createPdf(title: string, blocks: PdfEntry[], report = false, summary?: string) {
-  const response = await fetch(fontUrl)
-  if (!response.ok) throw Error('font')
+async function createPdf(title: string, blocks: PdfEntry[], report: boolean, evidence?: Evidence) {
   const pdf = await PDFDocument.create()
   pdf.setTitle(title)
-  pdf.registerFontkit(fontkit)
-  const font = await pdf.embedFont(unpackFont(new Uint8Array(await response.arrayBuffer())))
-  const chars = new Set(font.getCharacterSet())
-  const widths = new Map<string, number>()
-  const symbols = new Map<string, PDFImage>()
-  async function symbol(char: string) {
-    const old = symbols.get(char)
-    if (old) return old
-    const tile = document.createElement('canvas')
-    tile.width = tile.height = 64
-    const ctx = tile.getContext('2d')!
-    ctx.font = '54px sans-serif'
-    ctx.textAlign = 'center'
-    ctx.fillText(char, 32, 51, 64)
-    const image = await pdf.embedPng(tile.toDataURL())
-    symbols.set(char, image)
-    return image
+  const picture = figures(pdf)
+  const type = await typesetter(pdf, picture)
+  const sections: Section[] = []
+  const charts: Chart[] = []
+
+  async function paragraph({ kind, text, runs, level, depth }: Paragraph, newPage = false) {
+    const heading = kind === 'heading'
+    const lead = heading || kind === 'title' || kind === 'speaker'
+    const size = heading ? (level === 1 ? 21 : level === 2 ? 16 : 13)
+      : kind === 'title' ? 21 : kind === 'text' ? 11 : 10
+    const color = kind === 'quote' ? secondary : (heading && level !== 1 || kind === 'speaker') ? accent : ink
+    const inset = Math.min(depth ?? 0, 6) * 13
+    const pad = kind === 'code' || kind === 'quote' ? 9 : 0
+    const lines = await type.wrap(runs ?? text, size, width - inset - pad * 2)
+    for (const [i, line] of lines.entries()) {
+      const before = !i && lead ? 10 : 0
+      const after = i === lines.length - 1 ? 6 : 0
+      sections.push({
+        height: before + line.height + after, keepNext: lead, newPage: !i && newPage,
+        heading: !i && (kind === 'title' || (heading && (level ?? 1) <= 3)) ? text : undefined,
+        async draw(page, y) {
+          if (kind === 'speaker' && !i) rule(page, y - 3)
+          if (pad) page.drawRectangle({
+            x: left + inset, y: y - line.height, width: kind === 'quote' ? 2 : width - inset,
+            height: line.height, color: kind === 'quote' ? hairline : pale,
+          })
+          await type.write(page, line, left + inset + pad, y - before, size, color)
+        },
+      })
+    }
   }
 
-  const margin = 46
-  let page = pdf.addPage()
-  let y = page.getHeight() - 64
-  const right = page.getWidth() - margin
-  const width = right - margin
-  const ensure = (height: number) => {
-    if (y >= margin + height) return
-    page = pdf.addPage()
-    y = page.getHeight() - 54
-  }
-  const known = (char: string) => chars.has(char.codePointAt(0)!)
-  const measure = (char: string, size: number) => {
-    if (!widths.has(char)) widths.set(char, known(char) ? font.widthOfTextAtSize(char, 1) : 1)
-    return widths.get(char)! * size
-  }
-  const wrap = (value: string, size: number, max: number) => {
-    const lines: string[] = []
-    let line = '', used = 0
-    for (const char of value.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '')) {
-      const w = char === '\n' ? 0 : measure(char, size)
-      if (char === '\n' || used + w > max) {
-        lines.push(line)
-        line = ''
-        used = 0
-        if (char === '\n') continue
+  const caption = (chart: Chart, index: number) => '图 ' + String(index + 1).padStart(2, '0') + '    ' + chart.spec.title
+  async function render(block: PrintBlock) {
+    if (block.kind === 'table') {
+      for (const row of await tableSections(block.rows, left, width, type)) sections.push(row)
+    } else if (block.kind === 'chart') {
+      const index = charts.push(block) - 1
+      const unit = unitOf(block.spec)
+      const panels = plots(block.spec, left, width, type)
+      for (const [i, panel] of panels.entries()) {
+        const part = panels.length > 1 ? '    (' + (i + 1) + '/' + panels.length + ')' : ''
+        const lines = await type.wrap(caption(block, index) + part, 13, width)
+        const note = block.source + (unit ? '    ·    单位 ' + unit : '')
+        sections.push({
+          heading: i === 0 ? caption(block, index) : undefined,
+          height: 45 + panel.height + lines.reduce((sum, l) => sum + l.height, 0),
+          async draw(page, y) {
+            y -= 8
+            for (const line of lines) {
+              await type.write(page, line, left, y, 13, accent)
+              y -= line.height
+            }
+            await type.put(page, note, left, y - 12, 9, secondary)
+            await panel.draw(page, y - 25)
+          },
+        })
       }
-      line += char
-      used += w
-    }
-    lines.push(line)
-    return lines
-  }
-  const draw = async (line: string, x: number, size: number, shade: number) => {
-    let start = x, run = ''
-    const flush = () => {
-      if (run) page.drawText(run, { x: start, y, font, size, color: grayscale(shade) })
-      run = ''
-    }
-    for (const char of line) {
-      const w = measure(char, size)
-      if (known(char)) run += char
-      else {
-        flush()
-        page.drawImage(await symbol(char), { x, y: y - 2, width: w, height: size })
-        start = x + w
-      }
-      x += w
-    }
-    flush()
-  }
-  const table = async (rows: string[][]) => {
-    const count = rows.reduce((n, row) => Math.max(n, row.length), 0)
-    if (!count) return
-    // Very wide tables use labelled records instead of unreadably thin columns.
-    if (count > 8) {
-      for (const row of rows.slice(rows.length > 1 ? 1 : 0)) {
-        for (const [i, cell] of row.entries()) {
-          await render({ kind: 'text', text: (rows[0][i] || String(i + 1)) + '　' + cell })
-        }
-        y -= 6
-      }
-      return
-    }
-    const column = width / count
-    const wrapped = rows.map(row => row.map(text => wrap(text, 10, column - 12)))
-    const line = async (cells: string[][], index: number, header: boolean) => {
-      for (let i = 0; i < count; i++) {
-        const x = margin + i * column
-        page.drawRectangle({ x, y: y - 5, width: column, height: 18, color: grayscale(header ? 0.90 : 0.99),
-          borderColor: grayscale(0.80), borderWidth: 0.45 })
-        await draw(cells[i]?.[index] ?? '', x + 6, 10, 0.12)
-      }
-      y -= 18
-    }
-    const headerHeight = Math.max(...wrapped[0].map(cell => cell.length))
-    ensure(Math.min(12, headerHeight + 1) * 18)
-    for (const [r, row] of wrapped.entries()) {
-      const height = Math.max(...row.map(cell => cell.length))
-      for (let i = 0; i < height; i++) {
-        if (y < margin + 6) {
-          ensure(6)
-          if (r && headerHeight <= 4)
-            for (let j = 0; j < headerHeight; j++) await line(wrapped[0], j, true)
-        }
-        await line(row, i, r === 0)
-      }
-    }
-    y -= 8
-  }
-  const render = async (block: PrintBlock): Promise<void> => {
-    if (block.kind === 'table') return table(block.rows)
-    const { kind, text } = block
-    const size = { title: 18, speaker: 10, heading: 14, text: 11, quote: 10, code: 10 }[kind]
-    const step = size * 1.6
-    const inset = Math.min(block.depth ?? 0, 6) * 13
-    const pad = kind === 'code' || kind === 'quote' ? 9 : 0
-    const lines = wrap(text, size, width - inset - pad * 2)
-    if (kind === 'speaker' || kind === 'heading') y -= 8
-    ensure(kind === 'speaker' || kind === 'heading' ? step + 26 : step)
-    if (kind === 'speaker') page.drawLine({ start: { x: margin, y: y + 14 }, end: { x: right, y: y + 14 }, thickness: 0.6, color: grayscale(0.8) })
-    for (const line of lines) {
-      ensure(5)
-      if (kind === 'code' || kind === 'quote') page.drawRectangle({
-        x: margin + inset, y: y - 4, width: kind === 'quote' ? 2 : width - inset, height: step,
-        color: grayscale(kind === 'quote' ? 0.6 : 0.95),
+    } else if (block.kind === 'math' || block.kind === 'mermaid') {
+      const result = await picture(block.kind, block.text, width)
+      if (result) sections.push({
+        height: result.height + 18,
+        async draw(page, y) {
+          page.drawImage(result.image, { x: left + (width - result.width) / 2,
+            y: y - result.height - 7, width: result.width, height: result.height })
+        },
       })
-      await draw(line, margin + inset + pad, size, kind === 'speaker' || kind === 'quote' ? 0.34 : 0.10)
-      y -= step
-    }
-    y -= 5
+      else await paragraph({ kind: 'code', text: (block.kind === 'math' ? '公式' : '流程图') + '未能绘制，保留原文\n' + block.text })
+    } else await paragraph(block)
   }
+
   if (report) {
     for (const block of printBlocks(blocks[0].text, blocks[0].question)) await render(block)
-    if (summary) await render({ kind: 'quote', text: '报告来源 · ' + summary })
+    if (evidence?.summary) await paragraph({ kind: 'quote', text: '报告来源 · ' + evidence.summary })
   } else {
-    await render({ kind: 'title', text: blocks[0].text.replace(/^# /, '') })
-    for (const { text: message, question } of blocks.slice(1)) {
-      const split = message.indexOf('\n')
-      await render({ kind: 'speaker', text: message.slice(0, split) })
-      const content = message.slice(split + 1)
-      for (const block of printBlocks(content, question)) await render(block)
+    await paragraph({ kind: 'title', text: blocks[0]?.text.replace(/^# /, '') || title })
+    for (const { text, question } of blocks.slice(1)) {
+      const split = text.indexOf('\n')
+      if (split >= 0) await paragraph({ kind: 'speaker', text: text.slice(0, split) })
+      for (const block of printBlocks(text.slice(split + 1), question)) await render(block)
+    }
+  }
+  if (charts.length) {
+    const long = charts.length > 1 || sections.reduce((n, s) => n + s.height, 0) > top - bottom
+    await paragraph({ kind: 'heading', level: 2, text: '数据附录' }, long)
+    for (const [i, chart] of charts.entries()) {
+      await paragraph({ kind: 'heading', level: 4, text: caption(chart, i) })
+      sections.push(...await tableSections(chartTable(chart.spec), left, width, type))
+    }
+  }
+  const label = report ? (evidence?.version ? '报告    /    第 ' + evidence.version + ' 版' : '报告') : '会话记录'
+  await paginate(pdf, type, sections, title, label)
+  return new Blob([new Uint8Array(await pdf.save())], { type: 'application/pdf' })
+}
+
+function rule(page: PDFPage, y: number) {
+  page.drawLine({ start: { x: left, y }, end: { x: right, y }, color: hairline, thickness: 0.65 })
+}
+
+async function paginate(pdf: PDFDocument, type: Typesetter, sections: Section[], title: string, label: string) {
+  const entries: { heading: string; page: PDFPage; number: number; y: number }[] = []
+  let page = pdf.addPage(PageSizes.A4), y = top
+  for (const [i, section] of sections.entries()) {
+    // Measure through adjacent headings and table headers to the first content row.
+    let need = section.height
+    for (let k = i; sections[k].keepNext && sections[k + 1] && !sections[k + 1].newPage; k++) {
+      if (need + sections[k + 1].height > top - bottom) break
+      need += sections[k + 1].height
+    }
+    if (y < top && (section.newPage || y - need < bottom)) {
+      page = pdf.addPage(PageSizes.A4)
+      y = top
+      if (section.repeat) {
+        await section.repeat.draw(page, y)
+        y -= section.repeat.height
+      }
+    }
+    if (section.heading) entries.push({ heading: section.heading, page, number: pdf.getPageCount(), y })
+    await section.draw(page, y)
+    y -= section.height
+  }
+  if (pdf.getPageCount() > 1 && entries.length > 1) {
+    const perPage = 24, count = Math.ceil(entries.length / perPage)
+    for (let n = 0; n < count; n++) {
+      const contents = pdf.insertPage(n, PageSizes.A4)
+      await type.put(contents, n ? '目录（续）' : '目录', left, top - 30, 21)
+      let baseline = top - 70
+      for (const target of entries.slice(n * perPage, (n + 1) * perPage)) {
+        const number = String(target.number + count)
+        await type.put(contents, type.shorten(target.heading, 11, width - 48), left, baseline, 11)
+        await type.put(contents, number, right - type.measure(number, 11), baseline, 11, accent)
+        rule(contents, baseline - 9)
+        contents.node.addAnnot(pdf.context.register(pdf.context.obj({
+          Type: 'Annot', Subtype: 'Link', Rect: [left, baseline - 8, right, baseline + 16],
+          Border: [0, 0, 0], Dest: [target.page.ref, 'XYZ', 0, target.y + 12, null],
+        })))
+        baseline -= 27
+      }
     }
   }
   const pages = pdf.getPages()
-  pages.forEach((p, i) => p.drawText((i + 1) + ' / ' + pages.length, { x: right - 36, y: 24, size: 9, font }))
-  return new Blob([new Uint8Array(await pdf.save())], { type: 'application/pdf' })
+  for (const [i, sheet] of pages.entries()) {
+    const number = (i + 1) + ' / ' + pages.length
+    await type.put(sheet, type.shorten(title, 9, width - 130), left, height - 37, 9, secondary)
+    await type.put(sheet, label, right - type.measure(label, 9), height - 37, 9, accent)
+    rule(sheet, height - 47)
+    rule(sheet, 46)
+    await type.put(sheet, number, right - type.measure(number, 9), 28, 9, secondary)
+  }
 }
