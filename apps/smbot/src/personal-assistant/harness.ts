@@ -45,7 +45,7 @@ export const delegated: Outcome = { goal: "blocked", effect: "uncertain", eviden
 export function requestBinding(cmd: {
   folder?: FolderTarget
   folderPages?: { page: number; text: string }[]
-  documents?: { id: string; pages?: { page: number; text: string }[] }[]
+  documents?: { id: string; visual?: boolean; pages?: { page: number; text: string; visual?: boolean }[] }[]
   resumeComputer?: true
   text: string
   room?: string

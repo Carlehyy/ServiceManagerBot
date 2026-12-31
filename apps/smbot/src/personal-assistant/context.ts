@@ -7,13 +7,18 @@ type Base = { system: number; tools: number; mcp?: number; skills?: number }
 
 export { estimate }
 
+export const MAX_VISUALS = 8
+export const VISUAL_BUDGET = 2048
+export type VisualSource = { id: string; page?: number }
+export type VisionReceipt = { model: string; revision: number; sources: VisualSource[] }
+
 // Assemble the exact excerpt payload used by both the context meter and the model.
-export function documentContext(files: { name: string; pages?: { page: number; text: string }[] }[]) {
+export function documentContext(files: { name: string; visual?: boolean; pages?: { page: number; text: string; visual?: boolean }[] }[]) {
   return {
     name: "本轮附件.txt",
     text: files.map(m => m.name + (m.pages
-      ? "\n" + m.pages.map(p => "第 " + p.page + " 页\n" + p.text).join("\n")
-      : "（仅预览，未读取内容）")).join("\n\n"),
+      ? "\n" + m.pages.map(p => "第 " + p.page + " 页" + (p.visual ? "（附图）" : "") + "\n" + p.text).join("\n")
+      : m.visual ? "（附图）" : "（仅预览，未读取内容）")).join("\n\n"),
   }
 }
 
@@ -31,9 +36,10 @@ export function contextFor(
   window = DEFAULT_CONTEXT,
   summary = "",
   output = DEFAULT_OUTPUT,
+  visualCount = 0,
 ) {
   const system = base.system + estimate(JSON.stringify({ memory }))
-  const other = file ? estimate(JSON.stringify({ file })) : 0
+  const other = (file ? estimate(JSON.stringify({ file })) : 0) + visualCount * VISUAL_BUDGET
   const fixed = system + base.tools + (base.mcp ?? 0) + (base.skills ?? 0) + other + estimate(draft.trim())
   const available = window - fixed - output - 512
   // Leave room for the rolling summary and tool results. When we cross

@@ -27,6 +27,7 @@ function ModelDetails() {
       </CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col gap-2">
         <FieldDescription>对话模型按需接收当前问题、历史上下文、适用的记忆和技能、所选附件和工具结果。切换时，备用模型也会收到继续处理所需的内容。</FieldDescription>
+        <FieldDescription>图片与选中的扫描页随消息发送。看图追问可再次发送原图，输入框上方可取消。仅预览的附件只发送文件名。</FieldDescription>
         <FieldDescription>私聊概括、拟回复和技能提炼会将各自需要的消息或稿件发给主模型。</FieldDescription>
       </CollapsibleContent>
     </Collapsible>
@@ -86,7 +87,7 @@ export function GeneralSettings({ settings, setSettings, busy, models, readOnly,
             <SelectTrigger id="assistant-model" className="w-full min-w-0">
               <SelectValue placeholder={models.length ? '请选择主模型' : '暂无可用模型'} />
             </SelectTrigger>
-            <SelectContent>{models.map(m => <SelectItem key={m.id} value={m.id}>{m.label}</SelectItem>)}</SelectContent>
+            <SelectContent>{models.map(m => <SelectItem key={m.id} value={m.id}>{m.label}{m.images ? ' · 支持看图' : ''}</SelectItem>)}</SelectContent>
           </Select>
           {!models.length ? <FieldDescription>请先在模型配置中启用对话模型，再返回这里选择并保存。</FieldDescription>
             : !model ? <FieldDescription>主模型尚未选择或配置已变化，请重新选择并保存。</FieldDescription>
@@ -102,7 +103,7 @@ export function GeneralSettings({ settings, setSettings, busy, models, readOnly,
               <SelectTrigger id="assistant-fallback" className="w-full min-w-0"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="off">不自动切换</SelectItem>
-                {models.filter(m => m.id !== model).map(m => <SelectItem key={m.id} value={m.id}>{m.label}</SelectItem>)}
+                {models.filter(m => m.id !== model).map(m => <SelectItem key={m.id} value={m.id}>{m.label}{m.images ? ' · 支持看图' : ''}</SelectItem>)}
               </SelectContent>
             </Select>
             <FieldDescription>仅用于对话。私聊处理和技能提炼只用主模型。</FieldDescription>

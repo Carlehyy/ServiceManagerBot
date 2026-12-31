@@ -1,7 +1,9 @@
 import { useState } from 'react'
-import { Eye } from 'lucide-react'
+import { Eye, ScanEye } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Attachment, type FileKind } from '@/components/uistacks/attachment'
+import { Spinner } from '@/components/spinner'
+import type { Selection } from './documentSelection'
 import { ArtifactCard } from '../file-preview/ArtifactCard'
 import type { Media } from '../../../../smbot/src/personal-assistant/attachments'
 
@@ -10,6 +12,19 @@ export const mediaUrl = (id: string) => '/api/personal-assistant?media=' + encod
 export const imageFile = (name: string) => /\.(jpe?g|webp|png)$/i.test(name)
 export const kind = (name: string): FileKind => imageFile(name) ? 'png' : /\.xlsx$/i.test(name) ? 'xls'
   : /\.pdf$/i.test(name) ? 'pdf' : /\.csv$/i.test(name) ? 'csv' : /\.json$/i.test(name) ? 'json' : 'doc'
+
+// Browsers often name every pasted screenshot image.png. Keep existing files immutable.
+export function pastedFiles(files: File[], existing: Media[]) {
+  const used = new Set(existing.map(m => m.name.toLowerCase()))
+  return files.map(file => {
+    if (!imageFile(file.name)) return file
+    let name = file.name
+    for (let n = 2; used.has(name.toLowerCase()); n++)
+      name = file.name.replace(/\.[^.]+$/, ext => '-' + n + ext)
+    used.add(name.toLowerCase())
+    return name === file.name ? file : new File([file], name, { type: file.type })
+  })
+}
 
 export function encodeFile(file: File) {
   return new Promise<string>((resolve, reject) => {
@@ -20,17 +35,26 @@ export function encodeFile(file: File) {
   })
 }
 
-export function MediaTray({ item, remove, preview, busy, read, count }: {
-  read: () => void; count?: number; item: Media; remove: () => void; preview: () => void; busy: boolean
+export function MediaTray({ item, remove, preview, busy, read, selection, progress }: {
+  read: () => void; selection: Selection; progress?: string; item: Media; remove: () => void; preview: () => void; busy: boolean
 }) {
+  const { visual, pages, pending, problem } = selection
+  const count = pages?.filter(page => page.visual).length ?? 0
   return <div className="flex min-w-0 flex-wrap items-center gap-2">
     <Attachment name={item.name} kind={kind(item.name)} onRemove={busy ? undefined : remove}
       thumbnail={imageFile(item.name) ? mediaUrl(item.id) + '&thumb=1' : undefined} />
     <Button type="button" size="sm" variant="ghost" onClick={preview} aria-label={'预览 ' + item.name}><Eye />预览</Button>
-    {!imageFile(item.name) && <Button type="button" size="sm" variant="outline" onClick={read} disabled={busy}>
-      {count ? '已选 ' + count + ' 页' : '选择页码'}
-    </Button>}
-    {!count && <span className="text-xs text-muted-foreground">仅预览，模型未读取原件</span>}
+    {pending ? <span role="status" className="flex items-center gap-1 text-xs text-muted-foreground"><Spinner />{progress || '等待解析'}</span>
+      : imageFile(item.name) ? <Button type="button" size="sm" variant={visual ? 'secondary' : 'outline'}
+          onClick={read} disabled={busy} aria-pressed={!!visual} title={visual ? '切换为仅预览' : '随问题发送给模型'}>
+          <ScanEye />{visual ? '随消息看图' : '仅预览'}
+        </Button> : <>
+        <Button type="button" size="sm" variant="outline" onClick={read} disabled={busy}>
+          {pages ? '已选 ' + pages.length + ' 页' : '选择页码'}
+        </Button>
+        <span role="status" className="text-xs text-muted-foreground">{problem || (!pages ? '仅预览' : !count ? '仅文字'
+          : (pages.some(p => p.text) ? '图文' : '看图') + ' · ' + count + ' 张')}</span>
+      </>}
   </div>
 }
 

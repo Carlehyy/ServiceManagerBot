@@ -1,4 +1,4 @@
-import { documentContext } from '../../../../smbot/src/personal-assistant/context'
+import { documentContext, MAX_VISUALS } from '../../../../smbot/src/personal-assistant/context'
 import { lazy, Suspense, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, ChevronUp, Download, Eye, FolderOpen, History, Maximize2, Minimize2, Minus, Settings, SquarePen, X, type LucideIcon } from 'lucide-react'
 import { toast } from 'sonner'
@@ -26,9 +26,9 @@ import { FollowUps, Remove } from '../assistant-learning'
 import { ComputerDialog } from '../computer-actions'
 import { ChatNotices } from '../assistant-chat-replies'
 import type { Space, WorkspaceProps } from '../personal-assistant'
-import type { PageText } from './documentSelection'
+import { autoSelection, pictureCount, followImages, type Selection } from './documentSelection'
 import { Attachment } from '@/components/uistacks/attachment'
-import { accepted, encodeFile, kind, MediaTray, mediaUrl } from './AssistantFiles'
+import { accepted, encodeFile, kind, MediaTray, mediaUrl, imageFile, pastedFiles } from './AssistantFiles'
 import { FolderPanel } from './FolderPanel'
 import { FolderDialog } from './FolderDialog'
 import { SaveCopy, type FolderTools } from './FolderOutputs'
@@ -90,7 +90,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   const [follow, setFollow] = useState<string>()
   const following = space?.tasks.find(t => t.id === follow && !t.done)
   const [textFile, setTextFile] = useState('')
-  const [documents, setDocuments] = useState<{ id: string; pages?: PageText[] }[]>([])
+  const [documents, setDocuments] = useState<Selection[]>([])
   const [readingId, readDocument] = useState('')
   const reading = space?.media?.find(m => m.id === readingId)
   const [location, navigate] = useState<FolderLocation>({ tab: 'files', path: '' })
@@ -106,17 +106,33 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
     setDocuments([])
     readDocument('')
   }
-  function addMedia(ids: string[]) {
+  function addMedia(items: NonNullable<Space['media']>) {
     setTextFile('')
-    setDocuments(list => [...list, ...ids.filter(id => !list.some(d => d.id === id)).map(id => ({ id }))])
+    setDocuments(list => [...list, ...items.filter(m => !list.some(d => d.id === m.id))
+      .map(({ id, name }): Selection => imageFile(name) ? { id, visual: true } : { id, pending: true })])
     setPane('对话')
   }
   const [uploading, setUploading] = useState<File>()
   const [failedFile, failFile] = useState<File[]>()
   const selectedMedia = documents.length > 0
-  const contextFile = folder ? documentContext([{ name: file, pages: folder.pages }]) : selectedMedia ? documentContext(documents.map(d => ({
-    name: space?.media?.find(m => m.id === d.id)?.name ?? '', pages: d.pages,
-  }))) : space?.files.find(f => f.name === file)
+  const pendingDocument = documents.find(d => d.pending)?.id
+  const [progress, setProgress] = useState('')
+  useEffect(() => {
+    if (!pendingDocument) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const id = pendingDocument
+    setProgress('正在打开文档')
+    const finish = (selection: Selection) => {
+      if (!signal.aborted) setDocuments(list => list.map(d => d.id === id && d.pending ? selection : d))
+    }
+    void import('./scanDocument').then(({ scanDocument }) =>
+      scanDocument(mediaUrl(id) + '&preview=1', signal, true, (page, scan) =>
+        setProgress('正在解析 ' + page + '/' + scan.texts.length + ' 页')))
+      .then(scan => finish(autoSelection(id, scan)))
+      .catch(() => finish({ id, problem: '解析失败，请选页重试' }))
+    return () => controller.abort()
+  }, [pendingDocument])
   const [drafts, setDrafts] = useState(() => readDrafts(username))
   const [computerOpen, openComputer] = useState(false)
   const [pane, setPane] = useState('对话')
@@ -157,6 +173,21 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
   const showing = !!edition || !!localFile || !!mediaPreview || !!folderPreview
   const showEdition = (id: string) => { setPane('对话'); setPreview({ id, room }) }
   const draft = drafts.texts.get(current?.id ?? 'new') ?? ''
+  const [dismissed, dismiss] = useState<string>()
+  const last = current?.messages.at(-1)
+  const previousVision = last?.vision ?? (/(?:刚才|前面|之前|上一|上面).{0,8}(?:图片|截图|扫描件|照片|图中|张图)/u.test(draft)
+    ? current?.messages.slice().reverse().find(m => m.vision)?.vision : undefined)
+  const again = !file && !plugin && !following && !earlier && !edition && last?.requestId && last.requestId !== dismissed &&
+    !current?.pending && space && !isStrategyIntent(draft) ? followImages(draft, previousVision, space.model, space.modelRevision) : []
+  const selected = selectedMedia ? documents : again
+  const pictures = pictureCount(selected)
+  const contextFile = folder ? documentContext([{ name: file, pages: folder.pages }]) : selected.length ? documentContext(selected.map(d => ({
+    name: space?.media?.find(m => m.id === d.id)?.name ?? '', pages: d.pages, visual: d.visual,
+  }))) : space?.files.find(f => f.name === file)
+  const imageSupport = space?.models.find(m => m.id === space.model)?.images
+  const warning = again.some(d => !space?.media?.some(m => m.id === d.id)) ? '原附件已删除，请选择不带图或重新上传。'
+    : pictures > MAX_VISUALS ? '每轮最多读取 8 张图片或扫描页，请减少页数。'
+    : pictures && !imageSupport ? '当前模型未启用图片输入，请切换模型或调整读取方式。' : ''
   function suggest(text: string) {
     const combined = draft ? draft + '\n' + text : text
     if (combined.length > 4096) return toast.error('草稿已满，请先精简内容')
@@ -359,7 +390,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
           setPreview({ id: delivered.id, room })
       }
       if (['remove','upload','attach','detach'].includes(action)) setPreview(undefined)
-      if (action === 'attach') addMedia(next.media!.filter(m => !space?.media?.some(f => f.id === m.id)).map(m => m.id))
+      if (action === 'attach') addMedia(next.media!.filter(m => !space?.media?.some(f => f.id === m.id)))
       if (action === 'detach') setDocuments(list => list.filter(d => next.media?.some(m => m.id === d.id)))
       if (action === 'forget') {
         setDrafts(previous => {
@@ -465,7 +496,12 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
     if (folder && (!space.folders || selectedMedia || textFile || plugin || following))
       return setError('请移除本轮个人目录选择，再重新选择范围')
     if (failedFile) return setError('请重试或移除上传失败的附件')
-    if (documents.some(d => !space.media?.some(m => m.id === d.id))) return setError('附件已失效，请重新选择')
+    if (pendingDocument) return setError('正在解析，请稍候再发送')
+    if (documents.some(d => d.problem)) return setError('请先调整文档读取范围')
+    if (warning) return setError(warning)
+    const refs = selectedMedia ? documents.map(({ id, visual, pages }) => ({ id, visual, pages }))
+      : message === draft && !ordinary ? again : []
+    if (refs.some(d => !space.media?.some(m => m.id === d.id))) return setError('附件已失效，请重新选择')
     if (selectedMedia && contextFile && new TextEncoder().encode(contextFile.text).length > 65536)
       return setError('本轮所选文字超过 64 KiB，请减少页数')
     if(!ordinary && itemCount!==undefined && !readOnly && !following && !plugin && !file && message===draft && isStrategyIntent(message)){
@@ -482,7 +518,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
       /(?:这份|该|这版|当前|正在看|打开的)(?:[^，。\n]{0,8})(?:报告|简报|周报|纪要|方案)/u.test(message) ? edition.id : undefined
     void submit('send', { edition: selectedReport, taskId: !file && !plugin ? following?.id : undefined, installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: message, room: turn.room, file: !selectedMedia && !folder && file || undefined,
       ...(folder && forTurn(folder)),
-      documents: selectedMedia ? documents : undefined, model: space.model, modelRevision: space.modelRevision })
+      documents: refs.length ? refs : undefined, model: space.model, modelRevision: space.modelRevision })
   }
 
   function resumeComputer(ticket: string) {
@@ -609,7 +645,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
         variant={documents.some(d => d.id === m.id) ? 'secondary' : 'ghost'} onClick={() => {
           if (textFile) return toast.error('请先移除本轮文本文件')
           if (documents.length >= 5 && !documents.some(d => d.id === m.id)) return toast.error('每轮最多选择五份图片或文档')
-          addMedia([m.id])
+          addMedia([m])
         }}>
         <span className="truncate">{m.name}</span></Button>
       <Button type="button" size="icon-sm" variant="ghost" aria-label={'预览 ' + m.name} onClick={() => previewMedia(m.id)}><Eye /></Button>
@@ -666,7 +702,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
         <section aria-label="当前对话" data-welcome={welcome}
           onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
           onDrop={e => { if (e.dataTransfer.files.length) { e.preventDefault(); receive(e.dataTransfer.files) } }}
-          onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); receive(e.clipboardData.files) } }}
+          onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); void upload(pastedFiles(Array.from(e.clipboardData.files), space.media ?? [])) } }}
           className={layout('对话') + ' assistant-thread mx-auto w-full max-w-3xl overflow-y-auto p-1'}>
           {strategy !== undefined && <StrategyPlan initial={strategy} onClose={published => {
             setStrategy(undefined)
@@ -745,14 +781,31 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
               const item = space.media?.find(m => m.id === d.id)
               const remove = () => setDocuments(list => list.filter(m => m.id !== d.id))
               return item ? <MediaTray key={d.id} item={item} busy={busy} preview={() => previewMedia(d.id)}
-                remove={remove} read={() => readDocument(d.id)} count={d.pages?.length} />
+                selection={d} progress={d.id === pendingDocument ? progress : undefined} remove={remove}
+                read={() => imageFile(item.name)
+                  ? setDocuments(list => list.map(row => row.id === d.id ? { id: row.id, visual: row.visual ? undefined : true } : row))
+                  : readDocument(d.id)} />
                 : <Button key={d.id} type="button" variant="outline" size="sm" onClick={remove}>移除不可用附件</Button>
             })}
           </div>}
+          {!!again.length && !running && <div className="flex max-h-28 min-w-0 shrink-0 flex-wrap overflow-y-auto items-center gap-1 text-xs text-muted-foreground">
+            追问时将再次发送
+            {again.map(d => {
+              const item = space.media?.find(m => m.id === d.id)
+              return <Button key={d.id} type="button" size="sm" variant="ghost" disabled={!item} className="min-w-0 max-w-full"
+                onClick={() => previewMedia(d.id, d.pages?.[0]?.page)}><Eye /><span className="truncate">{item?.name ?? '附件已删除'}</span>
+                {d.pages && '第 ' + d.pages.map(p => p.page).join('、') + ' 页'}</Button>
+            })}
+            <Button type="button" size="sm" variant="outline" onClick={() => dismiss(last?.requestId)}>不带图</Button>
+          </div>}
+          {!running && (warning || (selectedMedia && pictures > 0)) && <p role="status" className="text-xs text-muted-foreground">
+            {warning || '将向当前模型发送 ' + pictures + ' 张图像，追问时可再次引用。'}
+          </p>}
           {reading && <Suspense fallback={<Spinner />}><DocumentIntake item={reading} key={reading.id}
+            initialMode={documents.find(d => d.id === reading.id)?.mode}
             previous={documents.find(d => d.id === reading.id)?.pages} close={() => readDocument('')}
-            confirm={pages => {
-              setDocuments(list => list.map(d => d.id === reading.id ? { id: d.id, pages: pages.length ? pages : undefined } : d))
+            confirm={(pages, mode) => {
+              setDocuments(list => list.map(d => d.id === reading.id ? { id: d.id, mode, pages: pages.length ? pages : undefined } : d))
               readDocument('')
             }} /></Suspense>}
           {folder && !folder.entry.directory && !running && !isTextFile(folder.entry.path) &&
@@ -772,12 +825,13 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
               pickFolderPages(false)
             }} /></Suspense>}
           <AssistantComposer input={composer} full={full} busy={busy} running={running} readOnly={readOnly}
+            preventSend={!!pendingDocument || !!warning || documents.some(d => !!d.problem)}
             model={space.model} name={assistantName} draft={draft} edit={setDraft} send={() => send()} stop={() => void stop()}
             file={selectedMedia ? '' : file} folder={!!folder} hasMedia={!!selectedMedia} toggleFiles={() => changePane(pane === '文件' ? '对话' : '文件')} removeFile={() => setFile('')}
             computer={() => openComputer(true)} plugins={space.plugins} plugin={plugin} selectPlugin={setPlugin}
             follow={following?.text} removeFollow={() => setFollow(undefined)}
             context={<AssistantContext summary={current?.summary} summarized={current?.summarized}
-              base={file ? space.fileContext : space.context} memory={space.memory} messages={current?.messages ?? []}
+              pictures={pictures} base={file || again.length ? space.fileContext : space.context} memory={space.memory} messages={current?.messages ?? []}
               draft={draft} file={contextFile} model={space.models.find(m => m.id === space.model)} />} />
           {computerOpen && <ComputerDialog username={username} readOnly={readOnly} chooseTargets={prefix => {
             setDraft(prefix + draft.replace(/^在「[^」]+」(?:和「[^」]+」)*电脑上，/u, ''))

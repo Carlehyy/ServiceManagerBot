@@ -6,11 +6,11 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { PromptComposerDocked, type DockedAttachment } from '@/components/uistacks/prompt-composer-docked'
 import type { Space } from '../personal-assistant'
 
-export function AssistantComposer({ input, full, busy, running, readOnly, model, name, draft, edit, send, stop, file, folder,
+export function AssistantComposer({ input, full, busy, running, readOnly, model, name, draft, edit, send, stop, preventSend, file, folder,
   toggleFiles, removeFile, hasMedia, computer, plugins = [], plugin, selectPlugin, follow, removeFollow, context }: {
   input: RefObject<HTMLTextAreaElement | null>; full: boolean; busy: boolean; running: boolean; readOnly: boolean
   model: string; name: string; draft: string; edit: (text: string) => void; send: () => void; stop: () => void
-  folder?: boolean; hasMedia?: boolean; file: string; toggleFiles: () => void; removeFile: () => void; computer: () => void
+  preventSend?: boolean; folder?: boolean; hasMedia?: boolean; file: string; toggleFiles: () => void; removeFile: () => void; computer: () => void
   plugins: Space['plugins']; plugin: string; selectPlugin: (id: string) => void
   follow?: string; removeFollow: () => void; context: ReactNode
 }) {
@@ -32,7 +32,7 @@ export function AssistantComposer({ input, full, busy, running, readOnly, model,
         {plugins.map(p => <Button key={p.id} type="button" size="sm" variant="outline" onClick={() => choose(p.id)}>{p.name}</Button>)}
       </div>}
     <PromptComposerDocked inputRef={input} value={running ? '' : draft} onValueChange={edit}
-      size={full ? 'default' : 'compact'} streaming={running} disabled={busy} submitDisabled={!model}
+      size={full ? 'default' : 'compact'} streaming={running} disabled={busy} submitDisabled={!model || !!preventSend}
       placeholder={running ? '正在处理…' : '发消息给' + (name || '超级助理') + '…'} maxLength={4096}
       attachments={attachments} onRemoveAttachment={id => {
         if (busy) return

@@ -1,3 +1,4 @@
+import { supportsImages } from '../../../../../smbot/src/model-config/parameters'
 import { useState, useId, type ComponentProps } from 'react'
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/components/ui/collapsible'
 import { Plus, X, ChevronDown } from 'lucide-react'
@@ -418,7 +419,7 @@ export function ProviderEditor({
                                   />
                                 )}
                                 <FieldLabel>
-                                  <Switch checked={!!m.images} onCheckedChange={(images) => update(i, { images })} />
+                                  <Switch checked={supportsImages(m)} onCheckedChange={(images) => update(i, { images })} />
                                   支持图片输入
                                 </FieldLabel>
                               </>

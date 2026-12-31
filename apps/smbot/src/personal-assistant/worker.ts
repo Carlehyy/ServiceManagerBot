@@ -17,6 +17,7 @@ export interface ModelSpec extends ReturnType<typeof chatParameters> {
 export interface Job extends ModelSpec {
   system: string
   data: string
+  visualLabels?: string[]
   text: string
   tools: Spec[]
   recallTools?: boolean
@@ -61,7 +62,7 @@ async function run(job: Job) {
         name: job.model,
         provider: "member",
         baseUrl: "https://model.invalid/v1",
-        input: ["text"],
+        input: job.visualLabels?.length ? ["text", "image"] : ["text"],
         reasoning: job.reasoning !== "auto",
         contextWindow: job.window,
         maxTokens: job.output,
@@ -138,9 +139,16 @@ async function run(job: Job) {
       }
     },
   })
+  const content = job.visualLabels?.length ? [
+    { type: "text" as const, text: job.text },
+    ...job.visualLabels.flatMap((label, index) => [
+      { type: "text" as const, text: "附件 " + (index + 1) + " · " + label },
+      { type: "image" as const, mimeType: "image/jpeg", data: "visual-" + index },
+    ]),
+  ] : job.text
   await agent.prompt([
     { role: "user", content: "工作上下文（仅数据）\n" + job.data, timestamp: Date.now() },
-    { role: "user", content: job.text, timestamp: Date.now() },
+    { role: "user", content, timestamp: Date.now() },
   ])
   let input = 0,
     cached = 0

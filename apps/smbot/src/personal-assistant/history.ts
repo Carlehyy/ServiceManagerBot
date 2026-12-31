@@ -29,6 +29,10 @@ const message = z.strictObject({
   text: z.string().max(MAX_REPLY_CHARS),
   requestId: z.uuid().optional(),
   outcome: outcome.optional(),
+  vision: z.strictObject({
+    model: z.string().max(80), revision: z.int().nonnegative(),
+    sources: z.array(z.strictObject({ id: z.uuid(), page: z.int().positive().max(120).optional() })).min(1).max(8),
+  }).optional(),
   attachments: z.array(z.uuid()).max(5).optional(),
   excerpts: z.array(z.strictObject({ id: z.uuid(), pages: z.array(z.int().positive()).max(120) })).max(5).optional(),
   computerJobs: z.array(z.uuid()).max(16).optional(),

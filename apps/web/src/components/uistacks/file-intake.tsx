@@ -207,8 +207,13 @@ export function FileIntake({
   const sel = selected && selected >= 1 && selected <= pages && !failed ? selected : null;
   const selKind: PageState | null = sel ? states[sel - 1] : null;
 
-  const headline = parsing ? "正在读取第 " + fmt(s.current ?? 1) + " 页" : "已提取 " + fmt(s.read) + " / " + fmt(pages) + " 页文字";
-  const sub = "仅提取文字，不包含图像与图表";
+  const hasVisuals = byKind.full.length > 0;
+  const headline = parsing ? "正在读取第 " + fmt(s.current ?? 1) + " 页"
+    : hasVisuals ? "可读取 " + fmt(s.read) + " / " + fmt(pages) + " 页"
+    : "已提取 " + fmt(s.read) + " / " + fmt(pages) + " 页文字";
+  const sub = parsing ? "正在检查页面内容" : hasVisuals
+    ? "含 " + fmt(byKind.full.length) + " 页图像" + (nText ? " · " + fmt(nText) + " 页仅文字" : "")
+    : "仅提取文字，不包含图像与图表";
   const partly = s.read < pages;
   const pill: { label: string; cls: string; icon: ReactNode } = failed
     ? failure?.kind === "damaged"
@@ -218,7 +223,7 @@ export function FileIntake({
       ? { label: "读取中", cls: "bg-[var(--fi-ai-soft)] text-[var(--fi-ai)]", icon: <WorkingMark play={play} /> }
       : partly
         ? { label: "部分可读", cls: "bg-muted text-foreground", icon: <AlertTriangle size={20} aria-hidden className="-ml-1.5 shrink-0" /> }
-        : { label: "文字就绪", cls: "bg-muted text-foreground", icon: <CheckCircle size={20} aria-hidden className="-ml-1.5 shrink-0" /> };
+        : { label: hasVisuals ? "图像就绪" : "文字就绪", cls: "bg-muted text-foreground", icon: <CheckCircle size={20} aria-hidden className="-ml-1.5 shrink-0" /> };
 
   const announce = headline;
   // The map is one tab stop. Arrows move the picked page (Up and Down by a row), Home and End go to the ends, Escape clears.
@@ -399,7 +404,7 @@ export function FileIntake({
                     </span>
                   </>
                 ) : (
-                  <span className="text-muted-foreground">点选色块可预览单页文字</span>
+                  <span className="text-muted-foreground">点选色块查看页面内容与读取方式</span>
                 )}
               </motion.p>
             </AnimatePresence>

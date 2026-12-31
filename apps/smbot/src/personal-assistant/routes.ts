@@ -1,3 +1,4 @@
+import { prepareVisuals, visualSources } from "./vision.js"
 import { documentContext } from "./context.js"
 import { AttachmentStore, decodeMedia, mediaName, isImage, thumbnail, type Media } from "./attachments.js"
 import { OfficePreview, previewFormat } from "../admin/employee-preview.js"
@@ -57,7 +58,7 @@ import { isSameOriginRequest, type AuthService } from "../admin/auth.js"
 import { ProjectError, projectAccess } from "../admin/projects.js"
 import { projectProvider, projectReceipt, saveAssignment, projectToolTokens } from "./project-mcp.js"
 import { ModelStorage } from "../model-config/storage.js"
-import { chatParameters } from "../model-config/parameters.js"
+import { chatParameters, supportsImages } from "../model-config/parameters.js"
 import { documentSchema } from "../model-config/contract.js"
 import { runtimeDataPath } from "../paths.js"
 import type { DigitalEmployeeRuntime } from "../admin/digital-employee.js"
@@ -149,7 +150,8 @@ const command = z.discriminatedUnion("action", [
     folderPages: folderPages.optional(),
     documents: z.array(z.strictObject({
       id: z.uuid(),
-      pages: z.array(z.strictObject({ page: z.int().positive().max(120), text: z.string().min(1).max(65536) })).min(1).max(120).optional(),
+      visual: z.literal(true).optional(),
+      pages: z.array(z.strictObject({ page: z.int().positive().max(120), text: z.string().max(65536), visual: z.literal(true).optional() })).min(1).max(120).optional(),
     })).min(1).max(5).optional(),
     file: fileName.optional(),
     edition: z.uuid().optional(),
@@ -194,7 +196,7 @@ export function registerAssistant(
   const scheduler = new Scheduler()
   const busy = new Set<number>()
   const executing = new Map<number, { name: string; shared: boolean }>()
-  const traces = new Map<number, { id: string; calls: string[]; active?: string }>()
+  const traces = new Map<number, { id: string; calls: string[]; active?: string; visualStatus?: string }>()
   const switched = new Map<number, string>()
   const path = "/api/personal-assistant"
   const read = (id: number) => storedSpace.optional().parse(spaces.read(id))
@@ -556,7 +558,7 @@ export function registerAssistant(
             modelRevision: config.revision,
             models: choices(config).map(({ id, label, preferred, m }) => {
               const { window, output } = chatParameters(m)
-              return { id, label, preferred, output, contextWindow: window, defaultWindow: !m.contextWindow }
+              return { id, label, preferred, images: supportsImages(m), output, contextWindow: window, defaultWindow: !m.contextWindow }
             }),
           }
         }
@@ -902,10 +904,11 @@ export function registerAssistant(
           const attached = cmd.documents?.map(ref => {
             const item = state.media?.find(m => m.id === ref.id)
             if (!item) throw new TurnError("附件已失效，请重新选择")
-            if (ref.pages && (isImage(item.name) || ref.pages.some((p, i) => !p.text.trim() || p.text.includes("\0") || (i > 0 && p.page <= ref.pages![i - 1]!.page))))
+            if (ref.pages && (isImage(item.name) || ref.pages.some((p, i) => (!p.visual && !p.text.trim()) || p.text.includes("\0") || (i > 0 && p.page <= ref.pages![i - 1]!.page))))
               throw new TurnError("请选择有效的文档页码")
-            return { ...item, pages: ref.pages }
+            return { ...item, visual: ref.visual, pages: ref.pages }
           })
+          const pictures = visualSources(attached ?? [])
           const excerpts = attached?.filter(m => m.pages).map(m => ({ id: m.id, pages: m.pages!.map(p => p.page) }))
           const file = attached ? documentContext(attached) : doc.files.find((f) => f.name === cmd.file)
           if (attached && file && Buffer.byteLength(file.text) > 65536)
@@ -914,6 +917,8 @@ export function registerAssistant(
           if (doc.model !== cmd.model || doc.modelRevision !== cmd.modelRevision) return conflict()
           if (!model || config.revision !== cmd.modelRevision || (cmd.file && !file) || (cmd.room && !existing))
             return conflict()
+          if (pictures.length && !supportsImages(model.m))
+            throw new TurnError("当前模型未启用图片输入，请在模型配置中开启、更换模型或选择仅预览。")
           // Only the latest reply of the original room can be continued. Neither
           // device IDs nor results are accepted from the browser.
           const last = existing?.messages.at(-1)
@@ -1084,9 +1089,13 @@ export function registerAssistant(
                 if (!computerTurn && !report && !selected && current.messages.length) providers.push(history.search(current))
               }
               // Only in-flight public tool names. Completed calls already live in the message history.
-              const trace: { id: string; calls: string[]; active?: string } = { id: requestId, calls: [] }
+              const trace: { id: string; calls: string[]; active?: string; visualStatus?: string } = { id: requestId, calls: [] }
               traces.set(id, trace)
               if (!computerTurn && !selected) scheduler.enablePause(id, requestId)
+              const visuals = pictures.length ? await prepareVisuals(attached!, storage, office, signal,
+                label => { trace.visualStatus = label }) : undefined
+              check()
+              if (visuals) trace.visualStatus = "正在分析 " + visuals.length + " 张图像…"
               const result = await executeTurn(
                 state,
                 {
@@ -1115,6 +1124,7 @@ export function registerAssistant(
                   eventBrief: !folder && !computerTurn && scope !== "none" && routing && !selected && !input && !continuation && !cmd.simulateRateLimit
                     ? (briefs && briefQuery(briefs, id, main, sources.capture)) ?? eventBrief(routing, projects(id), id, main) : undefined,
                   file: input,
+                  visuals,
                   delivery,
                   signal,
                   check,
@@ -1221,6 +1231,8 @@ export function registerAssistant(
                 outcome: result.outcome,
                 executor,
                 usage: result.usage,
+                vision: visuals && result.outcome.goal !== "blocked"
+                  ? { model: cmd.model, revision: cmd.modelRevision, sources: pictures } : undefined,
               }
               if (!folder && owner && !input && !selected && !cmd.readOnly && !todo && !cmd.simulateRateLimit && !continuation) {
                 const cue = reflectTurn(state, current, main, answer)

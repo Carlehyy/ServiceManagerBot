@@ -20,7 +20,7 @@ export function seedAssistantModel(baseDir: string, id: number) {
         apiKey: "",
         engineId: "",
         models: [
-          { slot: "chat", name: "离线演示", preferred: true },
+          { slot: "chat", name: "离线演示", preferred: true, images: true },
           { slot: "chat", name: "离线备用", preferred: false },
         ],
       },
@@ -384,7 +384,8 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
     }))
   }
   const sample = text === "生成滚动样本十二行" ? 12 : text === "生成滚动样本八十行" ? 80 : 0
-  const step = (sample ? ["|序号|名称|", "|---|---|", ...Array.from({ length: sample }, (_, i) => `|${i+1}|样本${i+1}|`)].join("\n") : undefined) ?? computerBatch() ?? chatStep() ?? routing() ?? eventAnswer() ?? replyExample(text) ?? (text === "展示 Markdown 示例" ? [
+  const frames = Array.isArray(content) ? content.filter(p => p.type === "image_url" && /^data:image\/jpeg;base64,\/9j/.test(p.image_url.url)) : []
+  const step = frames.length && text !== "简报中预测有几项任务" ? "离线模型收到 " + frames.length + " 张图像。" : (sample ? ["|序号|名称|", "|---|---|", ...Array.from({ length: sample }, (_, i) => `|${i+1}|样本${i+1}|`)].join("\n") : undefined) ?? computerBatch() ?? chatStep() ?? routing() ?? eventAnswer() ?? replyExample(text) ?? (text === "展示 Markdown 示例" ? [
     "## 本周进展", "", "**已完成** 2 个事项。", "",
     "- 复核交付", "- 归档记录", "",
     "| 项目 | 进度 |", "| --- | --- |", "| 验收 | 100% |", "",

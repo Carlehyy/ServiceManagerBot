@@ -1,5 +1,5 @@
 import { lazy, useState, Suspense, type ReactNode } from 'react'
-import { Pause, Play, ClipboardList, Copy, FileClock, FolderKanban, Mail, Wrench } from 'lucide-react'
+import { Pause, Play, ClipboardList, Copy, ScanEye, FileClock, FolderKanban, Mail, Wrench } from 'lucide-react'
 import { FolderOutputs, SaveCopy, type FolderTools } from './FolderOutputs'
 import { MessageAttachment } from './AssistantFiles'
 import type { Space } from '../personal-assistant'
@@ -50,7 +50,7 @@ export function RunningTurn({ status, text, hold }: { hold?: (id: string, pause:
   const trace = status?.trace && status.trace.id === status.run?.id ? status.trace : undefined
   const executor = status?.executor
   const label = executor ? executor.name + ' 正在执行…' : status?.run?.state === 'queued' ? '正在排队…'
-    : status?.fallbackLabel ? '已切换至 ' + status.fallbackLabel + '，继续处理…' : '正在处理…'
+    : status?.fallbackLabel ? '已切换至 ' + status.fallbackLabel + '，继续处理…' : trace?.visualStatus ?? '正在处理…'
   return <>
     {text && <Message role="user" content={text} />}
     {trace && <AssistantProcess {...trace} running paused={paused} />}
@@ -136,6 +136,16 @@ export function AssistantTurn({ message: m, question, room, username, full, last
       </> : body}
       {!!m.computerJobs?.length && <ComputerCards key={m.requestId} username={username} ids={m.computerJobs}
         readOnly={readOnly} ticket={ticket} onComplete={resume} />}
+      {m.vision && <div className="flex min-w-0 flex-wrap items-center gap-1" aria-label="本轮图像来源">
+        <span className="flex items-center gap-1 text-xs text-muted-foreground"><ScanEye aria-hidden size={14} />图像来源</span>
+        {m.vision.sources.map(({ id, page }) => {
+          const item = media?.find(f => f.id === id)
+          return <Button key={id + '/' + page} size="sm" type="button" variant="outline" disabled={!item}
+            className="min-w-0 max-w-full" onClick={() => previewMedia?.(id, page)}>
+            <span className="truncate">{item?.name ?? '附件不可用'}</span>{page && '第 ' + page + ' 页'}
+          </Button>
+        })}
+      </div>}
       {references && count > 0 && <CitationRow label={count + ' 个来源'}
         icons={[...(references.rows.length ? [<FolderKanban key="projects" size={16} />] : []),
           ...(references.brief ? [<FileClock key="brief" size={16} />] : [])]}>

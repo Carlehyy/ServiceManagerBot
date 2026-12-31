@@ -1663,3 +1663,67 @@ it.each([false, true])("连续电脑任务只用原卡回执，重复请求不�
   expect((await control({ op: "cards", ids: last().computerJobs }))[2].action).toMatchObject({ op: "download", path: "~/flow.txt" })
   expect(computer).toHaveBeenCalledTimes(3)
 }, 20000)
+
+it("delivers only selected pixels through Pi and never replays them in ordinary conversation", async () => {
+  const sharp = (await import("sharp")).default
+  const { PDFDocument } = await import("pdf-lib")
+  const png = (color: string) => sharp({ create: { width: 72, height: 40, channels: 3, background: color } }).png().toBuffer()
+  const blue = await png("blue")
+  const pdf = await PDFDocument.create()
+  for (const color of ["red", "green"]) {
+    const page = pdf.addPage([72, 40])
+    page.drawImage(await pdf.embedPng(await png(color)), { width: 72, height: 40 })
+  }
+  const pilot = Fastify()
+  onTestFinished(() => pilot.close())
+  pilot.addHook("onRequest", async req => {
+    req.sessionToken = req.headers.cookie?.slice(SESSION_COOKIE.length + 1) ?? null
+    req.authUser = auth.userBySession(req.sessionToken)
+  })
+  const dir = path.join(baseDir, "visual-chat")
+  seedAssistantModel(dir, ownerId)
+  const transport = vi.fn(assistantPreviewFetch)
+  registerAssistant(pilot, dir, auth, transport)
+  const post = (payload: object) => pilot.inject({
+    url, method: "POST", headers: { cookie: owner }, payload: { username: "t00900011", ...payload },
+  })
+  const openSpace = () => post({ action: "open" })
+  const initial = (await openSpace()).json()
+  const space = (await post({ action: "choose", revision: initial.revision, model: initial.models[0].id,
+    modelRevision: initial.modelRevision, fallback: initial.models[1].id })).json()
+  const upload = await pilot.inject({ url: url + "/attachments", method: "POST", headers: { cookie: owner },
+    payload: { action: "attach", revision: space.revision, username: "t00900011", name: "scan.pdf",
+      data: Buffer.from(await pdf.save()).toString("base64"), others: [{ name: "image.png", data: blue.toString("base64") }] } })
+  expect(upload.statusCode).toBe(200)
+  const view = upload.json()
+  const [scan, photo] = view.media.slice(-2)
+  const documents = [{ id: scan.id, pages: [{ page: 2, text: "", visual: true }] }, { id: photo.id, visual: true }]
+  const request = { ...send(view), requestId: randomUUID(), text: "核对颜色", documents }
+  const count = transport.mock.calls.length
+  for (const invalid of [
+    [{ id: scan.id, visual: true }], [{ id: photo.id, pages: documents[0]!.pages }],
+    [{ id: scan.id, pages: Array.from({ length: 9 }, (_, i) => ({ page: i+1, text: "", visual: true })) }],
+  ]) expect((await post({ ...request, documents: invalid })).statusCode).toBe(422)
+  expect(transport.mock.calls).toHaveLength(count)
+  const answer = await post(request)
+  expect(answer.statusCode, answer.json().error).toBe(200)
+  const room = answer.json().rooms[0]
+  expect(room.messages.at(-1).text).toContain("2 张")
+  expect(room.messages.at(-1).vision.sources).toEqual([{ id: scan.id, page: 2 }, { id: photo.id }])
+  expect(answer.body).not.toContain("base64,")
+  const body = JSON.parse(String(transport.mock.calls.at(-1)![1]?.body))
+  const images = body.messages.at(-1).content.filter((p: { type: string }) => p.type === "image_url")
+  expect(images).toHaveLength(2)
+  for (const [i, block] of images.entries()) {
+    const bytes = Buffer.from(block.image_url.url.split(",")[1], "base64")
+    const [r,g,b] = (await sharp(bytes).stats()).channels.map(c => c.mean)
+    expect(i ? b : g).toBeGreaterThan(100)
+    expect(r).toBeLessThan(5)
+  }
+  expect((await post(request)).statusCode).toBe(200)
+  expect(transport.mock.calls).toHaveLength(count + 1)
+  expect((await post({ ...request, documents: [{ id: photo.id }] })).statusCode).toBe(409)
+  const fresh = (await openSpace()).json()
+  await post({ ...send(fresh), text: "你好", room: room.id, requestId: randomUUID() })
+  expect(String(transport.mock.calls.at(-1)![1]?.body)).not.toContain("base64,")
+}, 20000)

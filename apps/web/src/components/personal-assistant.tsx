@@ -20,7 +20,7 @@ import type { Call } from './plugin-call'
 const Workspace = lazy(() => import('./assistant-chat/AssistantWorkspace'))
 const url = '/api/personal-assistant'
 type Run = { pause?: 'available' | 'requested' | 'paused'; id: string; state: 'queued' | 'running'; text?: string; room?: string }
-type Status = { trace?: { id: string; calls: string[]; active?: string }; chatNotices?: ChatNotice[]; routingCount?: number; pluginCalls?:Call[]; activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor']; fallbackLabel?: string }
+type Status = { trace?: { visualStatus?: string; id: string; calls: string[]; active?: string }; chatNotices?: ChatNotice[]; routingCount?: number; pluginCalls?:Call[]; activity: Activity | null; username: string; assistantName: string; run?: Run; executor?: AssistantMessage['executor']; fallbackLabel?: string }
 export type Space = PersonalLearning & {
   folders?: boolean
   chatSummaries: boolean
@@ -41,7 +41,7 @@ export type Space = PersonalLearning & {
   delegateCount?: number
   context?: ContextBase
   fileContext?: ContextBase
-  models: { id: string; preferred: boolean; label: string; contextWindow?: number; defaultWindow?: boolean }[]
+  models: { id: string; images?: boolean; preferred: boolean; label: string; contextWindow?: number; defaultWindow?: boolean }[]
   roomCount?: number
   rooms: Conversation[]
   media?: import("../../../smbot/src/personal-assistant/attachments").Media[]
