@@ -53,15 +53,16 @@ export function RunningTurn({ status, text }: { status: Observation | null; text
   </>
 }
 
-export function AssistantApproval({ privateChat, expired, busy, decide, children }: {
-  privateChat: boolean; expired: boolean; busy: boolean; decide: (accept: boolean) => Promise<void>; children: ReactNode
+export function AssistantApproval({ privateChat, expired, busy, readOnly, decide, children }: {
+  privateChat: boolean; expired: boolean; busy: boolean; readOnly: boolean; decide: (accept: boolean) => Promise<void>; children: ReactNode
 }) {
   const title = privateChat ? '核对私聊' : '核对变更'
   const deny = privateChat ? '取消发送' : '取消变更'
   return <div role="group" aria-label={title}>
-    {expired ? <div className="flex flex-col items-start gap-2">
+    {expired || readOnly ? <div className="flex flex-col items-start gap-2">
       {children}
-      <Badge variant="warning-light">确认已失效，请重新发起</Badge>
+      {expired ? <Badge variant="warning-light">确认已失效，请重新发起</Badge>
+        : <p className="text-sm text-muted-foreground">临时只读已开启。关闭后，请重新核对内容再确认。</p>}
       <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void decide(false)}>{deny}</Button>
     </div> : <ApprovalRequest title={title} icon={privateChat ? <Mail /> : <ClipboardList />}
       description={children} status="pending" disabled={busy} allowAlways={false}
@@ -94,7 +95,7 @@ export function AssistantTurn({ message: m, question, room, username, full, last
         {m.executor.shared && <Badge variant="outline">共享</Badge>}
       </div>}
       {plugins?.map(row => <AssistantTool key={row.id} row={row} detail />)}
-      {pending ? <AssistantApproval privateChat={privateChat} expired={expired} busy={busy} decide={decide}>
+      {pending ? <AssistantApproval privateChat={privateChat} expired={expired} busy={busy} readOnly={readOnly} decide={decide}>
         <Bubble variant="ghost" className="w-full">{body}</Bubble>
       </AssistantApproval> : body}
       {!!m.computerJobs?.length && <ComputerCards key={m.requestId} username={username} ids={m.computerJobs}

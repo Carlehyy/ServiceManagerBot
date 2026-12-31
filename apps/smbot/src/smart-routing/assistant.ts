@@ -6,6 +6,15 @@ import { hashText, multiline, revisionSchema, RoutingError } from "./models.js"
 
 // Outside the ACP id alphabet. Never selectable as a delegate or direct rule target.
 export const PERSONAL = "@personal"
+export interface AttemptMetrics {
+  model?: string
+  provider?: string
+  budget?: number
+  input?: number
+  output?: number
+  reasoning?: number
+}
+
 export interface PersonalLead {
   id: typeof PERSONAL
   name: string
@@ -13,7 +22,7 @@ export interface PersonalLead {
   /** Stable across model changes within the same account and authorized provider. */
   binding?: string
   legacyFingerprint?: string
-  infer(prompt: string, signal: AbortSignal, topic: string, retry?: "truncated"): Promise<{ text: string }>
+  infer(prompt: string, signal: AbortSignal, topic: string, retry?: "truncated" | "compact", metrics?: AttemptMetrics): Promise<{ text: string }>
   fallback?: { id: string; infer: PersonalLead["infer"] }
 }
 

@@ -566,6 +566,7 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
                           privateChat={last && !!current.chatPreview} pending={last && !!current.pending}
                           expired={expired()} decide={async accept => {
                             // A background tab may not have received the expiry timer yet.
+                            if (accept && readOnly) return
                             if (accept && expired()) return refreshExpiry(n => n + 1)
                             await submit('decision', { room: current.id, accept })
                           }}
@@ -594,7 +595,10 @@ export default function Workspace({ linkedRoom, briefRequest, clearBriefRequest,
             context={<AssistantContext summary={current?.summary} summarized={current?.summarized}
               base={file ? space.fileContext : space.context} memory={space.memory} messages={current?.messages ?? []}
               draft={draft} file={space.files.find(f => f.name === file)} model={space.models.find(m => m.id === space.model)} />} />
-          {computerOpen && <ComputerDialog username={username} readOnly={readOnly} close={() => openComputer(false)} />}
+          {computerOpen && <ComputerDialog username={username} readOnly={readOnly} chooseTargets={prefix => {
+            setDraft(prefix + draft.replace(/^在「[^」]+」(?:和「[^」]+」)*电脑上，/u, ''))
+            requestAnimationFrame(() => composer.current?.focus())
+          }} close={() => openComputer(false)} />}
         </section>
         <section aria-label="工作文件" className={showing && docked ? 'hidden' : layout('文件') + ' overflow-auto' + (full ? ' lg:border-l lg:pl-4' : '')}>
           {back}

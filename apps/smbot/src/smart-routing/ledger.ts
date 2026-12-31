@@ -1,3 +1,4 @@
+import { reasonText } from "./models.js"
 import type { DatabaseSync } from "node:sqlite"
 
 const eventTable = `CREATE TABLE smart_routing_events (
@@ -131,7 +132,13 @@ export function trace(db: DatabaseSync, owner: number, ref: string, after: numbe
       WHERE p.owner=? AND (p.task=b.task OR (b.task IS NULL AND p.item=b.item)) AND p.rowid<b.rowid ORDER BY p.rowid DESC LIMIT 1`).get(ref,owner):undefined,
     matching: JSON.parse(String(steps ?? "[]")),
     payload: payload ? JSON.parse(String(payload)) : null,
-    steps: rows.slice(0, 50),
+    steps: rows.slice(0, 50).map(row => Object.assign(row, {
+      attempts: row.kind === "开始办理" ? db.prepare(`SELECT ordinal,role,started,elapsed,model,provider,
+        budget,input,output,reasoning,reason,coalesce(action,CASE WHEN EXISTS(
+          SELECT 1 FROM smart_routing_runs WHERE id=? AND status='running') THEN '进行中' ELSE '已中断' END) action
+        FROM sr_model_attempts WHERE step=? ORDER BY ordinal`).all(row.run!, row.seq!)
+        .map(a => ({ ...a, reason: reasonText(String(a.reason)) })) : undefined,
+    })),
     next: rows.length > 50 ? rows[49]!.seq : null,
   }
 }

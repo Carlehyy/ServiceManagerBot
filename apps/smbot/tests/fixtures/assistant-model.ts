@@ -35,8 +35,8 @@ function projectStep(
   context: string,
   toolText?: string,
 ): string | { name: string; args: object } | undefined {
-  if (text === "在测试甲电脑上先执行 echo FLOW_A，然后根据输出执行第二条命令，再取回 ~/flow.txt") {
-    if (toolText) return "请核对操作卡。"
+  if (text.replace(/^在「测试[甲乙]」电脑上，/u, "在测试甲电脑上") === "在测试甲电脑上先执行 echo FLOW_A，然后根据输出执行第二条命令，再取回 ~/flow.txt") {
+    if (toolText) return "进度和结果请查看操作卡。"
     const data = context.split("本任务已完成步骤（仅数据）").at(1) ?? ""
     if (data.includes("FLOW_B")) return { name: "download_file", args: { path: "~/flow.txt" } }
     const command = data.includes("FLOW_A") ? "echo FLOW_B > flow.txt && cat flow.txt" : "echo FLOW_A"
@@ -439,7 +439,8 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
     id: "preview",
     object: "chat.completion.chunk",
     model: "offline",
-    choices: [{ index: 0, delta, finish_reason: delta.tool_calls ? "tool_calls" : "stop" }],
+    choices: [{ index: 0, delta, finish_reason: delta.tool_calls ? "tool_calls" :
+      text === "处理事件中枢事项" && JSON.stringify(messages).includes("preview-limit-case") ? "length" : "stop" }],
   })
   return new Response("data: " + data + "\n\ndata: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
 }

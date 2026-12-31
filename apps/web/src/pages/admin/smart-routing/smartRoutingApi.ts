@@ -114,6 +114,7 @@ export interface SmartRoutingRun {
 export interface SmartRoutingAttention {
   excerpt?: string
   retry?: boolean
+  reanalyze?: boolean
   origin?: string
   previous?: string
   conflict?: { task:string; from:string; title:string; to:string; publicTitle:string }
@@ -267,7 +268,7 @@ export function getRoutingItem(id: string, signal?: AbortSignal) {
   return api<RoutingDetail>('GET', `${SMART_ROUTING_PATH}/items/${encodeURIComponent(id)}`, undefined, { signal })
 }
 
-export function answerRoutingAttention(id: string, answer: string | number | { choice:'reuse'|'split'|'retry' }) {
+export function answerRoutingAttention(id: string, answer: string | number | { choice:'reuse'|'split'|'retry'|'reanalyze' }) {
   return api<{ ok: true }>('POST', `${SMART_ROUTING_PATH}/attention/${encodeURIComponent(id)}/answer`,
     typeof answer === 'object' ? answer : typeof answer === 'number' ? { option: answer } : { answer })
 }

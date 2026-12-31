@@ -1555,21 +1555,22 @@ it("同一对话仅列出电脑后可明确请求写入命令，临时只读、�
   expect(computer).not.toHaveBeenCalled()
 })
 
-it("连续电脑任务只用原卡回执，重复请求不重放，每条命令单独确认，取回后停止", async () => {
+it.each([false, true])("连续电脑任务只用原卡回执，重复请求不重放，取回后停止（完全控制 %s）", async full => {
   const pilot = Fastify()
   onTestFinished(() => pilot.close())
   pilot.addHook("onRequest", async req => {
     req.sessionToken = req.headers.cookie?.slice(SESSION_COOKIE.length + 1) ?? null
     req.authUser = auth.userBySession(req.sessionToken)
   })
-  const dir = path.join(baseDir, "computer-flow")
+  const dir = path.join(baseDir, "computer-flow-" + full)
   seedAssistantModel(dir, ownerId)
   const model = vi.fn(assistantPreviewFetch)
   const computer = vi.fn(async (_u, _h, _g, p) => ({
+    ...(p.op === "stat" ? { size: 7, version: "a".repeat(64) } : {}),
     state: "succeeded" as const, code: 0, output: p.command === "echo FLOW_A" ? "FLOW_A" : "FLOW_B",
   }))
   registerAssistant(pilot, dir, auth, model, undefined, {}, undefined, undefined, undefined, undefined, {
-    personalComputers: () => [{ id: "h123", name: "测试甲", os: "macos", state: "online", pairing: "test", generation: 1 }],
+    personalComputers: () => [{ id: "h123", name: "测试甲", os: "macos", state: "online", pairing: "test", generation: 1, ...(full ? { assistantControl: true as const } : {}) }],
     computer,
   })
   const request = async (payload: object, status = 200) => {
@@ -1586,6 +1587,20 @@ it("连续电脑任务只用原卡回执，重复请求不重放，每条命令�
   const confirm = (id: string) => control({ op: "confirm", id, remember: false })
   const first = next()
   expect(first.requestId).toBeTruthy()
+  if (full) {
+    expect(computer).toHaveBeenCalledTimes(1)
+    view = await request(first)
+    expect(computer).toHaveBeenCalledTimes(2)
+    await request(first)
+    expect(computer).toHaveBeenCalledTimes(2)
+    view = await request(next())
+    expect(last().computerNext).toBeUndefined()
+    const cards = await control({ op: "cards", ids: last().computerJobs })
+    expect(cards.map((c: { action: { op: string } }) => c.action.op)).toEqual(["command", "command", "download"])
+    expect(cards[2].result).toMatchObject({ state: "succeeded", size: 7 })
+    expect(computer).toHaveBeenCalledTimes(3)
+    return
+  }
   await request(first, 409)
   expect(computer).not.toHaveBeenCalled()
   await confirm(last().computerJobs[0])

@@ -564,6 +564,7 @@ export function registerAssistant(
         let cited: [string, string] | undefined
         let delivered = false
         let completedTurn = false
+        let dispatchCommands: string[] = []
         let savedTurn: [string, string] | undefined
         const save = () => {
           if (!valid() || read(id)?.revision !== state.revision) throw new TurnError("工作空间已变化，请重新打开。")
@@ -962,15 +963,20 @@ export function registerAssistant(
                 trackDelivery(state, current.id, requestId, result.deliveries, result)
               }
               const computerJobs = computerTurn?.jobs
+              if (cmd.requestId && !cmd.readOnly && computerJobs) {
+                dispatchCommands = computerJobs.filter(j => j.full && j.action.op === "command" && !j.started).map(j => j.id)
+              }
               if (computerJobs?.some(j => !j.started)) {
-                result.text = computerJobs.at(-1)?.next
-                  ? "请核对下方操作卡。确认成功后，助理将根据结果继续。"
+                result.text = dispatchCommands.length
+                  ? "已提交电脑任务，执行进度和结果见下方。"
+                  : computerJobs.at(-1)?.next
+                  ? "请先授权这台电脑。操作成功后，助理将根据结果继续。"
                   : "请在下方操作卡中查看授权、进度和结果。"
                 result.outcome = { goal: "waiting", effect: "prepared", evidence: "provider" }
               }
               if (computerTurn?.flow && computerJobs?.length && !computerJobs.at(-1)?.next &&
                   computerJobs.at(-1)?.action.op !== "download" && computerJobs.some(j => !j.started)) {
-                result.text = "已达连续任务步骤上限，本次确认后请核对结果，再单独提出后续要求。"
+                result.text = "已达连续任务步骤上限，请核对结果后再单独提出后续要求。"
               }
               observe(state, current.id, requestId, main, result.outcome)
               const answer = {
@@ -1066,6 +1072,14 @@ export function registerAssistant(
         if (!valid()) return expired()
         if (state.index && priorMemory !== JSON.stringify(items(state))) state.index.generation = randomUUID()
         save()
+        // Persist the request receipt and card IDs before sending any command.
+        // Replays return the stored view above, never re-entering this branch.
+        if (computers && computerMember && dispatchCommands.length) {
+          for (const key of dispatchCommands) {
+            if (!computerMember.valid()) return expired()
+            await computers.dispatch(computerMember, key)
+          }
+        }
         if (hadReplies && doc.replySince === undefined) {
           try {
             chat().prepare("DELETE FROM chat_reply_attempts WHERE recipient=?").run(id)

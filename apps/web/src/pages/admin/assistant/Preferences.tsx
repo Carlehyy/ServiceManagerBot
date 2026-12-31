@@ -1,10 +1,6 @@
 import type { ReactNode } from 'react'
-import { DEFAULT_ASSISTANT_NAME } from '@/components/assistant-launcher'
-import type { Space } from '@/components/personal-assistant'
 import { Card, CardContent } from '@/components/ui/card'
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
@@ -34,49 +30,6 @@ export function PreferenceRow({ id, label, description, toggle, children }: {
       </Field>
     </FieldGroup>
   </CardContent>
-}
-
-export function GeneralSettings({ settings, setSettings, busy, models }: PreferencesProps & { models: Space['models'] }) {
-  return <>
-    <Card>
-      <PreferenceRow id="assistant-name" label="助理名称" description={<>最多 16 个字符，留空使用「{DEFAULT_ASSISTANT_NAME}」。</>}>
-        <Input id="assistant-name" maxLength={16} autoComplete="off" value={settings.assistantName}
-          placeholder={DEFAULT_ASSISTANT_NAME} disabled={busy} onChange={e => setSettings({ ...settings, assistantName: e.target.value })} />
-      </PreferenceRow>
-      <Separator />
-      <PreferenceRow id="assistant-read-only" label="临时只读" toggle
-        description="开启后只允许查询，停用写入、委派和脚本工具。关闭助理窗口后重置。">
-        <Switch id="assistant-read-only" checked={settings.readOnly} disabled={busy}
-          onCheckedChange={value => setSettings({ ...settings, readOnly: value })} />
-      </PreferenceRow>
-    </Card>
-    <Card>
-      <PreferenceRow id="assistant-model" label="对话模型" description="此模型接收对话、启用的记忆和所选附件，并按需整理早期对话。">
-        {models.length ? <Select value={settings.model} onValueChange={model => {
-          if (model) setSettings({ ...settings, model, fallback: model === settings.fallback ? undefined : settings.fallback })
-        }} disabled={busy}>
-          <SelectTrigger id="assistant-model" className="w-full min-w-0">
-            <SelectValue placeholder="请选择对话模型" />
-          </SelectTrigger>
-          <SelectContent>{models.map(m => <SelectItem key={m.id} value={m.id}>{m.label}</SelectItem>)}</SelectContent>
-        </Select> : <FieldDescription>暂无可用模型，请先在<a href="/models">模型配置</a>中启用对话模型。</FieldDescription>}
-      </PreferenceRow>
-      {models.length > 1 && <>
-        <Separator />
-        <PreferenceRow id="assistant-fallback" label="备用模型"
-          description="主模型限流或服务暂不可用时，备用模型会收到相同的对话、记忆、附件和工具结果。下一轮优先使用主模型。">
-          <Select value={settings.fallback ?? 'off'} disabled={busy || !settings.model}
-            onValueChange={value => { if (value) setSettings({ ...settings, fallback: value === 'off' ? undefined : value }) }}>
-            <SelectTrigger id="assistant-fallback" className="w-full min-w-0"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="off">不自动切换</SelectItem>
-              {models.filter(m => m.id !== settings.model).map(m => <SelectItem key={m.id} value={m.id}>{m.label}</SelectItem>)}
-            </SelectContent>
-          </Select>
-        </PreferenceRow>
-      </>}
-    </Card>
-  </>
 }
 
 export function ChatSettings({ settings, setSettings, busy }: PreferencesProps) {

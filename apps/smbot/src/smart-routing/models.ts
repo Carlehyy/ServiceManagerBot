@@ -125,6 +125,7 @@ export const REASONS = {
   task_unavailable: "项目任务登记或复核失败，请检查项目状态、任务归属和应用权限，恢复后答复重试",
   task_conflict: "任务已撤销、转派、结束或归属冲突，请核对项目后再安排",
   ...inferenceReasons,
+  fallback_recovery: "主模型未返回可用结果，本轮由备用模型处理",
   fallback_rate: "主模型请求受限，本轮由备用模型处理",
   fallback_busy: "主模型暂时不可用，本轮由备用模型处理",
   archived: "规则指定仅归档",

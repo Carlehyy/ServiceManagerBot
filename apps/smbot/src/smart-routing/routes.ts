@@ -724,7 +724,7 @@ export function registerSmartRoutingRoutes(app: FastifyInstance, deps: RoutingRo
     if (!active) return reply
     const option = exactBody(req.body, ["option"])?.option
     const answer = exactBody(req.body, ["answer"])?.answer
-    const choice = z.strictObject({choice:z.enum(["reuse","split","retry"])}).safeParse(req.body)
+    const choice = z.strictObject({choice:z.enum(["reuse","split","retry","reanalyze"])}).safeParse(req.body)
     const response = choice.success ? choice.data :
       typeof option === "number" && Number.isInteger(option) && option >= 0 && option < 5
         ? option

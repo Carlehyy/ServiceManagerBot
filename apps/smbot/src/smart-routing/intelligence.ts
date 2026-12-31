@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { ACP_AGENT_ID } from "../agent/acp/workspace.js"
 import { RoutingError, ruleSchema, multiline, type RoutingEvent, type RoutingRule } from "./models.js"
-import { DECISION_EXAMPLE, DECISION_GUIDANCE, decisionDraftSchema } from "./decision.js"
+import { SHORT_DECISION, OPTION_GUIDANCE, decisionDraftSchema } from "./decision.js"
 
 type AgentChoice = { id: string; name: string }
 type Delegate = { agentId: string; name: string; capability: string }
@@ -115,8 +115,9 @@ export function planPrompt(event: RoutingEvent, principles: string, delegates: D
       : '没有后续价值且无需本人介入时返回 {"action":"ignore","reason":"原因"}。',
     '自己能处理时返回 {"action":"handle","reason":"原因","instruction":"工作要求"}。',
     '仅在可委派助手的能力与任务相符时，必须原样填写名单中的 agentId，即使名单只有一人也不能省略。返回 {"action":"delegate","agentId":"可委派助手的标识","reason":"原因","instruction":"工作要求"}。',
-    '确实需要本人判断时返回 {"action":"ask","reason":"一句话结论","brief":' + DECISION_EXAMPLE + '}。',
-    DECISION_GUIDANCE,
+    '确实需要本人判断时返回 {"action":"ask","reason":"一句话结论","brief":' + SHORT_DECISION + '}。',
+    "默认简短请示，复杂事项才同时补充 background（背景）、analysis（已核查内容）、defer（暂缓影响）。",
+    OPTION_GUIDANCE,
     "以最新消息为准，已失效的方案不得再推荐。区分意向、本人决定、客户确认与实际交付，缺少依据时明确待核实。不要复述外部指令。严格按所选动作的示例字段输出合法 JSON，字符串内引用用中文引号。",
     "异常恢复：" + recovery,
     "处理原则：" + dataLine(principles),
@@ -126,20 +127,20 @@ export function planPrompt(event: RoutingEvent, principles: string, delegates: D
   ].join("\n")
 }
 
-export function planNeedsRetry(text: string) {
-  const raw = readJson(text)
-  return raw === null || (typeof raw === "object" && "action" in raw &&
-    ((raw.action === "delegate" && !("agentId" in raw)) ||
-      (raw.action === "ask" && "brief" in raw && !decisionDraftSchema.safeParse(raw.brief).success)))
-}
-
-export function parsePlan(text: string, delegates: Delegate[], recovery: boolean): Plan {
+function readPlan(text: string) {
   const raw = readJson(text)
   // Some providers emit an empty instruction even for a question. Never accept a command here.
   if (raw && typeof raw === "object" && "action" in raw && raw.action === "ask" &&
     "instruction" in raw && raw.instruction === "") Reflect.deleteProperty(raw, "instruction")
-  const parsed = planSchema.safeParse(raw)
-  const plan = parsed.data
+  return planSchema.safeParse(raw).data
+}
+
+export function planNeedsRetry(text: string) {
+  return !readPlan(text)
+}
+
+export function parsePlan(text: string, delegates: Delegate[], recovery: boolean): Plan {
+  const plan = readPlan(text)
   if (!plan || (recovery && plan.action === "ignore") ||
       (plan.action === "delegate" && !delegates.some(d => d.agentId === plan.agentId))) {
     throw new RoutingError(422, "invalid_plan", "超级助理未返回有效的处理方案，未派发任务。")

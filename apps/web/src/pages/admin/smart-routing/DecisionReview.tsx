@@ -44,7 +44,7 @@ function Evidence({ evidence }: Pick<Brief, 'evidence'>) {
 function DecisionContext({ brief, summary, excerpt }: { brief?: Brief; summary: string; excerpt?: string }) {
   const steps = brief ? [
     ['问题发现', brief.background], ['已做核查', brief.analysis], ['为什么请你决定', brief.whyYou],
-  ] : []
+  ].filter(([, value]) => value) : []
   return <Frame spacing="sm" className="min-w-0" role="region" aria-label="事项说明">
     <FrameHeader className="flex-row items-center gap-2">
       <IconTile variant="frame" size="xs" aria-hidden><FileText /></IconTile>
@@ -61,7 +61,7 @@ function DecisionContext({ brief, summary, excerpt }: { brief?: Brief; summary: 
       </section>}
       {brief && <>
         <section className="flex min-w-0 flex-col gap-3">
-          <h4 className="font-medium">事情的来龙去脉</h4>
+          {brief.background && <h4 className="font-medium">事情的来龙去脉</h4>}
           <ol className="flex min-w-0 flex-col gap-3 border-s ps-3">
             {steps.map(([title, value]) => <li key={title} className="flex min-w-0 flex-col gap-1">
               <span className="font-medium">{title}</span>
@@ -69,11 +69,12 @@ function DecisionContext({ brief, summary, excerpt }: { brief?: Brief; summary: 
             </li>)}
           </ol>
         </section>
+        {brief.defer && <>
         <Separator />
         <dl className="flex min-w-0 flex-col gap-1">
           <dt className="font-medium">暂缓影响</dt>
           <dd className="wrap-anywhere leading-relaxed text-muted-foreground">{brief.defer}</dd>
-        </dl>
+        </dl></>}
         <Evidence evidence={brief.evidence} />
       </>}
     </FramePanel>
@@ -120,11 +121,11 @@ function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, 
   const showCustom = !!item.itemId && choice === undefined
   const answer = showCustom ? (reply ?? '').trim() : choice === undefined ? '' : brief ? choice : (labels[choice] ?? '')
 
-  const actionLabel = showCustom
+  const actionLabel = item.reanalyze ? '提交处理意见' : showCustom
     ? canChoose && !answer ? '确认决定' : '提交自定义决定'
     : brief ? '确认决定' : '采用方案'
 
-  async function submit(action: 'answer' | 'handled' | 'ignored', answer: string | number | {choice:'reuse'|'split'|'retry'} = '') {
+  async function submit(action: 'answer' | 'handled' | 'ignored', answer: string | number | {choice:'reuse'|'split'|'retry'|'reanalyze'} = '') {
     if (locked) return
     setPending(true)
     try {
@@ -135,7 +136,7 @@ function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, 
         channel.postMessage(item.id)
         channel.close()
       }
-      toast.success(action === 'answer' ? '决定已提交，可在工作事项查看进展' : '已关闭待办')
+      toast.success(typeof answer === 'object' && answer.choice === 'reanalyze' ? '已安排重新分析' : action === 'answer' ? '决定已提交，可在工作事项查看进展' : '已关闭待办')
       setReply(null)
       onChanged()
       onAnswered?.()
@@ -177,15 +178,15 @@ function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, 
     <div className="flex min-w-0 flex-col gap-2">
       <DecisionContext brief={brief} summary={item.summary} excerpt={item.excerpt} />
       {item.origin && <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" asChild><a href={'/smart-routing#runs/event/'+item.origin}>本次消息</a></Button>
+        <Button size="sm" variant="outline" asChild><a href={'/smart-routing#runs/event/'+item.origin}>{item.reanalyze ? '查看原文' : '本次消息'}</a></Button>
         {item.previous && <Button size="sm" variant="outline" asChild><a href={'/smart-routing#runs/event/'+item.previous}>前序消息与成果</a></Button>}
       </div>}
     </div>
-    <Frame id={decisionId} tabIndex={-1} spacing="sm" className="min-w-0 scroll-mt-1" role="region" aria-label="建议与决策">
+    <Frame id={decisionId} tabIndex={-1} spacing="sm" className="min-w-0 scroll-mt-1" role="region" aria-label={item.reanalyze ? '分析未完成' : '建议与决策'}>
       <FrameHeader className="flex-row items-center gap-2">
         <IconTile variant="frame" size="xs" aria-hidden><Scale /></IconTile>
-        <FrameTitle role="heading" aria-level={3}>建议与决策</FrameTitle>
-        {item.itemId && <Button type="button" size="sm" variant="outline" disabled={locked} onClick={()=>setDiscussion(!discussion)}>{discussion?'返回方案':'与我讨论'}</Button>}
+        <FrameTitle role="heading" aria-level={3}>{item.reanalyze ? '分析未完成' : '建议与决策'}</FrameTitle>
+        {item.itemId && <Button type="button" size="sm" variant="outline" disabled={locked} onClick={()=>setDiscussion(!discussion)}>{discussion ? '返回事项' : brief && !brief.background ? '深入分析' : '与我讨论'}</Button>}
       </FrameHeader>
       {brief && <FramePanel className="flex min-w-0 flex-col gap-1">
         <h4 className="font-medium">助理建议</h4>
@@ -234,12 +235,15 @@ function DecisionReview({ item, discuss = false, onChanged, onAnswered, onOpen, 
         {changed && <Alert variant="warning">
           <AlertDescription>这张待办的状态已变化，请查看最新进展后再决定。</AlertDescription>
         </Alert>}
+        {item.reanalyze && <Button type="button" disabled={locked || !!answer} onClick={() => void submit('answer', { choice: 'reanalyze' })}>
+          重新分析
+        </Button>}
         {item.retry && <Button type="button" variant="outline" disabled={locked} onClick={()=>void submit('answer',{choice:'retry'})}>
           已核实，按原要求重试
         </Button>}
-        {showCustom && <Button type="button" variant="ghost" size="sm" disabled={locked} className="self-start" onClick={()=>{setReply('请进一步调查，补充可核对的依据后再提交方案。');focusCustom.current=true}}>要求进一步调查</Button>}
+        {showCustom && !item.reanalyze && <Button type="button" variant="ghost" size="sm" disabled={locked} className="self-start" onClick={()=>{setReply('请进一步调查，补充可核对的依据后再提交方案。');focusCustom.current=true}}>要求进一步调查</Button>}
         {showCustom && <Field>
-          <FieldLabel htmlFor={fieldId + '-reply'}>自定义决定</FieldLabel>
+          <FieldLabel htmlFor={fieldId + '-reply'}>{item.reanalyze ? '补充处理意见' : '自定义决定'}</FieldLabel>
           <Textarea id={fieldId + '-reply'} value={reply ?? ''} onChange={event => setReply(event.target.value || null)}
             maxLength={1000} disabled={locked} placeholder="写下你希望助理怎么处理，也可以补充条件或限制"
             ref={element => {
@@ -313,7 +317,7 @@ export function DecisionDialog({ close, returnFocusTo, incoming, continuation, .
         <IconTile variant="frame" className="hidden sm:inline-flex" aria-hidden><ClipboardCheck /></IconTile>
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={item.brief || item.options.length ? 'warning-light' : 'outline'}>{item.brief || item.options.length ? '待决策' : '待处理'}</Badge>
+            <Badge variant={item.brief || item.options.length ? 'warning-light' : 'outline'}>{item.reanalyze ? '需要协助' : item.brief || item.options.length ? '待决策' : '待处理'}</Badge>
             {item.brief && !item.conflict && <Button type="button" variant="outline" size="xs" className="lg:hidden"
               aria-controls={decisionId} onClick={() => {
                 const region = document.getElementById(decisionId)

@@ -131,13 +131,20 @@ export function ComputerPolicy({
         ) : (
           <FieldGroup>
             <Field orientation="horizontal">
-              <Switch id="pc-read" checked={policy.read} onCheckedChange={(read) => set({ ...policy, read })} />
-              <FieldLabel htmlFor="pc-read">允许浏览、读取及取回文件</FieldLabel>
+              <Switch id="pc-full" checked={!!policy.full} onCheckedChange={(full) => set({ ...policy, full })} />
+              <FieldLabel htmlFor="pc-full">完全控制</FieldLabel>
             </Field>
-            <Field orientation="horizontal">
-              <Switch id="pc-system" checked={policy.system} onCheckedChange={(system) => set({ ...policy, system })} />
-              <FieldLabel htmlFor="pc-system">允许查询系统信息</FieldLabel>
-            </Field>
+            <FieldDescription>允许你的超级助理读写文件，并以当前系统账号自动执行任务所需的命令。关闭后，新命令需要确认。</FieldDescription>
+            {!policy.full && <>
+              <Field orientation="horizontal">
+                <Switch id="pc-read" checked={policy.read} onCheckedChange={(read) => set({ ...policy, read })} />
+                <FieldLabel htmlFor="pc-read">允许浏览、读取及取回文件</FieldLabel>
+              </Field>
+              <Field orientation="horizontal">
+                <Switch id="pc-system" checked={policy.system} onCheckedChange={(system) => set({ ...policy, system })} />
+                <FieldLabel htmlFor="pc-system">允许查询系统信息</FieldLabel>
+              </Field>
+            </>}
             <Field>
               <FieldLabel htmlFor="pc-exclude">排除目录</FieldLabel>
               <Textarea
@@ -146,9 +153,9 @@ export function ComputerPolicy({
                 onChange={(e) => change(e.target.value)}
                 placeholder="每行一个完整目录"
               />
-              <FieldDescription>仅约束文件工具。你确认执行的命令仍可访问系统账号有权访问的目录。</FieldDescription>
+              <FieldDescription>仅约束文件工具。命令仍可访问系统账号有权访问的目录。</FieldDescription>
             </Field>
-            <Field>
+            {!policy.full && <Field>
               <FieldLabel htmlFor="pc-inbox">免确认接收目录</FieldLabel>
               <Input
                 id="pc-inbox"
@@ -156,7 +163,7 @@ export function ComputerPolicy({
                 onChange={(e) => set({ ...policy, inbox: e.target.value })}
               />
               <FieldDescription>仅允许在此目录新建文件，留空时逐次确认。</FieldDescription>
-            </Field>
+            </Field>}
           </FieldGroup>
         )}
         <DialogFooter>
@@ -278,14 +285,16 @@ export function ComputerCards({
   const waiting =
     cards?.filter((c) => !c.result && c.ready && !(readOnly && ['upload', 'command'].includes(c.action.op))) ?? []
   const selected = waiting.filter((j) => !skip.includes(j.id))
-  async function confirm() {
+  async function confirm(authorize = false) {
     const results = await Promise.allSettled(
       selected.map(async (j) =>
-        update(await request<Job>({ op: 'confirm', id: j.id, remember: remember.includes(j.id) }, username)),
+        update(await request<Job>(authorize ? { op: 'authorize', id: j.id } : { op: 'confirm', id: j.id, remember: remember.includes(j.id) }, username)),
       ),
     )
     if (results.some((r) => r.status === 'rejected')) throw Error('部分操作未能核实，请按电脑分别检查结果。')
   }
+  const canAuthorize = !readOnly && selected.length > 0 && selected.every(j => !j.full) &&
+    new Set(selected.map(j => j.device.id)).size === selected.length
   if (!cards && !error) return <Skeleton className="h-16" />
   return (
     <div className="flex min-w-0 flex-col gap-2" aria-live="polite">
@@ -372,7 +381,7 @@ export function ComputerCards({
                           )
                         }
                       >
-                        更新预览
+                        {j.full ? '改名并发送' : '更新预览'}
                       </Button>
                     </Field>
                   )}
@@ -393,7 +402,7 @@ export function ComputerCards({
                       {busy && <span>已传输 {j.progress ?? 0} 字节</span>}
                     </>
                   )}
-                  {!r && !['command', 'upload'].includes(a.op) && (
+                  {!r && !canAuthorize && !['command', 'upload'].includes(a.op) && (
                     <Field orientation="horizontal">
                       <Checkbox
                         id={'remember-' + j.id}
@@ -493,10 +502,16 @@ export function ComputerCards({
               )
             })}
             {waiting.length > 0 && (
-              <Button type="button" disabled={busy || !selected.length} onClick={() => act(confirm)}>
-                {busy && <Spinner data-icon="inline-start" />}确认执行
+              <>
+              {canAuthorize && <>
+                <p className="text-sm text-muted-foreground">授权后，你的超级助理可在所选电脑上读写文件，自动生成并执行命令，无需逐条确认。可在「我的电脑」撤销。</p>
+                <Button type="button" disabled={busy} onClick={() => act(() => confirm(true))}>授权并执行</Button>
+              </>}
+              <Button type="button" variant={canAuthorize ? 'outline' : 'default'} disabled={busy || !selected.length} onClick={() => act(() => confirm())}>
+                {busy && <Spinner data-icon="inline-start" />}{canAuthorize ? '仅执行本次' : '确认执行'}
                 {waiting.length > 1 ? ' · ' + selected.length + ' 台' : ''}
               </Button>
+              </>
             )}
             {cards.some((j) => j.result?.state === 'unknown') && (
               <Button type="button" variant="outline" disabled={busy} onClick={() => act(async () => {})}>
@@ -518,14 +533,17 @@ export function ComputerCards({
 export function ComputerDialog({
   username,
   readOnly,
+  chooseTargets,
   close,
 }: {
+  chooseTargets: (prefix: string) => void
   username: string
   readOnly: boolean
   close: () => void
 }) {
   const [devices, set] = useState<Device[]>()
   const [selected, choose] = useState<string[]>([])
+  const [manual, setManual] = useState(false)
   const [op, select] = useState<Operation['op']>('list')
   const [path, edit] = useState('~')
   const [command, write] = useState('')
@@ -555,7 +573,7 @@ export function ComputerDialog({
       const actions = selected.map((host) =>
         op === 'command' ? { op, host, cwd: path, command } : op === 'system' ? { op, host } : { op, host, path },
       )
-      show((await request<Job[]>({ op: 'prepare', actions }, username)).map((c) => c.id))
+      show((await request<Job[]>({ op: 'prepare', execute: true, actions }, username)).map((c) => c.id))
     } catch (e) {
       fail((e as Error).message)
     } finally {
@@ -572,7 +590,7 @@ export function ComputerDialog({
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>我的电脑</DialogTitle>
-          <DialogDescription>选择本人已配对的电脑，可同时操作多台。</DialogDescription>
+          <DialogDescription>选择电脑后回到对话，直接告诉助理要做什么。</DialogDescription>
         </DialogHeader>
         <ErrorText message={error} />
         {!devices ? (
@@ -603,39 +621,41 @@ export function ComputerDialog({
                 <Badge variant="outline">{deviceState[d.state]}</Badge>
               </Field>
             ))}
-            <Field>
-              <FieldLabel htmlFor="pc-operation">操作</FieldLabel>
-              <Select value={op} onValueChange={(v) => select(v as Operation['op'])}>
-                <SelectTrigger id="pc-operation">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {Object.entries(label)
-                    .filter(([k]) => !readOnly || !['command', 'upload'].includes(k))
-                    .map(([k, v]) => (
-                      <SelectItem key={k} value={k}>
-                        {v}
-                      </SelectItem>
-                    ))}
-                </SelectContent>
-              </Select>
-            </Field>
-            {op !== 'system' && (
+            {manual && <>
               <Field>
-                <FieldLabel htmlFor="pc-path">
-                  {op === 'command' ? '工作目录' : op === 'upload' ? '接收目录' : '路径'}
-                </FieldLabel>
-                <Input id="pc-path" value={path} onChange={(e) => edit(e.target.value)} />
-                <FieldDescription>使用完整路径，~ 表示用户主目录。</FieldDescription>
+                <FieldLabel htmlFor="pc-operation">操作</FieldLabel>
+                <Select value={op} onValueChange={(v) => select(v as Operation['op'])}>
+                  <SelectTrigger id="pc-operation">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(label)
+                      .filter(([k]) => !readOnly || !['command', 'upload'].includes(k))
+                      .map(([k, v]) => (
+                        <SelectItem key={k} value={k}>
+                          {v}
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
               </Field>
-            )}
-            {op === 'command' && (
-              <Field>
-                <FieldLabel htmlFor="pc-command">执行内容</FieldLabel>
-                <Input id="pc-command" value={command} onChange={(e) => write(e.target.value)} maxLength={4096} />
-                <FieldDescription>Windows 使用 PowerShell，macOS 使用 sh。限时两分钟。</FieldDescription>
-              </Field>
-            )}
+              {op !== 'system' && (
+                <Field>
+                  <FieldLabel htmlFor="pc-path">
+                    {op === 'command' ? '工作目录' : op === 'upload' ? '接收目录' : '路径'}
+                  </FieldLabel>
+                  <Input id="pc-path" value={path} onChange={(e) => edit(e.target.value)} />
+                  <FieldDescription>使用完整路径，~ 表示用户主目录。</FieldDescription>
+                </Field>
+              )}
+              {op === 'command' && (
+                <Field>
+                  <FieldLabel htmlFor="pc-command">执行内容</FieldLabel>
+                  <Input id="pc-command" value={command} onChange={(e) => write(e.target.value)} maxLength={4096} />
+                  <FieldDescription>Windows 使用 PowerShell，macOS 使用 sh。限时两分钟。</FieldDescription>
+                </Field>
+              )}
+            </>}
           </FieldGroup>
         )}
         <DialogFooter>
@@ -646,14 +666,30 @@ export function ComputerDialog({
             <Button type="button" variant="outline" onClick={() => show([])}>
               返回选择
             </Button>
+          ) : !manual ? (
+            <>
+              <Button type="button" variant="outline" disabled={!devices?.length} onClick={() => setManual(true)}>手动操作</Button>
+              <Button type="button" disabled={!selected.length} onClick={() => {
+                const names = devices?.filter(d => selected.includes(d.id)).map(d => {
+                  const unique = devices.filter(other => other.name === d.name).length === 1
+                  return '「' + (unique && !/[「」]/u.test(d.name) ? d.name : d.id) + '」'
+                })
+                if (!names?.length) return
+                chooseTargets('在' + names.join('和') + '电脑上，')
+                close()
+              }}>回到对话</Button>
+            </>
           ) : (
-            <Button
-              type="button"
-              disabled={busy || !selected.length || (op === 'command' && !command.trim()) || (op !== 'system' && !path)}
-              onClick={prepare}
-            >
-              {busy && <Spinner data-icon="inline-start" />}下一步
-            </Button>
+            <>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => setManual(false)}>返回</Button>
+              <Button
+                type="button"
+                disabled={busy || !selected.length || (op === 'command' && !command.trim()) || (op !== 'system' && !path)}
+                onClick={prepare}
+              >
+                {busy && <Spinner data-icon="inline-start" />}{op === 'command' ? '执行命令' : '下一步'}
+              </Button>
+            </>
           )}
         </DialogFooter>
       </DialogContent>

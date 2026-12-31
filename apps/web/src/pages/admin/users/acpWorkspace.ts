@@ -745,7 +745,7 @@ function isNodeMap(value: unknown): value is Record<string, AcpNodeState> {
 }
 
 /** 发起配对：新建电脑传名称，重新配对传 hostId；installCommand 原样展示。 */
-export async function createAcpPairing(input: { name: string } | { hostId: string }): Promise<AcpPairing> {
+export async function createAcpPairing(input: { name: string; assistantControl?: true } | { hostId: string }): Promise<AcpPairing> {
   const result = await botApi<AcpPairing>('POST', '/acp/hosts/pairing', input)
   if (result?.ok !== true || typeof result.pairingCode !== 'string' || !result.pairingCode
     || typeof result.hostId !== 'string' || !result.hostId

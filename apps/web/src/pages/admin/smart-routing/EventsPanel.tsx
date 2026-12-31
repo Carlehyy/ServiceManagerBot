@@ -17,6 +17,39 @@ import { RunsPanel } from './RunsPanel'
 import { Timeline } from './Workbench'
 import { Pages, QueryState } from './LiveList'
 
+type ModelAttempt = {
+  ordinal: number
+  role: string
+  model: string | null
+  provider: string | null
+  elapsed: number | null
+  budget: number | null
+  input: number | null
+  output: number | null
+  reasoning: number | null
+  reason: string | null
+  action: string
+}
+
+function Attempt({ attempt: a }: { attempt: ModelAttempt }) {
+  const detail = [
+    a.elapsed != null && (a.elapsed / 1000).toFixed(1) + ' 秒',
+    a.budget != null && '输出上限 ' + a.budget,
+    a.input != null && '输入 ' + a.input,
+    a.output != null && '输出 ' + a.output,
+    a.reasoning != null && '其中推理 ' + a.reasoning,
+  ].filter(Boolean)
+  return <div className="flex min-w-0 flex-col gap-1 wrap-anywhere">
+    <div className="flex flex-wrap items-center gap-2">
+      <Badge variant="outline">第 {a.ordinal} 次 · {a.role}</Badge>
+      <span>{[a.model, a.provider].filter(Boolean).join(' · ')}</span>
+      <span className="font-medium">{a.action}</span>
+    </div>
+    {detail.length > 0 && <p className="text-xs text-muted-foreground">{detail.join(' · ')}</p>}
+    {a.reason && <p>{a.reason}</p>}
+  </div>
+}
+
 type Entry = {
   ref: string
   item?: string
@@ -48,7 +81,7 @@ type Detail = {
   task?: { submitted?:boolean; taskId: string; projectId: string; title: string; progress: number }
   versions?:{op:string;version:number;adopted:boolean}[]
   results?: { body: string; created: number; op: string }[]
-  steps: { seq: number; kind: string; run?:string; at: number; consumed: number; detail?: string; result?: string }[]
+  steps: { attempts?: ModelAttempt[]; seq: number; kind: string; run?:string; at: number; consumed: number; detail?: string; result?: string }[]
 }
 
 const endpoint = SMART_ROUTING_PATH + '/events'
@@ -56,6 +89,7 @@ const labels: Record<string, string> = {
   service_stopped:'服务停止，已保留进展',service_restarted:'服务重启，已保留进展',invalid_plan:'回复格式异常',
   model_rate:'模型请求受限',model_busy:'模型暂不可用',timeout:'响应超时',model_connection:'连接中断',
   model_reply:'回执异常',model_incomplete:'回执不完整',fallback_rate:'请求受限，已使用备用模型',
+  fallback_recovery: '主模型未返回可用结果，已使用备用模型',
   fallback_busy: '主模型暂不可用，已使用备用模型',
   agent_host_offline: '助手所在电脑当前未连接',
   agent_busy: '助手当前正忙',
@@ -257,6 +291,7 @@ function HistoryDialog({ id, close }: { id: string; close: () => void }) {
                 </p>
                 {s.kind==='项目已同步' && data.versions?.filter(v=>v.op===s.run).map(v=><p key={v.op}>助手交稿 V{v.version} · {v.adopted?'已采纳到任务资料':'未采纳'}</p>)}
                 {s.detail && !['创建任务','复用任务'].includes(s.kind) && <p className="whitespace-pre-wrap">{stepText(s.kind, s.detail)}</p>}
+                {s.attempts?.map(attempt => <Attempt key={attempt.ordinal} attempt={attempt} />)}
                 {s.result && <p className="whitespace-pre-wrap">{s.result}</p>}
               </div>
             ))}
