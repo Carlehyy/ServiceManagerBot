@@ -6,7 +6,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: smbot-cloud-main
+  # A branch-only Windows verification must not displace a queued main deployment.
+  group: smbot-cloud-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
