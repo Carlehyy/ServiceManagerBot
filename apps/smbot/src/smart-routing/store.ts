@@ -111,8 +111,8 @@ export interface RunView {
   finishedAt: number | null
 }
 export interface KeyView { kinds?: {source:string; type:string}[]; sample?:RoutingEvent; separate?:boolean; sources: string[]; received24h: number; revision: number; verifiedAt: number | null; expired: boolean; id: string; name: string; createdAt: number; lastUsedAt: number | null; active: boolean }
-export type Answer = string | number | { choice:"reuse"|"split"|"retry" }
-export interface AttentionView { excerpt?: string; retry?:boolean; origin?:string; previous?:string; conflict?: Destination; itemId?: string; id: string; runId: string; title: string; summary: string; options: string[]; brief?: DecisionBrief; createdAt: number }
+export type Answer = string | number | { choice:"reuse"|"split"|"retry"|"reanalyze" }
+export interface AttentionView { excerpt?: string; reanalyze?:boolean; retry?:boolean; origin?:string; previous?:string; conflict?: Destination; itemId?: string; id: string; runId: string; title: string; summary: string; options: string[]; brief?: DecisionBrief; createdAt: number }
 export interface PendingRun {
   itemId: string
   ticket?: import("../admin/event-tasks.js").Ticket
@@ -238,6 +238,11 @@ export class SmartRoutingStore {
         }
         if (version < 5) upgradeLedger(this.db)
         this.db.exec(NOTICE_SCHEMA)
+        this.db.exec("CREATE INDEX IF NOT EXISTS sr_steps_run ON sr_steps(run,kind)")
+        this.db.exec(`CREATE TABLE IF NOT EXISTS sr_model_attempts(
+          step INTEGER REFERENCES sr_steps(seq) ON DELETE CASCADE, ordinal INTEGER, role TEXT,
+          started INTEGER, elapsed INTEGER, model TEXT, provider TEXT, budget INTEGER, input INTEGER,
+          output INTEGER, reasoning INTEGER, reason TEXT, action TEXT, PRIMARY KEY(step,ordinal))`)
         this.db.exec(`CREATE TABLE IF NOT EXISTS sr_step_answers(
           step INTEGER PRIMARY KEY REFERENCES sr_steps(seq) ON DELETE CASCADE,
           history INTEGER REFERENCES sr_history(seq) ON DELETE CASCADE)`)
@@ -819,7 +824,7 @@ export class SmartRoutingStore {
   }
 
   // Retained on success. A terminal error or interruption replaces this reason.
-  recordFallback(id: string, reason: "fallback_rate" | "fallback_busy") {
+  recordFallback(id: string, reason: "fallback_rate" | "fallback_busy" | "fallback_recovery") {
     statement(this.db, "UPDATE smart_routing_runs SET reason=? WHERE id=? AND status='running'").run(reason, id)
   }
 
@@ -850,7 +855,17 @@ export class SmartRoutingStore {
 
   // 仅改变调度顺序。本人决定后的判断和执行可提前一分钟，原接收时间和过期规则不变。
   // 系统委派说明不打断续办。新消息或结果到达后即恢复普通顺序。
-  nextAccepted(excludedOwners: readonly number[]): PendingRun | null {
+  nextAccepted(excludedOwners: readonly number[], analyzing: readonly number[] = []): PendingRun | null {
+    const slots = analyzing.map(() => "?").join(",")
+    const independent = analyzing.length ? ` AND (r.owner_id NOT IN (${slots}) OR (
+      r.agent_id='@personal' AND c.phase='plan' AND NOT EXISTS (
+        SELECT 1 FROM sr_items busy WHERE busy.owner_id=i.owner_id AND busy.status='running' AND (
+          busy.id=i.id OR (busy.key_id IS i.key_id AND busy.source=i.source AND busy.thread_id=i.thread_id)
+          OR EXISTS (SELECT 1 FROM sr_inbox a JOIN sr_inbox b ON a.task=b.task AND a.owner=b.owner
+            WHERE a.item=i.id AND b.item=busy.id AND a.owner=i.owner_id)
+        )
+      )))` : ""
+    const idleFirst = analyzing.length ? `r.owner_id IN (${slots}),` : ""
     const clause = excludedOwners.length ? ` AND r.owner_id NOT IN (${excludedOwners.map(() => "?").join(",")})` : ""
     const row = statement(
       this.db,
@@ -865,11 +880,11 @@ export class SmartRoutingStore {
       JOIN smart_routing_events e ON e.owner_id=r.owner_id AND e.id=(
         SELECT event_ref FROM smart_routing_runs WHERE item_id=i.id ORDER BY rowid DESC LIMIT 1)
       WHERE r.status='accepted' AND NOT EXISTS(SELECT 1 FROM sr_task_ops WHERE owner=r.owner_id AND state='pending' AND
-        (item=i.id OR task IN (SELECT task FROM sr_inbox WHERE owner=r.owner_id AND channel=coalesce(i.key_id,'') AND source=i.source AND thread=i.thread_id))) ${clause}
-      ORDER BY r.received_at - CASE WHEN (
+        (item=i.id OR task IN (SELECT task FROM sr_inbox WHERE owner=r.owner_id AND channel=coalesce(i.key_id,'') AND source=i.source AND thread=i.thread_id))) ${clause} ${independent}
+      ORDER BY ${idleFirst} r.received_at - CASE WHEN r.attention='urgent' THEN ? WHEN (
         SELECT kind FROM sr_history WHERE item_id=i.id AND kind<>'system' ORDER BY seq DESC LIMIT 1
       )='answer' THEN ? ELSE 0 END, r.received_at, r.rowid LIMIT 1`,
-    ).get(...excludedOwners, DECISION_PRIORITY_MS) as Record<string, unknown> | undefined
+    ).get(...excludedOwners, ...analyzing, ...analyzing, DECISION_PRIORITY_MS * 2, DECISION_PRIORITY_MS) as Record<string, unknown> | undefined
     if (!row) return null
     const event = parseEvent(String(row.payload_json))
     const snapshot = parseRule(text(row.rule_json))
@@ -1178,6 +1193,18 @@ export class SmartRoutingStore {
         throw new RoutingError(409, "rule_changed", "自动处理已暂停或规则已更新，无法续办")
       if (row.assistant_revision) this.assignedAssistant(owner, String(row.assistant_revision))
       const destination=this.db.prepare("SELECT detail FROM sr_destinations WHERE run=? AND choice IS NULL").get(row.current_run!)
+      if (typeof response === "object" && response.choice === "reanalyze") {
+        if (destination || !this.canReanalyze(String(row.current_run)))
+          throw new RoutingError(409, "stale_decision", "此事项不可重新分析，请查看最新进展")
+        const now = this.now()
+        this.db.prepare("UPDATE smart_routing_attention SET status='handled',updated_at=? WHERE id=?").run(now, id)
+        this.db.prepare("INSERT INTO sr_answers VALUES(?,?,?)").run(owner, id, digest)
+        this.db.prepare("UPDATE sr_coordination SET recoveries=0 WHERE item_id=?").run(row.id!)
+        this.db.prepare("INSERT INTO sr_steps(owner,item,run,kind,at) VALUES(?,?,?,'本人要求重新分析',?)")
+          .run(owner, row.id!, row.current_run!, now)
+        this.items.resume(String(row.id))
+        return
+      }
       const retry=typeof response==="object" && response.choice==="retry"
       if (!!destination !== (typeof response==="object" && !retry) || (retry && !this.canRetry(String(row.current_run))))
         throw new RoutingError(409,"invalid_destination","请核对最新任务归属再选择")
@@ -1321,6 +1348,16 @@ export class SmartRoutingStore {
     return this.attentionView(row, id)
   }
 
+  private canReanalyze(run: string) {
+    // Only a failed tool-free round can be resumed. A retry is never an approval.
+    return !!this.db.prepare(`SELECT 1 FROM smart_routing_runs r JOIN sr_items i ON i.current_run=r.id
+      WHERE r.id=? AND r.agent_id=? AND r.status='failed' AND i.status='blocked'
+        AND r.reason IN ('model_output_limit','model_context_limit','model_rate','model_busy','model_reply',
+          'model_incomplete','model_connection','timeout','invalid_plan','model_auth','model_endpoint','model_rejected')
+        AND EXISTS (SELECT 1 FROM sr_steps s JOIN sr_model_attempts a ON a.step=s.seq WHERE s.run=r.id)`)
+      .get(run, PERSONAL)
+  }
+
   private canRetry(run:string){
     return !!this.db.prepare(`SELECT 1 FROM smart_routing_runs WHERE id=? AND started_at IS NULL
       AND reason IN ('task_conflict','task_unavailable','queue_expired')`).get(run)
@@ -1347,6 +1384,7 @@ export class SmartRoutingStore {
     return {
       ...(excerpt ? { excerpt: Array.from(excerpt).length > 240 ? Array.from(excerpt).slice(0, 240).join("") + "…" : excerpt } : {}),
       ...(source ? {origin:String(source.ref),previous:source.previous?String(source.previous):undefined}:{}),
+      ...(this.canReanalyze(String(row.run_id)) ? { reanalyze: true } : {}),
       ...(destination ? { conflict:JSON.parse(String(destination.detail)) } : this.canRetry(String(row.run_id))?{retry:true}:{}),
       itemId,
       id: String(row.id),

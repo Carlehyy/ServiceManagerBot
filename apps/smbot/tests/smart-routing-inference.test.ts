@@ -1,3 +1,4 @@
+import { trace } from "../src/smart-routing/ledger.js"
 import { randomUUID } from "node:crypto"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -6,7 +7,7 @@ import { afterEach, expect, it, vi } from "vitest"
 import type { AuthService } from "../src/admin/auth.js"
 import { runtimeDataPath } from "../src/paths.js"
 import { ModelStorage } from "../src/model-config/storage.js"
-import { personalLead } from "../src/personal-assistant/routing.js"
+import { collectUsage, personalLead } from "../src/personal-assistant/routing.js"
 import { seedAssistantModel } from "./fixtures/assistant-model.js"
 import { choices, extractMethod } from "../src/personal-assistant/agent.js"
 import { documentSchema } from "../src/model-config/contract.js"
@@ -30,8 +31,9 @@ function stream(content = ask, finish_reason: string | null = "stop") {
 
 let runtime: SmartRoutingRuntime
 afterEach(async () => {
-  await runtime.close()
-  runtime.store.close()
+  await runtime?.close()
+  runtime?.store.close()
+  runtime = undefined!
 })
 
 // Use the actual worker and adapter, replacing only the upstream service.
@@ -160,4 +162,62 @@ it("补试前重新检查授权，暂停后不再发起请求", async () => {
   })
   expect(await finish()).toMatchObject({ status: "failed", reason: expect.stringContaining("暂停") })
   expect(transport).toHaveBeenCalledTimes(1)
+})
+
+it.each(["正向", "反向", "全部截断", "格式错误"] as const)("两次主模型失败后按成员配置切换：%s", async scenario => {
+  const dir = mkdtempSync(join(tmpdir(), "routing-recovery-"))
+  try {
+    seedAssistantModel(dir, 1)
+    const spaces = new ModelStorage(runtimeDataPath(dir, "personalAssistant", "isolated"))
+    const catalog = new ModelStorage(runtimeDataPath(dir, "modelConfig", "isolated"))
+    const models = choices(documentSchema.parse(catalog.read(1)))
+    if (scenario === "反向") models.reverse()
+    const [primary, backup] = models
+    spaces.write(1, { version: 2, revision: 1, modelRevision: 1, owner: "member", model: primary!.id,
+      fallback: backup!.id, memory: "", rooms: [], files: [] })
+    const fail = () => scenario === "格式错误" ? stream("{") : stream("PRIVATE_PARTIAL", "length")
+    let second = true
+    const { store, finish, transport } = start(fail, () => {
+      if (!second && scenario !== "全部截断") return stream()
+      second = false
+      return fail()
+    }, dir)
+    const run = await finish()
+    const requests = transport.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+    expect(requests.map(r => r.model)).toEqual([primary!.m.name, primary!.m.name, backup!.m.name])
+    expect(requests[2].max_completion_tokens).toBe(4096)
+    const ref = String(store.db.prepare("SELECT ref FROM sr_inbox").get()!.ref)
+    expect(trace(store.db, 2, ref, 0)).toBeNull()
+    const steps = trace(store.db, 1, ref, 0)!.steps
+    expect(JSON.stringify(steps)).not.toContain("PRIVATE_PARTIAL")
+    expect(steps.find(s => s.kind === "开始办理")?.attempts).toMatchObject([
+      { role: "主模型", budget: 4096, action: "补试" },
+      { role: "主模型", budget: scenario === "格式错误" ? 4096 : 8192, action: "切换备用" },
+      { role: "备用模型", budget: 4096, action: scenario === "全部截断" ? "停止" : "完成" },
+    ])
+    const card = store.listAttention(1, 1).items[0]!
+    if (scenario === "全部截断") {
+      expect(run?.status).toBe("failed")
+      expect(card).toMatchObject({ reanalyze: true, options: [] })
+      store.answer(1, card.id, { choice: "reanalyze" })
+      store.answer(1, card.id, { choice: "reanalyze" })
+      expect(store.listRuns(1, 1).total).toBe(2)
+      expect(store.db.prepare("SELECT 1 FROM sr_history WHERE kind='answer'").get()).toBeUndefined()
+      expect(store.db.prepare("SELECT 1 FROM sr_steps WHERE kind='本人已答复'").get()).toBeUndefined()
+    } else {
+      expect(run?.status).toBe("completed")
+      expect(card.options).toHaveLength(2)
+      expect(() => store.answer(1, card.id, { choice: "reanalyze" })).toThrow()
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}, 25000)
+
+it("流式用量只取平台返回的非负整数，不保存正文、地址或原始响应", () => {
+  const metrics = {}
+  collectUsage('data: {"usage":{"prompt_tokens":45,"completion_tokens":36,"completion_tokens_details":{"reasoning_tokens":24}},"text":"private"}', metrics)
+  collectUsage('data: {"usage":{"prompt_tokens":-9,"completion_tokens":"unknown"}}', metrics)
+  expect(metrics).toEqual({ input:45, output:36, reasoning:24 })
+  const missing = {}
+  collectUsage('data: {"usage":null}\ndata: [DONE]', missing)
+  expect(missing).toEqual({})
 })

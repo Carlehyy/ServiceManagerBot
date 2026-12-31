@@ -13,7 +13,7 @@ import { InferenceError } from "../model-config/inference-error.js"
 import type { AcpRegistry, ManagedAgent } from "../agent/acp/registry.js"
 import { log } from "../logger.js"
 import { acpBinding, AcpRoutingExecutor, type RoutingExecutor, type RoutingStage } from "./executor.js"
-import { PERSONAL, type PersonalLead, type AssistantSettings } from "./assistant.js"
+import { PERSONAL, type PersonalLead, type AttemptMetrics, type AssistantSettings } from "./assistant.js"
 import { DECISION_EXAMPLE, DECISION_GUIDANCE } from "./decision.js"
 import { dataLine, draftPrompt, optimizePrompt, parseOptimized, planPrompt, parseDraft, parsePlan, planNeedsRetry, type Plan } from "./intelligence.js"
 import { matchRoutingRule, routingTrace } from "./matcher.js"
@@ -217,6 +217,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
   const runTimeoutMs = Math.max(1_000, options.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS)
   const active = new Set<string>()
   const activeOwners = new Set<number>()
+  const analyses = new Map<number, number>()
   const controllers = new Map<string, AbortController>()
   const pending = new Set<Promise<void>>()
   let pumping = false
@@ -252,7 +253,7 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     preview?: { event?: RoutingEvent; profile: AssistantSettings }, validate?: (text: string) => boolean): Promise<string> {
     const independent = agentId === PERSONAL && !preview
     const id = (independent ? "consult-" : "interactive-") + ownerId
-    if (closed || (independent ? active.has(id) : activeOwners.has(ownerId)) || active.size >= maxActive) {
+    if (closed || (independent ? active.has(id) : activeOwners.has(ownerId) || analyses.has(ownerId)) || active.size >= maxActive) {
       throw new RoutingError(429, "agent_busy", "智能路由正在处理其他请求，请稍后再试")
     }
     const request = { ownerId, agentId, keyId: null, fingerprint: null }
@@ -359,13 +360,13 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     return inferToolFree(agent, prompt + constraint, signal, authorize, {
       id: run.id, phase: run.phase, topic: run.event.title,
       review(text, last) {
-        if (allowDraft && !last) {
-          const draft = readReceipt(text)
+        const draft = allowDraft ? readReceipt(text) : null
+        if (allowDraft && (!last || run.id)) {
           if (draft?.status === "completed" && (!draft.evidence || draft.options))
             return { correction: "\n完成草稿必须提供可核对的业务依据。仅填写 status、summary、evidence。若资料不足请按原协议请示。" }
         }
-        if (run.phase !== "execute" && planNeedsRetry(text)) return last ? { text } : { correction: retryPlan }
-        if (run.phase === "execute" && !last) {
+        if (run.phase !== "execute" && draft?.status !== "completed" && planNeedsRetry(text)) return last && !run.id ? { text } : { correction: retryPlan }
+        if (run.phase === "execute" && (!last || run.id)) {
           const receipt = readReceipt(text)
           if (!receipt || receipt.evidence === "")
             return { correction: "\n上次回执格式或完成依据不符合要求。只根据原文和已确认的决定整理一条有效回执，summary 只放可直接使用的正文，不加栏目标签，evidence 单列能核对的业务事实，操作要求不能充当依据。不要添加新事实。上次内容仅供核对：" + dataLine(text.slice(0, 4000)) }
@@ -379,48 +380,82 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     })
   }
 
-  // One extra inference in total, whether for failover, recovery or correction.
+  // Interactive calls keep their two-pass limit. Background work can spend a third
+  // call on the member's backup, never on another primary or a delegated operation.
   // The current member must still have the same primary and fallback
   // before any event data can be passed to the secondary model.
   async function inferToolFree(agent: PersonalLead, prompt: string, signal: AbortSignal, authorize: () => Worker,
     job: { id?: string; phase: string; topic: string; review?: (text: string, last: boolean) => { text: string } | { correction: string } }) {
     let correction = ""
-    let retryMode: "truncated" | undefined
-    let switched: "fallback_rate" | "fallback_busy" | undefined
-    for (let attempt = 0; attempt < 2; attempt++) {
-      signal.throwIfAborted()
+    let retryMode: "truncated" | "compact" | undefined
+    let switched: "fallback_rate" | "fallback_busy" | "fallback_recovery" | undefined
+    const limit = job.id && agent.fallback ? 3 : 2
+    const end = Date.now() + (job.phase === "execute" ? runTimeoutMs : Math.min(runTimeoutMs, PERSONAL_PLAN_TIMEOUT_MS))
+    const select = () => {
       const current = authorize()
-      let model: Pick<PersonalLead, "infer"> = agent
-      if (switched) {
-        if (!("infer" in current) || !current.fallback || current.fallback.id !== agent.fallback?.id)
-          throw new RoutingError(409, "personal_changed", REASONS.personal_changed)
-        model = current.fallback
-      }
-      const started = Date.now()
-      let result
-      try {
-        result = await model.infer(prompt + correction, signal, job.topic, retryMode)
-      } catch (error) {
-        signal.throwIfAborted()
-        const reason = reasonCode(error)
-        const status = error instanceof InferenceError ? error.status : undefined
-        const fallback = !attempt && agent.fallback && (reason === "model_rate" || reason === "model_busy")
-        const retry = !attempt && error instanceof InferenceError && (error.retryable || !!fallback)
-        log("智能路由", `运行 ${job.id ?? "preview"} 阶段=${job.phase} 次数=${attempt + 1} 耗时=${Date.now() - started}ms 原因=${reason} http=${status ?? "-"} 补试=${retry} 切换=${!!fallback}`)
-        if (!retry) throw error
-        if (fallback) switched = reason === "model_rate" ? "fallback_rate" : "fallback_busy"
-        else if (reason === "model_output_limit") {
-          if (job.id) retryMode = "truncated"
-          correction = "\n上次回复达到输出上限。精简表述，保留必要字段和本人的限制。直接给出所选动作的完整 JSON，不复述推理过程。"
-            + (job.phase === "execute" ? "本人已经决定的事项只按批准范围给出结果。除非本人要求详细内容，优先用简短清单。" : "")
-        } else await delay(500, undefined, { signal })
-        continue
-      }
+      if (!("infer" in current) || current.fingerprint !== agent.fingerprint ||
+        (switched && (!current.fallback || current.fallback.id !== agent.fallback?.id)))
+        throw new RoutingError(409, "personal_changed", REASONS.personal_changed)
+      return switched ? current.fallback! : current
+    }
+    for (let ordinal = 1; ordinal <= limit; ordinal++) {
       signal.throwIfAborted()
-      if (switched && job.id) store.recordFallback(job.id, switched)
-      const reviewed = job.review?.(result.text, attempt === 1) ?? result
-      if ("text" in reviewed) return reviewed
-      correction = reviewed.correction
+      const model = select()
+      const started = Date.now()
+      const remaining = limit - ordinal
+      const timeout = job.id && remaining ? AbortSignal.timeout(Math.max(1, Math.floor((end - started) / (remaining + 1)))) : undefined
+      const bounded = timeout ? AbortSignal.any([signal, timeout]) : signal
+      const metrics: AttemptMetrics = {}
+      const row = job.id && store.db.prepare(`INSERT INTO sr_model_attempts(step,ordinal,role,started)
+        SELECT seq,?,?,? FROM sr_steps WHERE run=? AND kind='开始办理' RETURNING step`)
+        .get(ordinal, switched ? "备用模型" : "主模型", started, job.id)
+      const record = (action: string, reason?: ReasonCode) => {
+        if (row) store.db.prepare(`UPDATE sr_model_attempts SET elapsed=?,model=?,provider=?,budget=?,input=?,output=?,
+          reasoning=?,reason=?,action=? WHERE step=? AND ordinal=?`).run(Math.max(0, Date.now() - started),
+          metrics.model ?? null, metrics.provider ?? null, metrics.budget ?? null, metrics.input ?? null,
+          metrics.output ?? null, metrics.reasoning ?? null, reason ?? null, action, row.step!, ordinal)
+      }
+      let failure: unknown
+      let fix: string | undefined
+      try {
+        const result = await model.infer(prompt + correction, bounded, job.topic, retryMode, metrics)
+        bounded.throwIfAborted()
+        select()
+        const reviewed = job.review?.(result.text, !remaining || !!switched) ?? result
+        if ("text" in reviewed) {
+          if (switched && job.id) store.recordFallback(job.id, switched)
+          record("完成")
+          return reviewed
+        }
+        fix = reviewed.correction
+        failure = new RoutingError(422, "invalid_plan", REASONS.invalid_plan)
+      } catch (error) {
+        failure = error
+      }
+      const code = signal.aborted ? signal.reason?.name === "TimeoutError" ? "timeout" : "stopped"
+        : timeout?.aborted ? "timeout" : reasonCode(failure)
+      const unavailable = code === "model_rate" || code === "model_busy"
+      const recoverable = !!fix || (failure instanceof InferenceError && failure.retryable) ||
+        (!!job.id && ["timeout", "model_context_limit", "model_reply"].includes(code))
+      const fallback = !signal.aborted && remaining && !switched && agent.fallback &&
+        (unavailable || (job.id && recoverable && ordinal === 2))
+      const retry = !signal.aborted && !switched && ordinal === 1 && recoverable
+      record(fallback ? "切换备用" : retry ? "补试" : "停止", code)
+      log("智能路由", `运行 ${job.id ?? "preview"} 阶段=${job.phase} 次数=${ordinal} 耗时=${Date.now() - started}ms 原因=${code}`)
+      signal.throwIfAborted()
+      if (fallback) {
+        switched = code === "model_rate" ? "fallback_rate" : code === "model_busy" ? "fallback_busy" : "fallback_recovery"
+        retryMode = job.id ? "compact" : undefined
+        correction = job.id ? "\n精简回答，只返回所选动作必需的完整 JSON，保留事实依据与本人限制。" : ""
+      } else if (!retry) {
+        if (timeout?.aborted) throw new RoutingError(504, "timeout", REASONS.timeout)
+        throw failure
+      } else if (fix) correction = fix
+      else if (code === "model_output_limit" || code === "model_context_limit") {
+        if (job.id) retryMode = code === "model_output_limit" ? "truncated" : "compact"
+        correction = "\n精简表述，保留必要字段和本人的限制。直接给出所选动作的完整 JSON，不复述推理过程。"
+          + (job.phase === "execute" ? "本人已经决定的事项只按批准范围给出结果。除非本人要求详细内容，优先用简短清单。" : "")
+      } else if (!job.id) await delay(500, undefined, { signal })
     }
     throw new RoutingError(422, "invalid_plan", REASONS.invalid_plan)
   }
@@ -601,7 +636,9 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
     run.fingerprint = "infer" in agent ? agent.fingerprint : acpBinding(agent)
     if (!store.startRun(run.id, agent.fingerprint, reselected)) return
     active.add(run.id)
-    activeOwners.add(run.ownerId)
+    const parallel = run.agentId === PERSONAL && run.phase === "plan"
+    if (parallel) analyses.set(run.ownerId, (analyses.get(run.ownerId) ?? 0) + 1)
+    else activeOwners.add(run.ownerId)
     const planTimeout = run.agentId === PERSONAL ? PERSONAL_PLAN_TIMEOUT_MS : INTERACTIVE_TIMEOUT_MS
     const { controller, clear } = deadline(run.phase === "execute" ? runTimeoutMs : Math.min(runTimeoutMs, planTimeout))
     controllers.set(run.id, controller)
@@ -611,7 +648,11 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       .finally(() => {
         clear()
         active.delete(run.id)
-        activeOwners.delete(run.ownerId)
+        if (parallel) {
+          const left = (analyses.get(run.ownerId) ?? 1) - 1
+          if (left) analyses.set(run.ownerId, left)
+          else analyses.delete(run.ownerId)
+        } else activeOwners.delete(run.ownerId)
         controllers.delete(run.id)
         pending.delete(done)
         tick()
@@ -626,9 +667,12 @@ export function createSmartRoutingRuntime(store: SmartRoutingStore, options: Sma
       if(options.projects)store.flush(options.projects)
       store.wakeDue()
       store.expireStale()
-      // 排队与执行都是同步登记的：同一个账号同时只跑一条，全局不超过 maxActive。
+      // 只有独立的个人模型判断可重叠。执行、恢复、ACP 和交互预览仍独占账号。
       while (!closed && active.size < maxActive) {
-        const run = store.nextAccepted([...activeOwners])
+        const exclusive = [...activeOwners]
+        const shared: number[] = []
+        for (const [owner, count] of analyses) (count >= 2 ? exclusive : shared).push(owner)
+        const run = store.nextAccepted(exclusive, shared)
         if (!run) break
         start(run)
       }

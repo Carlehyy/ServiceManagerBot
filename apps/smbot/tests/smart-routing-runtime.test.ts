@@ -3,6 +3,7 @@
  * 覆盖：普通完成不打扰、需要处理/失败才生成待办、silent 规则保留办理入口、执行前复核、暂停与未命中、
  * 重复事件不重复执行、同一账号串行、服务停止时在途运行记为中断。
  */
+import { InferenceError } from "../src/model-config/inference-error.js"
 import { eventBrief, personalLead } from "../src/personal-assistant/routing.js"
 import { ModelStorage } from "../src/model-config/storage.js"
 import { documentSchema } from "../src/model-config/contract.js"
@@ -1478,4 +1479,94 @@ it.each(["原备用升为主模型", "本人跨服务商重选", "过期设置�
     expect(w.store.pendingCount(OWNER)).toBe(blocked ? 1 : 0)
     expect(projects.access(OWNER).workspace().projects[0]!.tasks).toHaveLength(1)
   } finally { vi.useRealTimers() }
+})
+
+it("同一成员的慢分析不阻塞独立消息，紧急优先，同一线索不并发", async () => {
+  const calls: string[] = []
+  let release!: () => void
+  const slow = new Promise<void>(resolve => { release = resolve })
+  let free!: () => void
+  const other = new Promise<void>(resolve => { free = resolve })
+  const w = world({ personal: () => ({
+    id: "@personal", name: "小李", fingerprint: "model",
+    async infer(_, _signal, topic) {
+      calls.push(topic)
+      if (topic === "并发") await other
+      if (topic === "故障") {
+        await slow
+        throw new InferenceError("model_output_limit")
+      }
+      return { text: JSON.stringify({ action: "ask", reason: "核对", options: ["继续", "暂缓"] }) }
+    },
+  }) })
+  enable(w, [])
+  w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled: true, agentId: "@personal",
+    reminder: "first", urgentKeywords: "紧急" })
+  const send = (title: string, thread_id = randomUUID() as string) => w.runtime.ingest(OWNER, { ...event(randomUUID()), title, thread_id })
+  const failed = send("故障", "case-1")
+  try {
+    await vi.waitFor(() => expect(calls).toEqual(["故障"]))
+    send("补充", "case-1")
+    send("并发")
+    const normal = send("普通")
+    const urgent = send("紧急")
+    free()
+    await vi.waitFor(() => expect(calls).toEqual(["故障", "并发", "紧急", "普通"]))
+    expect(w.store.getRun(OWNER, failed.id)?.status).toBe("running")
+    for (const id of [normal.id, urgent.id]) expect((await settle(w.store, id))?.status).toBe("completed")
+    expect(w.store.pendingCount(OWNER)).toBe(3)
+  } finally { free(); release() }
+  expect((await settle(w.store, failed.id))?.status).toBe("failed")
+  expect(w.executor.calls).toHaveLength(0)
+})
+
+it("慢主模型在轮次截止前让出备用时间，切换期间撤销备用则拒收结果", async () => {
+  let authorized = true
+  const backup = vi.fn(async () => {
+    authorized = false
+    return { text: JSON.stringify({ action:"ignore", reason:"不应采纳" }) }
+  })
+  const infer = vi.fn(async (_: string, signal: AbortSignal) => {
+    await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once:true }))
+    signal.throwIfAborted()
+    throw Error("unexpected")
+  })
+  const w = world({ runTimeoutMs: 1800, personal: () => ({
+    id:"@personal", name:"助理", fingerprint:"model", infer,
+    fallback: authorized ? { id:"second", infer:backup } : undefined,
+  }) })
+  enable(w, [])
+  w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled:true, agentId:"@personal" })
+  const run = await settle(w.store, w.runtime.ingest(OWNER, event()).id)
+  expect(run?.status).toBe("failed")
+  expect(infer).toHaveBeenCalledTimes(2)
+  expect(backup).toHaveBeenCalledOnce()
+  expect(w.store.db.prepare("SELECT action FROM sr_model_attempts ORDER BY ordinal").all().map(a => a.action))
+    .toEqual(["补试","切换备用","停止"])
+})
+
+it("精简请示保留依据、取舍与批准范围，未核实的引用仍不能选择", async () => {
+  const w = world({ personal: () => ({
+    id:"@personal", name:"助理", fingerprint:"model",
+    async infer(_, _signal, title) {
+      return {text:JSON.stringify({ action:"ask", reason:"决定发布计划", brief:{
+        question:"调整发布吗？", whyYou:"涉及发布承诺", recommendation:"先核对", recommended:0,
+        options:[{label:"核对",benefit:"降低风险",tradeoff:"需等待",scope:"只核对进度"},
+          {label:"暂缓",benefit:"留出时间",tradeoff:"延期",scope:"只记录意向"}],
+        evidence:[title === "有依据" ? "导入失败" : "已修复故障"],
+      }})}
+    },
+  }) })
+  enable(w, [])
+  w.store.saveAssistant(OWNER, { ...w.store.assistant(OWNER), enabled:true, agentId:"@personal" })
+  for (const [i,title] of ["有依据", "需核实"].entries()) {
+    const run = await settle(w.store, w.runtime.ingest(OWNER,{ ...event("issue-"+i), title, body:"导入失败" }).id)
+    const card = w.store.pendingForItem(OWNER,run!.itemId!)!
+    expect(card.brief?.unverified).toBe(i === 1)
+    if (i) expect(() => w.store.answer(OWNER,card.id,0)).toThrow()
+    else {
+      w.store.answer(OWNER,card.id,0)
+      expect(w.store.db.prepare("SELECT text FROM sr_history WHERE kind='answer'").get()?.text).toContain("只核对进度")
+    }
+  }
 })

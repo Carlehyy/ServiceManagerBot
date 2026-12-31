@@ -439,7 +439,8 @@ export const assistantPreviewFetch: typeof fetch = async (_url, init) => {
     id: "preview",
     object: "chat.completion.chunk",
     model: "offline",
-    choices: [{ index: 0, delta, finish_reason: delta.tool_calls ? "tool_calls" : "stop" }],
+    choices: [{ index: 0, delta, finish_reason: delta.tool_calls ? "tool_calls" :
+      text === "处理事件中枢事项" && JSON.stringify(messages).includes("preview-limit-case") ? "length" : "stop" }],
   })
   return new Response("data: " + data + "\n\ndata: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
 }

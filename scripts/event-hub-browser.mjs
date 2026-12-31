@@ -88,7 +88,9 @@ try {
       const inline = area.locator('[data-notice-deck]')
       await inline.waitFor()
       assert.equal(await card.count(), 1)
-      const log = area.getByLabel(logName, { exact: true })
+      const log = await area.getAttribute('data-welcome') === 'true'
+        ? area.locator('.assistant-welcome')
+        : area.getByLabel(logName, { exact: true })
       const height = await log.evaluate(el => el.clientHeight)
       // The assistant window moves while opening. Compare both edges in the same animation frame.
       const bounds = await area.evaluate(root => {
@@ -132,6 +134,7 @@ try {
     await assistant.getByRole('heading', { name: '验收路径' }).scrollIntoViewIfNeeded()
     await assistant.getByRole('img', { name: 'Mermaid 图表' }).waitFor()
     await prompt.fill('保留超级助理草稿')
+    await check(assistant, '助理消息')
     await click('全屏')
     await check(assistant, '助理消息')
     await click('关闭超级助理')
@@ -222,6 +225,47 @@ try {
         a.token,
         202,
       )
+    if (process.argv.includes('--recovery')) {
+      const limited = await sendOne('preview-limit-case')
+      const detail = () => get(sr + '/events/' + limited.eventRef)
+      const deck = page.locator('[data-notice-deck]')
+      await deck.getByText('分析未完成').waitFor()
+      const before = await detail()
+      assert(before.decision && !before.task)
+      for (const width of [1512, 390]) for (const theme of ['dark', 'light']) {
+        await page.setViewportSize({ width, height: 844 })
+        await page.evaluate(t => localStorage.setItem('smbot-theme', t), theme)
+        await page.reload()
+        await deck.getByRole('button', { name: '查看待办' }).click()
+        const review = page.getByRole('dialog')
+        await review.getByRole('button', { name: '重新分析' }).waitFor()
+        await review.getByRole('link', { name: '查看原文' }).waitFor()
+        await review.getByRole('textbox', { name: '补充处理意见' }).fill('仅在内部核对')
+        assert(await review.getByRole('button', { name: '重新分析' }).isDisabled())
+        assert.equal(await review.getByRole('radio').count(), 0)
+        assert(await review.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+        assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), theme === 'dark')
+        await page.keyboard.press('Escape')
+      }
+      await page.reload()
+      await deck.getByRole('button', { name: '查看待办' }).click()
+      await page.getByRole('dialog').getByRole('button', { name: '重新分析' }).click()
+      const after = await wait(async () => {
+        const d = await detail()
+        return d.decision && d.decision !== before.decision && d
+      })
+      assert(!after.task && after.event.item === before.event.item)
+      assert(!after.steps.some(s => s.kind === '本人已答复'))
+      assert.equal(after.steps.filter(s => s.kind === '本人要求重新分析').length, 1)
+      await open('#runs/event/' + limited.eventRef)
+      const record = page.getByRole('dialog').first()
+      await record.getByText(/输出上限 4096/).first().waitFor()
+      await record.getByText(/输出上限 8192/).first().waitFor()
+      await record.getByText('停止', { exact: true }).first().waitFor()
+      assert(await record.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+      console.log('length -> assistance -> manual reanalysis -> same history, desktop/mobile light/dark PASS')
+      return
+    }
     const started = Date.now()
     const receipt = await sendOne('review')
     const card = page.locator('[data-notice-deck]')

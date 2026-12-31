@@ -359,7 +359,7 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
           <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
             {delivery ? <Badge variant="success-light">已交稿</Badge> :
               <Badge variant={current?.urgent ? 'destructive-light' : 'warning-light'}>
-                {current?.urgent ? decision ? '紧急决策' : '紧急协助' : decision ? '待决策' : '需要协助'}
+                {item?.reanalyze ? '分析未完成' : current?.urgent ? decision ? '紧急决策' : '紧急协助' : decision ? '待决策' : '需要协助'}
               </Badge>}
             <span className="min-w-0 flex-1 truncate">
               {delivery ? delivery.agent + ' · V' + delivery.version + (delivery.finished ? ' · 草稿任务已完成' : '')
@@ -402,7 +402,7 @@ export function DecisionNotices({ username, slot, workspaceSlot, footerSlot }: {
                 <DropdownMenuItem onSelect={() => void postpone('dismiss')}><BellOff aria-hidden />收起这条提醒</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            {batch.canDiscuss && item?.itemId && !item.conflict && (
+            {batch.canDiscuss && item?.itemId && !item.conflict && !item.reanalyze && (
               <Button type="button" variant="outline" disabled={saving} onClick={() => openCard(current, true)}>与我讨论</Button>
             )}
             <Button type="button" ref={button} disabled={saving} onClick={() => openCard(current, false)}>

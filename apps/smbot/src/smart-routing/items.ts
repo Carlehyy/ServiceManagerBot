@@ -430,10 +430,8 @@ export class WorkItems {
       ? [
           brief.question,
           summary,
-          "事情经过：" + brief.background,
-          "已核查：" + brief.analysis,
+          ...(brief.background ? ["事情经过：" + brief.background, "已核查：" + brief.analysis, "暂缓影响：" + brief.defer] : []),
           "请你决定的原因：" + brief.whyYou,
-          "暂缓影响：" + brief.defer,
           "助理建议：" + brief.recommendation,
           ...brief.options.map(
             option => option.label + " · 收益：" + option.benefit + " · 代价：" + option.tradeoff + " · 批准范围：" + option.scope,
