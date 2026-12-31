@@ -437,3 +437,51 @@ it.each([
     await t.provider.close?.()
   }
 })
+
+it("目录工具能按偏移读取第二页，不漏掉第 101 个文件", async () => {
+  const { api, who, home, post } = fixture()
+  const path = join(home, "目录")
+  mkdirSync(path)
+  for (let n = 0; n < 100; n++) writeFileSync(join(path, String(n)), "")
+  writeFileSync(join(path, "最后.xlsx"), "101")
+  const policy = await post({ op: "settings", host: "a" }) as Policy
+  await post({ op: "save", policy: { ...policy, read: true } })
+  const t = await api.turn(who, "在电脑a上查看目录", false, new AbortController().signal)
+  try {
+    const tool = t!.provider.tools.find(t => t.name === "list_directory")!
+    if (tool.effect === "write") throw Error()
+    const page = async (offset: number) => JSON.parse(await tool.execute({ host: "a", path, offset }, []))
+    expect((await page(0)).more).toBe(true)
+    expect(await page(100)).toMatchObject({ more: false, entries: [{ name: "最后.xlsx" }] })
+    await expect(page(-1)).rejects.toThrow()
+  } finally { await t?.provider.close?.() }
+})
+
+it.each(["cancel", "failed", "truncated", "revoked", "repaired", "unknown"] as const)(
+  "连续任务遇到 %s 不使用原回执继续，也不能越过等待卡",
+  async reason => {
+    const { api, who, post, backend, devices } = fixture()
+    const t = (await api.turn(who, "在电脑a上先执行 echo 1，然后执行 echo 2", false, new AbortController().signal))!
+    try {
+      const tool = t.provider.tools.find(t => t.name === "prepare_command")!
+      if (tool.effect === "write") throw Error()
+      await tool.execute({ command: "echo 1" }, [])
+      await tool.execute({ command: "echo 2" }, [])
+      expect(t.jobs).toHaveLength(1)
+      const id = t.jobs[0]!.id
+      const ticket = api.next(who, [id])!
+      expect(ticket).toBeTruthy()
+      expect(api.next({ ...who, id: 2 }, [id])).toBeUndefined()
+      backend.computer.mockResolvedValueOnce({
+        state: reason === "failed" || reason === "unknown" ? reason : "succeeded",
+        truncated: reason === "truncated", code: 0,
+      })
+      if (reason === "cancel") await post({ op: "cancel", id })
+      else await post({ op: "confirm", id, remember: false })
+      if (reason === "revoked") await post({ op: "save", policy: await post({ op: "settings", host: "a" }) })
+      if (reason === "repaired") devices[0]!.generation++
+      expect(() => api.completed(who, [id], ticket)).toThrow()
+      expect(backend.computer).toHaveBeenCalledTimes(reason === "cancel" ? 0 : 1)
+    } finally { await t.provider.close?.() }
+  },
+)

@@ -42,6 +42,7 @@ export const interrupted: Outcome = { goal: "interrupted", effect: "none", evide
 export const delegated: Outcome = { goal: "blocked", effect: "uncertain", evidence: "delegate" }
 
 export function requestBinding(cmd: {
+  resumeComputer?: true
   text: string
   room?: string
   file?: string
@@ -66,6 +67,7 @@ export function requestBinding(cmd: {
         !!cmd.simulateRateLimit,
         cmd.taskId,
         ...(cmd.edition ? [cmd.edition] : []),
+        ...(cmd.resumeComputer ? ["resume-computer"] : []),
       ]),
     )
     .digest("hex")

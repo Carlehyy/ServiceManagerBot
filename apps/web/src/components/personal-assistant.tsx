@@ -508,7 +508,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
 
   // Keep sending locked until the saved room and its revision are both available.
   // A stopped turn must take precedence over the previous window selection.
-  async function refreshTurn(turn: SendingTurn, signal: AbortSignal, error: unknown) {
+  async function refreshTurn(turn: SendingTurn, signal: AbortSignal, error: unknown, preserveDraft = false) {
     try {
       const next = await api<Space | { requiresPhrase: true }>('POST', url, { action: 'open', username, focus: turn.room ?? null }, { signal })
       if (signal.aborted || 'requiresPhrase' in next) return
@@ -516,7 +516,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
       setSpace(next)
       setRoom(recovered.room)
       setDrafts(previous => reconcileDrafts(previous, next))
-      if (recovered.clearComposer) {
+      if (recovered.clearComposer && !preserveDraft) {
         clearComposer()
         // The saved reply already reports the stop. Keep the warning for delegated work.
         const saved = next.rooms.find(r => r.id === recovered.room)?.messages.find(m => m.requestId === turn.id)
@@ -562,7 +562,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
         if (current && !next.rooms.some(r => r.id === current.id)) select(next.main)
       }
       if (action === 'send' || action === 'forget') setEarlier(undefined)
-      if (action === 'send') clearComposer()
+      if (action === 'send' && !('resumeComputer' in args)) clearComposer()
       if (action === 'upload') { setFile(next.files.at(-1)!.name); setPane('对话') }
       if (action === 'remove' && !next.files.some(f => f.name === file)) setFile('')
     } catch (e) {
@@ -571,7 +571,7 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
       else {
         setError(e instanceof ApiError ? e.message : '连接失败，请重试')
         const turn = sending.current
-        if (action === 'send' && turn) await refreshTurn(turn, controller.signal, e)
+        if (action === 'send' && turn) await refreshTurn(turn, controller.signal, e, 'resumeComputer' in args)
         else if (action === 'decision') setRetry(n => n + 1)
       }
     } finally { sending.current = undefined; active.current = null; setTask('') }
@@ -644,6 +644,15 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
     const selectedReport = !file && !plugin && !following && edition && /\.md$/i.test(edition.name) &&
       /(?:这份|该|这版|当前|正在看|打开的)(?:[^，。\n]{0,8})(?:报告|简报|周报|纪要|方案)/u.test(message) ? edition.id : undefined
     void submit('send', { edition: selectedReport, taskId: !file && !plugin ? following?.id : undefined, installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: message, room: turn.room, file: file || undefined, model: space.model, modelRevision: space.modelRevision })
+  }
+
+  function resumeComputer(ticket: string) {
+    const text = current?.messages.at(-2)?.text
+    if (!text || !space?.model || !current || current.messages.at(-1)?.computerNext !== ticket ||
+      busy || active.current || readOnly || minimized || earlier) return
+    sending.current = { id: ticket, room: current.id, stopping: false }
+    void submit('send', { resumeComputer: true, requestId: ticket, room: current.id, text,
+      model: space.model, modelRevision: space.modelRevision })
   }
 
   const interpretBrief = useEffectEvent((question: string) => {
@@ -801,7 +810,9 @@ function Workspace({ linkedRoom, briefRequest, clearBriefRequest, username, disp
                         {!earlier && current?.chatPreview && i === current.messages.length - 1
                           ? <BubbleContent className="whitespace-pre-wrap wrap-anywhere">{m.text}</BubbleContent>
                           : <AssistantMessageBody message={m} question={messages[i-1]?.role === 'user' ? messages[i-1]?.text : undefined} />}
-                        {m.computerJobs?.length ? <ComputerCards key={m.requestId} username={username} ids={m.computerJobs} readOnly={readOnly}/> : null}
+                        {m.computerJobs?.length ? <ComputerCards key={m.requestId} username={username} ids={m.computerJobs} readOnly={readOnly}
+                          ticket={!busy && !earlier && !minimized && pane === '对话' && i === messages.length - 1 && space.model ? m.computerNext : undefined}
+                          onComplete={resumeComputer} /> : null}
                         {m.references && <Suspense fallback={<Skeleton className="min-h-20" aria-label="加载来源" />}>
                           <AssistantSources key={m.requestId} references={m.references} navigate={close}
                             open={value => { setBriefSource(value); changePane('简报') }} />

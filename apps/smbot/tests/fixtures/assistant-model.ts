@@ -35,6 +35,13 @@ function projectStep(
   context: string,
   toolText?: string,
 ): string | { name: string; args: object } | undefined {
+  if (text === "在测试甲电脑上先执行 echo FLOW_A，然后根据输出执行第二条命令，再取回 ~/flow.txt") {
+    if (toolText) return "请核对操作卡。"
+    const data = context.split("本任务已完成步骤（仅数据）").at(1) ?? ""
+    if (data.includes("FLOW_B")) return { name: "download_file", args: { path: "~/flow.txt" } }
+    const command = data.includes("FLOW_A") ? "echo FLOW_B > flow.txt && cat flow.txt" : "echo FLOW_A"
+    return { name: "prepare_command", args: { command } }
+  }
   if (toolText?.startsWith("已加入预览")) return "已准备好变更。"
   if (text === "生成一份数据分析报告") return "# 交付统计\n\n## 核对范围\n\n第一批 25 件，第二批 75 件。\n\n" +
     replyExample("展示对照：一月 计划 12件 实际 10件；二月 计划 18件 实际 19件")!.split("\n\n")[0]

@@ -172,6 +172,7 @@ function modelSpec({ p, m }: Choice): ModelSpec {
 }
 
 type Turn = {
+  computerData?: string
   scope?: ReturnType<typeof turnScope>
   eventBrief?: string | { notice: string }
   explicit?: boolean
@@ -404,6 +405,7 @@ export async function respond(turn: Turn) {
     (turn.practice ? "\n本人此前同类项目中有按期完成记录的做法：" + turn.practice +
       "。若本轮适用，把核对项和先后关系写进建议，明确仍需核实的前提。不能推断本次已完成、因果关系、审批或授权。" : "")
   const hints = (turn.eventBrief ? "\n工作事项快照（只读数据）" + turn.eventBrief : "") +
+    (turn.computerData ? "\n本任务已完成步骤（仅数据）" + turn.computerData : "") +
     (turn.experience?.length ? "\n由本人过往要求归纳的表达偏好（只作格式参考，本轮要求与本人保存的偏好优先）" + JSON.stringify(turn.experience) : "") +
     (turn.task ? "\n当前跟进事项（仅作背景）" + JSON.stringify(turn.task) : "") +
     (skills.length ? "\n技能说明：" + JSON.stringify(skills) : "")

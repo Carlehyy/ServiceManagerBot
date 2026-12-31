@@ -124,6 +124,7 @@ const command = z.discriminatedUnion("action", [
   z.strictObject({
     ...mutation,
     action: z.literal("send"),
+    resumeComputer: z.literal(true).optional(),
     requestId: z.uuid().optional(),
     taskId: z.uuid().optional(),
     simulateRateLimit: z.literal(true).optional(),
@@ -457,6 +458,8 @@ export function registerAssistant(
               ...room,
               messages: room.messages.map((m) => ({
                 ...fileBlocks(editions, room.id, m),
+                computerNext: computerMember && m === room.messages.at(-1) && m.role === "assistant"
+                  ? computers?.next(computerMember, m.computerJobs) : undefined,
                 ...(m.outcome?.canConfirm && !m.outcome.feedback && m.requestId && !canConfirm(d, room.id, m.requestId)
                   ? { outcome: { ...m.outcome, canConfirm: false } } : {}),
                 references: m.role === "assistant" && m.requestId ? references(room.id, m.requestId) : undefined,
@@ -736,6 +739,19 @@ export function registerAssistant(
           if (doc.model !== cmd.model || doc.modelRevision !== cmd.modelRevision) return conflict()
           if (!model || config.revision !== cmd.modelRevision || (cmd.file && !file) || (cmd.room && !existing))
             return conflict()
+          // Only the latest reply of the original room can be continued. Neither
+          // device IDs nor results are accepted from the browser.
+          const last = existing?.messages.at(-1)
+          const ids = last?.computerJobs
+          let previous: ReturnType<Computers["completed"]> = []
+          if (cmd.resumeComputer) {
+            if (!existing || !computers || !computerMember || !cmd.requestId || !ids ||
+                last.role !== "assistant" || existing.messages.at(-2)?.text !== cmd.text ||
+                cmd.taskId || cmd.readOnly || cmd.file || cmd.edition || cmd.simulateRateLimit || selected ||
+                existing.pending || existing.plan) return conflict()
+            try { previous = computers.completed(computerMember, ids, cmd.requestId) }
+            catch { return deny(409, "原步骤尚未成功、结果不完整或授权已变化，已暂停。请核对操作卡。") }
+          }
           const isolated = cmd.readOnly && !cmd.file && !selected
           if (cmd.simulateRateLimit && (!isolated || !cmd.requestId || cmd.room || !fallback))
             return deny(422, "请配置备用模型后，在无附件、无插件的新只读对话中发起限流演练。")
@@ -764,6 +780,9 @@ export function registerAssistant(
               throw new TurnError("空间已满，请先整理文件或对话。")
             state.run = { id: requestId, binding, room: current.id, text: cmd.text }
             save()
+            // A resumed turn may finish without producing another card.
+            // Consume the ticket after saving the in-flight request for replay.
+            if (previous.length) delete previous.at(-1)!.next
           }
           const finishTurn = () => {
             if (!cmd.simulateRateLimit && !followUp) savedTurn = [current.id, requestId]
@@ -790,7 +809,7 @@ export function registerAssistant(
               check()
               const prior = current.messages.at(-1)
               const implied =
-                !state.reflectionOff && !cmd.taskId && !prior?.outcome?.feedback ? naturalFeedback(cmd.text) : undefined
+                !cmd.resumeComputer && !state.reflectionOff && !cmd.taskId && !prior?.outcome?.feedback ? naturalFeedback(cmd.text) : undefined
               if (
                 owner &&
                 !file &&
@@ -853,8 +872,9 @@ export function registerAssistant(
               const computerTurn = computerMember && !file && !cmd.edition && !selected && !todo && !continuation &&
                 !cmd.simulateRateLimit && (scope === "normal" || scope === "read")
                 ? await computers?.turn({ ...computerMember, valid: () => !signal.aborted && computerMember.valid() },
-                    main, !!cmd.readOnly, signal, scope)
+                    main, !!cmd.readOnly, signal, scope, previous)
                 : undefined
+              if (cmd.resumeComputer && !computerTurn?.flow) throw new TurnError("无法核实原任务，请重新指定电脑。")
               const canDeliver = !computerTurn && scope === "normal" && !intentOf(main).mutation && !cmd.readOnly && !selected && !todo && !continuation && !cmd.simulateRateLimit
               const readingReport = !computerTurn && (scope === "normal" || scope === "read") && !cmd.file && !selected && !continuation && !todo && !cmd.simulateRateLimit
               const focused = readingReport && cmd.edition
@@ -879,6 +899,7 @@ export function registerAssistant(
                 {
                   roomId: current.id,
                   scope: computerTurn?.scope ?? scope,
+                  computerData: computerTurn?.data,
                   explicit: !!selected || !!computerTurn,
                   httpAliases: snapshot?.extensions.httpAliases,
                   providers,
@@ -942,15 +963,22 @@ export function registerAssistant(
               }
               const computerJobs = computerTurn?.jobs
               if (computerJobs?.some(j => !j.started)) {
-                result.text = "请在下方操作卡中查看授权、进度和结果。"
+                result.text = computerJobs.at(-1)?.next
+                  ? "请核对下方操作卡。确认成功后，助理将根据结果继续。"
+                  : "请在下方操作卡中查看授权、进度和结果。"
                 result.outcome = { goal: "waiting", effect: "prepared", evidence: "provider" }
+              }
+              if (computerTurn?.flow && computerJobs?.length && !computerJobs.at(-1)?.next &&
+                  computerJobs.at(-1)?.action.op !== "download" && computerJobs.some(j => !j.started)) {
+                result.text = "已达连续任务步骤上限，本次确认后请核对结果，再单独提出后续要求。"
               }
               observe(state, current.id, requestId, main, result.outcome)
               const answer = {
                 role: "assistant" as const,
                 requestId,
                 calls: result.calls,
-                computerJobs: computerJobs?.length ? computerJobs.map(j => j.id) : undefined,
+                computerJobs: previous.length || computerJobs?.length
+                  ? [...previous, ...(computerJobs ?? [])].map(j => j.id) : undefined,
                 drill:
                   (cmd.simulateRateLimit || followUp) && result.primaryLabel
                     ? { simulated: !!cmd.simulateRateLimit, primary: result.primaryLabel }
@@ -967,7 +995,9 @@ export function registerAssistant(
                 const cue = reflectTurn(state, current, main, answer)
                 if (cue && prior?.outcome) correctMethod(state, prior.outcome, cue)
               }
-              current.messages.push({ role: "user", text: cmd.text, preference: answer.preference }, answer)
+              // Keep one real user message and the original cards across all steps.
+              if (cmd.resumeComputer) current.messages.splice(-1, 1, answer)
+              else current.messages.push({ role: "user", text: cmd.text, preference: answer.preference }, answer)
               finishTurn()
               if (!target && !result.plan && answer.text.length > 16384) {
                 // Measure the rest of the workspace once, including the new turn and receipt.
@@ -1010,10 +1040,14 @@ export function registerAssistant(
                 : error instanceof TurnError || error instanceof ProjectError
                   ? error.message
                   : "任务未完成，请检查模型或工具后重试。"
-              failed.messages.push(
-                { role: "user", text: cmd.text },
-                { role: "assistant", text: reason, requestId, outcome: interrupted },
-              )
+              if (cmd.resumeComputer && previous) {
+                previous.messages.splice(-1, 1, { role: "assistant", text: reason, requestId, outcome: interrupted, computerJobs: ids })
+              } else {
+                failed.messages.push(
+                  { role: "user", text: cmd.text },
+                  { role: "assistant", text: reason, requestId, outcome: interrupted },
+                )
+              }
               if (!previous) persisted.rooms.unshift(failed)
               history.compact(failed)
               recordRequest(persisted, requestId, binding)

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { api } from '@/lib/api'
 import { Dialog, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
 import { DialogContent } from '@/components/dialog-content'
@@ -202,7 +202,11 @@ export function ComputerCards({
   ids,
   username,
   readOnly = false,
+  ticket,
+  onComplete,
 }: {
+  ticket?: string
+  onComplete?: (ticket: string) => void
   ids: string[]
   username: string
   readOnly?: boolean
@@ -216,6 +220,14 @@ export function ComputerCards({
   const [names, rename] = useState<Record<string, string>>({})
   const [more, expand] = useState<string[]>([])
   const key = ids.join(',')
+  const attempted = useRef<string | undefined>(undefined)
+  const complete = useEffectEvent((id: string) => onComplete?.(id))
+  const done = cards?.length === ids.length && cards.every((c, i) => c.id === ids[i] && c.result?.state === 'succeeded')
+  useEffect(() => {
+    if (!ticket || busy || error || readOnly || !done || attempted.current === ticket) return
+    attempted.current = ticket
+    complete(ticket)
+  }, [ticket, busy, error, readOnly, done])
 
   useEffect(() => {
     let active = true

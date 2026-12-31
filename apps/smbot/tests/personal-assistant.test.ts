@@ -1554,3 +1554,57 @@ it("同一对话仅列出电脑后可明确请求写入命令，临时只读、�
   expect(await ask(command)).toEqual(["prepare_command"])
   expect(computer).not.toHaveBeenCalled()
 })
+
+it("连续电脑任务只用原卡回执，重复请求不重放，每条命令单独确认，取回后停止", async () => {
+  const pilot = Fastify()
+  onTestFinished(() => pilot.close())
+  pilot.addHook("onRequest", async req => {
+    req.sessionToken = req.headers.cookie?.slice(SESSION_COOKIE.length + 1) ?? null
+    req.authUser = auth.userBySession(req.sessionToken)
+  })
+  const dir = path.join(baseDir, "computer-flow")
+  seedAssistantModel(dir, ownerId)
+  const model = vi.fn(assistantPreviewFetch)
+  const computer = vi.fn(async (_u, _h, _g, p) => ({
+    state: "succeeded" as const, code: 0, output: p.command === "echo FLOW_A" ? "FLOW_A" : "FLOW_B",
+  }))
+  registerAssistant(pilot, dir, auth, model, undefined, {}, undefined, undefined, undefined, undefined, {
+    personalComputers: () => [{ id: "h123", name: "测试甲", os: "macos", state: "online", pairing: "test", generation: 1 }],
+    computer,
+  })
+  const request = async (payload: object, status = 200) => {
+    const response = await pilot.inject({ method: "POST", url, headers: { cookie: owner }, payload: { username: "t00900011", ...payload } })
+    expect(response.statusCode, response.body.slice(0, 200)).toBe(status)
+    return response.json()
+  }
+  const text = "在测试甲电脑上先执行 echo FLOW_A，然后根据输出执行第二条命令，再取回 ~/flow.txt"
+  const start = await request({ action: "open" })
+  let view = await request({ ...send(start), text, requestId: randomUUID() })
+  const last = () => view.rooms[0].messages.at(-1)
+  const next = () => ({ ...send(view), text, room: view.rooms[0].id, resumeComputer: true, requestId: last().computerNext })
+  const control = (control: object) => request({ action: "computers", control })
+  const confirm = (id: string) => control({ op: "confirm", id, remember: false })
+  const first = next()
+  expect(first.requestId).toBeTruthy()
+  await request(first, 409)
+  expect(computer).not.toHaveBeenCalled()
+  await confirm(last().computerJobs[0])
+  const [other] = await control({ op: "prepare", actions: [{ op: "command", host: "h123", command: "echo other" }] })
+  await confirm(other.id)
+  await request({ ...first, text: "换到别的电脑" }, 409)
+  await request({ ...first, requestId: randomUUID() }, 409)
+  view = await request(first)
+  expect(last().computerJobs).toHaveLength(2)
+  expect((await control({ op: "cards", ids: last().computerJobs }))[1].action.command).toContain("FLOW_B")
+  expect(computer).toHaveBeenCalledTimes(2)
+  const calls = model.mock.calls.length
+  await request(first)
+  expect(model).toHaveBeenCalledTimes(calls)
+  view = await request({ action: "open" })
+  await confirm(last().computerJobs[1])
+  view = await request(next())
+  expect(view.rooms[0].messages).toHaveLength(2)
+  expect(last().computerNext).toBeUndefined()
+  expect((await control({ op: "cards", ids: last().computerJobs }))[2].action).toMatchObject({ op: "download", path: "~/flow.txt" })
+  expect(computer).toHaveBeenCalledTimes(3)
+}, 20000)
