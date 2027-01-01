@@ -90,6 +90,19 @@ export async function verifyMobileReading({ outbox, page, chat, button, click, d
   await page.setViewportSize({ width: 390, height: 844 })
   await verifyHistoryLayout({ page, viewport, question, chat, button, click, draft })
   await verifyOlderPage({ page, viewport, question, outbox })
+  // The accessible label can be correct even when the actual model name is clipped.
+  await draft.tap()
+  const model = chat.getByRole('button', { name: /切换模型，当前 .*DeepSeek V4 Pro · 高/ })
+  const label = model.getByText('DeepSeek V4 Pro', { exact: true })
+  await label.waitFor()
+  for (const width of [400, 390, 360, 320]) {
+    await page.setViewportSize({ width, height: 729 })
+    await page.waitForFunction(w => document.querySelector('[aria-label="聊天消息"]')?.clientWidth === w, width)
+    assert(await label.evaluate(el => el.clientWidth >= el.scrollWidth), width + 'px 应完整显示模型名称')
+    const picker = await model.boundingBox()
+    const send = await button('发送', chat).boundingBox()
+    assert(picker.x + picker.width <= send.x && Math.abs(picker.y - send.y) < 6, '模型和发送应在同一行且不重叠')
+  }
   await verifyMobileNotices({ page, chat, button, click, viewport })
   console.log('Mobile reading widths, prompt folding, return to latest, drafts, uploads on resize, desktop layout and paging PASS')
 }
@@ -214,6 +227,8 @@ async function verifyOlderPage({ page, viewport, question, outbox }) {
     assert(first)
     const add = db.prepare("INSERT INTO digital_employee_messages(id,conversation_id,role,content,status,created_at) VALUES(?,?,?,?,'complete',?)")
     db.exec('BEGIN')
+    db.prepare('UPDATE digital_employee_conversations SET model=?, thought=? WHERE id=?')
+      .run('deepseek-official::deepseek-v4-pro', 'high', id)
     for (let n = 1; n <= 60; n++) {
       add.run('mobile-question-' + n, id, 'user', question, first - 2 * n)
       add.run('mobile-answer-' + n, id, 'assistant', '第 ' + n + ' 项已完成', first - 2 * n + 1)

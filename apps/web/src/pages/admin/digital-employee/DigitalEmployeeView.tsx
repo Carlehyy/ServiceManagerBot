@@ -1119,7 +1119,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
         <InputGroupAddon align="block-end" className={phone ? 'flex-wrap gap-1' : undefined}>
           {attachments}
           {phone ? <>
-            <div className="employee-edit-tools flex min-w-0 flex-1 items-center gap-1">
+            <div className="employee-edit-tools flex min-w-0 flex-1 items-center gap-0.5">
               {quickInputs}
               <span className="flex-1" />
               {usage}
