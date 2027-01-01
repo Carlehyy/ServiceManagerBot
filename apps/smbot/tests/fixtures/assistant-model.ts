@@ -43,6 +43,15 @@ function projectStep(
     return { name: "prepare_command", args: { command } }
   }
   if (toolText?.startsWith("已加入预览")) return "已准备好变更。"
+  if (["生成一份月度版本报告", "修订这份报告，调整到第二版", "修订这份报告，调整到第三版"].includes(text)) {
+    const actual = text.includes("第三版") ? 96 : text.includes("第二版") ? 94 : 92
+    return ["# 月度版本报告", "", "## 复核", "", "交付 " + actual + " 件。", "",
+      "| 月份 | 实际（件） | 达成率 |", "|---|---|---|", "| 一月 | " + actual + " | " + actual + "% |", "",
+      "## 月度趋势", "", "~~~smbot-chart", JSON.stringify({
+        version: 2, type: "bar", title: "月度计划与实际", unit: "件", series: ["计划", "实际"],
+        points: [{ label: "一月", values: [100, actual] }],
+      }), "~~~"].join("\n")
+  }
   if (text === "生成一份数据分析报告") return "# 交付统计\n\n## 核对范围\n\n第一批 25 件，第二批 75 件。\n\n" +
     replyExample("展示对照：一月 计划 12件 实际 10件；二月 计划 18件 实际 19件")!.split("\n\n")[0]
   if (text === "修订这份报告，增加合计" || text === "这份报告里第一批多少件") {

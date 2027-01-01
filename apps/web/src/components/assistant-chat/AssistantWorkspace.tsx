@@ -1,6 +1,6 @@
 import { documentContext, MAX_VISUALS } from '../../../../smbot/src/personal-assistant/context'
 import { lazy, Suspense, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowLeft, ChevronRight, ChevronUp, Download, Eye, FolderOpen, History, Maximize2, Minimize2, Minus, Settings, SquarePen, X, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, ChevronRight, ChevronUp, Download, Eye, FolderOpen, Library, History, Maximize2, Minimize2, Minus, Settings, SquarePen, X, type LucideIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -45,6 +45,7 @@ import { editDraft, readDrafts, reconcileDrafts, saveDrafts } from '@/lib/assist
 import { lastAssistantRoom, rememberAssistantRoom, restoreAssistantRoom } from '@/lib/assistantRoom'
 import { recoverAssistantTurn, type SendingTurn } from '@/lib/assistantTurn'
 
+const AssistantResults = lazy(() => import('./AssistantResults'))
 const StrategyPlan = lazy(() => import('@/pages/admin/smart-routing/StrategyPlan').then(m => ({ default: m.StrategyPlan })))
 const AssistantItems = lazy(() => import('../assistant-items').then(m => ({ default: m.AssistantItems })))
 const DocumentIntake = lazy(() => import('./DocumentIntake'))
@@ -137,6 +138,9 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
   const [drafts, setDrafts] = useState(() => readDrafts(username))
   const [computerOpen, openComputer] = useState(false)
   const [pane, setPane] = useState('对话')
+  const [results, setResults] = useState(false)
+  const [reference, refer] = useState<{ room?:string; id:string }>()
+  useEffect(() => { setResults(false); refer(undefined) }, [room])
   const [briefSource, setBriefSource] = useState<import('../../../../smbot/src/personal-assistant/references').BriefSource>()
   const [strategy, setStrategy] = useState<string>()
   const [itemCount, setItemCount] = useState<number>()
@@ -164,6 +168,7 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
   const [preview, setPreview] = useState<{ id?: string; name?: string; room?: string; image?: Blob; media?: string; initialPage?: number; folder?: FolderPreview }>()
   const docked = usePreviewDock(full)
   const artifacts = space?.artifacts ?? []
+  const cited = reference?.room === room && artifacts.find(item => item.id === reference?.id)
   const activePreview = !minimized && preview?.room === room && (pane === '对话' || pane === '文件')
   const edition = activePreview ? artifacts.find(item => item.id === preview?.id) : undefined
   const localFile = !activePreview ? undefined : preview?.image ? { name: '二维码.png', image: preview.image }
@@ -178,7 +183,7 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
   const last = current?.messages.at(-1)
   const previousVision = last?.vision ?? (/(?:刚才|前面|之前|上一|上面).{0,8}(?:图片|截图|扫描件|照片|图中|张图)/u.test(draft)
     ? current?.messages.slice().reverse().find(m => m.vision)?.vision : undefined)
-  const again = !file && !plugin && !following && !earlier && !edition && last?.requestId && last.requestId !== dismissed &&
+  const again = !file && !plugin && !following && !earlier && !edition && !reference && last?.requestId && last.requestId !== dismissed &&
     !current?.pending && space && !isStrategyIntent(draft) ? followImages(draft, previousVision, space.model, space.modelRevision) : []
   const selected = selectedMedia ? documents : again
   const pictures = pictureCount(selected)
@@ -196,6 +201,7 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
     composer.current?.focus({ preventScroll: true })
   }
   function setDraft(text: string) {
+    if (!text) refer(undefined)
     setDrafts(previous => editDraft(previous, current?.id, text))
   }
   // Commit edits before a close or reload, including the last IME change.
@@ -388,6 +394,7 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
       if (next.folders && (action === 'send' || action === 'decision')) reloadFolder(value => value + 1)
       if (next.projectChanged) window.dispatchEvent(new Event('smbot:projects-changed'))
       if (action === 'send') {
+        refer(undefined)
         setRoom(next.rooms[0]?.id)
         const delivered = next.rooms[0]?.messages.at(-1)?.content?.blocks?.find(b => b?.type === 'file')
         if (edition && delivered && next.artifacts?.some(i => i.id === delivered.id && i.series === edition.series))
@@ -488,6 +495,8 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
   }
 
   function select(id?: string, match?: number) {
+    setResults(false)
+    refer(undefined)
     failFile(undefined)
     setHit(match)
     setFollow(undefined)
@@ -500,6 +509,7 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
     setError('')
   }
   function changePane(next: string) {
+    setResults(false)
     setPreview(undefined)
     if (next !== '简报') setBriefSource(undefined)
     setPane(next)
@@ -507,6 +517,7 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
   }
   function send(message = draft, ordinary = false) {
     if (!space?.model || busy || active.current || !message.trim()) return
+    if (reference && (!cited || file || plugin || following)) return toast.error('报告引用已失效或与其他附件冲突，请移除后重试')
     if (folder && (!space.folders || selectedMedia || textFile || plugin || following))
       return setError('请移除本轮个人目录选择，再重新选择范围')
     if (failedFile) return setError('请重试或移除上传失败的附件')
@@ -528,7 +539,7 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
     setSent(n => n + 1)
     sending.current = turn
     setDrafts(previous => ({ ...previous, pending: { ...turn } }))
-    const selectedReport = !file && !plugin && !following && edition && /\.md$/i.test(edition.name) &&
+    const selectedReport = cited ? cited.id : !file && !plugin && !following && edition && /\.md$/i.test(edition.name) &&
       /(?:这份|该|这版|当前|正在看|打开的)(?:[^，。\n]{0,8})(?:报告|简报|周报|纪要|方案)/u.test(message) ? edition.id : undefined
     void submit('send', { edition: selectedReport, taskId: !file && !plugin ? following?.id : undefined, installationId: !file && plugin || undefined, requestId: turn.id, readOnly, text: message, room: turn.room, file: !selectedMedia && !folder && file || undefined,
       ...(folder && forTurn(folder)),
@@ -593,6 +604,7 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
   const canCreate = !busy && !!(current || file || plugin || following || pane !== '对话')
   const navigation = {
     count: itemCount, busy,
+    results: () => { changePane('对话'); setResults(!results) },
     settings: () => {
       openSettings()
       if (window.location.pathname === '/personal-assistant') setMode('minimized')
@@ -621,7 +633,8 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
         <WindowAction label="历史对话" icon={History} onClick={() => changePane(pane === '历史' ? '对话' : '历史')} />
         <AssistantMenu {...navigation} ratios={layoutControls.menu} />
       </div>
-      {full && <div className="hidden lg:block">
+      {full && <div className="hidden lg:flex">
+        <WindowAction label="会话成果" icon={Library} onClick={navigation.results} />
         <WindowAction label={pane === '文件' ? '关闭工作文件栏' : '打开工作文件栏'} icon={FolderOpen}
           onClick={() => changePane(pane === '文件' ? '对话' : '文件')} />
       </div>}
@@ -692,7 +705,7 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
           ask={busy || !space.model || draft || file || plugin || following ? undefined : message => { changePane('对话'); send(message) }}
           back={() => changePane('对话')} onCount={setItemCount} navigate={() => setMode('minimized')} />
       </Suspense>}
-      <div className={pane === '事项' || pane === '简报' ? 'hidden' : 'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + (showing && docked
+      <div className={pane === '事项' || pane === '简报' ? 'hidden' : 'grid min-h-0 flex-1 grid-cols-1 grid-rows-1 gap-4 ' + ((showing || results) && docked
         ? 'lg:grid-cols-[clamp(13rem,17vw,18rem)_minmax(0,1fr)_minmax(0,35vw)]'
         : full ? pane === '文件'
         ? 'lg:grid-cols-[clamp(15rem,21vw,21rem)_minmax(0,1fr)_clamp(14rem,20vw,20rem)]'
@@ -751,7 +764,7 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
                     const last = !earlier && i === messages.length - 1
                     const prev = messages[i - 1]
                     return <div className="min-w-0" key={m.requestId ? m.requestId + m.role + i : i}>
-                      <div ref={hit === i ? matched : undefined}>
+                      <div ref={hit === i ? matched : undefined} className={hit === i ? 'bg-accent' : undefined}>
                         <AssistantTurn message={m} question={prev?.role === 'user' ? prev.text : undefined}
                           room={current.id} username={username} full={full} last={last} archived={!!earlier}
                           busy={busy} readOnly={readOnly} resume={resumeComputer}
@@ -838,6 +851,10 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
               setFolder({ entry: folder.entry, pages: pages.length ? pages : undefined })
               pickFolderPages(false)
             }} /></Suspense>}
+          {reference && <div className="flex min-w-0 items-center gap-1 text-xs">
+            <span className="truncate">{cited ? '引用 ' + cited.name + ' · 第 ' + cited.version + ' 版' : '引用的报告已不可用'}</span>
+            <Button type="button" size="icon-xs" variant="ghost" aria-label="移除报告引用" onClick={() => refer(undefined)}><X /></Button>
+          </div>}
           <AssistantComposer input={composer} full={full} busy={busy} running={running} readOnly={readOnly}
             preventSend={!!pendingDocument || !!warning || documents.some(d => !!d.problem)}
             model={space.model} name={assistantName} draft={draft} edit={setDraft} send={() => send()} stop={() => void stop()}
@@ -869,6 +886,26 @@ export default function Workspace({ opening, linkedRoom, briefRequest, clearBrie
             if (folderAction.op === 'trash') navigate({ tab: 'folder', path: location.path })
             else locate(entry, false)
           }} />}
+        {results && !minimized && !showing && <Suspense fallback={<Skeleton aria-label="打开会话成果" className="min-h-24" />}>
+          <AssistantResults key={JSON.stringify([room,space.revision])} room={current} space={space} username={username} docked={docked}
+            close={() => { setResults(false); title.current?.focus() }}
+            locate={(index,page) => {
+              setResults(false)
+              setEarlier(page)
+              setHit(index)
+              requestAnimationFrame(() => matched.current?.scrollIntoView({ block:'center' }))
+            }}
+            preview={target => { setResults(false); setPreview({ ...target,room }) }}
+            ask={!busy && !file && !plugin && !following && space.model ? (name,report) => {
+              const text = report ? '关于这份报告「' + name + '」第 ' + report.version + ' 版，' : '关于「' + name + '」，'
+              if (draft.length + text.length + 1 > 4096) return toast.error('草稿已满，请先精简内容')
+              setResults(false)
+              setEarlier(undefined)
+              refer(report ? { room,id:report.id } : undefined)
+              suggest(text)
+              requestAnimationFrame(() => composer.current?.focus())
+            } : undefined} />
+        </Suspense>}
         {showing && <AssistantPreview folder={folderPreview} media={mediaPreview} initialPage={preview?.initialPage} item={edition} items={artifacts} file={localFile} docked={docked}
           actions={{
             locate: busy ? undefined : ({ origin }) => {

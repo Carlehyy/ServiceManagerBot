@@ -8,8 +8,8 @@ import { island } from '@/lib/island'
 import { ChatNoticeSlot, transcriptSpace, type NoticeTarget } from '../smart-routing/ChatNoticeSlot'
 import { type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation, formats } from './employeeExport'
-import { Fragment, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type RefObject } from 'react'
-import { Quote, GitBranch, Search, ArrowUp, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, Square, Trash2 } from 'lucide-react'
+import { Fragment, lazy, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type RefObject } from 'react'
+import { Library, Quote, GitBranch, Search, ArrowUp, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { daemonProgressText } from '../daemonProgress'
@@ -522,6 +522,8 @@ interface ConversationViewProps {
   continuations?: Record<string, string>
 }
 
+const EmployeeResults = lazy(() => import('./EmployeeResults'))
+
 const stopNotices = new Map([
   ['employee_stop_requested', '已请求停止，正在等待目标电脑确认'],
   ['employee_stop_received', '目标电脑正在停止任务'],
@@ -530,6 +532,8 @@ const stopNotices = new Map([
 ])
 
 export function ConversationView({ collaboration, onSync, control, notice: commandNotice, noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, quickInputsFor, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
+  const [results, showResults] = useState(false)
+  const desk = useContext(DeliveryContext)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const caretPlaced = useRef(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
@@ -809,6 +813,8 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
           {canPick && <div className="min-w-0 overflow-hidden">
             <ModelPicker session={session} key={conversation?.id ?? agent.id} thought={conversation ? conversation.thought : agent.defaultThought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
           </div>}
+          {conversation && <Button type="button" variant="ghost" size="icon-sm" aria-label="会话成果" title="会话成果"
+            disabled={loading || !!error} onClick={() => { desk?.show(); showResults(true) }}><Library /></Button>}
           {onCreate && <Button type="button" variant="secondary" size="sm" aria-label="新建会话" title="新建会话" disabled={createDisabled} onClick={onCreate}>
             {creating ? <Spinner data-icon="inline-start" /> : <Plus data-icon="inline-start" aria-hidden />}
             <span className="hidden @min-[400px]:inline @min-[560px]:hidden">新建</span>
@@ -822,6 +828,11 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
       </div>
     </header>
     </div>
+    {results && conversation && onLocate && !error && <Suspense fallback={<Spinner aria-label="打开会话成果" />}>
+      <EmployeeResults key={JSON.stringify([conversation.id, liveMessages.at(-1)?.id, liveMessages.at(-1)?.status])}
+        cid={conversation.id} close={() => showResults(false)} locate={onLocate}
+        ask={readOnly || composerLocked ? undefined : quote} />
+    </Suspense>}
     {agent?.daemonUpdate && <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
       <Spinner aria-hidden />
       <span className="tabular-nums">{daemonProgressText(agent.daemonUpdate)}</span>

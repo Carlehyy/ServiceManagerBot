@@ -11,7 +11,7 @@ import type { AssistantMessage } from './assistant-context'
 const FilePreview = lazy(() => import('./file-preview/FilePreview').then(m => ({ default: m.FilePreview })))
 export type Artifact = { id: string; series: string; name: string; version: number; size: number; report?: boolean }
 type WorkingFile = { name: string; text: string }
-const resource = (id: string) => '/api/personal-assistant?artifact=' + encodeURIComponent(id)
+export const resource = (id: string) => '/api/personal-assistant?artifact=' + encodeURIComponent(id)
 
 export function ReplyArtifact({ message, items, show, actions }: {
   actions?: ReactNode
@@ -94,14 +94,17 @@ export function AssistantPreview({ item, items, file, media, initialPage, docked
   media?: { id: string; name: string }
   item?: Artifact; items: Artifact[]; file?: WorkingFile | { name: string; image: Blob }; docked: boolean; choose: (id: string) => void; close: () => void
 }) {
-  const previous = item && items.find(i => i.series === item.series && i.version === item.version - 1)
   return <Suspense fallback={<Skeleton className="min-h-0 flex-1" aria-label="打开预览" />}>
     {folder ? <FilePreview key={folderUrl(folder.entry)} path={folder.entry.path} url={folderUrl(folder.entry)}
       previousUrl={folder.previous && folderUrl(folder.previous) + '&preview=1'} docked={docked} close={close} />
       : media ? <FilePreview key={media.id + String(initialPage)} initialPage={initialPage} path={media.name} url={'/api/personal-assistant?media=' + encodeURIComponent(media.id)} docked={docked} close={close} />
       : item ? <FilePreview key={item.series} evidence={{ ...actions, load: signal => readSources(resource(item.id), signal) }} path={item.name} url={resource(item.id)} docked={docked} close={close}
-      previousUrl={previous && resource(previous.id) + '&preview=1'}
-      versions={items.filter(i => i.series === item.series)} selected={item.id} choose={choose} />
+      versions={itemVersions(item,items)} selected={item.id} choose={choose} />
       : file && <LocalPreview key={file.name} file={file} docked={docked} close={close} />}
   </Suspense>
+}
+
+export function itemVersions(item: Artifact, items: Artifact[]) {
+  return items.filter(i => i.series === item.series).sort((a,b) => a.version - b.version)
+    .map(({ id, version }) => ({ id, version, previewUrl: resource(id) + '&preview=1' }))
 }

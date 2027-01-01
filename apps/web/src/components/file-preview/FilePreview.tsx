@@ -1,4 +1,3 @@
-import { Badge } from '@/components/reui/badge'
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { ChevronLeft, ChevronRight, Download, Maximize2, Minimize2, Minus, Plus, X } from 'lucide-react'
@@ -15,6 +14,7 @@ import { loadRenderer, usesPdf } from './pdfRenderer'
 import { sourceSummary, type Evidence, type EvidenceAccess } from './reportEvidence'
 import type { ReadingPosition } from './ReportReader'
 
+const VersionDiff = lazy(() => import('../results/VersionDiff'))
 const ReportReader = lazy(() => import('./ReportReader'))
 const DocumentText = lazy(() => import('./DocumentText').then(m => ({ default: m.DocumentText })))
 
@@ -54,7 +54,7 @@ export type PreviewProps = {
   previousUrl?: string
   initialPage?: number
   docked?: boolean
-  versions?: { id: string; version: number }[]
+  versions?: { id: string; version: number; previewUrl: string }[]
   selected?: string
   choose?: (id: string) => void
 }
@@ -69,7 +69,7 @@ export function FilePreview(props: PreviewProps) {
 
 function Edition({ path, url, close, previewUrl, docked, versions, selected, choose, initialPage, previousUrl,
   evidence, full, toggle, position }: PreviewProps & { full: boolean; toggle: () => void; position: ReadingPosition }) {
-  const [compare, setCompare] = useState(false)
+  const [compare, setCompare] = useState<import('../results/VersionDiff').DiffView>()
   const [retry, setRetry] = useState(0)
   const [content, setContent] = useState<Content>()
   const [error, setError] = useState('')
@@ -155,6 +155,10 @@ function Edition({ path, url, close, previewUrl, docked, versions, selected, cho
   }, [url, previewUrl, name, retry, initialPage])
 
   const pdf = content && 'pdf' in content ? content.pdf : undefined
+  const index = versions?.findIndex(v => v.id === selected) ?? -1
+  // Pin both versions by ID so late delivery updates cannot silently replace either side.
+  const comparable = versions && versions.length > 1 && index >= 0
+    ? [versions[Math.max(0,index-1)].id, versions[Math.max(1,index)].id] : undefined
   const side = docked && !full
   const title = <><FileType aria-hidden="true" type={getFileType(name)} size="xs" /><span className="truncate">{name}</span></>
   const body = <>
@@ -164,13 +168,13 @@ function Edition({ path, url, close, previewUrl, docked, versions, selected, cho
             <DialogTitle className="flex min-w-0 items-center gap-2" title={path}>{title}</DialogTitle>
             <DialogDescription className="sr-only">{path}</DialogDescription>
           </DialogHeader>}
-        {versions && versions.length > 1 && <Select value={selected} onValueChange={choose}>
+        {!compare && versions && comparable && <Select value={selected} onValueChange={choose}>
           <SelectTrigger size="sm" aria-label="成果版本"><SelectValue /></SelectTrigger>
           <SelectContent>{versions.map(item => <SelectItem key={item.id} value={item.id}>第 {item.version} 版</SelectItem>)}</SelectContent>
         </Select>}
-        {previousUrl && content && 'text' in content &&
-          <Button type="button" size="sm" variant="outline" aria-pressed={compare} onClick={() => setCompare(!compare)}>
-            {compare ? '返回正文' : '对比上一版'}
+        {(previousUrl || comparable || compare) && content && 'text' in content &&
+          <Button type="button" size="sm" variant="outline" aria-pressed={!!compare} onClick={() => setCompare(compare ? undefined : { ids:comparable })}>
+            {compare ? '返回正文' : previousUrl || versions?.[0]?.id !== selected ? '对比上一版' : '版本对比'}
           </Button>}
         {pdf && <>
           <Button type="button" variant="ghost" size="icon-sm" aria-label="上一页" disabled={page <= 1} onClick={() => setPage(page - 1)}><ChevronLeft /></Button>
@@ -183,13 +187,13 @@ function Edition({ path, url, close, previewUrl, docked, versions, selected, cho
           <Button type="button" variant="ghost" size="icon-sm" aria-label="放大" disabled={zoom >= 3} onClick={() => setZoom(zoom + 0.25)}><Plus /></Button>
         </>}
         <Button type="button" variant="ghost" size="icon-sm" className="hidden sm:inline-flex" aria-label={full ? '退出全屏预览' : '全屏预览'} onClick={toggle}>{full ? <Minimize2 /> : <Maximize2 />}</Button>
-        {report && content && 'text' in content && <>
+        {!compare && report && content && 'text' in content && <>
           <Button type="button" size="sm" variant="outline" asChild>
             <a href={url + '&download=1'} download={name}>导出 Markdown</a>
           </Button>
           <ReportExport version={versions?.find(item => item.id === selected)?.version} name={name} text={content.text} source={source} loading={withSource && !source} />
         </>}
-        {!waiting && !(report && content && 'text' in content) && <Button type="button" variant="ghost" size="icon-sm" asChild><a title="下载" aria-label="下载" href={previewUrl ? url : url + '&download=1'} download={name}><Download /></a></Button>}
+        {!compare && !waiting && !(report && content && 'text' in content) && <Button type="button" variant="ghost" size="icon-sm" asChild><a title="下载" aria-label="下载" href={previewUrl ? url : url + '&download=1'} download={name}><Download /></a></Button>}
         <Button type="button" variant="ghost" size="icon-sm" aria-label="关闭预览" onClick={close}><X /></Button>
       </div>
       {report && content && 'text' in content && !compare
@@ -197,6 +201,13 @@ function Edition({ path, url, close, previewUrl, docked, versions, selected, cho
             <ReportReader name={name} text={content.text} full={full} position={position} url={url}
               source={source} access={evidence} refresh={() => { setSource(undefined); reload(i => i + 1) }} />
           </Suspense>
+        : compare && content && 'text' in content ? <div className="min-h-0 min-w-0 overflow-y-auto overscroll-contain p-1">
+          <Suspense fallback={<Skeleton aria-label="正在比对版本" className="min-h-24" />}>
+            {comparable || previousUrl
+              ? <VersionDiff view={compare} change={setCompare} name={name} versions={versions} previousUrl={previousUrl} text={content.text} />
+              : <p role="alert">版本已变化，请重新打开预览。</p>}
+          </Suspense>
+        </div>
         : <div key={page} className="min-w-0 overflow-auto rounded-lg bg-muted/30 p-3">
         {error ? <div role="alert" className="flex flex-wrap items-center gap-2">{error}<Button size="sm" variant="outline" onClick={() => setRetry(retry + 1)}>重试</Button></div>
           : !content ? <div role="status" className="flex h-full flex-col gap-2">
@@ -209,8 +220,7 @@ function Edition({ path, url, close, previewUrl, docked, versions, selected, cho
           : 'pdf' in content ? <PdfPage pdf={content.pdf} page={page} zoom={zoom} fail={setError} />
           : <div className="mx-auto min-h-full max-w-3xl rounded-lg bg-background p-5 leading-relaxed">
               <Suspense fallback={<Skeleton aria-label="正在排版文档" className="min-h-24" />}>
-                {previousUrl && compare ? <VersionDiff url={previousUrl} text={content.text} />
-                  : <DocumentText name={name} text={content.text} />}
+                <DocumentText name={name} text={content.text} />
               </Suspense>
             </div>}
       </div>}
@@ -243,33 +253,4 @@ function PdfPage({ pdf, page, zoom, fail }: { pdf: PDFDocumentProxy; page: numbe
     return () => { cancelled = true; task?.cancel() }
   }, [pdf, page, zoom, fail])
   return <canvas ref={canvas} aria-label={'第 ' + page + ' 页'} className="mx-auto" style={{ width: zoom * 100 + '%' }} />
-}
-
-function VersionDiff({ url, text }: { url: string; text: string }) {
-  const [lines, setLines] = useState<import('diff').Change[]>()
-  const [error, setError] = useState('')
-  const [retry, refresh] = useState(0)
-  useEffect(() => {
-    const controller = new AbortController()
-    const signal = controller.signal
-    setError('')
-    void Promise.all([workspaceRead(url,signal).then(r => r.text()), import('diff')])
-      .then(([old,lib]) => {
-        if (signal.aborted) return
-        const changes = lib.diffLines(old, text, { timeout: 180, maxEditLength: 4096 })
-        if (!changes) setError('差异较大，请下载两个版本后对照。')
-        else setLines(changes)
-      })
-      .catch(() => { if (!signal.aborted) setError('上一版暂不可用，请重新打开核对。') })
-    return () => controller.abort()
-  },[url,text,retry])
-  if (error) return <div role="alert">{error} <Button variant="outline" size="sm" onClick={() => refresh(retry+1)}>重试</Button></div>
-  if (!lines) return <Skeleton className="min-h-24" aria-label="正在比对版本" />
-  if (lines.every(l => !l.added && !l.removed)) return <p>两版内容相同</p>
-  return <div className="flex flex-col gap-2 text-sm whitespace-pre-wrap wrap-anywhere" aria-label="版本变化">
-    {lines.map((line,i) => <div key={i} className="flex items-start gap-2">
-      {line.added ? <Badge variant="success-light">新增</Badge> : line.removed ? <Badge variant="destructive-light">移除</Badge> : null}
-      <span className={line.removed ? 'text-muted-foreground line-through' : ''}>{line.value}</span>
-    </div>)}
-  </div>
 }

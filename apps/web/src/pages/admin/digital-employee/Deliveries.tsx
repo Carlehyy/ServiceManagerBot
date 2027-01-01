@@ -16,7 +16,7 @@ export type Delivery = {
   cloud: boolean; syncing: boolean; failed: boolean
 }
 type Listing = { files: Delivery[]; indexing: boolean }
-type Desk = {
+export type Desk = {
   cid: string; agent: string; cwd?: string; online: boolean; switching?: boolean; files?: Delivery[]; error?: string
   preview?: Delivery; show: (id?: string) => void; retry: () => void
   locate: (path: string) => void; save: (id: string) => void
@@ -56,17 +56,17 @@ export function useDeliveries(agent: string | undefined, cid: string | undefined
     finally { setTick(i => i + 1) }
   }
   const item = state.base === base && state.files?.find(f => f.id === selected)
-  const preview = item && (item.cloud || (online && !replaced(item, state.files))) ? item : undefined
+  const preview = item && (item.cloud || (online && !switching && !replaced(item, state.files))) ? item : undefined
   return { agent,cid,cwd,online,switching,locate,save,preview,show:select,retry:() => setTick(i => i + 1),...(state.base === base ? state : {}) }
 }
 
 // The API returns the newest message first. A newer delivery of the same
 // workspace path invalidates an older live link, never a saved snapshot.
-function replaced(file: Delivery, files?: Delivery[]) {
+export function replaced(file: Delivery, files?: Delivery[]) {
   return !file.cloud && files?.find(f => f.path === file.path)?.id !== file.id
 }
 
-function deliveryUrl(file: Delivery, desk: Desk) {
+export function deliveryUrl(file: Delivery, desk: Desk) {
   const name = file.path.split('/').at(-1)!
   const external = externalLocation(file.path)
   return file.cloud
@@ -75,8 +75,10 @@ function deliveryUrl(file: Delivery, desk: Desk) {
     : fileUrl(desk.agent,desk.cid,file.path)
 }
 
-function versions(file: Delivery, desk: Desk) {
-  return desk.files?.filter(f => f.path === file.path && f.cloud).reverse().map((f, i) => ({ id: f.id, version: i + 1 }))
+export function versions(file: Delivery, desk: Desk) {
+  return desk.files?.filter(f => f.path === file.path && f.cloud).reverse().map((f, i) => ({
+    id: f.id, version: i + 1, previewUrl: deliveryUrl(f,desk) + '&preview=1',
+  }))
 }
 
 async function deliveryEvidence(cid: string, file: Delivery, signal: AbortSignal) {
@@ -108,6 +110,10 @@ export function DeliveryPreview({ desk, docked, locate }: { desk: Desk; docked: 
   return docked ? <div className="grid w-1/3 min-w-0 shrink-0 grid-rows-1 py-3 pr-3">{preview}</div> : preview
 }
 
+export function canPreview(name: string) {
+  return /\.(?:pdf|docx?|xlsx?|pptx?|od[tsp]|png|jpe?g|gif|webp|txt|log|md|markdown|csv|tsv|json|xml|ya?ml|toml|ini|css|jsx?|tsx?|py|java|go|rs|sh|sql|html|c|cpp|h|cs)$/i.test(name)
+}
+
 function DeliveryItem({ file, desk }: { file: Delivery; desk: Desk }) {
   const name = file.path.split('/').at(-1)!
   const external = externalLocation(file.path)
@@ -115,7 +121,7 @@ function DeliveryItem({ file, desk }: { file: Delivery; desk: Desk }) {
   const stale = replaced(file, desk.files)
   const available = file.cloud || (!stale && desk.online && !desk.switching)
   const large = (file.size ?? 0) > 32 * 1024 * 1024
-  const preview = /\.(?:pdf|docx?|xlsx?|pptx?|od[tsp]|png|jpe?g|gif|webp|txt|log|md|markdown|csv|tsv|json|xml|ya?ml|toml|ini|css|jsx?|tsx?|py|java|go|rs|sh|sql|html|c|cpp|h|cs)$/i.test(name)
+  const preview = canPreview(name)
   const saved = file.cloud && versions(file,desk)
   return <ArtifactCard path={file.path} size={file.size}
     preview={preview && available ? () => desk.show(file.id) : undefined}

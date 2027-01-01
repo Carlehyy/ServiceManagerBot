@@ -1,5 +1,6 @@
 // Run from the repository root after building the web client. Uses only the synthetic ACP preview.
 import { exported, reportFile } from './office-browser.mjs'
+import { verifyResults } from './results-browser.mjs'
 import { verifyAnalysis } from './table-analysis-browser.mjs'
 import { replyExample } from '../apps/smbot/tests/fixtures/reply-examples.mjs'
 import { DatabaseSync } from "node:sqlite"
@@ -575,6 +576,7 @@ try {
     await page.evaluate(() => localStorage.setItem('smbot-theme','light'))
     await page.reload()
     await verifyAnalysis({ page, chat, assistant, draft, prompt, button, click, openAssistant, verifyWidth })
+    await verifyResults({ outbox, page, chat, assistant, prompt, panel, button, click, openAssistant, verifyWidth })
     assert.equal(readFileSync(outbox,'utf8'),startup)
     assert.deepEqual(errors,[])
     console.log('TSV upload, preview, deletion, no page errors or gateway frames PASS')

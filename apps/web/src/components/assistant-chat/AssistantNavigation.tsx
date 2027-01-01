@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { ClipboardList, Ellipsis, Newspaper, Settings, SquarePen, Workflow } from 'lucide-react'
+import { ClipboardList, Library, Ellipsis, Newspaper, Settings, SquarePen, Workflow } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/reui/badge'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -21,7 +21,7 @@ function Pending({ count }: { count?: number }) {
   return count ? <Badge variant="warning-light" radius="full">{count}</Badge> : null
 }
 
-export function AssistantMenu({ ratios, ...nav }: Navigation & { ratios: ReactNode }) {
+export function AssistantMenu({ ratios, ...nav }: Navigation & { ratios: ReactNode; results: () => void }) {
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
       <Button variant="ghost" type="button" size={nav.count ? 'sm' : 'icon-sm'} aria-label="更多操作" title="更多操作">
@@ -29,6 +29,7 @@ export function AssistantMenu({ ratios, ...nav }: Navigation & { ratios: ReactNo
       </Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end" className="w-48">
+      <DropdownMenuItem onSelect={nav.results}><Library />会话成果</DropdownMenuItem>
       {actions(nav).map(({ label, icon: Icon, click, count, disabled }) =>
         <DropdownMenuItem key={label} disabled={disabled} onSelect={click}>
           <Icon />{label}<Pending count={count} />

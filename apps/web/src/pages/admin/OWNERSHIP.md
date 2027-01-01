@@ -199,6 +199,8 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 `components/computer-actions.tsx` 管理输入框「我的电脑」、手动操作、对话操作卡和逐机权限。操作卡显示环境检查和服务端判定的失败原因，只有成功或服务端明确可修正的结果才触发续办。选择目标后由对话工作区写入草稿，发送后按各台配对的授权执行。新配对在 `users/AcpPairingDialog.tsx` 明示授权，既有电脑可从操作卡一次授权。`users/AcpSetupDialog.tsx` 在本人电脑菜单提供同一权限入口。配对与撤销仍归助手管理，超级助理使用成员会话查询、提交和核对操作。
 
+`components/results/` 负责会话内成果列表、图表和表格提取、文本与数据对比。超级助理由 `components/assistant-chat/AssistantResults.tsx` 关联当前会话的消息与工作文件，数字员工由 `digital-employee/EmployeeResults.tsx` 关联消息与交付记录。两端各自提供版本 ID、原消息定位、追问和受保护的预览地址。列表仅按需读取会话，关闭后释放，不维护全局副本。
+
 `components/file-preview/ReportReader.tsx` 提供两端 Markdown 成果的目录、搜索和阅读位置。`ReportSources.tsx` 展示所选版本的输入与原件，超级助理通过 `personal-assistant/report-source.ts` 查历史和工作文件，数字员工通过 `Deliveries.tsx` 按交付消息定位。
 
 `components/assistant-artifacts.tsx` 按回复中的文件 ID 显示个人成果和历史版本。`personal-assistant/artifacts.ts` 负责本人版本、归属和请求关联。`components/file-preview/` 提供两个聊天入口共用的卡片、文档预览、只读加载与 PDF 渲染。各业务模块负责生成经授权的预览和下载地址。
