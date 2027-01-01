@@ -229,8 +229,15 @@ function planningRequest(text: string) {
   return "本轮仅制定方案，不实施、不修改文件。直接回复方案正文。\n" + (goal || "请询问需要规划的目标。")
 }
 
+// 只引导适合长答的普通提问。提示不写入消息、队列或回放记录，用户要求的格式优先。
+function readingGuidance(text: string) {
+  if (/^(?:\/|\{|\[)|```|(?:只|仅)(?:需|要)?(?:回|写|提供|给|输出|返回)|原样|逐字|一句话|纯文本|不要.*排版|格式|模板|代码|表格|markdown|json|xml|yaml|csv|sql/iu.test(text)) return ""
+  if (!/分析|对比|比较|复盘|步骤|清单|详细|长文|报告|逐项|分点|方案|step[- ]by[- ]step|checklist|analysis/iu.test(text)) return ""
+  return "排版建议（如用户另有要求，以用户为准）：较长的说明先给结论，按主题分段，必要时使用小标题并加粗少量重点。多项步骤用 Markdown 编号列表，每项另起一行，列表前后留空行。简短回答直接说结果。\n"
+}
+
 function withFiles(agent: EmployeeAgent, conversation: EmployeeConversation, text: string, promptText: string) {
-  promptText += chartGuidance(text)
+  promptText = readingGuidance(text) + promptText + chartGuidance(text)
   if (
     agent.ownerId === conversation.ownerId &&
     /文件|附件|下载|发给我|发我|导出|周计划|周报|文档|表格|演示稿|幻灯片|图片|word|excel|ppt|pdf|生成.{0,8}(表格|文档|图片)|\.(pdf|txt|xlsx?|docx?|pptx?|csv|md|png|zip)\b/i.test(text)

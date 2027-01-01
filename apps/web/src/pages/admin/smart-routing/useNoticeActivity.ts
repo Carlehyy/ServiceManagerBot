@@ -39,14 +39,15 @@ export function useEditing() {
 }
 
 // A landscape phone can have desktop width but less than 400px of usable height.
-export function useShortViewport() {
-  const query = '(max-height: 500px)'
-  const [short, setShort] = useState(() => window.matchMedia(query).matches)
+export function useShortViewport(height = 500) {
+  const query = `(max-height: ${height}px)`
+  const [short, setShort] = useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches)
   useEffect(() => {
     const media = window.matchMedia(query)
     const sync = () => setShort(media.matches)
+    sync()
     media.addEventListener('change', sync)
     return () => media.removeEventListener('change', sync)
-  }, [])
+  }, [query])
   return short
 }

@@ -655,6 +655,22 @@ describe("数字员工路由：发送与事件", () => {
     } finally { await f.close() }
   })
 
+  it("长篇分析只在助手提示里引导分段，保留提问原文且不干预明确的输出格式", async () => {
+    const f = await start()
+    try {
+      const id = await f.createConversation()
+      const questions = ["请分析问题并给出排查步骤", "把排查步骤以 JSON 格式输出", "只回复一句话概括分析结果", "分析结果不要用 Markdown", "请总结", "收到"]
+      for (const [i, text] of questions.entries()) {
+        await f.post(`${CONVERSATIONS}/${id}/messages`, { clientMessageId: "layout-case-" + i, text })
+        await f.waitForRun(id)
+      }
+      expect(f.store.messages(id).filter(m => m.role === "user").map(m => m.content)).toEqual(questions)
+      expect(f.connection.prompts[0]).toContain(questions[0])
+      expect(f.connection.prompts[0]).toContain("分段")
+      expect(f.connection.prompts.slice(1)).toEqual(questions.slice(1))
+    } finally { await f.close() }
+  })
+
   it("发送后用户消息与运行中的回复成对落库；本轮结束后回复带文本、会话回到 idle", async () => {
     const connection = new FakeConnection()
     let release!: () => void

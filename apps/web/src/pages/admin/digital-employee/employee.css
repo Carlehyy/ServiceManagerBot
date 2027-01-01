@@ -227,20 +227,17 @@
   font-size: .9375rem;
   line-height: 1.5rem;
 }
-.employee-question { position: relative; font-size: .9375rem; }
-.employee-prompt[data-folded="true"] { max-height: 5lh; overflow: hidden; }
-.employee-question:not([data-overflow]) .employee-fold-action { display: none; }
-.employee-question[data-overflow] .employee-fold-action { display: flex; }
-.employee-prompt[data-folded="true"] + .employee-fold-action {
-  position: absolute;
-  inset-block-end: -.25rem;
-  inset-inline-start: 50%;
-  transform: translateX(-50%);
+.employee-prompt { font-size: .9375rem; }
+.employee-prompt[data-folded="true"] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
 }
-.employee-fold-action [data-slot="button"] { background: var(--card); border-color: var(--input); }
-.employee-prompt[data-folded="false"] + .employee-fold-action { padding-block-start: .5rem; }
-.employee-question[data-overflow] .employee-prompt[data-folded="true"] {
-  mask-image: linear-gradient(to bottom, currentColor 72%, transparent);
+.employee-prompt[data-folded="true"][data-preview="3"] { -webkit-line-clamp: 3; }
+.employee-desk [data-mobile-chat] [data-slot="message-footer"] [aria-controls][aria-expanded] + .employee-elapsed {
+  border-inline-start: 1px solid var(--border);
+  padding-inline-start: .5rem;
 }
 .employee-desk [data-mobile-chat] [data-variant="ghost"] > [data-slot="bubble-content"] {
   border: none;
@@ -248,7 +245,10 @@
 }
 .employee-desk [data-mobile-chat] .ai-content { font-size: 1rem; line-height: 1.62; }
 .employee-desk [data-mobile-chat] .ai-content :is(h1,h2,h3) { font-size: 1.125rem; }
-.employee-desk [data-mobile-chat] .ai-content li { text-wrap: pretty; }
+.employee-desk [data-mobile-chat] .ai-content :is(p,li) { text-wrap: pretty; }
+.employee-desk [data-mobile-chat] .ai-content :is(h1,h2,h3):not(:first-child) { margin-block-start: .35em; }
+.employee-desk [data-mobile-chat] .ai-content li + li { margin-block-start: .45em; }
+.employee-desk [data-mobile-chat] .ai-content li::marker { color: var(--muted-foreground); }
 [data-mobile-chat] .employee-elapsed::after { content: ''; height: 1px; flex: 1; background: var(--border); margin-inline-start: .5rem; }
 .employee-desk [data-mobile-chat] [data-chat-notices]:has([data-notice-deck] > button:only-child) {
   flex: none;
@@ -281,19 +281,35 @@
 @container (width < 22rem) {
   .employee-quick-label { display: none; }
 }
-/* 矮屏阅读时只留一行。触屏按下、弹出菜单和排队期间不移走工具或卸载上传组件。 */
-@media (max-height: 699px) {
-  .employee-desk [data-mobile-chat] [data-fold-tools="true"]:not(:focus-within, :active, :has([data-state="open"], [data-size="xs"])) {
-    flex-direction: row;
-    padding-inline: .375rem;
-    & > [data-slot="input-group-addon"] { display: contents; }
-    & .employee-edit-tools { display: none; }
-    & #employee-message { order: 1; min-width: 0; padding: .5rem .375rem; }
-    & .employee-submit { order: 2; }
-  }
+/* 提醒通过 portal 挂载。布局直接跟随是否有提醒，只让一个“最新”入口可见。 */
+[data-mobile-chat] [data-chat-notices]:has(> .employee-latest) {
+  display: flex;
+  flex: none;
+  min-height: 0;
+  align-items: center;
+  justify-content: end;
+  gap: .5rem;
 }
-@media (max-height: 500px) {
-  .employee-question[data-overflow] .employee-prompt[data-folded="true"] { max-height: 3lh; }
+[data-mobile-chat] [data-chat-notices] > .employee-latest { order: 1; }
+[data-mobile-chat]:has(form[aria-label="发送消息"]) [data-chat-notices]:has(> .employee-latest:only-child),
+[data-mobile-chat]:has([data-chat-notices] [data-notice-deck]) form .employee-latest { display: none; }
+[data-mobile-chat] form .employee-latest { order: -1; margin-inline-start: .375rem; }
+[data-mobile-chat]:not(:has([data-notice-deck])) form [data-slot="input-group"]:has(> .employee-latest) {
+  flex-direction: row;
+  flex-wrap: wrap;
+  & > textarea { min-width: 0; }
+}
+
+/* 矮屏和回看时只收起空闲工具，不卸载上传组件。保持触屏按下和菜单展开时的位置。 */
+.employee-desk [data-mobile-chat] [data-fold-tools="true"]:not(:focus-within, :has(.employee-edit-tools:active, [data-state="open"], [data-size="xs"])) {
+  flex-direction: row;
+  flex-wrap: nowrap;
+  padding-inline: .375rem;
+  & > .employee-latest { margin-inline-start: 0; }
+  & > [data-slot="input-group-addon"] { display: contents; }
+  & .employee-edit-tools { display: none; }
+  & #employee-message { order: 1; min-width: 0; padding: .5rem .375rem; }
+  & .employee-submit { order: 2; }
 }
 /* 只有发送被阻止时，仍能继续编辑草稿。 */
 .employee-desk [data-mobile-chat] [data-slot="input-group"]:has(#employee-message:enabled) { opacity: 1; }

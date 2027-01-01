@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
 export type NoticeTarget = (node: HTMLDivElement | null) => void
@@ -7,7 +7,8 @@ export type NoticeTarget = (node: HTMLDivElement | null) => void
 // remaining after the header and composer. A short card gives unused space back.
 export const transcriptSpace = 'min-h-16 flex-[3]'
 
-export function ChatNoticeSlot({ register, className, welcome }: {
+export function ChatNoticeSlot({ register, className, welcome, children }: {
+  children?: ReactNode
   register: NoticeTarget
   className?: string
   welcome?: boolean
@@ -31,5 +32,5 @@ export function ChatNoticeSlot({ register, className, welcome }: {
     'min-w-0 overflow-y-auto overscroll-contain empty:hidden',
     welcome ? 'max-h-[27%] shrink-0' : 'min-h-14 max-h-fit flex-[2]',
     className,
-  )} />
+  )}>{children}</div>
 }

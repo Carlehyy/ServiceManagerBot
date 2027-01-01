@@ -14,43 +14,42 @@ export type MobileMessage = {
   target?: { id: string }
   conflict?: boolean
   turnTime?: string
+  older: boolean
 }
 
-/** 只收起提问正文。附件、引用入口和复制使用的原始消息独立于展示高度。 */
-export function MobilePrompt({ children, readPrompt, target }: MobileMessage & { children: ReactNode }) {
+/** 正文与操作分属气泡和页脚。折叠不影响引用、附件或复制使用的原文。 */
+export function useMobilePrompt(mobile: MobileMessage | undefined, body: ReactNode) {
   const id = useId()
   const ref = useRef<HTMLDivElement>(null)
-  const prompt = useRef<HTMLDivElement>(null)
-  const [open, setOpen] = useState(!!target)
-  // 定位高亮消失后仍能继续读原文。
+  const [open, setOpen] = useState(!!mobile?.target)
+  const [overflow, setOverflow] = useState(false)
+  const lines = mobile?.older ? 3 : 5
+  const enabled = !!mobile
+  const target = mobile?.target
   useLayoutEffect(() => { if (target) setOpen(true) }, [target])
   useLayoutEffect(() => {
-    const text = ref.current!
+    const text = ref.current
+    if (!text) return
     const measure = () => {
-      if (!text.clientWidth) return
-      const line = parseFloat(getComputedStyle(text).lineHeight)
-      // 翻页时父组件会在同一轮布局中恢复阅读位置，不能等下一次渲染才插入按钮。
-      prompt.current?.toggleAttribute('data-overflow', text.scrollHeight > 5 * line + 1)
+      if (text.clientWidth) setOverflow(text.scrollHeight > lines * parseFloat(getComputedStyle(text).lineHeight) + 1)
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(text)
     return () => observer.disconnect()
-  }, [])
-  return <div ref={prompt} className="employee-question">
-    <div className="employee-prompt" data-folded={!open}>
-      <div id={id} ref={ref}>{children}</div>
-    </div>
-    <div className="employee-fold-action justify-center">
-      <Button type="button" variant="outline" size="sm" className="rounded-full" aria-label={open ? '收起原文' : '展开原文'}
-        aria-expanded={open} aria-controls={id} onClick={() => {
-        readPrompt(ref.current!)
+  }, [enabled, lines, body])
+  if (!mobile) return { content: body }
+  return {
+    content: <div id={id} ref={ref} className="employee-prompt" data-folded={!open} data-preview={lines}>{body}</div>,
+    action: overflow && <Button type="button" size="sm" variant="ghost" aria-expanded={open} aria-controls={id}
+      onClick={() => {
+        mobile.readPrompt(ref.current!)
         setOpen(value => !value)
       }}>
-        {open ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
-      </Button>
-    </div>
-  </div>
+      {open ? '收起原文' : '展开原文'}
+      {open ? <ChevronUp data-icon="inline-end" /> : <ChevronDown data-icon="inline-end" />}
+    </Button>,
+  }
 }
 
 /** 引用需要把焦点交给输入框，菜单关闭时不能把它抢回触发按钮。 */

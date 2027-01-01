@@ -8,9 +8,10 @@ export function replyScrollStep(distance: number, elapsed: number) {
 }
 
 /** 首次定位和主动跳转由 MessageScroller 负责，流式追加只由这里跟随。 */
-export function useReplyScroll(ref: RefObject<HTMLDivElement | null>, enabled: boolean, firstId?: string, lastId?: string) {
+export function useReplyScroll(ref: RefObject<HTMLDivElement | null>, enabled: boolean, firstId?: string, lastId?: string, phone = false) {
+  const [reading, setReading] = useState(false)
   const [showJump, setShowJump] = useState(false)
-  const reading = useRef<(() => void) | null>(null)
+  const pauseForPrompt = useRef<(() => void) | null>(null)
   const returning = useRef<(() => void) | null>(null)
   const sync = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
@@ -28,7 +29,7 @@ export function useReplyScroll(ref: RefObject<HTMLDivElement | null>, enabled: b
       clearTimeout(returnTimer)
       returnTimer = 0
       following = false
-      setShowJump(true)
+      if (!phone || gap() > 2) setShowJump(true)
       cancelAnimationFrame(frame)
       frame = 0
     }
@@ -67,13 +68,20 @@ export function useReplyScroll(ref: RefObject<HTMLDivElement | null>, enabled: b
       if (gap() <= 2) {
         following = true
         setShowJump(false)
+        setReading(false)
+      } else {
+        if (viewport.scrollTop < top - 0.5) pause()
+        if (phone && !following) {
+          setShowJump(true)
+          // 先滚过工具行的高度再折叠，避免视口增高碰到底部后反复伸缩。
+          if (gap() > 64) setReading(true)
+        }
       }
-      else if (viewport.scrollTop < top - 0.5) pause()
       top = viewport.scrollTop
     }
     // 手动展开时即使本来贴底，也要保留正在看的提问。
     let readingFrame = 0
-    reading.current = () => {
+    pauseForPrompt.current = () => {
       pause()
       cancelAnimationFrame(readingFrame)
       readingFrame = requestAnimationFrame(onScroll)
@@ -100,6 +108,7 @@ export function useReplyScroll(ref: RefObject<HTMLDivElement | null>, enabled: b
       follow()
     }
     setShowJump(!following)
+    setReading(phone && gap() > 64)
     const resize = new ResizeObserver(follow)
     resize.observe(content)
     resize.observe(viewport)
@@ -109,7 +118,7 @@ export function useReplyScroll(ref: RefObject<HTMLDivElement | null>, enabled: b
     viewport.addEventListener('touchmove', pause, { passive: true })
     viewport.addEventListener('touchend', onScroll)
     return () => {
-      reading.current = null
+      pauseForPrompt.current = null
       cancelAnimationFrame(readingFrame)
       sync.current = null
       returning.current = null
@@ -122,15 +131,15 @@ export function useReplyScroll(ref: RefObject<HTMLDivElement | null>, enabled: b
       viewport.removeEventListener('touchmove', pause)
       viewport.removeEventListener('touchend', onScroll)
     }
-  }, [enabled, ref])
+  }, [enabled, ref, phone])
   useLayoutEffect(() => { sync.current?.() }, [enabled, firstId, lastId])
   const readPrompt = (prompt: HTMLElement) => {
-    reading.current?.()
+    pauseForPrompt.current?.()
     // 历史页不跟随实时回复，收起跨屏原文时同样需要把开头留在视口内。
     const viewport = ref.current
     if (!viewport) return
     const offset = prompt.getBoundingClientRect().top - viewport.getBoundingClientRect().top
     if (offset < 0) viewport.scrollTop += offset - 16
   }
-  return { showJump, readPrompt, resume: () => returning.current?.() }
+  return { showJump, reading, readPrompt, resume: () => returning.current?.() }
 }

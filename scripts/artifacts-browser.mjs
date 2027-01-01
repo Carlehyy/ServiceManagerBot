@@ -46,7 +46,7 @@ try {
   const startup = readFileSync(outbox, 'utf8')
   assert(startup.includes('你好！'), 'Missing fixture self-check')
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
-  const context = await browser.newContext({ viewport: { width: 1512, height: 930 } })
+  const context = await browser.newContext({ viewport: { width: 1512, height: 930 }, hasTouch: true })
   await context.route('**/*', (route) => (new URL(route.request().url()).origin === url ? route.continue() : route.abort()))
   const page = await context.newPage()
   const errors = []

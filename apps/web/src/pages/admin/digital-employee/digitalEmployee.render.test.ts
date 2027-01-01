@@ -71,6 +71,17 @@ describe('数字员工页面静态结构', () => {
     expect(picker('custom')).toContain('gpt-6.3-astra · custom')
   })
 
+  it('手机显示模型与档位，读屏和桌面仍能区分同名模型的服务商', () => {
+    const model = 'deepseek-official::deepseek-v4-pro'
+    const picker = (phone: boolean) => render(createElement(EmployeeCatalogContext.Provider, {
+      value: { state: { key: 'writer', started: 0, ids: [model],
+        choices: [{ id: model, provider: 'deepseek-official' }] }, refresh: noop },
+    }, createElement(ModelPicker, { agent: agents[0], model, phone, thought: 'high', disabled: false, onChange: async () => {} })))
+    expect(picker(true).replace(/<[^>]+>/g, '')).toBe('DeepSeek V4 Pro · 高')
+    expect(picker(true)).toContain('切换模型，当前 deepseek-official / DeepSeek V4 Pro · 高')
+    expect(picker(false).replace(/<[^>]+>/g, '')).toBe('deepseek-official / DeepSeek V4 Pro · 高')
+  })
+
   it('默认模型显示已保存档位，无显式选择时不把当前会话的设置当成默认值', () => {
     const html = (model?: string, thought?: string) => render(createElement(EmployeeCatalogContext.Provider, {
       value: { state: { key: 'writer', started: 0, ids: ['fast'], defaultModel: 'fast',

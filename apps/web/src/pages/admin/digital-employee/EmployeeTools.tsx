@@ -170,8 +170,9 @@ export function ModelPicker({ agent, model, disabled, onChange, thought, forDefa
   const choice = catalog?.choices?.find(c => c.id === selected)
   const depth = thought || (forDefaults || session ? undefined : choice?.thought?.current)
   const placeholder = catalog && !catalog.ids && !catalog.error ? '读取模型中…' : '选择模型'
+  const depthLabel = depth ? ' · ' + (depthLabels[depth] ?? depth) : ''
   const current = selected
-    ? choiceLabel(selected, choice?.provider) + (depth ? ' · ' + (depthLabels[depth] ?? depth) : '')
+    ? choiceLabel(selected, choice?.provider) + depthLabel
     : forDefaults ? '助手默认' : session ? '会话档位待确认' : placeholder
   const save = async (id: string, value: string) => {
     setSaving(true)
@@ -182,7 +183,11 @@ export function ModelPicker({ agent, model, disabled, onChange, thought, forDefa
       <Button type="button" id={forDefaults ? 'assistant-model' : undefined} variant={forDefaults ? 'outline' : island || phone ? 'ghost' : 'secondary'}
         size="sm" disabled={disabled || saving} aria-label={(forDefaults ? '默认模型，当前 ' : '切换模型，当前 ') + current}
         className={forDefaults ? 'w-full min-w-0 justify-between' : 'max-w-full'} title={current}>
-        <span className={forDefaults || island ? 'truncate' : 'max-w-[min(11rem,32vw)] truncate @min-[640px]:max-w-56'}>{current}</span><ChevronDown />
+        {phone && selected ? <>
+          <span className="truncate">{choiceLabel(selected, choice?.provider, false)}</span>
+          {depthLabel && <span className="max-w-20 shrink-0 truncate">{depthLabel}</span>}
+        </> : <span className={forDefaults || island ? 'truncate' : 'max-w-[min(11rem,32vw)] truncate @min-[640px]:max-w-56'}>{current}</span>}
+        <ChevronDown />
       </Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" collisionPadding={12}

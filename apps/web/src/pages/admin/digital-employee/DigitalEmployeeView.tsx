@@ -4,8 +4,9 @@ import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
 import { useReplyScroll } from './useReplyScroll'
 import { useMessageWindow } from './useMessageWindow'
 import { QuestionRail } from './QuestionRail'
-import { MobileChatMenu, MobileMessageMenu, MobilePrompt, MobileSession, type MobileMessage } from './MobileConversation'
+import { MobileChatMenu, MobileMessageMenu, MobileSession, useMobilePrompt, type MobileMessage } from './MobileConversation'
 import { island } from '@/lib/island'
+import { useShortViewport } from '../smart-routing/useNoticeActivity'
 import { ChatNoticeSlot, transcriptSpace, type NoticeTarget } from '../smart-routing/ChatNoticeSlot'
 import { type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation, formats } from './employeeExport'
@@ -223,7 +224,8 @@ function ChatMessageRow({ mobile, question, agent, locate, quote, branch, regene
   const shown = message.status === 'running' ? '' : message.text
   const elapsed = replyDuration(message.elapsedMs, !!mobile)
   const iconSize = mobile ? 'icon' : 'icon-xs'
-  const body = mobile ? quoted.body : <span className={agent ? employeeTone(agent) : undefined}><span className="employee-ink">{quoted.body}</span></span>
+  const prompt = useMobilePrompt(mine && parts.text ? mobile : undefined, quoted.body)
+  const body = mobile ? prompt.content : <span className={agent ? employeeTone(agent) : undefined}><span className="employee-ink">{quoted.body}</span></span>
   const showFooter = message.status !== 'running'
   const time = <time dateTime={new Date(message.createdAt * 1000).toISOString()}>{messageTime(message.createdAt)}</time>
   const showMenu = !!mobile && !!(branch || regenerate || (mine && quote))
@@ -241,7 +243,7 @@ function ChatMessageRow({ mobile, question, agent, locate, quote, branch, regene
             : <span key={path}>{path.split('/').at(-1)}</span>)}
           {parts.text && <Bubble variant={mobile ? 'secondary' : 'default'} align="end" className={mobile ? 'w-full max-w-full' : MESSAGE_WIDTH}><BubbleContent className={cn('whitespace-pre-wrap', mobile && 'w-full')}>
             <QuotedMessage value={quoted} locate={locate} />
-            {mobile ? <MobilePrompt {...mobile}>{body}</MobilePrompt> : body}
+            {body}
           </BubbleContent></Bubble>}
         </> : <>
           {answered.length > 0 && <AnsweredAsks asks={answered} />}
@@ -253,6 +255,7 @@ function ChatMessageRow({ mobile, question, agent, locate, quote, branch, regene
             agent={ownerAgent} cid={message.conversationId} mid={message.id} text={message.text} />}
         </>}
         <MessageFooter aria-hidden={!showFooter} className={cn('gap-1', mobile && 'flex-wrap', mobile && mine && 'w-full', !showFooter && (mobile ? 'hidden' : 'invisible'))}>
+          {prompt.action}
           {mine && mobile?.turnTime && <span className="employee-elapsed inline-flex flex-1 items-center whitespace-nowrap tabular-nums">
             用时 {mobile.turnTime}
           </span>}
@@ -571,7 +574,8 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   const { messages, askHistory } = windowed
   const messageAreaRef = useRef<HTMLDivElement>(null)
   const initialScrollAreaMeasurable = useInitialScrollAreaMeasurable(messageAreaRef, mobileChatOpen, !loading && !error)
-  const replyScroll = useReplyScroll(viewportRef, initialScrollAreaMeasurable && !loading && !error && !windowed.browsing, messages[0]?.id, messages.at(-1)?.id)
+  const replyScroll = useReplyScroll(viewportRef, initialScrollAreaMeasurable && !loading && !error && !windowed.browsing, messages[0]?.id, messages.at(-1)?.id, phone)
+  const shortViewport = useShortViewport(699)
   const focusHandledRef = useRef(false)
   const focusMovedWhileLoadingRef = useRef(false)
   const initialScrollPositionRef = useRef<'start' | 'end' | undefined>(undefined)
@@ -667,7 +671,9 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
     event.preventDefault()
     if (!canSend) return
     composerRef.current?.focus({ preventScroll: true })
-    if (windowed.browsing) windowed.latest()
+    // 回看实时页内的旧消息时也要跟到刚发送的提问，而不只是在翻过页时。
+    if (windowed.browsing || (phone && replyScroll.showJump)) windowed.latest()
+    if (phone) replyScroll.resume()
     onSend()
   }
   const onComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -803,7 +809,8 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   )
   const welcome = !island && showStarters && !conversation?.archived && !pollingError && !sendError && !queue.length
 
-  const previousPrompt = [...liveMessages].reverse().find(m => m.role === 'user')?.text
+  const latestQuestion = [...liveMessages].reverse().find(m => m.role === 'user')
+  const previousPrompt = latestQuestion?.text
   const compacting = active && previousPrompt === '/compact'
   const compact = useContext(EmployeeCatalogContext)?.state?.compact
   const compactDisabled = !!notice || composerLocked || sending || !conversation || !liveMessages.length || active || !!queue.length
@@ -834,10 +841,11 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
       onSync?.(!mirror)
     }}>{mirror ? '停止同步' : '同步桌面消息'}</Button>
   </div>
-  // 轻点时保留输入焦点，避免工具行先收起，抬手时按钮已移走。
-  const jumpButton = phone && (windowed.browsing || replyScroll.showJump) && !welcome &&
-    <Button type="button" variant="outline" size="icon-sm" aria-label="回到最新消息"
-      onMouseDown={event => event.preventDefault()} onClick={windowed.latest}><ArrowDown /></Button>
+  // 与提醒并排。没有提醒时放在输入栏开头，避免占用额外一行或与发送按钮相邻。
+  const reading = phone && !welcome && !loading && !error && (windowed.browsing || replyScroll.showJump)
+  const jumpButton = reading && <Button type="button" variant="outline" size="sm" aria-label="回到最新消息"
+    className="employee-latest shrink-0 rounded-full" onMouseDown={event => event.preventDefault()}
+    onClick={windowed.latest}><ArrowDown data-icon="inline-start" />最新</Button>
   const sendButton = desktopQueue ? <Button type="button" size="sm" disabled={!canQueue} onClick={() => onQueue?.('tail')}>
       <Send aria-hidden />排队发送
     </Button> : active ? <Button className="rounded-full" type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling || !!stopping} onClick={onCancel}>
@@ -962,6 +970,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
                     <MessageScrollerItem messageId={message.id} data-question={message.role === 'user' ? '' : undefined} data-history-id={message.id}
                       className={cn(positioningVisibility, windowed.hit === message.id && 'bg-accent ring-1 ring-ring [content-visibility:visible]')}>
                       <ChatMessageRow mobile={phone ? {
+                        older: message.id !== latestQuestion?.id,
                         readPrompt: replyScroll.readPrompt, target: windowed.hit === message.id ? jump : undefined,
                         conflict: failedTurn?.id === message.id, turnTime: mobileTurnTime(messages, index, anchorMessageId),
                       } : undefined} agent={agent} question={messages[index - 1]?.role === 'user' ? messages[index - 1]?.text : undefined}
@@ -997,7 +1006,9 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
         </MessageScrollerProvider>}
     </div>, contextEnabled && !welcome)}
 
-    {noticeSlot && <ChatNoticeSlot register={noticeSlot} welcome={welcome} className="mx-auto w-full max-w-3xl p-1" />}
+    {noticeSlot ? <ChatNoticeSlot register={noticeSlot} welcome={welcome} className="mx-auto w-full max-w-3xl p-1">
+      {jumpButton}
+    </ChatNoticeSlot> : readOnly && jumpButton}
     {conversation?.archived ? <div className="flex items-center justify-center gap-2 border-t p-3 text-sm">
       此会话已归档<Button size="sm" variant="outline" onClick={onRestore}>恢复会话</Button>
     </div> : readOnly && agent
@@ -1082,7 +1093,8 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
       </div>}
       <QuotedMessage value={quoted} locate={onLocate && quoted.id ? () => onLocate(quoted.id!) : undefined} remove={() => onDraftChange(withAttachments(quoted.body, parts.paths))} />
       <span id="employee-message-hint" className={offlineHint && quoted.body ? 'text-xs text-muted-foreground' : 'sr-only'}>{composerHint}</span>
-      <InputGroup data-fold-tools={phone && !draft && !active && !welcome && !uploading}>
+      <InputGroup data-fold-tools={phone && (shortViewport || windowed.browsing || replyScroll.reading)
+        && !draft && !active && !welcome && !uploading && !sending && !queue.length && !desktopQueue}>
         <InputGroupTextarea
           ref={composerRef}
           id="employee-message"
@@ -1102,6 +1114,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
           }}
           onKeyDown={onComposerKeyDown}
         />
+        {jumpButton}
         {/* 上传、菜单和输入框始终挂在同一位置，窄屏仅通过布局调整工具顺序。 */}
         <InputGroupAddon align="block-end" className={phone ? 'flex-wrap gap-1' : undefined}>
           {attachments}
@@ -1114,7 +1127,6 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
               {queueActions}
             </div>
             <div className="employee-submit flex shrink-0 items-center gap-1">
-              {jumpButton}
               {sendButton}
             </div>
           </> : <>
