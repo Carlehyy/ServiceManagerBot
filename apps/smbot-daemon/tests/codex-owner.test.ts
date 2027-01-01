@@ -547,9 +547,15 @@ it("status and confirmed compaction preserve the verified user chain across rest
   const t = setup(undefined, () => "sync", true)
   try {
     const first = t.start()
-    expect((await t.run({ ...first, text: "/status" })).text).toBe("status")
+    const empty = await t.run({ ...first, text: "/compact" })
+    expect(empty.error).toBe("compact_unavailable")
+    expect(empty.bound).not.toBe(true)
+    const status = await t.run({ ...first, text: "/status" })
+    expect(status.text, status.error).toBe("status")
+    expect(status.bound).not.toBe(true)
+    t.restart()
+    expect((await t.run(first)).text).toBe("ok")
     const next = { ...first, required: true }
-    expect((await t.run(next)).text).toBe("ok")
     expect((await t.run({ ...next, text: "/status" })).text).toBe("status")
     expect((await t.run({ ...next, text: "/compact" })).text).toContain("已压缩")
     t.restart()

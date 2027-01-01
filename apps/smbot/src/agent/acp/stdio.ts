@@ -14,7 +14,7 @@
  *
  * 同一连接同一时刻只允许一个在途操作；调用方负责超时（经 AbortSignal 传入）。
  */
-import { hasCodexAnswer, type FormNote } from "./codex-input.js"
+import { codexCommand, hasCodexAnswer, type FormNote } from "./codex-input.js"
 import { employeeMode, resolveModelId, safeModelProvider } from "./presets.js"
 import { sensitiveText, stepCollector, type EmployeeStep } from "./employee-steps.js"
 import { createHash, randomUUID } from "node:crypto"
@@ -1288,7 +1288,7 @@ export class AcpConnection {
     this.usage = undefined
     // Match CodexCommands.parseCommand on our single text block. Only these
     // commands leave the native user-input chain unchanged.
-    const command = this.preset === "codex" ? /^\/\s*(compact|status)(?:\s|$)/i.exec(text.trim())?.[1]?.toLowerCase() : undefined
+    const command = this.preset === "codex" ? codexCommand(text) : undefined
     const compact: CompactProgress | undefined = command === "compact" ? {} : undefined
     const { value, text: collected } = await this.request(
       METHOD_PROMPT,

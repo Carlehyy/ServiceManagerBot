@@ -18,7 +18,7 @@ import { registerEmployeeFiles } from "./employee-files.js"
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import type { AcpConnection, AcpElicitationRequest } from "../agent/acp/stdio.js"
 import { registerOpenBot, StopUnconfirmed, type EmployeeAgent } from "./openbot.js"
-import { codexFailure, emptyCodexAnswer, formNotes, hasCodexAnswer, OTHER_ANSWER } from "../agent/acp/codex-input.js"
+import { codexCommand, codexFailure, emptyCodexAnswer, formNotes, hasCodexAnswer, OTHER_ANSWER } from "../agent/acp/codex-input.js"
 import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
 import type { AdminDeps } from "./routes.js"
 import { DESKTOP_HANDOFF_MS, DigitalEmployeeStore, type EmployeeAsk, type EmployeeConversation, type EmployeeEvent, type EmployeeMessage } from "./digital-employee-store.js"
@@ -1055,12 +1055,19 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     target: NonNullable<ReturnType<EmployeeTurns["target"]>>, id: string, deadline: number, required: boolean) {
     const text = user.content
     const plan = employeeMode(target.preset) && planningRequest(text)
+    const prior = required ? [] : store.recentMessages(c.id, user.id, REPLAY_SCAN)
+    // Newest first. A read-only status and its output must not be copied
+    // into the first model prompt, even after several consecutive queries.
+    const history = target.preset === "codex" ? prior.filter((row, index) => {
+      const question = row.role === "assistant" ? prior[index + 1] : row
+      return question?.role !== "user" || codexCommand(question.content) !== "status"
+    }) : prior
     return {
       t: "turn.start" as const, id, scope: target.scope, deadline, cwd: target.cwd,
       model: target.model, thought: c.ownerId === agent.ownerId ? c.thought : undefined,
       preset: target.preset, required,
       ...(plan ? { planOnly: true as const, text: plan } : { text: withFiles(agent,c,text,text) }),
-      history: required ? "" : continuationPrefix(store.recentMessages(c.id,user.id,REPLAY_SCAN))?.prompt ?? "",
+      history: continuationPrefix(history)?.prompt ?? "",
     }
   }
 

@@ -12,6 +12,7 @@ import { chmodSync, existsSync } from "node:fs"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import type { DatabaseSync } from "node:sqlite"
+import { codexCommand } from "../../smbot/src/agent/acp/codex-input.js"
 import { AcpConnection, AcpError, ACP_ERROR, type AcpTransportSink } from "../../smbot/src/agent/acp/stdio.js"
 import { DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { EMPLOYEE_IDLE_MS, TURN_RECOVERY_MS, TURN_LEASE_MS, nativeTurnScope, turnSelection, type SessionCheck, type SessionState, type TurnCommand, type TurnStart, type TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
@@ -872,6 +873,7 @@ export class TurnRunner {
     let collision: string | undefined
     let delegated = false
     let submitted = false
+    let transientStatus = false
     let linked = false
     let previous: SessionHead | undefined
     let next: SessionHead | null | undefined
@@ -884,18 +886,21 @@ export class TurnRunner {
       }
       if (frame.recoverable) {
         const native = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
-        if (!state.bound || typeof native !== "string") throw new AcpError("session_restore_failed")
+        // A read-only first query still needs the execution fence, but its
+        // ephemeral session must never replace a durable native binding.
+        const session = transientStatus && !native ? job.session : state.bound ? native : undefined
+        if (typeof session !== "string") throw new AcpError("session_restore_failed")
         this.journal.transaction(() => {
           if (this.options.worker) {
             const row = this.hosts.row(id)
             if (!row?.online || row.digest !== this.workerDigest || row.stop || !this.options.worker.paired() || Math.abs(Date.now() - row.pulse) > staleHost)
               throw new AcpError(ACP_ERROR.ABORTED)
           }
-          this.journal.submit(frame,native,proof)
+          this.journal.submit(frame,session,proof)
           if (this.options.worker) this.hosts.health.note(id,"submitted")
         })
       }
-      if (linked) {
+      if (linked && !transientStatus) {
         if (!state.bound || !bound) throw new AcpError("session_restore_failed")
         this.control.submit(scope, bound, id, previous)
       }
@@ -979,6 +984,13 @@ export class TurnRunner {
       const autonomous = this.employeeTurn(frame, owner)
       const mode = this.mode(frame.preset)
       const native = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
+      // Codex persists a new thread only on its first real turn. A local
+      // /status can answer on a fresh connection but creates no reloadable ID.
+      if (!native && !frame.required && frame.preset === "codex") {
+        const command = codexCommand(frame.text)
+        if (command === "compact") throw new AcpError("compact_unavailable")
+        transientStatus = command === "status"
+      }
       const pinned = frame.preset === "codex" && native &&
         this.db.prepare("SELECT 1 FROM codex_owner_scopes WHERE scope=?").get(scope)
       if (pinned && !checkCodexOwner(this.db, this.options, frame)) throw new AcpError("codex_mode_unavailable")
@@ -1054,7 +1066,7 @@ export class TurnRunner {
         if ((frame.required && !native) || (policy !== "optional" && !connection.supportsLoad))
           throw new AcpError("session_restore_failed")
         const bind = (session: string) => {
-          if (!connection.supportsLoad || signal.aborted || this.closed) return
+          if (transientStatus || !connection.supportsLoad || signal.aborted || this.closed) return
           this.db.exec("BEGIN IMMEDIATE")
           try {
             if(this.workerDigest) this.hosts.owns(id,this.workerDigest)
@@ -1106,12 +1118,12 @@ export class TurnRunner {
             }
           }
         }
-        if (!native) history = frame.history
+        if (!native && !transientStatus) history = frame.history
         restoring = false
       }
       signal.throwIfAborted()
-      if (linked && frame.preset === "codex" && personal()) this.settings.remember(scope)
-      if (!autonomous && frame.preset === "codex" && checkCodexOwner(this.db, this.options, frame)) {
+      if (linked && !transientStatus && frame.preset === "codex" && personal()) this.settings.remember(scope)
+      if (!autonomous && !transientStatus && frame.preset === "codex" && checkCodexOwner(this.db, this.options, frame)) {
         await connection.setCodexFullAccess(job.session, signal)
         signal.throwIfAborted()
         checkCodexOwner(this.db, this.options, frame)
@@ -1142,7 +1154,7 @@ export class TurnRunner {
       if (linked && nativeMode?.cursor && event !== nativeMode.cursor(job.session)) throw changed()
       const source = frame.preset === "zcode"
         ? this.db.prepare("SELECT backend FROM zcode_backends WHERE scope=?").get(scope)?.backend : job.session
-      const proof = typeof source === "string" && frame.recoverable && owner && root && !linked && !frame.planOnly && frame.text !== "/compact"
+      const proof = typeof source === "string" && frame.recoverable && owner && root && !linked && !frame.planOnly && !transientStatus && frame.text !== "/compact"
         ? captureNative(root,frame.preset,source,frame.cwd,history + frame.text,nativeMode?.offset?.(),!native) : undefined
       submit(proof)
       const result = await connection.prompt(job.session, history + frame.text, signal, {
@@ -1188,7 +1200,7 @@ export class TurnRunner {
       connector.validate?.(result.text)
       observer?.check()
       signal.throwIfAborted()
-      if (linked) {
+      if (linked && !transientStatus) {
         if (connector.desktop === "writer" && !(await this.writerConnected())) throw new AcpError("desktop_interrupted")
         signal.throwIfAborted()
         const after = nativeMode?.cursor?.(job.session)
@@ -1203,7 +1215,7 @@ export class TurnRunner {
       state.status = "complete"
       if (state.bound && !native && frame.preset === "deepseek" && linked && personal() && this.live)
         connection.onClose(() => { if (!this.closed && personal()) this.live?.announce(scope, frame.cwd) })
-      if (!autonomous && !state.bound && connection.alive && this.idle.size < 8 && this.size < this.options.capacity() - 1)
+      if (!autonomous && !transientStatus && !state.bound && connection.alive && this.idle.size < 8 && this.size < this.options.capacity() - 1)
         this.idle.set(scope, { owner, connection, session: job.session, model: frame.model, expires: Date.now() + 30 * 60_000 })
     } catch (error) {
       const code = error instanceof AcpError ? error.code : "failed"
@@ -1271,7 +1283,7 @@ export class TurnRunner {
       this.jobs.delete(id)
       state.ask = undefined
       if (this.closed || job.cancelled) return
-      if (linked && submitted && state.status === "complete") {
+      if (linked && !transientStatus && submitted && state.status === "complete") {
         try {
           if (signal.aborted || next === undefined) throw new AcpError("desktop_unconfirmed")
           this.control.confirm(scope, bound, id, next, () => {
