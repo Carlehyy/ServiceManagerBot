@@ -183,10 +183,9 @@ export function ModelPicker({ agent, model, disabled, onChange, thought, forDefa
       <Button type="button" id={forDefaults ? 'assistant-model' : undefined} variant={forDefaults ? 'outline' : island || phone ? 'ghost' : 'secondary'}
         size="sm" disabled={disabled || saving} aria-label={(forDefaults ? '默认模型，当前 ' : '切换模型，当前 ') + current}
         className={forDefaults ? 'w-full min-w-0 justify-between' : 'max-w-full'} title={current}>
-        {phone && selected ? <>
-          <span className="truncate">{choiceLabel(selected, choice?.provider, false)}</span>
-          {depthLabel && <span className="max-w-20 shrink-0 truncate">{depthLabel}</span>}
-        </> : <span className={forDefaults || island ? 'truncate' : 'max-w-[min(11rem,32vw)] truncate @min-[640px]:max-w-56'}>{current}</span>}
+        <span className={forDefaults || island || phone ? 'truncate' : 'max-w-[min(11rem,32vw)] truncate @min-[640px]:max-w-56'}>
+          {phone && selected ? choiceLabel(selected, choice?.provider, false) : current}
+        </span>
         <ChevronDown />
       </Button>
     </DropdownMenuTrigger>

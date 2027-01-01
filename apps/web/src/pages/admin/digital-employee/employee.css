@@ -275,18 +275,14 @@
 }
 .employee-desk [data-mobile-chat] #employee-message::placeholder { font-size: .9375rem; text-overflow: ellipsis; }
 .employee-edit-tools { color: var(--foreground); flex-basis: 9rem; }
-/* 把按钮两边的留白让给型号和思考档位。图标按钮仍至少占一行工具的高度。 */
+/* 窄屏优先为型号留出空间。 */
 .employee-edit-tools button[data-size="sm"] {
   min-width: 1.75rem;
   padding-inline: .25rem;
   gap: .125rem;
 }
-.employee-edit-tools:has([aria-label="发送方式"]) .employee-quick-label { display: none; }
 .employee-submit { margin-inline-start: auto; }
 .employee-submit [aria-label="发送"][aria-disabled="true"] { background: var(--foreground); color: var(--card); opacity: .5; }
-@container (width < 23rem) {
-  .employee-quick-label { display: none; }
-}
 @container (width < 20rem) {
   [data-mobile-chat] [data-slot="input-group-addon"]:has(.employee-edit-tools) {
     padding-inline: .25rem;

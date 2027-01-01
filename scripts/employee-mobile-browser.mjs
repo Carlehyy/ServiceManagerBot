@@ -29,6 +29,14 @@ export async function verifyMobileReading({ outbox, page, chat, button, click, d
     assert.equal(await viewport.evaluate(el => el.scrollWidth), width)
   }
 
+  const quick = button('快捷内容', chat)
+  assert.equal(await quick.innerText(), '')
+  assert(await quick.locator('svg').isVisible())
+  await quick.tap()
+  await page.getByRole('menuitem', { name: '快捷内容设置' }).waitFor()
+  await page.keyboard.press('Escape')
+  await page.getByRole('menu').waitFor({ state: 'hidden' })
+
   // Pause following, then expand without moving the start of the prompt.
   await page.setViewportSize({ width: 390, height: 560 })
   await draft.focus()
@@ -95,6 +103,7 @@ export async function verifyMobileReading({ outbox, page, chat, button, click, d
   const model = chat.getByRole('button', { name: /切换模型，当前 .*DeepSeek V4 Pro · 高/ })
   const label = model.getByText('DeepSeek V4 Pro', { exact: true })
   await label.waitFor()
+  assert.equal(await model.innerText(), 'DeepSeek V4 Pro')
   for (const width of [400, 390, 360, 320]) {
     await page.setViewportSize({ width, height: 729 })
     await page.waitForFunction(w => document.querySelector('[aria-label="聊天消息"]')?.clientWidth === w, width)

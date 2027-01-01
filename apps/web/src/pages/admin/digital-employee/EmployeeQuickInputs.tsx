@@ -67,9 +67,9 @@ export function EmployeeQuickInputs({ username, disabled, onInsert, phone }: {
           if (event.button === 0 && !event.ctrlKey) event.preventDefault()
         }}
         onClick={event => { if (!event.ctrlKey) changeMenu(!open) }}>
-        <Button ref={trigger} type="button" variant={island || phone ? 'ghost' : 'outline'} size={phone ? 'sm' : 'icon-sm'} disabled={disabled}
+        <Button ref={trigger} type="button" variant={island || phone ? 'ghost' : 'outline'} size={phone ? 'icon' : 'icon-sm'} disabled={disabled}
           className={phone ? 'text-primary' : undefined} aria-label="快捷内容" title="快捷内容">
-          <Zap aria-hidden />{phone && <span className="employee-quick-label">快捷输入</span>}
+          <Zap aria-hidden />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" className="w-72 max-w-[calc(100vw-2rem)]" onCloseAutoFocus={closeMenu}>
