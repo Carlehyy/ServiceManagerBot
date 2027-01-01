@@ -32,6 +32,21 @@ it("只同步原始文字和终稿，核对同轮多题、可选答案与回执�
   ]) await expect(check(...items)).rejects.toThrow()
 })
 
+it("空摘要只接受完整记录确认的独立压缩，保留最新轮次和原输入摘要", async () => {
+  const head = nextHead("hi", "")
+  const check = (type: string) => desktopHistory({
+    close() {},
+    async call(_, params) {
+      return { data: [
+        { id: "two", status: "completed", items: params.itemsView === "full" ? [{ type }] : [] },
+        { id: "one", status: "completed", items: [{ type: "userMessage", content: [{ type: "text", text: "hi" }] }] },
+      ] }
+    },
+  }, "thread", head)
+  expect(await check("contextCompaction")).toMatchObject({ latest: "two", chain: head.chain })
+  await expect(check("commandExecution")).rejects.toThrow()
+})
+
 function fixture() {
   const threadId = randomUUID(), id = randomUUID(), queuedId = randomUUID()
   const frame: TurnStart = {

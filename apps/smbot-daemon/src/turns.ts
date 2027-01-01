@@ -589,7 +589,7 @@ export class TurnRunner {
       this.save(result,false)
       return result.status === "complete"
     }
-    if (raw?.next) this.control.confirm(scope,binding,id,raw.next,save)
+    if (raw?.next || (e.preset === "codex" && raw?.next === null)) this.control.confirm(scope,binding,id,raw.next,save)
     else if (this.background(scope)) this.journal.transaction(save)
     else return false
     Object.assign(state,result)
@@ -722,6 +722,7 @@ export class TurnRunner {
         job.session &&
         job.connection?.answerElicitation(frame.requestId, { action: "accept", content: frame.content }, job.session) === "ok"
       ) {
+        if (job.state.ask.codexAsync) job.state.answeredRequestId = frame.requestId
         job.state.ask = undefined
         job.activity?.()
         this.save(job.state)
@@ -871,7 +872,7 @@ export class TurnRunner {
     let submitted = false
     let linked = false
     let previous: SessionHead | undefined
-    let next: SessionHead | undefined
+    let next: SessionHead | null | undefined
     let bound = ""
     let event: string | undefined
     const submit = (proof?: string) => {
@@ -1159,9 +1160,13 @@ export class TurnRunner {
           state.denials = (state.denials ?? 0) + 1
           progress()
         },
-        onElicitation: ({ id, message, fields }) => {
+        onDroppedAnswer: () => {
+          state.droppedAnswer = true
+          this.save(state)
+        },
+        onElicitation: ({ id, message, fields, codexAsync }) => {
           job.activity?.()
-          state.ask = { id, message, fields }
+          state.ask = { id, message, fields, codexAsync }
           this.save(state)
         },
       })
@@ -1180,7 +1185,10 @@ export class TurnRunner {
         signal.throwIfAborted()
         const after = nativeMode?.cursor?.(job.session)
         if (event !== undefined && (!after || event === after)) throw new AcpError("desktop_unconfirmed")
-        next = after ? { digest: digestText(history + frame.text), client: null, event: after }
+        // null is an explicitly verified empty head (e.g. /status as the
+        // first command). undefined still means the outcome is uncertain.
+        next = result.unchangedInput && !history && !after ? previous ?? null
+          : after ? { digest: digestText(history + frame.text), client: null, event: after }
           : nextHead(history + frame.text, previous?.chain ?? connection.replayedHistory)
       }
       state.text = result.text + (result.stopReason === "max_tokens" ? "\n\n（已达到回复长度上限，可发送“继续”）" : "")
@@ -1257,7 +1265,7 @@ export class TurnRunner {
       if (this.closed || job.cancelled) return
       if (linked && submitted && state.status === "complete") {
         try {
-          if (signal.aborted || !next) throw new AcpError("desktop_unconfirmed")
+          if (signal.aborted || next === undefined) throw new AcpError("desktop_unconfirmed")
           this.control.confirm(scope, bound, id, next, () => {
             this.save(state, false)
             return state.status === "complete"

@@ -40,7 +40,7 @@ export function AskForm({ ask, busy, error, onSubmit }: {
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (busy) return
-    const nextErrors = employeeAskFieldErrors(ask.questions, drafts)
+    const nextErrors = employeeAskFieldErrors(ask.questions, drafts, ask.codexAsync)
     setFieldErrors(nextErrors)
     const invalidTarget = resolveAskInvalidFocusTarget(ask.questions, nextErrors, id)
     if (invalidTarget) {
@@ -57,7 +57,9 @@ export function AskForm({ ask, busy, error, onSubmit }: {
       <h3 className="text-sm font-medium">需要补充信息</h3>
       {/* 助手随提问附带的说明原样保留，但作为次要文字：不少助手在这里写的是一句固定的英文提示。 */}
       {ask.message && <p className="text-sm whitespace-pre-wrap break-words text-muted-foreground">{ask.message}</p>}
-      <p className="text-sm text-muted-foreground">回答以下 {ask.questions.filter((_, index) => employeeCompanionOf(ask.questions, index) === null).length} 个问题后，助手会继续当前任务</p>
+      <p className="text-sm text-muted-foreground">{ask.codexAsync
+        ? '助手仍在工作。可只回答部分问题，请在本轮结束前提交。'
+        : `回答以下 ${ask.questions.filter((_, index) => employeeCompanionOf(ask.questions, index) === null).length} 个问题后，助手会继续当前任务`}</p>
     </div>
     {ask.questions.length === 0 ? <Alert variant="warning">
       <AlertTitle>问题内容为空</AlertTitle>

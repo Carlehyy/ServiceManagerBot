@@ -397,7 +397,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       } else if (event.type === 'ask') {
         if (selectionRef.current.conversationId !== id) continue
         const ask = event.ask
-        if (ask.status === 'answered') {
+        if (ask.status && ask.status !== 'pending') {
           setAsks(current => current.filter(item => item.id !== ask.id))
           setAskHistory(current => upsertEmployeeAsk(current, ask))
         } else setAsks(current => current.some(item => item.id === ask.id) ? current : [...current, ask])
@@ -684,9 +684,10 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       await answerDigitalEmployeeAsk(id, ask.id, answers)
       if (selectionRef.current.conversationId === id) {
         setAsks(current => current.filter(item => item.id !== ask.id))
-        setAskHistory(current => upsertEmployeeAsk(current, { ...ask, status: 'answered', answers }))
+        // Delivery can advance before HTTP returns. Never overwrite a newer event.
+        if (!ask.codexAsync) setAskHistory(current => upsertEmployeeAsk(current, { ...ask, status: 'answered', answers }))
       }
-      updateConversationStatus(id, 'running')
+      if (!ask.codexAsync) updateConversationStatus(id, 'running')
     } catch (reason: unknown) {
       if (selectionRef.current.conversationId === id) {
         setAskError({ askId: ask.id, message: digitalEmployeeErrorMessage(reason, '回答提交失败，请稍后重试') })

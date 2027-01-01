@@ -38,7 +38,7 @@ type PromptScript = (context: {
   sessionId: string
   text: string
   signal: AbortSignal
-  ask: (request: { id: number | string; message: string; fields: AcpElicitationField[] }) => void
+  ask: (request: { id: number | string; message: string; fields: AcpElicitationField[]; codexAsync?: true }) => void
   /** 模拟 agent 陆续输出正文：参数是到目前为止的完整正文。 */
   emitText: (text: string) => void
 }) => Promise<{ text: string; stopReason: string }>
@@ -62,7 +62,7 @@ class FakeConnection {
     return this.script({
       sessionId, text, signal,
       emitText: partial => options?.onText?.(partial),
-      ask: request => options?.onElicitation?.({ id: request.id, sessionId, message: request.message, fields: request.fields }),
+      ask: request => options?.onElicitation?.({ ...request, sessionId }),
     })
   }
   answerElicitation(id: number | string, answer: AcpElicitationAnswer, sessionId?: string): "ok" | "unknown" | "invalid" {
@@ -869,6 +869,37 @@ describe("数字员工路由：发送与事件", () => {
 })
 
 describe("数字员工路由：ASK 回答", () => {
+  it("Codex 异步表拒绝空答和占位，允许部分补答，投递失败可复核", async () => {
+    const connection = new FakeConnection()
+    let release!: () => void
+    connection.script = async ({ ask }) => {
+      ask({ id: 42, codexAsync: true, message: "请选择", fields: [
+        { name: "question_0", type: "string", required: false,
+          options: ["周六", "None of the above"].map(value => ({ value, title: value })) },
+        { name: "question_0_note", type: "string", required: false },
+        { name: "question_1", type: "string", required: false },
+      ] })
+      await new Promise<void>(resolve => { release = resolve })
+      return { text: "结束", stopReason: "end_turn" }
+    }
+    const f = await start({ connection })
+    try {
+      const id = await f.createConversation()
+      const url = CONVERSATIONS + "/" + id
+      await f.post(url + "/messages", { clientMessageId: "async-qa-date", text: "日期" })
+      await vi.waitFor(() => expect(f.store.pendingAsks(id)).toHaveLength(1))
+      const ask = f.store.pendingAsks(id)[0]!
+      const post = (answers: string[][]) => f.post(url + "/asks/" + ask.id + "/answer", { answers })
+      for (const empty of [[[], [], []], [["None of the above"], ["  "], []], [[], [], ["user_note: "]]])
+        expect((await post(empty)).statusCode).toBe(400)
+      expect(connection.answers).toHaveLength(0)
+      expect((await post([[], ["周三"], []])).statusCode).toBe(200)
+      expect(f.store.getAsk(ask.id, id)?.status).toBe("submitted")
+      f.store.droppedAnswer(id, ask.messageId)
+      expect(f.store.getAsk(ask.id, id)).toMatchObject({ status: "failed", answers: [[], ["周三"], []] })
+    } finally { release?.(); await f.close() }
+  })
+
   /** 开一轮运行并让助手提出两个数值问题，返回提交回答的函数。 */
   async function askNumbers(connection: FakeConnection) {
     let asked!: () => void

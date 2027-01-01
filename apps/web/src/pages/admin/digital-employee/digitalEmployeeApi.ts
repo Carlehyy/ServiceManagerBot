@@ -104,7 +104,8 @@ export interface DigitalEmployeeAsk {
   questions: DigitalEmployeeAskQuestion[]
   /** 所属的助手消息；已回答的提问按它归到聊天记录里对应的那条回复前。 */
   messageId?: string
-  status?: 'pending' | 'answered' | 'cancelled'
+  codexAsync?: boolean
+  status?: 'pending' | 'answered' | 'cancelled' | 'sending' | 'submitted' | 'failed' | 'unconfirmed'
   createdAt?: number
   /** 用户提交的回答，与问题列表逐题对应。 */
   answers?: string[][]

@@ -38,6 +38,7 @@ if(method==="_session/unarchive"){
 if(method==="session/new")return result({sessionId:require("crypto").randomUUID(),configOptions:[mode("agent"),depth]})
 if(method==="session/set_title")return result({title:p.title})
 if(method==="session/load"){
+ send({method:"session/update",params:{sessionId:p.sessionId,update:{sessionUpdate:"available_commands_update",availableCommands:[{name:"compact"}]}}})
  if(exists("archived"))return send({id,error:{code:-32600,message:"unavailable",
   data:{reason:index&&!exists("missing")?"archived":"not_found",sessionId:exists("wrong-id")?"other":p.sessionId}}})
  const replay=text=>{for(const [sessionUpdate,chunk] of [["user_message_chunk",text.slice(0,1)],["user_message_chunk",text.slice(1)],["agent_message_chunk","ok"]])
@@ -52,6 +53,16 @@ if(method==="session/set_config_option"&&p.configId==="effort")
  return result({configOptions:[{...depth,currentValue:exists("wrong-depth")?"max":p.value}]})
 if(method==="session/set_config_option")return result({configOptions:[mode(exists("wrong")?"agent":p.value),depth]})
 if(method==="session/prompt"){
+ const update=u=>send({method:"session/update",params:{sessionId:p.sessionId,update:u}})
+ if(p.prompt[0].text==="/status"){
+  update({sessionUpdate:"agent_message_chunk",content:{type:"text",text:"status"}})
+  return result({stopReason:"end_turn"})
+ }
+ if(p.prompt[0].text==="/compact"){
+  update({sessionUpdate:"tool_call",toolCallId:"id1",title:"Compact conversation",kind:"think",status:"in_progress"})
+  update({sessionUpdate:"tool_call_update",toolCallId:exists("mismatch")?"id2":"id1",status:"completed"})
+  return result({stopReason:"end_turn"})
+ }
  const history=exists(p.sessionId)?JSON.parse(fs.readFileSync(p.sessionId)):[]
  fs.writeFileSync(p.sessionId,JSON.stringify([...history,p.prompt[0].text]))
  if(exists("dropped"))return process.exit(1)
@@ -531,6 +542,23 @@ it("原桌面离线时不启动，恢复后人工改写历史不会发出第二�
     expect(t.calls().filter(c => c.method === "session/prompt")).toHaveLength(1)
   } finally { await t.done() }
 })
+
+it("status and confirmed compaction preserve the verified user chain across restart", async () => {
+  const t = setup(undefined, () => "sync", true)
+  try {
+    const first = t.start()
+    expect((await t.run({ ...first, text: "/status" })).text).toBe("status")
+    const next = { ...first, required: true }
+    expect((await t.run(next)).text).toBe("ok")
+    expect((await t.run({ ...next, text: "/status" })).text).toBe("status")
+    expect((await t.run({ ...next, text: "/compact" })).text).toContain("已压缩")
+    t.restart()
+    expect((await t.run({ ...next, text: "after" })).text).toBe("ok")
+    writeFileSync(join(t.home, "mismatch"), "")
+    expect((await t.run({ ...next, text: "/compact" })).error).toBe("desktop_unconfirmed")
+    expect((await t.run(next)).error).toBe("desktop_unconfirmed")
+  } finally { await t.done() }
+}, 15000)
 
 it.each(["repeat", "silent"])("rejects %s replay permanently even after reconnect", async kind => {
   const t = setup(undefined, () => "sync")

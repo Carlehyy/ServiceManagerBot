@@ -34,7 +34,7 @@ import { AskForm } from './AskForm'
 import { EmployeeAvatar, EmployeeContactAvatar, employeeTone } from './EmployeeAvatar'
 import { isImage, MessageFile } from './MessageFile'
 import type { DigitalEmployeeAgent, DigitalEmployeeAsk, DigitalEmployeeConversation, DigitalEmployeeMessage } from './digitalEmployeeApi'
-import { CONVERSATION_STATUS_LABELS, EMPLOYEE_INTERRUPT_NOTICES, EMPLOYEE_STOP_UNKNOWN, conversationStatusVariant, employeeAnsweredEntries, isConversationActive, retryablePrompt } from './digitalEmployeeFlow'
+import { CONVERSATION_STATUS_LABELS, EMPLOYEE_INTERRUPT_NOTICES, EMPLOYEE_STOP_UNKNOWN, conversationStatusVariant, employeeAnsweredEntries, employeeAskStatus, isConversationActive, retryablePrompt } from './digitalEmployeeFlow'
 import { employeeAgentBlock, employeeAgentBlockText, type EmployeeAgentBlock } from './employeeRoster'
 import { displayDeliveryText, insertEmployeeQuickInput, splitAttachments, splitQuote, withAttachments } from './employeeAttachments'
 import { AttachFiles, ModelPicker, fileUrl } from './EmployeeTools'
@@ -102,15 +102,15 @@ function RetryAlert({ title, error, busy, onRetry }: { title: string; error: str
 
 /** 聊天记录里已经回答过的提问：每题一行，保留用户当时填写的答案（口径与「复制对话」共用）。 */
 function AnsweredAsks({ asks }: { asks: DigitalEmployeeAsk[] }) {
-  return <div className="flex flex-col gap-1.5 border-l-2 border-border pl-3" aria-label="已回答的提问">
-    <p className="text-sm font-medium text-foreground">已回答助手的提问</p>
+  return <>{asks.map(ask => <div key={ask.id} className="flex flex-col gap-1.5 border-l-2 border-border pl-3" aria-label={employeeAskStatus(ask)}>
+    <p className="text-sm font-medium text-foreground">{employeeAskStatus(ask)}</p>
     <ul className="flex flex-col gap-1 text-sm">
-      {employeeAnsweredEntries(asks).map(entry => <li key={`${entry.askId}-${entry.index}`} className="flex flex-col gap-0.5">
+      {employeeAnsweredEntries([ask]).map(entry => <li key={`${entry.askId}-${entry.index}`} className="flex flex-col gap-0.5">
         <span className="text-muted-foreground">{entry.label}</span>
-        <span className="whitespace-pre-wrap break-words text-foreground">{entry.answer}</span>
+        {!!ask.answers?.length && <span className="whitespace-pre-wrap break-words text-foreground">{entry.answer}</span>}
       </li>)}
     </ul>
-  </div>
+  </div>)}</>
 }
 
 /** 等待助手输出时的状态行：显示已等待时长；等得较久时说明可能需要几分钟，并提醒可以停止。 */

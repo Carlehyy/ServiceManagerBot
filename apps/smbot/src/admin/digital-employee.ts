@@ -18,6 +18,7 @@ import { registerEmployeeFiles } from "./employee-files.js"
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import type { AcpConnection, AcpElicitationRequest } from "../agent/acp/stdio.js"
 import { registerOpenBot, StopUnconfirmed, type EmployeeAgent } from "./openbot.js"
+import { emptyCodexAnswer, hasCodexAnswer, OTHER_ANSWER } from "../agent/acp/codex-input.js"
 import { AcpError, ACP_ERROR } from "../agent/acp/stdio.js"
 import type { AdminDeps } from "./routes.js"
 import { DESKTOP_HANDOFF_MS, DigitalEmployeeStore, type EmployeeAsk, type EmployeeConversation, type EmployeeEvent, type EmployeeMessage } from "./digital-employee-store.js"
@@ -903,7 +904,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       ...(page && { hasOlder: page.hasOlder, hasNewer: page.hasNewer }),
       notice: activeRuns.get(id)?.notice, queue: store.queue(id), messages: (page?.messages ?? store.messages(id)).map(publicMessage),
       asks: asks.filter(ask => ask.status === "pending").map(publicAsk),
-      askHistory: asks.filter(ask => ask.status === "answered").map(publicAsk),
+      askHistory: asks.filter(ask => ask.status !== "pending" && (ask.status !== "cancelled" || asRecord(ask.payload)?.codexAsync)).map(publicAsk),
       status, lastEventId: store.latestEventId(id),
     }
   })
@@ -1174,8 +1175,10 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         if (value) content[field.name] = value
       }
     }
+    const codexAsync = asRecord(ask.payload)?.codexAsync === true
+    if (codexAsync && !hasCodexAnswer(content)) return reply.code(400).send({ ok: false, error: emptyCodexAnswer })
     if (active.managed) {
-      if (!runtime.turns?.answer(active.replyId, ask.id, pending.requestId, content, body.answers as string[][]))
+      if (!runtime.turns?.answer(active.replyId, ask.id, pending.requestId, content, body.answers as string[][], codexAsync))
         return reply.code(409).send({ ok: false, error: "问题已结束或回答未能提交" })
       active.asks.delete(ask.id)
       return { ok: true }
@@ -1195,7 +1198,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (outcome !== "ok") return reply.code(409).send({ ok: false, error: "问题已结束或回答未能提交" })
     }
     // ASK 置为已回答、会话回到运行中与状态事件由 store 在一个事务里写入。
-    store.answerAsk(scope.conversation.id, ask.id, body.answers as string[][])
+    store.answerAsk(scope.conversation.id, ask.id, body.answers as string[][], undefined, codexAsync ? "submitted" : "answered")
     active.asks.delete(ask.id)
     return { ok: true }
   })
@@ -1338,11 +1341,12 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       if (!guard) promptText = withFiles(agent, conversation, text, promptText)
       const result = await connection.prompt(sessionId, promptText, signal, {
         finalOnly: !guard,
+        onDroppedAnswer: () => store.droppedAnswer(conversation.id, message.id),
         onElicitation: (request: AcpElicitationRequest) => {
           if (guard) { active.controller.abort(); return }
           // 问题记录、ask 事件与「等待输入」的会话状态由 store 在一个事务里写入。
           // 写入失败时这里抛出，连接层会把这次提问按取消处理，本轮照常继续或收尾。
-          const ask = store.recordAsk(conversation.id, message.id, request.id, { message: request.message, fields: request.fields })
+          const ask = store.recordAsk(conversation.id, message.id, request.id, { message: request.message, fields: request.fields, codexAsync: request.codexAsync })
           active.asks.set(ask.id, { requestId: request.id, sessionId: request.sessionId })
         },
       })
@@ -1568,6 +1572,7 @@ function publicAsk(ask: EmployeeAsk) {
     id: ask.id,
     messageId: ask.messageId,
     status: ask.status,
+    codexAsync: payload?.codexAsync === true || undefined,
     answers: ask.answers,
     createdAt: ask.createdAt,
     message: typeof payload?.message === "string" ? payload.message : undefined,
@@ -1575,7 +1580,7 @@ function publicAsk(ask: EmployeeAsk) {
       id: field.name, label: field.title || field.name, description: field.description, required: field.required ?? false,
       type: field.type === "array" ? "string" : field.type,
       multiSelect: field.type === "array",
-      options: field.options?.map(option => ({ value: option.value, label: option.title, description: option.description })),
+      options: field.options?.filter(option => !payload?.codexAsync || option.value !== OTHER_ANSWER).map(option => ({ value: option.value, label: option.title, description: option.description })),
       minLength: field.minLength, maxLength: field.maxLength, minimum: field.minimum, maximum: field.maximum,
       minItems: field.minItems, maxItems: field.maxItems,
     })),

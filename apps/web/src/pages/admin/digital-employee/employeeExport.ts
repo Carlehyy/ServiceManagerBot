@@ -24,7 +24,7 @@ export async function exportConversation(id: string, format: Format = 'json') {
     if (format === 'json') blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' })
     else {
       const blocks = transcriptEntries(conversation, { name: conversation.agentName }, messages,
-        asks.filter(ask => ask.status === 'answered'))
+        asks.filter(ask => ask.status === 'answered' || ask.status === 'submitted'))
       if (!blocks.length) blocks.push({ text: '# ' + title })
       if (format === 'docx' || format === 'xlsx')
         blob = await (await import('@/components/office/documents')).transcriptOffice(format, title, blocks)

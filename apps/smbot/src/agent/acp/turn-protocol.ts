@@ -140,8 +140,10 @@ export const turnState = z.object({
   selection: turnSelection.optional(),
   desktop: z.literal(true).optional(),
   denials: seq.optional(),
+  answeredRequestId: requestId.optional(),
+  droppedAnswer: z.literal(true).optional(),
   ask: z
-    .object({ id: requestId, message: z.string().max(2000), fields: z.array(field).max(ACP_ELICITATION_MAX_FIELDS) })
+    .object({ id: requestId, codexAsync: z.literal(true).optional(), message: z.string().max(2000), fields: z.array(field).max(ACP_ELICITATION_MAX_FIELDS) })
     .optional(),
 }).refine(state => !state.recovery || (!!state.generation && state.status === "running" && !state.stop && !state.ask &&
   (state.recovery === "ready" ? !!state.queued && !state.text : !state.queued)))

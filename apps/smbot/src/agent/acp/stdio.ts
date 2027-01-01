@@ -14,6 +14,7 @@
  *
  * 同一连接同一时刻只允许一个在途操作；调用方负责超时（经 AbortSignal 传入）。
  */
+import { hasCodexAnswer } from "./codex-input.js"
 import { employeeMode, resolveModelId, safeModelProvider } from "./presets.js"
 import { sensitiveText, stepCollector, type EmployeeStep } from "./employee-steps.js"
 import { createHash, randomUUID } from "node:crypto"
@@ -236,6 +237,7 @@ export interface AcpElicitationField {
 
 /** agent 发起的 elicitation（ACP elicitation/create，仅 form 模式、仅当前 prompt 所属 session）。 */
 export interface AcpElicitationRequest {
+  codexAsync?: true
   /** agent 的 JSON-RPC id；回答时原样传给 answerElicitation。 */
   id: number | string
   sessionId: string
@@ -264,6 +266,7 @@ export interface AcpPromptOptions {
   ownerPermissions?: boolean
   onSteps?: (steps: EmployeeStep[]) => void
   onElicitation?: (request: AcpElicitationRequest) => void
+  onDroppedAnswer?: () => void
   /** 每收到一段正文分块就回调一次，参数是到目前为止的完整正文；用于把回复边生成边展示。 */
   onText?: (text: string) => void
   /**
@@ -286,7 +289,14 @@ function proposedPlan(preset: string | undefined, params: Record<string, unknown
       options.some(o => isRecord(o) && o.kind === "reject_once" && o.optionId === (codex ? "revise_plan" : "reject"))) return plan
 }
 
+interface CompactProgress {
+  id?: string
+  completed?: boolean
+  invalid?: boolean
+}
+
 interface ActivePrompt {
+  compact?: CompactProgress
   onActivity?: () => void
   toolActivity?: Map<string, { stamp: string; execute: boolean; status?: string }>
   plan?: string
@@ -297,6 +307,7 @@ interface ActivePrompt {
   sessionId: string
   text: string
   onElicitation?: (request: AcpElicitationRequest) => void
+  onDroppedAnswer?: () => void
   onText?: (text: string) => void
   onPermissionDenied?: (title: string) => void
 }
@@ -323,6 +334,7 @@ function toolProgress(active: ActivePrompt, update: Record<string, unknown>) {
 }
 
 interface ElicitationAsk {
+  codexAsync?: true
   permission?: { wireId: string | number; cancel: string }
   id: number | string
   sessionId: string
@@ -1008,6 +1020,7 @@ export class AcpConnection {
       {
         protocolVersion: ACP_PROTOCOL_VERSION,
         clientCapabilities: {
+          ...(this.formElicitation && this.preset === "codex" ? { session: { notices: {} } } : {}),
           ...(this.formElicitation ? { elicitation: { form: {} } } : {}),
           ...(index ? { _meta: { jetbrains: { air: { version: 1, capabilities: ["sessionIndex"] } } } } : {}),
         },
@@ -1234,17 +1247,19 @@ export class AcpConnection {
     text: string,
     signal: AbortSignal,
     options?: AcpPromptOptions,
-  ): Promise<{ text: string; stopReason: string }> {
+  ): Promise<{ text: string; stopReason: string; unchangedInput?: true }> {
     if (typeof sessionId !== "string" || sessionId === "" || sessionId.length > MAX_SESSION_ID_CHARS || typeof text !== "string") {
       throw new AcpError(ACP_ERROR.INVALID_PROMPT)
     }
     const onActivity = options?.onActivity
     const onElicitation = options?.onElicitation
+    const onDroppedAnswer = options?.onDroppedAnswer
     const onSteps = options?.onSteps
     const onText = options?.onText
     const onPermissionDenied = options?.onPermissionDenied
     if (options !== undefined && (!isRecord(options)
       || (onActivity !== undefined && typeof onActivity !== "function")
+      || (onDroppedAnswer !== undefined && typeof onDroppedAnswer !== "function")
       || (onElicitation !== undefined && typeof onElicitation !== "function")
       || (onSteps !== undefined && typeof onSteps !== "function")
       || (onText !== undefined && typeof onText !== "function")
@@ -1256,17 +1271,27 @@ export class AcpConnection {
       this.checkEmployeeSelection()
     } else this.checkSelection()
     this.usage = undefined
+    // Match CodexCommands.parseCommand on our single text block. Only these
+    // commands leave the native user-input chain unchanged.
+    const command = this.preset === "codex" ? /^\/\s*(compact|status)(?:\s|$)/i.exec(text.trim())?.[1]?.toLowerCase() : undefined
+    const compact: CompactProgress | undefined = command === "compact" ? {} : undefined
     const { value, text: collected } = await this.request(
       METHOD_PROMPT,
       { sessionId, prompt: [{ type: "text", text }] },
       signal,
       validateStopReason,
       {
-        sessionId, ownerPermissions: options?.ownerPermissions === true, autonomous: options?.autonomous === true,
+        sessionId, compact, ownerPermissions: options?.ownerPermissions === true, autonomous: options?.autonomous === true,
         final: options?.finalOnly ? { received: 0, explicit: false } : undefined,
-        onActivity, onElicitation, onText, onPermissionDenied, onTool: onSteps && stepCollector(this.sessionCwd, onSteps),
+        onActivity, onElicitation, onDroppedAnswer, onText, onPermissionDenied, onTool: onSteps && stepCollector(this.sessionCwd, onSteps),
       },
     )
+    if (compact && value !== "cancelled") {
+      if (value !== "end_turn" || !compact.completed || compact.invalid) throw new AcpError("incomplete")
+      return { text: collected.trim() || "上下文已压缩。", stopReason: value, unchangedInput: true }
+    }
+    if (command === "status" && value === "end_turn" && collected.trim())
+      return { text: collected, stopReason: value, unchangedInput: true }
     return { text: collected, stopReason: value }
   }
 
@@ -1285,10 +1310,10 @@ export class AcpConnection {
     } catch {
       return "invalid"
     }
-    if (!result) return "invalid"
+    if (!result || (ask.codexAsync && answer.action === "accept" && !hasCodexAnswer(answer.content ?? {}))) return "invalid"
     this.clearAsk()
     this.replyAsk(ask, result)
-    return "ok"
+    return this.down === null ? "ok" : "unknown"
   }
 
   /** 幂等。在途操作以 acp_closed 结束；agent 进程在宽限时间内未自行退出则被终止。 */
@@ -1665,6 +1690,8 @@ export class AcpConnection {
     const fields = parseElicitationSchema(schema, this.preset === "codex" ? ACP_ELICITATION_MAX_MESSAGE_CHARS : undefined)
     if (!fields) return reject()
     const request: AcpElicitationRequest = { id: requestId, sessionId: active.sessionId, message, fields }
+    if (this.preset === "codex" && isRecord(params._meta) && isRecord(params._meta.codex) &&
+        params._meta.codex.delivery === "async") request.codexAsync = true
     if (toolCallId !== undefined) request.toolCallId = toolCallId
     if (active.final) this.resetAnswer(active)
     this.publishAsk(request, active.onElicitation)
@@ -1672,7 +1699,7 @@ export class AcpConnection {
 
   private publishAsk(request: AcpElicitationRequest, notify: (request: AcpElicitationRequest) => void, permission?: ElicitationAsk["permission"]) {
     const ask: ElicitationAsk = {
-      id: request.id, sessionId: request.sessionId, fields: request.fields, permission,
+      id: request.id, sessionId: request.sessionId, fields: request.fields, codexAsync: request.codexAsync, permission,
       timer: setTimeout(() => this.onElicitationTimeout(ask), this.elicitationTimeoutMs),
     }
     ask.timer.unref()
@@ -1852,7 +1879,25 @@ export class AcpConnection {
     }
     const active = this.active
     if (!active || params.sessionId !== active.sessionId) return
+    if (this.preset === "codex" && update.sessionUpdate === "notice" &&
+        update.severity === "warning" && update.title === "Answer not sent") {
+      active.onDroppedAnswer?.()
+      return
+    }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+      // A completed replay alone is not evidence. Non-Air clients do not
+      // receive the contextCompaction metadata, but see the same tool name.
+      const progress = active.compact
+      if (progress && typeof update.toolCallId === "string" && update.toolCallId) {
+        if (update.sessionUpdate === "tool_call" && update.kind === "think" &&
+            update.title === "Compact conversation" && update.status === "in_progress") {
+          if (progress.id && progress.id !== update.toolCallId) progress.invalid = true
+          progress.id = update.toolCallId
+        } else if (update.sessionUpdate === "tool_call_update" && progress.id === update.toolCallId) {
+          if (update.status === "completed") progress.completed = true
+          if (update.status === "failed") progress.invalid = true
+        }
+      }
       // ZCode repeats completed calls when it reconciles session/messages
       // after the final answer. An unseen call still starts a new boundary.
       const final = active.final
