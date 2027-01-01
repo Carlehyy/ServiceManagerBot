@@ -11,7 +11,7 @@ import type { TeamMap } from '../../../../../smbot/src/admin/team-contract'
 import { MapIdPrefix } from '../map/components/bits'
 import MapDialog from '../map/MapDialog'
 import MapPage, { parseMapAnchor } from '../map/MapPage'
-import { configuredRows, defaultMap } from '../map/configured'
+import { configuredRows, defaultMap, mapWithCurrentCopy } from '../map/configured'
 import type { MapRow } from '../map/tiles'
 import { downloadCsv, mapEntryChanges, readMapFile } from './mapCsv'
 import TeamPage, { type TeamFormProps } from './TeamPage'
@@ -91,7 +91,7 @@ export function MapForm({ saved, save, busy: saving, conflict, setError }: TeamF
                 e.target.value = ''
                 if (file) void upload(file)
               }} />
-            <Button type="button" size="sm" variant="outline" onClick={() => downloadCsv(current, '作战地图')}>
+            <Button type="button" size="sm" variant="outline" onClick={() => downloadCsv(mapWithCurrentCopy(current), '作战地图')}>
               <Download data-icon="inline-start" />导出当前地图
             </Button>
             {saved.map && <Button type="button" size="sm" variant="ghost" onClick={() => downloadCsv(builtin, '内置作战地图')}>

@@ -1,12 +1,34 @@
 import { describe, expect, it } from 'vitest'
 import { DOMAINS, GROWTH, RESOURCES, ROLE, SOURCES, WORK } from './data'
 import type { SourceRef } from './data/types'
+import { configuredRows, mapWithCurrentCopy } from './configured'
 import { allDomainEntries, allGrowthTopics, allSubcategories, sourceLabel } from './links'
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
 /** 作战地图数据的硬约束：结构、编号、交叉引用、出处与内容边界。 */
 describe('作战地图数据', () => {
+  it('旧模板副本使用现行名称，保留定制内容、链接和原始发布数据', () => {
+    const legacyLabel = 'MetaERP服务经理JD与两次汇报材料'
+    const legacySummary = '服务经理统筹目标、进展与问题闭环，产品 SRE Leader 与产品团队负责可用性措施的实际落地和技术执行。'
+    const map = [{ id: 'growth', label: '成员学习', modules: [{
+      id: 'growth-s1', label: '一、服务经理职责', note: '团队补充',
+      tiles: [
+        { id: 'growth-t1', label: legacyLabel, description: '管理员补充的说明', links: [{ label: '资料', url: '/knowledge' }], keepDetails: true },
+        { id: 'boundary-2', label: '已编辑的标题', description: legacySummary, links: [], keepDetails: false },
+        { id: 'custom-topic', label: legacyLabel, description: legacySummary, links: [], keepDetails: false },
+      ],
+    }] }]
+    const saved = structuredClone(map)
+    const view = mapWithCurrentCopy(map)
+    const module = view[0]!.modules[0]!
+    expect(module.label).toBe('一、岗位职责')
+    expect(module.tiles[0]).toEqual({ ...saved[0]!.modules[0]!.tiles[0]!, label: 'MetaERP 岗位说明与两次汇报材料' })
+    expect(module.tiles[1]).toEqual({ ...saved[0]!.modules[0]!.tiles[1]!, description: legacySummary.replace('服务经理', '业务负责人') })
+    expect(module.tiles[2]).toEqual(saved[0]!.modules[0]!.tiles[2])
+    expect(configuredRows(map)[0]!.lines[0]![0]!.tiles[0]!.detail?.path).toBe('成员学习 › 一、岗位职责')
+    expect(map).toEqual(saved)
+  })
   it('工作地图是 5 大类、14 小类、64 项，各大类项数为 18/20/6/12/8', () => {
     expect(WORK.map(category => category.id)).toEqual([1, 2, 3, 4, 5].map(i => `work-c${i}`))
     expect(allSubcategories()).toHaveLength(14)
