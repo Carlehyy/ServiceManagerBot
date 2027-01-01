@@ -12,7 +12,7 @@ function Tail({ pose }: { pose: CatPose }) {
     <path fill={shade} stroke="none" d="M99 62Q103 67 100 72L94 70L93 59ZM110 74Q111 77 108 81L100 78Q103 76 102 72ZM96 78Q100 82 99 87L92 89Q94 83 90 79ZM80 79Q84 84 81 89H74Q78 84 73 79Z" />
     <path fill={cream} stroke="none" d="M58 78Q54 83 58 88H51C42 88 43 78 51 78Z" />
   </g>
-  if (pose === 'stalk' || pose === 'hunt') return <g className="cat-tail-low">
+  if (pose === 'stalk') return <g className="cat-tail-low">
     <path d="M87 70Q105 78 109 61C111 50 124 52 121 66Q117 88 87 82Z" />
     <path fill={shade} stroke="none" d="M109 64C111 50 123 53 120 65Q115 61 109 64M106 70Q111 66 119 69L116 74Q111 71 103 73ZM97 74Q104 74 108 80L103 82Q100 77 94 77Z" />
   </g>
@@ -48,8 +48,22 @@ function Collar() {
   </g>
 }
 
+/** The tail follows the raised rump. The chin and front paws stay planted outside this group. */
+function Pounce() {
+  return <g className="cat-hips">
+    <g className="cat-pounce-tail">
+      <path d="M77 41C96 35 99 24 86 19C75 15 82 1 93 6C118 17 109 47 87 56Z" />
+      <path fill={shade} stroke="none" d="M86 18C77 14 83 3 92 7Q86 11 89 19ZM98 11Q102 14 104 19Q100 18 94 23Q93 20 91 20Q93 14 98 11ZM106 26Q107 30 105 34Q100 30 94 31L95 26Q100 23 106 26ZM103 40L98 47Q95 40 89 38L92 35Q98 35 103 40Z" />
+    </g>
+    <path d="M26 67Q44 59 56 42C70 22 95 26 102 48Q108 65 98 78Q94 85 84 85H39Q22 85 26 67Z" />
+    <path fill={shade} stroke="none" d="M63 36Q66 33 70 32Q75 40 71 49Q70 41 63 36M76 31Q80 30 84 32Q89 40 82 47Q82 37 76 31M91 35L98 43Q99 48 94 53Q95 44 91 35" />
+    <path fill={cream} stroke="none" d="M28 71Q48 60 64 74Q71 80 86 79L94 81Q90 84 83 84H39Q28 83 28 71" />
+    <path fill="none" strokeWidth="1.7" d="M91 57C79 56 72 71 81 78Q86 77 90 79" />
+  </g>
+}
+
 /** A continuous curve from shoulder to rump, with the folded thigh inside the outline. */
-function Crouch({ pose }: { pose: 'stretch' | 'stalk' | 'hunt' | 'knead' }) {
+function Crouch({ pose }: { pose: 'stretch' | 'stalk' | 'knead' }) {
   return <>
     <Tail pose={pose} />
     <g className="cat-hips">
@@ -100,7 +114,8 @@ function Walking({ pose }: { pose: 'gift' | 'carry' }) {
 }
 
 function Body({ pose }: { pose: CatPose }) {
-  if (pose === 'stretch' || pose === 'stalk' || pose === 'hunt' || pose === 'knead') return <Crouch pose={pose} />
+  if (pose === 'hunt') return <Pounce />
+  if (pose === 'stretch' || pose === 'stalk' || pose === 'knead') return <Crouch pose={pose} />
   if (pose === 'gift' || pose === 'carry') return <Walking pose={pose} />
   if (pose === 'loaf' || pose === 'nap') return <>
     <g className="cat-torso">

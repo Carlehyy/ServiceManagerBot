@@ -51,7 +51,7 @@
     &[data-pose="hunt"] {
       .cat-head { transform: translate(-3px,19px) scale(.97,.91); }
       .cat-forelegs { transform: translateX(-3px); }
-      .cat-tail-low { transform: rotate(-43deg); }
+      .cat-pounce-tail { transform-origin: 83px 44px; }
     }
     &[data-pose="box"] .cat-head { transform: translateX(12px); }
     &[data-pose="gift"] .cat-head { transform: rotate(-4deg) translateY(-2px); }
@@ -208,8 +208,8 @@
     }
     &[data-pose="enough"] .assistant-tail { animation: cat-twitch .3s ease-in-out 2; }
     &[data-pose="hunt"] {
-      .cat-hips { animation: cat-wiggle 2.6s ease-in-out infinite; }
-      .cat-tail-low { animation: cat-poise 2.6s ease-in-out infinite; }
+      .cat-hips { animation: cat-wiggle 2.4s ease-in-out infinite; }
+      .cat-pounce-tail { animation: cat-poise 2.4s ease-in-out infinite; }
     }
     &[data-pose="stalk"] .cat-tail-low { animation: cat-tip 3.4s ease-in-out -.9s infinite; }
     .cat-tail-up { animation: cat-quiver 2.6s ease-in-out infinite; }
@@ -296,15 +296,25 @@
   34%, 46% { opacity: 1; }
 }
 @keyframes cat-twitch { 50% { transform: rotate(-16deg); } }
+/* Rock over the planted back foot, then hold still to watch the target. */
 @keyframes cat-wiggle {
-  0%, 20%, 68%, 100% { transform: skewX(0) scaleY(1); }
-  34%, 55% { transform: skewX(-4deg) scaleY(1.07); }
-  44% { transform: skewX(3deg) scaleY(.97); }
+  0%, 62%, 100% { transform: skewX(0) scaleY(1); }
+  8% { transform: skewX(2deg) scaleY(.94); }
+  18% { transform: skewX(-9deg) scaleY(1.02); }
+  28% { transform: skewX(9deg) scaleY(.99); }
+  37% { transform: skewX(-8deg) scaleY(1.03); }
+  46% { transform: skewX(7deg) scaleY(1); }
+  54% { transform: skewX(-3deg) scaleY(1.01); }
 }
+/* The root travels with the hips. The tip catches up after each reversal. */
 @keyframes cat-poise {
-  0%, 26%, 78%, 100% { transform: rotate(-43deg); }
-  39%, 62% { transform: rotate(-24deg); }
-  51% { transform: rotate(-52deg); }
+  0%, 72%, 100% { transform: rotate(0); }
+  16% { transform: rotate(-17deg); }
+  24% { transform: rotate(20deg); }
+  34% { transform: rotate(-28deg); }
+  43% { transform: rotate(18deg); }
+  52% { transform: rotate(-22deg); }
+  62% { transform: rotate(8deg); }
 }
 @keyframes cat-tip {
   0%, 45%, 80%, 100% { transform: rotate(0); }
