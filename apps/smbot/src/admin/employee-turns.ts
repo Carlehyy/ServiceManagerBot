@@ -403,10 +403,10 @@ export class EmployeeTurns {
     }
   }
 
-  answer(id: string, askId: string, requestId: number | string, content: Answer["content"], answers: string[][], codexAsync = false) {
+  answer(id: string, askId: string, requestId: number | string, content: Answer["content"], answers: string[][], codexAsync = false, action?: Answer["action"]) {
     const ticket = this.pending.get(id)
     if (!ticket || ticket.stopAt || ticket.active.controller.signal.aborted || !this.current(ticket)) return false
-    const command: Answer = { t: "turn.answer", id, generation: ticket.generation, scope: ticket.scope, requestId, content }
+    const command: Answer = { t: "turn.answer", id, generation: ticket.generation, scope: ticket.scope, requestId, content, action }
     const data = JSON.stringify(command)
     if (Buffer.byteLength(data) > 65536) return false
     this.store.answerAsk(ticket.conversationId, askId, answers, data, codexAsync ? "sending" : "answered")
@@ -486,7 +486,7 @@ export class EmployeeTurns {
         return
       }
       if (seq > ticket.seq && command.t === "turn.answer") {
-        this.store.settleAnswer(conversationId, id, command.requestId, state.answeredRequestId === command.requestId)
+        this.store.settleAnswer(conversationId, id, command.requestId, state.answeredRequestId === command.requestId, command.action)
         ticket.answer = undefined
       }
     }
@@ -505,6 +505,17 @@ export class EmployeeTurns {
       if (state.activityAt <= now + 60_000 && deadline > ticket.deadline) {
         this.store.extendTurn(id, deadline)
         ticket.deadline = deadline
+      }
+    }
+    for (const note of state.formNotes ?? []) {
+      this.store.closeForm(conversationId, id, note)
+      for (const [key, pending] of active.asks)
+        if (pending.requestId === note.id) active.asks.delete(key)
+    }
+    if (current.agent.profile.preset === "codex" && status === "running") {
+      for (const [key, pending] of active.asks) if (pending.requestId !== ask?.id) {
+        this.store.closeForm(conversationId, id, { kind: "expired", id: pending.requestId })
+        active.asks.delete(key)
       }
     }
     if (state.bound && !this.store.binding(conversationId)) this.store.bind(conversationId, scope)

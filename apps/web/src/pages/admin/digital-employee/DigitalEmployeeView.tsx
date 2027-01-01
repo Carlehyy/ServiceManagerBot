@@ -106,7 +106,7 @@ function AnsweredAsks({ asks }: { asks: DigitalEmployeeAsk[] }) {
     <p className="text-sm font-medium text-foreground">{employeeAskStatus(ask)}</p>
     <ul className="flex flex-col gap-1 text-sm">
       {employeeAnsweredEntries([ask]).map(entry => <li key={`${entry.askId}-${entry.index}`} className="flex flex-col gap-0.5">
-        <span className="text-muted-foreground">{entry.label}</span>
+        <span className="break-words text-muted-foreground [overflow-wrap:anywhere]">{entry.label}</span>
         {!!ask.answers?.length && <span className="whitespace-pre-wrap break-words text-foreground">{entry.answer}</span>}
       </li>)}
     </ul>
@@ -512,7 +512,7 @@ interface ConversationViewProps {
   onDraftChange: (value: string) => void
   onSend: () => void
   onCancel: () => void
-  onAnswerAsk: (ask: DigitalEmployeeAsk, answers: string[][]) => void
+  onAnswerAsk: (ask: DigitalEmployeeAsk, answers: string[][], action?: 'decline' | 'cancel') => void
   onSuggestion: (text: string) => void
   positions?: ReadPositions
   onCreate?: () => void
@@ -979,7 +979,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
                     <MessageContent>
                       <Bubble variant="outline" className="w-full max-w-[96%] sm:max-w-[82%]">
                         <BubbleContent className="w-full">
-                          <AskForm ask={ask} busy={answeringAskId === ask.id} error={askError?.askId === ask.id ? askError.message : null} onSubmit={answers => onAnswerAsk(ask, answers)} />
+                          <AskForm ask={ask} busy={answeringAskId === ask.id} error={askError?.askId === ask.id ? askError.message : null} onSubmit={(answers, action) => onAnswerAsk(ask, answers, action)} />
                         </BubbleContent>
                       </Bubble>
                     </MessageContent>

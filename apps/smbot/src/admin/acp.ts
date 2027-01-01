@@ -1,3 +1,4 @@
+import { codexFailure } from "../agent/acp/codex-input.js"
 /**
  * 助手工作区管理接口。
  * 成员只能看到和改写自己名下的分区（他人的主机、助手、下线状态原样保留）；管理员与全局 Bearer 可改全量，
@@ -44,6 +45,8 @@ const COMMIT_ERRORS: Record<string, string> = {
 
 function testError(error: unknown): string {
   if (error instanceof AcpError) {
+    const failure = codexFailure(error.code)
+    if (failure) return failure
     switch (error.code) {
       case ACP_ERROR.SELECTION_MISMATCH: return "无法确认助手的模型和思考深度，请检查目标电脑上的模型和登录状态"
       case ACP_ERROR.SELECTION_UNSUPPORTED: return "请将目标电脑上的 Daemon 升级到 0.18.0 或更高版本后再测试"

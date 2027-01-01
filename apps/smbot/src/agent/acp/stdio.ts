@@ -7,14 +7,14 @@
  *   只有显式调用 enableFormElicitation() 的连接（数字员工聊天）才声明表单 elicitation。
  * - 入站请求默认不放行：session/request_permission 回 cancelled，其余方法回 JSON-RPC -32601。
  *   本人原生会话可转交权限选择。elicitation/create：仅在连接显式启用、且 prompt 注册了 onElicitation、表单通过规范校验时交给调用方，
- *   由 answerElicitation 把答复写回；其余情况（未启用、无回调、非法 schema、会话不符、已有在途 ASK）一律回 cancel。
+ *   由 answerElicitation 把答复写回；Codex 异步问题按请求编号排队，其他无法安全展示的表单回 cancel。
  *   请求里的标题、描述等文案只是数据，不作为任何授权依据。
  * - 出站请求不重试；连接一旦失败即清理进程（输入 EOF → 宽限 → 终止），之后不可复用。
  * - 诊断只记录错误码、退出码和字节数：不记录 agent 的 stderr 内容、协议原文或 env。
  *
  * 同一连接同一时刻只允许一个在途操作；调用方负责超时（经 AbortSignal 传入）。
  */
-import { hasCodexAnswer } from "./codex-input.js"
+import { hasCodexAnswer, type FormNote } from "./codex-input.js"
 import { employeeMode, resolveModelId, safeModelProvider } from "./presets.js"
 import { sensitiveText, stepCollector, type EmployeeStep } from "./employee-steps.js"
 import { createHash, randomUUID } from "node:crypto"
@@ -243,7 +243,7 @@ export interface AcpElicitationRequest {
   sessionId: string
   message: string
   toolCallId?: string
-  /** 已规范校验，0..ACP_ELICITATION_MAX_FIELDS 个。 */
+  /** Codex 的每道单选题可以另有一个自定义答案字段。 */
   fields: AcpElicitationField[]
 }
 
@@ -267,6 +267,7 @@ export interface AcpPromptOptions {
   onSteps?: (steps: EmployeeStep[]) => void
   onElicitation?: (request: AcpElicitationRequest) => void
   onDroppedAnswer?: () => void
+  onFormClosed?: (note: FormNote) => void
   /** 每收到一段正文分块就回调一次，参数是到目前为止的完整正文；用于把回复边生成边展示。 */
   onText?: (text: string) => void
   /**
@@ -297,6 +298,7 @@ interface CompactProgress {
 
 interface ActivePrompt {
   compact?: CompactProgress
+  waiting?: AcpElicitationRequest[]
   onActivity?: () => void
   toolActivity?: Map<string, { stamp: string; execute: boolean; status?: string }>
   plan?: string
@@ -308,6 +310,7 @@ interface ActivePrompt {
   text: string
   onElicitation?: (request: AcpElicitationRequest) => void
   onDroppedAnswer?: () => void
+  onFormClosed?: (note: FormNote) => void
   onText?: (text: string) => void
   onPermissionDenied?: (title: string) => void
 }
@@ -565,15 +568,15 @@ function parseStringEnumOptions(raw: unknown): AcpElicitationOption[] | null {
 }
 
 /** oneOf / anyOf：带标题的候选。 */
-function parseTitledOptions(raw: unknown): AcpElicitationOption[] | null {
+function parseTitledOptions(raw: unknown, limit = ACP_ELICITATION_MAX_LABEL_CHARS): AcpElicitationOption[] | null {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > ACP_ELICITATION_MAX_OPTIONS) return null
   const options: AcpElicitationOption[] = []
   const seen = new Set<string>()
   for (const item of raw) {
     if (!isRecord(item)) return null
     const { const: value, title } = item
-    if (typeof value !== "string" || value.length > ACP_ELICITATION_MAX_LABEL_CHARS || seen.has(value)) return null
-    if (typeof title !== "string" || title.length === 0 || title.length > ACP_ELICITATION_MAX_LABEL_CHARS) return null
+    if (typeof value !== "string" || value.length > limit || seen.has(value)) return null
+    if (typeof title !== "string" || title.length === 0 || title.length > limit) return null
     const description = optionalText(item.description, ACP_ELICITATION_MAX_LABEL_CHARS)
     if (description === null) return null
     seen.add(value)
@@ -587,7 +590,7 @@ function parseTitledOptions(raw: unknown): AcpElicitationOption[] | null {
  * string（自由文本 / enum / oneOf 单选）、number、integer、boolean、array（string 多选）。
  * 其他 type（object、_custom 等）一律判为无效表单，避免把无法渲染的结构交给上层。
  */
-function parseElicitationField(name: string, raw: unknown, required: boolean, titleLimit: number): AcpElicitationField | null {
+function parseElicitationField(name: string, raw: unknown, required: boolean, titleLimit: number, optionLimit?: number): AcpElicitationField | null {
   if (!name || name.length > MAX_FIELD_NAME_CHARS || /[\x00-\x1f\x7f]/.test(name) || RESERVED_FIELD_NAMES.has(name)) return null
   if (!isRecord(raw)) return null
   const type = raw.type
@@ -620,7 +623,7 @@ function parseElicitationField(name: string, raw: unknown, required: boolean, ti
     const hasEnum = raw.enum !== undefined && raw.enum !== null
     const hasOneOf = raw.oneOf !== undefined && raw.oneOf !== null
     if (hasEnum && hasOneOf) return null
-    const options = hasEnum ? parseStringEnumOptions(raw.enum) : hasOneOf ? parseTitledOptions(raw.oneOf) : undefined
+    const options = hasEnum ? parseStringEnumOptions(raw.enum) : hasOneOf ? parseTitledOptions(raw.oneOf, optionLimit) : undefined
     if (options === null) return null
     if (options !== undefined) field.options = options
     if (raw.default !== undefined && raw.default !== null) {
@@ -690,13 +693,22 @@ function parseElicitationField(name: string, raw: unknown, required: boolean, ti
 }
 
 /** 校验整张表单：object、properties 数量不超限、required 只能引用已有字段。 */
-function parseElicitationSchema(raw: unknown, titleLimit = ACP_ELICITATION_MAX_LABEL_CHARS): AcpElicitationField[] | null {
+function parseElicitationSchema(raw: unknown, titleLimit = ACP_ELICITATION_MAX_LABEL_CHARS, asyncQuestions = false): AcpElicitationField[] | null {
   if (!isRecord(raw)) return null
   if (raw.type !== undefined && raw.type !== null && raw.type !== "object") return null
   const properties = raw.properties === undefined || raw.properties === null ? {} : raw.properties
   if (!isRecord(properties)) return null
   const entries = Object.entries(properties)
-  if (entries.length > ACP_ELICITATION_MAX_FIELDS) return null
+  if (entries.length > ACP_ELICITATION_MAX_FIELDS * (asyncQuestions ? 2 : 1)) return null
+  let questions = 0
+  for (const [name, value] of entries) {
+    const meta = isRecord(value) && isRecord(value._meta) && isRecord(value._meta.codex) ? value._meta.codex : undefined
+    const parent = name.slice(0, -5)
+    const main = properties[parent]
+    const companion = asyncQuestions && /^question_[0-9]+_note$/.test(name) && meta?.role === "user_note" &&
+      meta.questionId === parent && isRecord(value) && value.type === "string" && isRecord(main) && Array.isArray(main.oneOf)
+    if (!companion && ++questions > ACP_ELICITATION_MAX_FIELDS) return null
+  }
   const required: string[] = []
   if (raw.required !== undefined && raw.required !== null) {
     if (!Array.isArray(raw.required) || raw.required.length > entries.length) return null
@@ -708,7 +720,8 @@ function parseElicitationSchema(raw: unknown, titleLimit = ACP_ELICITATION_MAX_L
   const requiredNames = new Set(required)
   const fields: AcpElicitationField[] = []
   for (const [name, value] of entries) {
-    const field = parseElicitationField(name, value, requiredNames.has(name), titleLimit)
+    const nativeChoice = asyncQuestions && /^question_[0-9]+$/.test(name)
+    const field = parseElicitationField(name, value, requiredNames.has(name), titleLimit, nativeChoice ? 512 : undefined)
     if (!field) return null
     fields.push(field)
   }
@@ -933,7 +946,7 @@ export class AcpConnection {
   private active: ActivePrompt | null = null
   /** 本条连接是否显式启用了表单 elicitation；默认关闭，避免共享连接被动接收表单。 */
   private formElicitation = false
-  /** 单连接最多一个未应答的 elicitation ASK。 */
+  /** 仅当前显示的表单可提交。排队项随 prompt 一起释放。 */
   private ask: ElicitationAsk | null = null
   private linkTimer: NodeJS.Timeout | null = null
   private killTimer: NodeJS.Timeout | null = null
@@ -1254,11 +1267,13 @@ export class AcpConnection {
     const onActivity = options?.onActivity
     const onElicitation = options?.onElicitation
     const onDroppedAnswer = options?.onDroppedAnswer
+    const onFormClosed = options?.onFormClosed
     const onSteps = options?.onSteps
     const onText = options?.onText
     const onPermissionDenied = options?.onPermissionDenied
     if (options !== undefined && (!isRecord(options)
       || (onActivity !== undefined && typeof onActivity !== "function")
+      || (onFormClosed !== undefined && typeof onFormClosed !== "function")
       || (onDroppedAnswer !== undefined && typeof onDroppedAnswer !== "function")
       || (onElicitation !== undefined && typeof onElicitation !== "function")
       || (onSteps !== undefined && typeof onSteps !== "function")
@@ -1283,7 +1298,7 @@ export class AcpConnection {
       {
         sessionId, compact, ownerPermissions: options?.ownerPermissions === true, autonomous: options?.autonomous === true,
         final: options?.finalOnly ? { received: 0, explicit: false } : undefined,
-        onActivity, onElicitation, onDroppedAnswer, onText, onPermissionDenied, onTool: onSteps && stepCollector(this.sessionCwd, onSteps),
+        onActivity, onElicitation, onDroppedAnswer, onFormClosed, onText, onPermissionDenied, onTool: onSteps && stepCollector(this.sessionCwd, onSteps),
       },
     )
     if (compact && value !== "cancelled") {
@@ -1313,6 +1328,7 @@ export class AcpConnection {
     if (!result || (ask.codexAsync && answer.action === "accept" && !hasCodexAnswer(answer.content ?? {}))) return "invalid"
     this.clearAsk()
     this.replyAsk(ask, result)
+    this.advanceForm()
     return this.down === null ? "ok" : "unknown"
   }
 
@@ -1387,6 +1403,7 @@ export class AcpConnection {
     this.down = code
     this.clearLinkTimer()
     this.clearAsk()
+    for (const request of this.active?.waiting ?? []) this.expireForm(request)
     for (const entry of this.pending.values()) {
       entry.signal.removeEventListener("abort", entry.onAbort)
       entry.reject(new AcpError(code, entry.method === METHOD_PROMPT))
@@ -1566,8 +1583,8 @@ export class AcpConnection {
     }
     if (typeof message.method === "string") {
       if (!("id" in message)) {
-        // 通知：只有 session/update 需要处理，其余一律忽略。
         if (message.method === METHOD_UPDATE) this.onUpdate(message.params)
+        else if (message.method === "$/cancel_request" && isRecord(message.params)) this.cancelForm(message.params.requestId)
         return
       }
       this.answer(message.id, message.method, message.params)
@@ -1650,51 +1667,79 @@ export class AcpConnection {
     this.replyElicitation(ask.permission.wireId,{ outcome })
   }
 
-  /**
-   * 处理 agent 的 elicitation/create。只有同时满足以下条件才会向上投递：
-   * - 本条连接已用 enableFormElicitation() 显式启用，且当前在途 prompt 注册了 onElicitation；
-   * - mode=form、sessionId 与在途 prompt 一致、没有其他未应答 ASK；
-   * - message / toolCallId / requestedSchema 通过规范校验与大小上限。
-   * 其余情况一律回 {action:"cancel"}：既不放行 URL 模式或请求作用域的 elicitation，也不中断本轮 turn。
-   */
   private onElicitationRequest(id: unknown, params: unknown): void {
     const requestId = typeof id === "string" || typeof id === "number" ? id : null
-    const reject = (): void => this.replyElicitation(requestId, { action: "cancel" })
     const active = this.active
-    if (requestId === null || !this.formElicitation || !active || !active.onElicitation) return reject()
-    if (!isRecord(params) || params.mode !== "form") return reject()
-    if (typeof params.sessionId !== "string" || params.sessionId !== active.sessionId) return reject()
-    if (this.ask !== null) return reject()
-    const message = params.message
-    if (typeof message !== "string" || message.length > ACP_ELICITATION_MAX_MESSAGE_CHARS
-      || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(message)) {
-      return reject()
-    }
-    let toolCallId: string | undefined
-    if (params.toolCallId !== undefined && params.toolCallId !== null) {
-      const raw = params.toolCallId
-      if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_TOOL_CALL_ID_CHARS || /[\x00-\x1f\x7f]/.test(raw)) {
-        return reject()
+    const codex = this.preset === "codex"
+    const reject = (kind?: FormNote["kind"]): void => {
+      this.replyElicitation(requestId, { action: "cancel" })
+      if (kind && codex && requestId !== null) {
+        try { active?.onFormClosed?.({ kind, id: requestId }) } catch { /* Optional notification. */ }
       }
-      toolCallId = raw
     }
+    if (requestId === null || !this.formElicitation || !active?.onElicitation ||
+        !isRecord(params) || params.mode !== "form" || params.sessionId !== active.sessionId) return reject()
+    if (typeof requestId === "string" ? requestId.length > 1024 : !Number.isSafeInteger(requestId)) return reject()
+    const asyncQuestions = codex && isRecord(params._meta) && isRecord(params._meta.codex) && params._meta.codex.delivery === "async"
+    const waiting = active.waiting ??= []
+    if (this.ask || waiting.length) {
+      if (codex && (this.ask?.id === requestId || waiting.some(item => item.id === requestId))) return this.fail(ACP_ERROR.PROTOCOL_ERROR)
+      if (!asyncQuestions || this.ask?.permission || waiting.length >= 7) return reject("capacity")
+    }
+    if (typeof params.message !== "string") return reject("limits")
+    let message = params.message
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(message)) return reject("limits")
+    if (asyncQuestions && message.length > ACP_ELICITATION_MAX_MESSAGE_CHARS)
+      message = message.replace(/ \(\+[1-9] more\)$/, "")
+    if (message.length > ACP_ELICITATION_MAX_MESSAGE_CHARS) return reject("limits")
+    const toolCallId = params.toolCallId ?? undefined
+    if (toolCallId !== undefined && (typeof toolCallId !== "string" || toolCallId.length === 0 ||
+        toolCallId.length > MAX_TOOL_CALL_ID_CHARS || /[\x00-\x1f\x7f]/.test(toolCallId))) return reject("limits")
     const schema = params.requestedSchema
-    if (schema === undefined || schema === null) return reject()
+    if (!isRecord(schema)) return reject("limits")
     try {
-      if (Buffer.byteLength(JSON.stringify(schema), "utf8") > ACP_ELICITATION_MAX_SCHEMA_BYTES) return reject()
-    } catch {
-      return reject()
-    }
-    // Codex puts a whole question in the field title. Options, descriptions
-    // and the aggregate form still have their original limits.
-    const fields = parseElicitationSchema(schema, this.preset === "codex" ? ACP_ELICITATION_MAX_MESSAGE_CHARS : undefined)
-    if (!fields) return reject()
+      if (Buffer.byteLength(JSON.stringify(schema), "utf8") > ACP_ELICITATION_MAX_SCHEMA_BYTES) return reject("limits")
+    } catch { return reject("limits") }
+    if (isRecord(schema.properties) && Object.values(schema.properties).some(value =>
+      isRecord(value) && isRecord(value._meta) && isRecord(value._meta.codex) && value._meta.codex.isSecret === true))
+      return reject("secret")
+    const fields = parseElicitationSchema(schema, codex ? ACP_ELICITATION_MAX_MESSAGE_CHARS : undefined, asyncQuestions)
+    if (!fields || (asyncQuestions && !fields.length)) return reject("limits")
     const request: AcpElicitationRequest = { id: requestId, sessionId: active.sessionId, message, fields }
-    if (this.preset === "codex" && isRecord(params._meta) && isRecord(params._meta.codex) &&
-        params._meta.codex.delivery === "async") request.codexAsync = true
+    if (asyncQuestions) request.codexAsync = true
     if (toolCallId !== undefined) request.toolCallId = toolCallId
     if (active.final) this.resetAnswer(active)
-    this.publishAsk(request, active.onElicitation)
+    if (this.ask || waiting.length) waiting.push(request)
+    else this.publishAsk(request, active.onElicitation)
+  }
+
+  // Defer until the caller has persisted the preceding answer. Do not
+  // publish an old form after the prompt ends or another session starts.
+  private advanceForm() {
+    const active = this.active
+    if (!active?.waiting?.length) return
+    queueMicrotask(() => {
+      if (this.down !== null || this.active !== active || this.ask || !active.onElicitation) return
+      const next = active.waiting?.shift()
+      if (next) this.publishAsk(next, active.onElicitation)
+    })
+  }
+
+  private expireForm(request: Pick<AcpElicitationRequest, "id" | "fields">) {
+    const questions = request.fields.filter(f => !f.name.endsWith("_note")).map(f => f.title ?? f.name)
+    try { this.active?.onFormClosed?.({ kind: "expired", id: request.id, questions }) }
+    catch { /* A presentation callback cannot prevent transport cleanup. */ }
+  }
+
+  private cancelForm(id: unknown) {
+    if (this.preset !== "codex") return
+    const queue = this.active?.waiting
+    const queued = queue?.findIndex(request => request.id === id) ?? -1
+    if (queue && queued >= 0) this.expireForm(queue.splice(queued, 1)[0]!)
+    else if (this.ask && !this.ask.permission && this.ask.id === id) this.expireForm(this.clearAsk()!)
+    else return
+    this.send({ jsonrpc: "2.0", id, error: { code: -32800, message: "Request cancelled" } })
+    this.advanceForm()
   }
 
   private publishAsk(request: AcpElicitationRequest, notify: (request: AcpElicitationRequest) => void, permission?: ElicitationAsk["permission"]) {
@@ -1711,14 +1756,20 @@ export class AcpConnection {
       if (this.ask === ask) {
         this.clearAsk()
         this.replyAsk(ask, { action: "cancel" })
+        this.advanceForm()
       }
     }
   }
 
-  /** ASK 到期：先回 cancel，再按既有终止逻辑结束本轮（acp_elicitation_timeout）并清理进程。 */
+  /** 异步问题到期只关闭该表单。阻塞式提问仍按原超时策略终止本轮。 */
   private onElicitationTimeout(ask: ElicitationAsk): void {
     if (this.ask !== ask) return
+    this.clearAsk()
     this.replyAsk(ask, { action: "cancel" })
+    if (ask.codexAsync) {
+      this.expireForm(ask)
+      return this.advanceForm()
+    }
     this.fail(ACP_ERROR.ELICITATION_TIMEOUT)
   }
 
@@ -1767,6 +1818,17 @@ export class AcpConnection {
         this.detach(entry)
         entry.reject(new AcpError(ACP_ERROR.SESSION_BUSY))
         return
+      }
+      if (this.preset === "codex") {
+        if (error.code === -32003) return this.fail("acp_codex_quota")
+        if (error.code === -32603 && isRecord(data)) {
+          switch (data.codexErrorInfo) {
+            case "usageLimitExceeded": return this.fail("acp_codex_quota")
+            case "contextWindowExceeded": return this.fail("acp_codex_context")
+            case "rateLimitExceeded": return this.fail("acp_codex_rate")
+            case "serverOverloaded": return this.fail("acp_codex_busy")
+          }
+        }
       }
       this.fail(ACP_ERROR.AGENT_ERROR)
       return
@@ -1881,7 +1943,7 @@ export class AcpConnection {
     if (!active || params.sessionId !== active.sessionId) return
     if (this.preset === "codex" && update.sessionUpdate === "notice" &&
         update.severity === "warning" && update.title === "Answer not sent") {
-      active.onDroppedAnswer?.()
+      try { active.onDroppedAnswer?.() } catch { /* Optional notification. */ }
       return
     }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
@@ -1954,6 +2016,7 @@ export class AcpConnection {
     this.pending.delete(entry.id)
     if (entry.method === METHOD_PROMPT) {
       this.clearAsk()
+      for (const request of this.active?.waiting ?? []) this.expireForm(request)
       this.active = null
     }
   }

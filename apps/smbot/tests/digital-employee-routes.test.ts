@@ -2529,6 +2529,31 @@ it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投
       200,
     )
     expect(sent.get("host-1")?.t).toBe("turn.answer")
+    const asyncForm = (id: number) => ({ id, codexAsync: true as const, message: "提问",
+      fields: [{ name: "question_0", type: "string" as const, required: false }] })
+    for (const i of [5, 6, 7, 8, 9]) {
+      push(i, { seq: 1, status: "running", text: "", ask: asyncForm(0) })
+      const cid = ids[i]!
+      const pending = server.store.pendingAsks(cid)[0]!
+      const url = CONVERSATIONS + "/" + cid + "/asks/" + pending.id + "/answer"
+      if (i === 5) {
+        push(i, { seq: 2, status: "running", text: "", ask: asyncForm(1),
+          formNotes: [{ id: 0, kind: "expired" }] })
+        expect((await server.post(url, { answers: [["late"]] })).statusCode).toBe(409)
+        expect(server.store.pendingAsks(cid).map(a => a.requestId)).toEqual([1])
+        push(i)
+        expect(server.store.asks(cid).map(a => a.status).sort()).toEqual(["cancelled", "expired"])
+        continue
+      }
+      const action = i === 6 ? "decline" : i === 7 ? "cancel" : undefined
+      expect((await server.post(url, { action, answers: [["ok"]] })).statusCode).toBe(200)
+      expect(server.store.getAsk(pending.id, cid)?.status).toBe("sending")
+      expect(sent.get("host-" + i)).toMatchObject({ t: "turn.answer", requestId: 0, content: action ? {} : { question_0: "ok" } })
+      if (i !== 9) push(i, { seq: 2, status: "running", text: "", answeredRequestId: 0 })
+      push(i, { droppedAnswer: i === 8 ? true : undefined })
+      expect(server.store.getAsk(pending.id, cid)?.status).toBe(
+        i === 6 ? "declined" : i === 7 ? "dismissed" : i === 8 ? "failed" : "unconfirmed")
+    }
     push(0, states[1])
     push(0, { scope: states[2]!.scope, text: "wrong scope" })
     for (let i = 99; i >= 0; i--) {

@@ -1,3 +1,4 @@
+import { codexFailure } from "../agent/acp/codex-input.js"
 /** 业务 handler 共享依赖（装配点注入，handler 不直接读全局）。 */
 import { displayAssistantName } from "../branding.js"
 import type { AgentService } from "../agent/service.js"
@@ -44,7 +45,7 @@ export interface HandlerResult {
 export const kbReply = (answer: string): HandlerResult => ({ answer, fromKb: true })
 
 export function acpFailureReply(code: string): HandlerResult {
-  let message = "未能完成本轮请求，请稍后重试。"
+  let message = codexFailure(code) ?? "未能完成本轮请求，请稍后重试。"
   switch (code) {
     case "timeout": case "queue_timeout": case "acp_timeout":
       message = "处理超时，请稍后重试。"

@@ -720,7 +720,9 @@ export class TurnRunner {
       if (
         job?.state.ask?.id === frame.requestId &&
         job.session &&
-        job.connection?.answerElicitation(frame.requestId, { action: "accept", content: frame.content }, job.session) === "ok"
+        (!frame.action || job.state.ask.codexAsync) &&
+        job.connection?.answerElicitation(frame.requestId,
+          frame.action ? { action: frame.action } : { action: "accept", content: frame.content }, job.session) === "ok"
       ) {
         if (job.state.ask.codexAsync) job.state.answeredRequestId = frame.requestId
         job.state.ask = undefined
@@ -1159,6 +1161,12 @@ export class TurnRunner {
         onPermissionDenied: () => {
           state.denials = (state.denials ?? 0) + 1
           progress()
+        },
+        onFormClosed: note => {
+          if (state.ask?.id === note.id) state.ask = undefined
+          const notes = state.formNotes ??= []
+          if (notes.length < 12 && (note.kind === "expired" || !notes.some(n => n.kind === note.kind))) notes.push(note)
+          this.save(state)
         },
         onDroppedAnswer: () => {
           state.droppedAnswer = true

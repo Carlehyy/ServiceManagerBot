@@ -674,14 +674,14 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     }
   }
 
-  const answerAsk = useCallback(async (ask: DigitalEmployeeAsk, answers: string[][]) => {
+  const answerAsk = useCallback(async (ask: DigitalEmployeeAsk, answers: string[][], action?: 'decline' | 'cancel') => {
     const id = selectedConversationId
     if (!id || answeringAskRef.current) return
     answeringAskRef.current = ask.id
     setAnsweringAskId(ask.id)
     setAskError(null)
     try {
-      await answerDigitalEmployeeAsk(id, ask.id, answers)
+      await answerDigitalEmployeeAsk(id, ask.id, answers, action)
       if (selectionRef.current.conversationId === id) {
         setAsks(current => current.filter(item => item.id !== ask.id))
         // Delivery can advance before HTTP returns. Never overwrite a newer event.

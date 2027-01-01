@@ -1,3 +1,4 @@
+import { type FormNote } from "../agent/acp/codex-input.js"
 import { employeeReply } from "./employee-reply.js"
 import type { DesktopPair, SessionCheck } from "../agent/acp/turn-protocol.js"
 import { deliverySchema, indexOutputs } from "./employee-deliveries.js"
@@ -68,7 +69,7 @@ export interface EmployeeAsk {
    */
   requestId: number | string | null
   payload: unknown
-  status: "pending" | "answered" | "cancelled" | "sending" | "submitted" | "failed" | "unconfirmed"
+  status: "pending" | "answered" | "cancelled" | "sending" | "submitted" | "failed" | "unconfirmed" | "declined" | "dismissed" | "expired" | "unavailable"
   /** 用户提交的回答，与问题列表逐题对应；未回答或已取消时为空数组。 */
   answers: string[][]
   createdAt: number
@@ -1059,14 +1060,33 @@ export class DigitalEmployeeStore {
       .all(conversationId, ...(messageIds ?? [])) as Array<Record<string, unknown>>).map(askRow)
   }
 
+  // Persist only public labels and a fixed reason for a withdrawn form.
+  // A replayed daemon snapshot must not reopen it or emit duplicate events.
+  closeForm(conversationId: string, messageId: string, note: FormNote) {
+    this.transaction(() => {
+      const existing = this.db.prepare(`SELECT id,status FROM digital_employee_asks
+        WHERE conversation_id=? AND message_id=? AND request_id_json=? ORDER BY rowid DESC LIMIT 1`)
+        .get(conversationId, messageId, JSON.stringify(note.id))
+      if (existing && existing.status !== "pending") return
+      const id = existing ? String(existing.id) : this.insertAsk(conversationId, messageId, note.id, {
+        issue: note.kind, fields: note.questions?.map((title, i) => ({ name: "question_" + i, title, type: "string" })) ?? [],
+      }, this.now()).id
+      this.setAskStatus(conversationId, id, note.kind === "expired" ? "expired" : "unavailable")
+      if (existing) {
+        this.setConversationStatus(conversationId, "running")
+        this.insertEvent(conversationId, "status", { status: "running" }, this.now())
+      }
+    })
+  }
+
   // Keep the outgoing command durable until the owning daemon publishes
   // a matching request receipt. A terminal snapshot alone is not a receipt.
-  settleAnswer(conversationId: string, messageId: string, requestId: string | number, acknowledged: boolean) {
+  settleAnswer(conversationId: string, messageId: string, requestId: string | number, acknowledged: boolean, action?: "decline" | "cancel") {
     this.transaction(() => {
       this.db.prepare("UPDATE digital_employee_turns SET answer=NULL WHERE conversation_id=? AND message_id=?").run(conversationId, messageId)
       const row = this.db.prepare(`SELECT id FROM digital_employee_asks WHERE conversation_id=? AND message_id=?
         AND request_id_json=? AND status='sending'`).get(conversationId, messageId, JSON.stringify(requestId))
-      if (row) this.setAskStatus(conversationId, String(row.id), acknowledged ? "submitted" : "unconfirmed")
+      if (row) this.setAskStatus(conversationId, String(row.id), !acknowledged ? "unconfirmed" : action === "decline" ? "declined" : action === "cancel" ? "dismissed" : "submitted")
     })
   }
 
@@ -1075,7 +1095,7 @@ export class DigitalEmployeeStore {
   droppedAnswer(conversationId: string, messageId: string) {
     this.transaction(() => {
       const rows = this.db.prepare(`SELECT id FROM digital_employee_asks WHERE conversation_id=? AND message_id=?
-        AND status='submitted'`).all(conversationId, messageId)
+        AND status IN ('submitted','declined','dismissed')`).all(conversationId, messageId)
       for (const row of rows) this.setAskStatus(conversationId, String(row.id), rows.length === 1 ? "failed" : "unconfirmed")
     })
   }

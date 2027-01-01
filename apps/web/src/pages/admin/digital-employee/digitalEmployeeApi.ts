@@ -104,8 +104,9 @@ export interface DigitalEmployeeAsk {
   questions: DigitalEmployeeAskQuestion[]
   /** 所属的助手消息；已回答的提问按它归到聊天记录里对应的那条回复前。 */
   messageId?: string
+  issue?: 'expired' | 'limits' | 'secret' | 'capacity'
   codexAsync?: boolean
-  status?: 'pending' | 'answered' | 'cancelled' | 'sending' | 'submitted' | 'failed' | 'unconfirmed'
+  status?: 'pending' | 'answered' | 'cancelled' | 'sending' | 'submitted' | 'failed' | 'unconfirmed' | 'declined' | 'dismissed' | 'expired' | 'unavailable'
   createdAt?: number
   /** 用户提交的回答，与问题列表逐题对应。 */
   answers?: string[][]
@@ -225,8 +226,8 @@ export async function drainDigitalEmployeeEvents(id: string, after: EmployeeEven
   return { ...result, events }
 }
 
-export function answerDigitalEmployeeAsk(id: string, askId: string, answers: string[][]): Promise<{ ok: true }> {
-  return api('POST', `${conversationPath(id)}/asks/${encodeURIComponent(askId)}/answer`, { answers })
+export function answerDigitalEmployeeAsk(id: string, askId: string, answers: string[][], action?: 'decline' | 'cancel'): Promise<{ ok: true }> {
+  return api('POST', `${conversationPath(id)}/asks/${encodeURIComponent(askId)}/answer`, { answers, action })
 }
 
 export function cancelDigitalEmployeeConversation(id: string, replyId?: string): Promise<{ ok: true; stopping?: true }> {

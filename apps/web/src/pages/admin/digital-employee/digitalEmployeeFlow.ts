@@ -1,4 +1,4 @@
-import { emptyCodexAnswer, hasCodexAnswer } from '../../../../../smbot/src/agent/acp/codex-input'
+import { emptyCodexAnswer, formNotes, hasCodexAnswer } from '../../../../../smbot/src/agent/acp/codex-input'
 import type { DigitalEmployeeAsk, DigitalEmployeeAskOption, DigitalEmployeeAskQuestion, DigitalEmployeeConversation, DigitalEmployeeMessage, EmployeeConversationStatus } from './digitalEmployeeApi'
 
 export const CONVERSATION_STATUS_LABELS: Record<EmployeeConversationStatus, string> = {
@@ -257,18 +257,22 @@ export function employeeCompanionOf(questions: DigitalEmployeeAskQuestion[], ind
   return null
 }
 
-/** 聊天记录里已经回答过的提问，整理成一题一行；「自定义回答」输入框的内容并入所属的选择题。页面与「复制对话」共用这一份口径。 */
 export function employeeAskStatus(ask: DigitalEmployeeAsk): string {
   switch (ask.status) {
-    case 'sending': return '等待电脑提交回答'
+    case 'unavailable': return formNotes[ask.issue ?? 'limits']
+    case 'declined': return '已拒绝回答'
+    case 'dismissed': return '已取消表单'
+    case 'sending': return '等待电脑提交'
     case 'submitted': return '已提交回答'
     case 'failed': return '回答未送达，请用新消息补充'
     case 'unconfirmed': return '回答是否送达待核实，请先查看助手回复'
-    case 'cancelled': return '提问已结束，未提交回答。可用新消息补充'
+    case 'expired':
+    case 'cancelled': return formNotes.expired
     default: return '已回答助手的提问'
   }
 }
 
+/** 聊天记录和复制对话共用。将自定义回答并入所属选择题。 */
 export function employeeAnsweredEntries(asks: readonly DigitalEmployeeAsk[]): Array<{ askId: string; index: number; label: string; answer: string }> {
   const entries: Array<{ askId: string; index: number; label: string; answer: string }> = []
   for (const ask of asks) {
