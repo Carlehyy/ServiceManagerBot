@@ -1,4 +1,5 @@
 // Run from the repository root after building the web client. Uses only the synthetic ACP preview.
+import { verifyAnalysis } from './table-analysis-browser.mjs'
 import { replyExample } from '../apps/smbot/tests/fixtures/reply-examples.mjs'
 import { DatabaseSync } from "node:sqlite"
 import { PDFDocument } from "pdf-lib"
@@ -200,6 +201,11 @@ try {
     await click('关闭预览',panel)
     await click('预览 记录.csv')
     await panel.getByRole('cell',{name:'测试,一'}).waitFor()
+    await click('分析表格',panel)
+    const sheetDialog = page.getByRole('dialog',{name:'表格详情'})
+    await sheetDialog.getByRole('cell',{name:'测试,一'}).waitFor()
+    await page.keyboard.press('Escape')
+    await sheetDialog.waitFor({state:'hidden'})
     await verifyWidth(panel)
     if (process.env.ARTIFACT_SCREENSHOTS) await page.screenshot({ path: join(process.env.ARTIFACT_SCREENSHOTS, 'csv.png'), animations: 'disabled' })
     const charts = '展示统计：甲 25，乙 75'
@@ -256,6 +262,12 @@ try {
       await click('数据表',dialog)
       await dialog.getByRole('row',{name:'一月 12 10'}).waitFor()
       await dialog.getByRole('row',{name:'二月 18 19'}).waitFor()
+      if (scope === chat && page.viewportSize().width > 1000) {
+        await click('分析数据',dialog)
+        await sheetDialog.getByRole('row',{name:'二月 18 19'}).waitFor()
+        await page.keyboard.press('Escape')
+        await sheetDialog.waitFor({state:'hidden'})
+      }
       await click('图形',dialog)
       await click('计划',dialog)
       await dialog.locator('.recharts-bar-rectangle').nth(3).waitFor()
@@ -508,6 +520,10 @@ try {
     await click('工作文件')
     await click('预览 验收.tsv')
     await page.getByRole('cell',{name:'100'}).waitFor()
+    await click('分析表格',page.getByRole('dialog',{name:'验收.tsv'}))
+    await sheetDialog.getByText('1 / 1 行').waitFor()
+    await page.keyboard.press('Escape')
+    await sheetDialog.waitFor({state:'hidden'})
     await click('关闭预览')
     await click('删除验收周报.md')
     await click('删除',page.getByRole('alertdialog'))
@@ -515,6 +531,11 @@ try {
     await click('返回对话')
     await assistant.getByText('成果已删除或不可用').nth(1).waitFor()
     assert.equal(await button(preview,assistant).count(),0)
+    await click('关闭超级助理')
+    await page.setViewportSize({width:1512,height:930})
+    await page.evaluate(() => localStorage.setItem('smbot-theme','light'))
+    await page.reload()
+    await verifyAnalysis({ page, chat, assistant, draft, prompt, button, click, openAssistant, verifyWidth })
     assert.equal(readFileSync(outbox,'utf8'),startup)
     assert.deepEqual(errors,[])
     console.log('TSV upload, preview, deletion, no page errors or gateway frames PASS')

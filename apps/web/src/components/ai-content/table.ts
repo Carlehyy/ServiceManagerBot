@@ -26,7 +26,7 @@ export function tableRows(node: Element, markdown = false) {
 function spreadsheetValue(cell: string) {
   const value = cell.replace(/[\t\r\n]+/g, ' ')
   // Keep signed numbers numeric. Other formula-like cells must stay literal on paste/import.
-  return /^\s*[=+\-@＝＋－＠]/u.test(value) && !/^[+-]?\d+(\.\d+)?%?$/.test(value) ? "'" + value : value
+  return /^[\s\p{Cf}]*[=+\-@＝＋－＠]/u.test(value) && !/^[+-]?\d+(\.\d+)?%?$/.test(value) ? "'" + value : value
 }
 
 export function serializeTable(rows: string[][], format: 'tsv' | 'csv' | 'markdown') {

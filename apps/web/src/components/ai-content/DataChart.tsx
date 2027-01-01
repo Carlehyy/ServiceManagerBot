@@ -11,11 +11,10 @@ import { DialogContent } from '@/components/dialog-content'
 import { downloadContent } from './actions'
 import { serializeTable } from './table'
 import { chartTable, unitOf, type ChartSpec } from './chartData'
+import { palette, savePlot, short } from './plotExport'
+import { TableDialog } from './TableView'
 
 const colors = ['var(--ring)', 'var(--info)', 'var(--success)', 'var(--warning)', 'var(--destructive)', 'var(--muted-foreground)']
-const palette = ['ocean', 'amber', 'leaf', 'iris', 'rose'].map(name =>
-  'color-mix(in srgb, var(--color-identity-' + name + ') 82%, var(--foreground))')
-const short = (s: string) => s.length > 6 ? s.slice(0, 5) + '…' : s
 type Selection = { hidden: number[]; onToggle: (index: number) => void }
 
 function Plot({ spec, large, hidden }: { spec: ChartSpec; large: boolean; hidden: number[] }) {
@@ -80,50 +79,6 @@ function Plot({ spec, large, hidden }: { spec: ChartSpec; large: boolean; hidden
   </>
 }
 
-// Serialize only the installed chart's SVG. Resolve theme variables locally
-// so that the exported plot does not depend on the application's stylesheet.
-function savePlot(root: HTMLDivElement | null, spec: ChartSpec, source: string) {
-  const svg = root?.querySelector('svg.recharts-surface')
-  if (!root || !svg) return
-  const copy = svg.cloneNode(true) as SVGSVGElement
-  const originals = svg.querySelectorAll('*')
-  copy.querySelectorAll('*').forEach((el, i) => {
-    const style = getComputedStyle(originals[i]!)
-    for (const name of ['fill', 'stroke', 'font-size']) el.setAttribute(name, style.getPropertyValue(name))
-  })
-  copy.setAttribute('width', String(svg.clientWidth))
-  copy.setAttribute('height', String(svg.clientHeight))
-  if (spec.version === 2) {
-    copy.querySelectorAll('.invisible').forEach(el => el.classList.remove('invisible'))
-    copy.querySelectorAll('.recharts-tooltip-cursor,.recharts-active-dot').forEach(el => el.remove())
-    const width = Math.max(svg.clientWidth, 540)
-    const height = svg.clientHeight + 24 * (spec.series.length + 1)
-    const left = (svg.clientWidth - width) / 2
-    copy.setAttribute('viewBox', [left, 0, width, height].join(' '))
-    copy.setAttribute('width', String(width))
-    copy.setAttribute('height', String(height))
-    const add = (tag: string, attrs: Record<string, string | number>, text = '') => {
-      const node = document.createElementNS('http://www.w3.org/2000/svg', tag)
-      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v))
-      node.textContent = text
-      copy.append(node)
-      return node
-    }
-    const style = getComputedStyle(svg)
-    copy.prepend(add('rect', { x: left, y: 0, width, height, fill: style.getPropertyValue('--card') }))
-    const rows = chartTable(spec)
-    copy.prepend(add('desc', {}, source + '\n' + rows.map(row => row.join('\t')).join('\n')))
-    copy.prepend(add('title', {}, spec.title))
-    const legends = root.querySelectorAll('[data-series-marker]')
-    rows[0].slice(1).forEach((name, i) => {
-      const y = svg.clientHeight + 20 + i * 24
-      add('circle', { cx: left + 20, cy: y - 4, r: 5, fill: getComputedStyle(legends[i]!).color })
-      add('text', { x: left + 34, y, fill: style.color, 'font-size': 13 }, name)
-    })
-  }
-  downloadContent(new XMLSerializer().serializeToString(copy), 'chart.svg', 'image/svg+xml')
-}
-
 type Props = { spec: ChartSpec; source: string }
 function View({ spec, source, hidden, onToggle, large = false }: Props & Selection & { large?: boolean }) {
   const [table, toggle] = useState(false)
@@ -138,9 +93,10 @@ function View({ spec, source, hidden, onToggle, large = false }: Props & Selecti
         <Button type="button" size="xs" variant="ghost" onClick={() => toggle(!table)}>
           {table ? <><ChartNoAxesColumn />图形</> : <><Table2 />数据表</>}
         </Button>
+        {(table || large) && <TableDialog rows={[head, ...rows]} label="分析数据" chartUnit={unit} />}
         <Button type="button" size="icon-xs" variant="ghost" aria-label="下载图表数据" title="下载图表数据 CSV" onClick={csv}><Download /></Button>
         {!table && !['metric', 'progress'].includes(spec.type) &&
-          <Button type="button" size="xs" variant="ghost" aria-label="下载图表 SVG" onClick={() => savePlot(plot.current, spec, source)}>SVG</Button>}
+          <Button type="button" size="xs" variant="ghost" aria-label="下载图表 SVG" onClick={() => savePlot(plot.current, spec.title, source, spec.version === 2 ? [head, ...rows] : undefined)}>SVG</Button>}
         {!large && <Dialog>
           <DialogTrigger asChild><Button type="button" size="icon-xs" variant="ghost" aria-label="放大图表" title="放大图表"><Maximize2 /></Button></DialogTrigger>
           <DialogContent className="min-w-0 sm:max-w-4xl" aria-describedby={undefined}>

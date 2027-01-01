@@ -207,6 +207,8 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 
 `components/personal-assistant.tsx` 展示团队私聊的纯文本确认预览，通过助理状态接收本人未读摘要并跳转原会话。`personal-assistant/team-chat.ts` 负责按本人点名查私聊及准备发送，`chat-digests.ts` 按收件人设置和新消息编号分批概括，摘要不写入助理对话。另行开启「自动拟回复」后，同一次模型调用可参考该会话近期文字。`personal-assistant/chat-style.ts` 按会话筛选本人输入和已发送的改稿，统计个人表达习惯。`components/assistant-chat-replies.tsx` 展示摘要与可编辑草稿，核对原发件人后确认或丢弃。新消息使双方的旧稿失效，已读只清理摘要。
 
+`components/ai-content/TableView.tsx` 的 `TableDialog` 负责两端聊天、报告、图表数据和分隔文本预览的分析入口。`ExpandedTable`、`TableControls` 和 `AnalysisChart` 共用 `tableAnalysis.ts` 计算结果。分析状态仅在当前窗口内有效，不写回消息和报告。`plotExport.ts` 共用图形导出。
+
 `components/ai-content/DataChart.tsx` 在两种聊天中展示数值图表。`assistant-sources.tsx` 接收服务端按会话和请求核对的项目、任务及简报引用。项目链接仍进入日程管理，事项决策沿用 `Timeline`，事件成果版本进入原任务。个人报告通过 `file-preview/FilePreview.tsx` 导出选定版次和来源摘要。`employeePdf.ts` 按需加载，数值图和附录共用校验后的数据，流程图沿用聊天的隔离渲染器。
 
 `components/assistant-briefs.tsx` 归属「工作事项 → 工作简报」。「事件总览」工具栏通过 `components/assistant-briefs-drawer.tsx` 在右侧抽屉打开同一个按日期查看晨报和晚报的视图。可保存当期记录，设置工作日自动生成和是否纳入本人项目任务。事项详情和待办弹窗共用 `smart-routing/DecisionReview.tsx` 的决策表单。历史简报打开当前待办，项目任务仍在日程管理修改。

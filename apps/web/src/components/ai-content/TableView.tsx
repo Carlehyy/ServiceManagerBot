@@ -24,17 +24,29 @@ export function TableView({ node, children, assistant }: { assistant?: boolean; 
         onClick={() => copyContent(serializeTable(tableRows(node, true), 'markdown'), 'Markdown 表格')}><CodeXml /></Button>
       <Button type="button" size="icon-xs" variant="ghost" aria-label="下载 CSV" title="下载 CSV"
         onClick={() => downloadContent(serializeTable(rows, 'csv'), 'table.csv', 'text/csv')}><Download /></Button>
-      <Dialog>
-        <DialogTrigger asChild><Button type="button" size={preview ? 'sm' : 'icon-xs'} variant="ghost"
-            aria-label={preview ? undefined : '放大表格'} title="放大表格">
-            <Maximize2 />{preview && '查看全部 ' + (rows.length - 1) + ' 行'}
-          </Button></DialogTrigger>
-        <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-[94vw]" aria-describedby={undefined}>
-          <DialogTitle>表格详情</DialogTitle>
-          <Suspense fallback={<Spinner aria-label="正在加载表格详情" />}><ExpandedTable rows={rows} /></Suspense>
-        </DialogContent>
-      </Dialog>
+      <TableDialog rows={rows} preview={preview} />
     </div>
     <Table>{children}</Table>
   </div>
+}
+
+export function TableDialog({ rows, label, preview, limited, chartUnit }: {
+  rows: string[][]; label?: string; preview?: boolean; limited?: boolean; chartUnit?: string
+}) {
+  return <Dialog>
+    <DialogTrigger asChild>
+      <Button type="button" size={preview || label ? 'sm' : 'icon-xs'} variant="ghost"
+        aria-label={preview || label ? undefined : '放大表格'} title="放大表格">
+        <Maximize2 />{label ?? (preview && '查看全部 ' + (rows.length - 1) + ' 行')}
+      </Button>
+    </DialogTrigger>
+    <DialogContent className="flex min-w-0 flex-col overflow-hidden sm:max-w-[94vw] xl:max-w-6xl" aria-describedby={undefined}
+      onOpenAutoFocus={event => {
+        event.preventDefault()
+        if (event.currentTarget instanceof HTMLElement) event.currentTarget.querySelector('h2')?.focus()
+      }}>
+      <DialogTitle tabIndex={-1}>表格详情</DialogTitle>
+      <Suspense fallback={<Spinner aria-label="正在加载表格详情" />}><ExpandedTable key={JSON.stringify(rows[0])} rows={rows} limited={limited} chartUnit={chartUnit} /></Suspense>
+    </DialogContent>
+  </Dialog>
 }

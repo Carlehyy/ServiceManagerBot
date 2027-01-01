@@ -1,5 +1,13 @@
 // Shared offline replies so both chat surfaces can be inspected side by side.
 const preview = {
+  "展示分析明细": [
+    "| 月份 | 区域 | 计划（件） | 实际（件） | 达成率 | 金额（元） | 日期 |",
+    "| --- | --- | ---: | ---: | ---: | ---: | --- |",
+    "| 一月 | 华东 | 100 | 90 | 90% | 1,200.10 | 2026-01-31 |",
+    "| 二月 | 华南 | 120 | 114 | 95% | 980.20 | 2026-02-28 |",
+    "| 三月 | 华东 | 150 | 153 | 102% | 820.30 | 2026-03-31 |",
+    "| 四月 | 华北 | 80 | 待核 | — | 0 | 2026-04-30 |",
+  ],
   "展示对照：一月 计划 12件 实际 10件；二月 计划 18件 实际 19件": ["bar", "line", "area"].flatMap(type => [
     "```smbot-chart", JSON.stringify({ version: 2, type, title: "交付对照 " + type, unit: "件", series: ["计划", "实际"],
       points: [{ label: "一月", values: [12, 10] }, { label: "二月", values: [18, 19] }] }), "```", "",
