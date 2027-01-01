@@ -4,7 +4,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>服务经理Bot 架构设计文档（历史归档）</title>
+<title>团队助手架构设计文档（历史归档）</title>
 <style>
   :root {
     --bg: #0d1117;
@@ -145,8 +145,8 @@
 </div>
 <div class="container">
 
-<h1>🤖 服务经理Bot 架构设计文档</h1>
-<p class="subtitle">WeLink 群聊自动答疑机器人 · 单进程 WS 架构 · 意图路由多能力 · 最后更新 2026-10-12</p>
+<h1>🤖 团队助手架构设计文档</h1>
+<p class="subtitle">企业群聊自动答疑机器人 · 单进程 WS 架构 · 意图路由多能力 · 最后更新 2026-10-12</p>
 
 <!-- ════════════════ 概览 ════════════════ -->
 <h2>一、系统概览</h2>
@@ -171,7 +171,7 @@
     </div>
   </div>
   <br>
-  <p>服务经理Bot 是一个运行在 Windows 上的 WeLink 群聊机器人。它通过本地 WebSocket 与 WeLinkBot.exe 通信，收发群聊/私聊消息，并利用 CodeAgentCLI 的无头模式（<code>-p</code>）调用 LLM 实现答疑、闲聊、CodeHub 操作、OneBox 文件操作、WIKI 查询等多种能力。消息进入后先经过<strong>意图路由</strong>（规则优先 + LLM 兜底分类），再分发到对应的 Handler 执行。</p>
+  <p>团队助手是一个运行在 Windows 上的 企业群聊机器人。它通过本地 WebSocket 与 WeLinkBot.exe 通信，收发群聊/私聊消息，并利用 CodeAgentCLI 的无头模式（<code>-p</code>）调用 LLM 实现答疑、闲聊、CodeHub 操作、OneBox 文件操作、WIKI 查询等多种能力。消息进入后先经过<strong>意图路由</strong>（规则优先 + LLM 兜底分类），再分发到对应的 Handler 执行。</p>
   <p>
     <span class="tag tag-blue">WebSocket</span>
     <span class="tag tag-green">asyncio</span>
@@ -191,7 +191,7 @@
 <span class="hl-dim">│                                                                         │</span>
 <span class="hl-dim">│  ┌──────────────────┐     WS 4080      ┌──────────────────────────────┐</span>
 <span class="hl-dim">│  │  WeLinkBot.exe   │◄────WebSocket────►│      earobot.py (单进程)       │</span>
-<span class="hl-dim">│  │  (WeLink 客户端  │  ws://127.0.0.1   │                              │</span>
+<span class="hl-dim">│  │  (企业消息客户端  │  ws://127.0.0.1   │                              │</span>
 <span class="hl-dim">│  │   桥接层 3.0.4)  │     :4080        │  ┌────────────────────────┐  │</span>
 <span class="hl-dim">│  │                  │                  │  │    WSBot (asyncio)     │  │</span>
 <span class="hl-dim">│  │  · 收消息推送     │                  │  │  ┌─ 认证 (secret)       │  │</span>
@@ -205,7 +205,7 @@
 <span class="hl-dim">│         │   HTTP 回调服务 (aiohttp)     │  │  │ codeagentcli.exe   │  │</span>
 <span class="hl-dim">│         │   127.0.0.1:4081/send         │◄─┘  │ (无头模式 -p)      │  │</span>
 <span class="hl-dim">│         │   · codeagent curl 调用        │     │                    │  │</span>
-<span class="hl-dim">│         │   · 代发 WeLink 消息给第三方    │     │  · LLM 推理         │  │</span>
+<span class="hl-dim">│         │   · 代发企业消息给第三方    │     │  · LLM 推理         │  │</span>
 <span class="hl-dim">│         └──────────────────────────────┘     │  · FAQ 知识库查询    │  │</span>
 <span class="hl-dim">│                                               │  · 源码分析          │  │</span>
 <span class="hl-dim">│                                               │  · Skill 自动调用    │  │</span>
@@ -225,7 +225,7 @@
 <span class="hl-dim">└─────────────────────────────────────────────────────────────────────────┘</span>
 
 <span class="hl-dim">                    ┌─────────────────────┐</span>
-<span class="hl-blue">WeLink 云端</span> ◄────► │  WeLink 服务器 (华为)  │
+<span class="hl-blue">企业消息云端</span> ◄────► │  企业消息服务器 (华为)  │
 <span class="hl-dim">                    └─────────────────────┘</span>
 </pre>
 </div>
@@ -234,7 +234,7 @@
   <h3>核心组件说明</h3>
   <table>
     <tr><th>组件</th><th>角色</th><th>技术</th></tr>
-    <tr><td><code>WeLinkBot.exe</code></td><td>WeLink 客户端桥接层，提供本地 WS 服务</td><td>Electron 应用, WS Server :4080</td></tr>
+    <tr><td><code>WeLinkBot.exe</code></td><td>企业消息客户端桥接层，提供本地 WS 服务</td><td>Electron 应用, WS Server :4080</td></tr>
     <tr><td><code>earobot.py</code></td><td>唯一业务进程，收消息→路由→处理→发消息</td><td>Python 3.12, asyncio, websockets</td></tr>
     <tr><td><code>codeagentcli.exe -p</code></td><td>LLM 无头调用，执行答疑/skill 操作</td><td>Node.js, subprocess 阻塞调用</td></tr>
     <tr><td><code>aiohttp :4081</code></td><td>HTTP 回调服务，供 codeagent curl 代发消息</td><td>aiohttp web.Application</td></tr>
@@ -250,7 +250,7 @@
 
 <div class="arch-diagram">
 <pre>
-<span class="hl-dim">WeLink 群聊/私聊消息</span>
+<span class="hl-dim">企业群聊/私聊消息</span>
        <span class="hl-dim">│</span>
        <span class="hl-dim">▼</span>
 <span class="hl-blue">┌──────────────────────────────────────────────────────────────────┐</span>
@@ -273,7 +273,7 @@
 <span class="hl-orange">┌──────────────────────────────────────────────────────────────────┐</span>
 <span class="hl-orange">│ 3. 安全过滤 (handle_message 前置)                                  │</span>
 <span class="hl-orange">│    · 跳过 bot 自己的消息 (防自激)                                  │</span>
-<span class="hl-orange">│    · 跳过 🤖【服务经理Bot】 开头的消息                                  │</span>
+<span class="hl-orange">│    · 跳过 🤖【团队助手】 开头的消息                                  │</span>
 <span class="hl-orange">│    · 群消息需 @bot，私聊不需要                                     │</span>
 <span class="hl-orange">│    · 5 秒内同 sender+text 去重                                     │</span>
 <span class="hl-orange">│    · 记录到 records/chat.jsonl                                     │</span>
@@ -307,7 +307,7 @@
 <span class="hl-cyan">│  └─────────┘ └───────────┘ └─────────┘ └────────┘ └──────────┘ │</span>
 <span class="hl-cyan">│  ┌──────────┐                                                    │</span>
 <span class="hl-cyan">│  │  wiki    │     每个 handler 都注入:                             │</span>
-<span class="hl-cyan">│  │(skill    │     · curl 回调指令 (发 WeLink 消息给第三方)          │</span>
+<span class="hl-cyan">│  │(skill    │     · curl 回调指令 (发企业消息给第三方)          │</span>
 <span class="hl-cyan">│  │ handler) │     · skill 可用性提示 (codehub/onebox/wiki)        │</span>
 <span class="hl-cyan">│  └──────────┘     · ⚠️ 回调仅用于通知第三方，不回复提问者          │</span>
 <span class="hl-cyan">└──────────────────────┬───────────────────────────────────────────┘</span>
@@ -317,7 +317,7 @@
 <span class="hl-red">│ 6. 后处理 + 回复发送                                               │</span>
 <span class="hl-red">│    · 非知识库命中 + 非"抱歉" → 自动追加到 FAQ.md                   │</span>
 <span class="hl-red">│    · 记录到 records/questions.jsonl                               │</span>
-<span class="hl-red">│    · 格式化: 🤖【服务经理Bot】📌问题 ✅回答 💬oncall提示                 │</span>
+<span class="hl-red">│    · 格式化: 🤖【团队助手】📌问题 ✅回答 💬oncall提示                 │</span>
 <span class="hl-red">│    · 群消息→回群 (groupId), 私聊→回私聊 (sender工号)              │</span>
 <span class="hl-red">│    · WS action: im_send_text_message_to_single                   │</span>
 <span class="hl-red">└──────────────────────────────────────────────────────────────────┘</span>
@@ -362,7 +362,7 @@ qa | chitchat | codehub | onebox | wiki | help
 <h2>五、会话隔离机制</h2>
 
 <div class="card">
-  <p>CodeAgentCLI 的 session 与 <code>cwd</code> 绑定，存储在 <code>~/.cac/projects/&lt;cwd-hash&gt;/&lt;uuid&gt;.jsonl</code>。服务经理Bot 按<strong>聊天维度</strong>隔离会话：</p>
+  <p>CodeAgentCLI 的 session 与 <code>cwd</code> 绑定，存储在 <code>~/.cac/projects/&lt;cwd-hash&gt;/&lt;uuid&gt;.jsonl</code>。团队助手按<strong>聊天维度</strong>隔离会话：</p>
 
   <div class="arch-diagram">
   <pre>
@@ -394,7 +394,7 @@ qa | chitchat | codehub | onebox | wiki | help
 <h2>六、HTTP 回调服务（代发消息）</h2>
 
 <div class="card">
-  <p>为了让 codeagent 在执行多步操作时能< strong>给第三方同事发 WeLink 消息</strong>（如"查 MR → 发现需检视 → 通知某人"），bot 内嵌了一个 aiohttp HTTP 服务：</p>
+  <p>为了让 codeagent 在执行多步操作时能< strong>给第三方同事发企业消息</strong>（如"查 MR → 发现需检视 → 通知某人"），bot 内嵌了一个 aiohttp HTTP 服务：</p>
 
   <div class="arch-diagram">
   <pre>
@@ -416,14 +416,14 @@ qa | chitchat | codehub | onebox | wiki | help
   <span class="hl-blue">└─────────────────────────────────────────┘</span>
        <span class="hl-dim">│</span>
        <span class="hl-dim">▼</span>
-  <span class="hl-green">WeLinkBot → WeLink 服务器 → 目标用户收到私聊</span>
+  <span class="hl-green">消息网关 → 企业消息服务器 → 目标用户收到私聊</span>
   </pre>
   </div>
 
   <h3>⚠️ 注意事项</h3>
   <table>
     <tr><th>问题</th><th>说明</th></tr>
-    <tr><td>账号格式</td><td><code>account</code> 必须是完整 WeLink 账号（<strong>姓名拼音首字母+工号</strong>，如 <code>l00951924</code>），不能传纯工号，否则消息退回 bot 自己</td></tr>
+    <tr><td>账号格式</td><td><code>account</code> 必须是完整企业消息账号（<strong>姓名拼音首字母+工号</strong>，如 <code>l00951924</code>），不能传纯工号，否则消息退回 bot 自己</td></tr>
     <tr><td>用途限制</td><td>回调<strong>仅用于给第三方同事发通知</strong>，不用于回复提问者（避免重复发消息）</td></tr>
     <tr><td>编码兼容</td><td>Windows curl 可能发 GBK 编码，回调先尝试 UTF-8 解码，失败回退 GBK</td></tr>
     <tr><td>权限</td><td>bot 账号 <code>p_ServiceManager</code> 需与目标用户有会话关系才能发私聊</td></tr>
@@ -434,7 +434,7 @@ qa | chitchat | codehub | onebox | wiki | help
 <h2>七、CodeAgent Skill 体系</h2>
 
 <div class="card">
-  <p>服务经理Bot 不手动注入 skill 内容，而是在 prompt 中<strong>引用 skill 名称</strong>，让 codeagent 自动发现并加载。Skill 安装在 <code>.cac/skills/</code> 目录下，codeagent 启动时自动扫描。</p>
+  <p>团队助手不手动注入 skill 内容，而是在 prompt 中<strong>引用 skill 名称</strong>，让 codeagent 自动发现并加载。Skill 安装在 <code>.cac/skills/</code> 目录下，codeagent 启动时自动扫描。</p>
 
   <table>
     <tr><th>Skill</th><th>用途</th><th>触发 Handler</th><th>安装位置</th></tr>
@@ -484,7 +484,7 @@ handle_message:
   · LLM 能看到用户引用了什么，但展示层只显示用户实际说的话</div>
 
   <h3>出站消息格式</h3>
-  <div class="code-block">🤖【服务经理Bot】我先来试试回答：
+  <div class="code-block">🤖【团队助手】我先来试试回答：
 
 📌 问题：{用户问题（去掉@bot前缀）}
 
@@ -504,7 +504,7 @@ handle_message:
 ├── <span class="hl-green">FAQ.md</span>                      <span class="hl-dim"># 知识库（LLM 优先查询，新问答自动追加）</span>
 ├── <span class="hl-green">duty.json</span>                   <span class="hl-dim"># 值班表（按周配置，自动匹配当天 oncall）</span>
 ├── <span class="hl-green">state.json</span>                  <span class="hl-dim"># 会话状态持久化（chat_key → session UUID）</span>
-├── <span class="hl-orange">WeLinkBot_3.0.4.0-Beta.exe</span>  <span class="hl-dim"># WeLink 客户端桥接层</span>
+├── <span class="hl-orange">WeLinkBot_3.0.4.0-Beta.exe</span>  <span class="hl-dim"># 企业消息客户端桥接层</span>
 ├── <span class="hl-orange">duty_reminder.py</span>            <span class="hl-dim"># 值班提醒脚本（schtasks 定时任务）</span>
 │
 ├── <span class="hl-purple">.cac/skills/</span>                 <span class="hl-dim"># CodeAgent 本地 Skills</span>
@@ -515,10 +515,10 @@ handle_message:
 │   ├── <span class="hl-dim">chat.jsonl</span>                 <span class="hl-dim"># 所有收到的消息（含 sender、content、msgId）</span>
 │   └── <span class="hl-dim">questions.jsonl</span>            <span class="hl-dim"># 问答记录（含 question、answer、from_kb）</span>
 │
-├── <span class="hl-dim">config/config.json</span>            <span class="hl-dim"># WeLinkBot 自身配置</span>
+├── <span class="hl-dim">config/config.json</span>            <span class="hl-dim"># 消息网关自身配置</span>
 ├── <span class="hl-dim">images/</span>                       <span class="hl-dim"># 下载的图片缓存</span>
 ├── <span class="hl-dim">temp/</span>                         <span class="hl-dim"># 下载的文件缓存</span>
-├── <span class="hl-dim">log/</span>                          <span class="hl-dim"># WeLinkBot 日志</span>
+├── <span class="hl-dim">log/</span>                          <span class="hl-dim"># 消息网关日志</span>
 │
 ├── <span class="hl-dim">codeagent/codeagent/</span>          <span class="hl-dim"># CodeAgentCLI 源码（LLM 分析对象）</span>
 ├── <span class="hl-dim">agent_space/</span>                  <span class="hl-dim"># Agent Space 相关脚本</span>
@@ -537,9 +537,9 @@ handle_message:
     <tr><td>codeagent <code>-p</code> 阻塞调用</td><td>无头模式，subprocess 调用，无需常驻 agent</td><td>常驻 agent 进程（资源占用高）</td></tr>
     <tr><td>规则优先 + LLM 兜底路由</td><td>命令前缀零延迟命中，自然语言走 LLM 分类</td><td>纯 LLM 路由（60s 超时风险）</td></tr>
     <tr><td>Skill 自动发现</td><td>prompt 引用 skill 名即可，codeagent 自动加载</td><td>手动读 SKILL.md 注入 prompt</td></tr>
-    <tr><td>HTTP 回调代发消息</td><td>codeagent 是隔离进程，需独立通道发 WeLink 消息</td><td>codeagent 直接调 WS（无访问权限）</td></tr>
+    <tr><td>HTTP 回调代发消息</td><td>codeagent 是隔离进程，需独立通道发企业消息</td><td>codeagent 直接调 WS（无访问权限）</td></tr>
     <tr><td>按聊天维度隔离会话</td><td>群聊共享上下文，不同群/私聊互不干扰</td><td>全局单一 session（上下文混乱）</td></tr>
-    <tr><td>引用回复卡片解析</td><td>WeLink 引用消息发的是 JSON 卡片不是纯文本</td><td>直接当文本处理（产生 JSON 乱码）</td></tr>
+    <tr><td>引用回复卡片解析</td><td>企业消息引用消息发的是 JSON 卡片不是纯文本</td><td>直接当文本处理（产生 JSON 乱码）</td></tr>
     <tr><td>去掉白名单</td><td>用户要求不限白名单，所有人可用</td><td>MSG_WHITELIST 工号白名单</td></tr>
   </table>
 </div>
@@ -551,7 +551,7 @@ handle_message:
   <table>
     <tr><th>问题</th><th>状态</th><th>说明</th></tr>
     <tr><td>路由器 60s 超时回退 qa</td><td><span class="tag tag-orange">已知</span></td><td>codeagent -p 首次启动慢，超时后默认回退 qa（设计如此）</td></tr>
-    <tr><td>姓名→工号无自动查找</td><td><span class="tag tag-orange">待办</span></td><td>用户说"给梁田发消息"时，LLM 需知道梁田的 WeLink 账号 <code>l00951924</code>，目前靠 prompt 示例提示</td></tr>
+    <tr><td>姓名→工号无自动查找</td><td><span class="tag tag-orange">待办</span></td><td>用户说"给梁田发消息"时，LLM 需知道梁田的企业消息账号 <code>l00951924</code>，目前靠 prompt 示例提示</td></tr>
     <tr><td>codeagent 输出偶发含中间过程</td><td><span class="tag tag-orange">已知</span></td><td><code>extract_final_reply</code> 偶尔无法分离中间过程和最终回答</td></tr>
     <tr><td>chitchat skill 偶发未找到</td><td><span class="tag tag-orange">已知</span></td><td>codeagent skill 发现机制偶发失效，LLM 回答"没找到 chitchat skill"</td></tr>
     <tr><td>README.md 未更新</td><td><span class="tag tag-red">待办</span></td><td>README 还是旧架构描述，需同步更新</td></tr>
@@ -569,7 +569,7 @@ handle_message:
     <tr><td><code>source_repo</code></td><td>codeagent 源码路径</td><td>LLM 源码分析目标</td></tr>
     <tr><td><code>codeagent</code></td><td>codeagentcli.exe 路径</td><td>LLM 调用二进制</td></tr>
     <tr><td><code>codeagent_cwd</code></td><td>CodeAgentCLI 安装目录</td><td>session 查找绑定的 cwd</td></tr>
-    <tr><td><code>ws_url</code></td><td><code>ws://127.0.0.1:4080</code></td><td>WeLinkBot WS 地址</td></tr>
+    <tr><td><code>ws_url</code></td><td><code>ws://127.0.0.1:4080</code></td><td>消息网关 WS 地址</td></tr>
     <tr><td><code>ws_secret</code></td><td><code>""</code></td><td>WS 认证密钥</td></tr>
     <tr><td><code>answer_timeout_sec</code></td><td><code>300</code></td><td>codeagent -p 调用超时（秒）</td></tr>
     <tr><td><code>router_timeout_sec</code></td><td><code>60</code></td><td>路由器 LLM 分类超时（秒）</td></tr>
@@ -581,7 +581,7 @@ handle_message:
 </div>
 
 <p style="text-align:center; color:var(--text-dim); margin-top:40px; font-size:0.85em;">
-  服务经理Bot 架构文档 · generated 2026-10-12 · feature/intent-routing branch
+  团队助手架构文档 · generated 2026-10-12 · feature/intent-routing branch
 </p>
 
 </div>

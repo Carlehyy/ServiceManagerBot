@@ -1,5 +1,5 @@
 /**
- * 工作区与 WeLink 凭据密文的两文件事务。
+ * 工作区与 旧消息身份凭据密文的两文件事务。
  *
  * 同一次保存里“助手配置”和“凭据密文”必须同成同败：先把两份新内容写入暂存文件，再写事务日志（含两份旧内容），
  * 然后依次替换正式文件；任何一步失败都在返回前把已替换的文件恢复成旧字节并删除日志。
@@ -17,7 +17,7 @@ export const JOURNAL_FILE = "acp-workspace.journal.json"
 
 /**
  * 允许进入事务的正式文件：只能是配置目录的直接子文件，且名字在这份清单里——
- * 助手配置、WeLink 凭据密文，以及迁移时要删除的旧机主登记。
+ * 助手配置、旧消息身份凭据密文，以及迁移时要删除的旧机主登记。
  * 文件名与 workspace.ts / secrets.ts / registry.ts 的常量一致；这里写字面量是为了避免与 workspace.ts 循环依赖。
  */
 const COMMITTABLE_FILES: ReadonlySet<string> = new Set(["acp-workspace.json", "acp-secrets.json", "acp-agents.json"])

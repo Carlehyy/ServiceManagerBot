@@ -221,7 +221,7 @@ export function taskBook(
   const title = local(g) ? g.title : "同类任务的结果偏差"
   return [
     "# " + (repair ? "修复" : "调查") + "任务书 · " + title,
-    "ServiceManagerBot · " + g.id + " · B2 / " + revision.slice(0, 12),
+    "SMBot · " + g.id + " · B2 / " + revision.slice(0, 12),
     "遵循仓库 AGENTS.md。只用隔离目录、合成账号和模拟服务，不接网关或真实系统，不复制线上内容。",
     "## 问题边界",
     g.source +

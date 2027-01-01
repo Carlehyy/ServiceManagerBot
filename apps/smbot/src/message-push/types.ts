@@ -20,7 +20,7 @@ export interface EmployeeLookup {
 
 /**
  * 目录提供方：检索与按账号核验都是在线调用，失败一律抛 PushError（503 directory_unavailable）。
- * 调用方只认「在职且有完整 WeLink 账号」的员工；未命中返回 null，不返回任何其它字段。
+ * 调用方只认「在职且有完整企业消息账号」的员工；未命中返回 null，不返回任何其它字段。
  * lookup 是展示用的批量解析（带短期内存缓存，不落盘）；目录实现没提供时由服务层逐个 find 回落。
  */
 export interface EmployeeDirectoryProvider {

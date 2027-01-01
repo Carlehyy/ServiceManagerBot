@@ -43,8 +43,8 @@ Pi 权限门失败、模型未配置、SDK 运行时异常：返回 `NullAgent` 
 | 规则 | 落地 |
 |---|---|
 | 配置解析失败 fail-closed | `parseJsonc` / `parsePolicyText` 抛 `PiGateError(policy_parse_failed)`，不回退到 ask，不启动 Agent |
-| ask 无界面 = deny | WeLink、print/-p、以及任何 `hasUI=false` 的通道，`ask` 一律 deny |
-| 第一期不启用 ask | `askEnabledForChannel()` 恒为 false；工作台以后若有可点确认界面，再只开那条通道；WeLink / 无界面通道始终 deny |
+| ask 无界面 = deny | 企业消息、print/-p、以及任何 `hasUI=false` 的通道，`ask` 一律 deny |
+| 第一期不启用 ask | `askEnabledForChannel()` 恒为 false；工作台以后若有可点确认界面，再只开那条通道；企业消息 / 无界面通道始终 deny |
 | 策略里若出现 ask | 规范化时改写成 deny 后再写入 `pi-permissions.jsonc` |
 | 禁止 yoloMode | 读取到 `yoloMode: true` 拒绝启动；写入的扩展配置固定为 false；运行时 API 被锁住，无法打开 |
 | 扩展未加载 | `assertPermissionExtensionLoaded` 失败则 `PiAgent` 不创建会话 |
@@ -61,7 +61,7 @@ Pi 权限门失败、模型未配置、SDK 运行时异常：返回 `NullAgent` 
 - `apps/smbot/src/agent/pi/models.ts` — 模型配置、生成 Pi `models.json`、测试连接、NO_PROXY
 - `apps/smbot/src/agent/factory.ts` — 后端选择（见上表）
 - 测试：`apps/smbot/tests/pi-permission.test.ts`、`apps/smbot/tests/pi-models.test.ts`、`apps/smbot/tests/pi-faq-dm.test.ts`、`apps/smbot/tests/dm-context.test.ts`
-- 冒烟：`npx tsx scripts/pi-smoke.ts [--seed-preset <key>] [model...]`；私聊记忆 / FAQ / 重启后首条：`SMBOT_LIVE_DIR=<现网目录> npx tsx scripts/pi-dm-smoke.ts`（只用 OutboxTransport，不发 WeLink）
+- 冒烟：`npx tsx scripts/pi-smoke.ts [--seed-preset <key>] [model...]`；私聊记忆 / FAQ / 重启后首条：`SMBOT_LIVE_DIR=<现网目录> npx tsx scripts/pi-dm-smoke.ts`（只用 OutboxTransport，不发企业消息）
 
 ## 真实 Pi SDK
 

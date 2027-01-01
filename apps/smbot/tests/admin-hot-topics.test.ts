@@ -120,7 +120,7 @@ afterEach(async () => {
 async function setup(hotTopics: HotTopicsService): Promise<{ app: FastifyInstance }> {
   const base = mkdtempSync(path.join(tmpdir(), "smbot-hot-topics-"))
   mkdirSync(path.join(base, "eabot_config"), { recursive: true })
-  writeFileSync(path.join(base, "eabot_config", "config.json"), JSON.stringify({ bot_display_name: "服务经理Bot" }))
+  writeFileSync(path.join(base, "eabot_config", "config.json"), JSON.stringify({ bot_display_name: "团队助手" }))
   const loader = new ConfigLoader(base)
   loader.load()
   const app = Fastify()

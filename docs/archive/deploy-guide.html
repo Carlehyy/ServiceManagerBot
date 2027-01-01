@@ -4,7 +4,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WeLink 群聊自动答疑机器人部署指南（历史归档）</title>
+<title>企业群聊自动答疑机器人部署指南（历史归档）</title>
 <style>
 :root {
   --bg: #fafbfc;
@@ -163,7 +163,7 @@ hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
 </div>
 <div class="container">
 
-<h1>🤖 WeLink 群聊自动答疑机器人部署指南</h1>
+<h1>🤖 企业群聊自动答疑机器人部署指南</h1>
 <p>基于 <code>WeLinkBot.exe + WebSocket</code> 协议，搭建单进程群聊自动答疑机器人。机器人监听群聊消息，被 @ 时调用 codeagent 答疑（FAQ 知识库优先 → 源码分析），并将答案发回群里。</p>
 
 <div class="toc">
@@ -185,7 +185,7 @@ hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
 </div>
 
 <h2 id="arch">架构总览</h2>
-<p>整体架构非常简洁：<strong>WeLinkBot.exe</strong> 作为本地 WeLink 客户端常驻运行，提供 WebSocket 双向通信端口（默认 4080）。<strong>earobot.py</strong> 作为 WS 客户端连接该端口，收消息、答疑、发消息全在一个进程内完成。</p>
+<p>整体架构非常简洁：<strong>WeLinkBot.exe</strong> 作为本地企业消息客户端常驻运行，提供 WebSocket 双向通信端口（默认 4080）。<strong>earobot.py</strong> 作为 WS 客户端连接该端口，收消息、答疑、发消息全在一个进程内完成。</p>
 <pre><code>WeLinkBot.exe (后台进程, WS 服务端 :4080)
         ↑↓ WebSocket 双向通信
 earobot.py (单进程 asyncio)
@@ -197,9 +197,9 @@ earobot.py (单进程 asyncio)
 <h3>对比旧方案</h3>
 <table>
 <tr><th>对比项</th><th>旧方案（HTTP 轮询）</th><th>新方案（单进程 WS）</th></tr>
-<tr><td>进程数</td><td>3+（轮询端 + 答疑端 + CLI）</td><td>2（earobot + WeLinkBot）</td></tr>
+<tr><td>进程数</td><td>3+（轮询端 + 答疑端 + CLI）</td><td>2（earobot + 消息网关）</td></tr>
 <tr><td>消息获取</td><td>HTTP 轮询，延迟高、易丢消息</td><td>WS 推送，实时到达</td></tr>
-<tr><td>凭证依赖</td><td>需 welink-cli 签名，易失败</td><td>走 WeLinkBot 本地会话，绕开签名</td></tr>
+<tr><td>凭证依赖</td><td>需 welink-cli 签名，易失败</td><td>走消息网关本地会话，绕开签名</td></tr>
 <tr><td>收发一致性</td><td>两端账号可能冲突</td><td>单进程串行，无冲突</td></tr>
 <tr><td>图片链路</td><td>需跨进程传文件</td><td>同进程 WS 下载</td></tr>
 </table>
@@ -215,8 +215,8 @@ earobot.py (单进程 asyncio)
 <h3>Python 依赖</h3>
 <pre><code>pip install websockets</code></pre>
 <p>仅需 <code>websockets</code> 库，无其他第三方依赖。标准库使用 <code>asyncio</code>、<code>json</code>、<code>subprocess</code>、<code>base64</code>、<code>re</code>、<code>pathlib</code> 等。</p>
-<h3>WeLink 账号</h3>
-<p>准备一个专门的 WeLink 账号作为机器人账号（不建议用个人账号）。该账号需要：</p>
+<h3>企业消息账号</h3>
+<p>准备一个专门的企业消息账号作为机器人账号（不建议用个人账号）。该账号需要：</p>
 <ul>
 <li>已登录 WeLinkBot.exe</li>
 <li>已加入需要监听的群聊</li>
@@ -226,9 +226,9 @@ earobot.py (单进程 asyncio)
 <h2 id="welinkbot">WeLinkBot.exe 配置</h2>
 <h3>目录结构</h3>
 <pre><code>ServiceManagerBot/
-├── WeLinkBot_3.0.4.0-Beta.exe    # WeLink 桌面端
+├── WeLinkBot_3.0.4.0-Beta.exe    # 企业消息桌面端
 ├── config/
-│   └── config.json                # WeLinkBot 配置（WS 端口、密钥）
+│   └── config.json                # 消息网关配置（WS 端口、密钥）
 ├── earobot.py                     # 机器人主程序
 ├── config.json                    # 机器人配置
 ├── FAQ.md                         # FAQ 知识库
@@ -237,7 +237,7 @@ earobot.py (单进程 asyncio)
 │   ├── chat.jsonl                 # 群聊记录
 │   └── questions.jsonl            # 问答记录
 └── images/                        # 下载的图片（自动生成）</code></pre>
-<h3>WeLinkBot 配置文件</h3>
+<h3>消息网关配置文件</h3>
 <p><code>config/config.json</code> 是 WeLinkBot.exe 自身的配置：</p>
 <pre><code>{
   "ws_port": 4080,
@@ -247,12 +247,12 @@ earobot.py (单进程 asyncio)
 <ul>
 <li><code>ws_port</code>：WebSocket 服务端口，默认 4080</li>
 <li><code>ws_secret</code>：WS 认证密钥，空字符串表示不校验（本地部署可不填）</li>
-<li><code>robot_api_key</code>：WeLinkBot 的 API 密钥（WS 方式不需要用到）</li>
+<li><code>robot_api_key</code>：消息网关的 API 密钥（WS 方式不需要用到）</li>
 </ul>
 <h3>首次启动 WeLinkBot.exe</h3>
 <ol>
 <li>双击运行 <code>WeLinkBot_3.0.4.0-Beta.exe</code></li>
-<li>用机器人 WeLink 账号扫码登录</li>
+<li>用机器人企业消息账号扫码登录</li>
 <li>登录成功后，WS 服务自动在 <code>127.0.0.1:4080</code> 上监听</li>
 <li>可通过 <code>netstat -an | findstr 4080</code> 确认端口已监听</li>
 </ol>
@@ -262,7 +262,7 @@ earobot.py (单进程 asyncio)
 <p><code>config.json</code> 是 earobot.py 的配置文件：</p>
 <pre><code>{
   "group_id": "你的群组ID",
-  "self_sender": "机器人WeLink账号",
+  "self_sender": "机器人企业消息账号",
   "session_id": "codeagent会话ID",
   "source_repo": "源码仓库路径",
   "codeagent": "codeagent CLI路径",
@@ -279,7 +279,7 @@ earobot.py (单进程 asyncio)
 <table>
 <tr><th>字段</th><th>说明</th><th>示例</th></tr>
 <tr><td><code>group_id</code></td><td>默认群组 ID（私聊时兜底回复目标）</td><td><code>1004912721650671813</code></td></tr>
-<tr><td><code>self_sender</code></td><td>机器人 WeLink 账号（防自激）</td><td><code>p_ServiceManager</code></td></tr>
+<tr><td><code>self_sender</code></td><td>机器人企业消息账号（防自激）</td><td><code>p_ServiceManager</code></td></tr>
 <tr><td><code>session_id</code></td><td>codeagent 持久会话 ID</td><td>UUID 格式</td></tr>
 <tr><td><code>source_repo</code></td><td>codeagent 分析的源码仓库路径</td><td><code>C:\path\to\repo</code></td></tr>
 <tr><td><code>codeagent</code></td><td>codeagent CLI 可执行文件路径</td><td><code>C:\...\codeagentcli.exe</code></td></tr>
@@ -287,7 +287,7 @@ earobot.py (单进程 asyncio)
 <tr><td><code>answer_timeout_sec</code></td><td>codeagent 答疑超时（秒）</td><td><code>300</code></td></tr>
 <tr><td><code>max_reply_len</code></td><td>回复最大长度（字符）</td><td><code>200</code></td></tr>
 <tr><td><code>context_window</code></td><td>上下文窗口（最近 N 条群聊）</td><td><code>8</code></td></tr>
-<tr><td><code>ws_url</code></td><td>WeLinkBot WS 地址</td><td><code>ws://127.0.0.1:4080</code></td></tr>
+<tr><td><code>ws_url</code></td><td>消息网关 WS 地址</td><td><code>ws://127.0.0.1:4080</code></td></tr>
 <tr><td><code>ws_secret</code></td><td>WS 认证密钥（空=不校验）</td><td><code>""</code></td></tr>
 <tr><td><code>welinkbot_exe</code></td><td>WeLinkBot.exe 完整路径</td><td><code>C:\...\WeLinkBot.exe</code></td></tr>
 </table>
@@ -310,7 +310,7 @@ earobot.py (单进程 asyncio)
         # 持续接收消息
         async for raw in ws:
             await self._on_raw_message(raw)</code></pre>
-<p>认证成功后，WS 连接会持续接收 WeLinkBot 推送的消息。断线后 5 秒自动重连。</p>
+<p>认证成功后，WS 连接会持续接收消息网关推送的消息。断线后 5 秒自动重连。</p>
 <h3>消息接收与分发</h3>
 <p>收到 WS 消息后，按 <code>type</code> 字段分发：</p>
 <pre><code>async def _on_raw_message(self, raw_data: str):
@@ -319,11 +319,11 @@ earobot.py (单进程 asyncio)
         ...
     elif msg["type"] == "response":    # action 响应（下载文件等）
         ...
-    elif msg["type"] == "weLinkMessage":  # WeLink 消息推送
+    elif msg["type"] == "weLinkMessage":  # 企业消息推送
         parsed = parse_ws_message(msg)
         await self.handle_message(parsed)</code></pre>
 <h3>消息解析</h3>
-<p>WS 推送的 WeLink 消息格式：</p>
+<p>WS 推送的企业消息格式：</p>
 <pre><code>{
   "type": "weLinkMessage",
   "func": "receiveIMMessage",
@@ -358,7 +358,7 @@ if not is_private and not is_mentioned(text):
     return</code></pre>
 <ul>
 <li><strong>私聊</strong>：不需要 @，直接触发答疑</li>
-<li><strong>群聊</strong>：必须包含 @ 机器人名称（如 <code>@服务经理Bot</code>）才触发</li>
+<li><strong>群聊</strong>：必须包含 @ 机器人名称（如 <code>@团队助手</code>）才触发</li>
 </ul>
 <h3>防自激循环</h3>
 <p>机器人自己发的消息也会被 WS 推送回来，必须跳过，否则会无限循环：</p>
@@ -366,9 +366,9 @@ if not is_private and not is_mentioned(text):
 if SELF_SENDER and sender == SELF_SENDER:
     return
 # 方式2：检查回复前缀（更可靠）
-if text.startswith("🤖【服务经理Bot】") or text.startswith("【服务经理Bot】"):
+if text.startswith("🤖【团队助手】") or text.startswith("【团队助手】"):
     return</code></pre>
-<p>前缀检查是主要防线，因为发送者账号格式可能不确定。所有机器人回复都带 <code>🤖【服务经理Bot】</code> 前缀。</p>
+<p>前缀检查是主要防线，因为发送者账号格式可能不确定。所有机器人回复都带 <code>🤖【团队助手】</code> 前缀。</p>
 <h3>消息去重</h3>
 <p>WS 可能重复推送同一条消息，用 5 秒窗口去重：</p>
 <pre><code>def _is_duplicate(self, sender: str, text: str) -> bool:
@@ -413,7 +413,7 @@ if text.startswith("🤖【服务经理Bot】") or text.startswith("【服务经
 <pre><code>def format_group_reply(question: str, answer: str) -> str:
     oncall = get_oncall_name()  # 从 duty.json 读值班人
     return (
-        "🤖【服务经理Bot】我先来试试回答：\n\n"
+        "🤖【团队助手】我先来试试回答：\n\n"
         f"📌 问题：{question}\n\n"
         f"✅ 回答：{answer}\n\n"
         f"💬 若您对回答不满意，请将问题登记在群空间表格中..."
@@ -501,20 +501,20 @@ def image_text_part(content: str) -> str:
 <pre><code>cd C:\path\to\ServiceManagerBot
 python earobot.py</code></pre>
 <h3>预期启动日志</h3>
-<pre><code>[2026-09-18 15:03:44] ═══ 服务经理Bot 单进程 WS 架构启动 ═══
+<pre><code>[2026-09-18 15:03:44] ═══ 团队助手单进程 WS 架构启动 ═══
 [2026-09-18 15:03:44] 群: 1004912721650671813
 [2026-09-18 15:03:44] WS: ws://127.0.0.1:4080
 [2026-09-18 15:03:44] session: 2b5b0e60-8310-4338-9134-c24774a24d78
 [2026-09-18 15:03:44] source_repo: C:\...\codeagent
-[2026-09-18 15:03:45] WS 端口已监听，WeLinkBot 已在运行，跳过启动
+[2026-09-18 15:03:45] WS 端口已监听，消息网关已在运行，跳过启动
 [2026-09-18 15:03:50] [WS] 连接 ws://127.0.0.1:4080...
 [2026-09-18 15:03:51] [WS] 已发送认证，等待响应...
 [2026-09-18 15:03:51] [WS] 认证成功，开始监听消息</code></pre>
 <h3>测试验证</h3>
 <ol>
-<li>在群里 @ 机器人发一条问题，如 <code>@服务经理Bot 如何中断会话</code></li>
+<li>在群里 @ 机器人发一条问题，如 <code>@团队助手如何中断会话</code></li>
 <li>等待约 1-2 分钟（codeagent 答疑时间）</li>
-<li>群里应收到带 <code>🤖【服务经理Bot】</code> 前缀的回复</li>
+<li>群里应收到带 <code>🤖【团队助手】</code> 前缀的回复</li>
 <li>私聊机器人发消息，不需要 @，直接触发</li>
 </ol>
 
@@ -528,7 +528,7 @@ python earobot.py</code></pre>
 <h3>图片下载超时</h3>
 <p>检查 WS response 的 <code>type</code> 字段是否匹配为 <code>"response"</code>（不是 <code>"action"</code>）。下载响应格式：<code>{"type": "response", "result": {"result": "本地路径"}}</code>。</p>
 <h3>机器人重复回复自己的消息</h3>
-<p>确认防自激逻辑生效：回复必须带 <code>🤖【服务经理Bot】</code> 前缀，<code>handle_message</code> 里检查 <code>text.startswith("🤖【服务经理Bot】")</code> 跳过。</p>
+<p>确认防自激逻辑生效：回复必须带 <code>🤖【团队助手】</code> 前缀，<code>handle_message</code> 里检查 <code>text.startswith("🤖【团队助手】")</code> 跳过。</p>
 <h3>codeagent 并发崩溃（EBADF）</h3>
 <p><code>codeagent -p</code> 不能并发调用，必须用 <code>asyncio.Semaphore(1)</code> 串行化。同时用 <code>run_in_executor</code> 把 subprocess 放到线程池避免阻塞事件循环。</p>
 <h3>codeagent 答疑超时</h3>
@@ -556,12 +556,12 @@ sys.stderr.reconfigure(line_buffering=True, encoding="utf-8", errors="replace")<
 <h3>多群支持</h3>
 <p>当前代码回复到消息来源群，天然支持多群。只需把机器人账号加入多个群，每个群的 @ 都会触发答疑。</p>
 <h3>发送图片回复</h3>
-<p>WeLinkBot 提供 <code>im_send_pic</code> 接口，可以发送本地图片到群：</p>
+<p>消息网关提供 <code>im_send_pic</code> 接口，可以发送本地图片到群：</p>
 <pre><code>{"type": "action", "action": "im_send_pic",
  "params": {"receiverId": "群ID", "filePath": "本地图片路径"}}</code></pre>
 
 <hr>
-<p style="text-align:center; color:var(--fg-light); font-size:13px;">WeLink 群聊自动答疑机器人部署指南 · 2026-09-18</p>
+<p style="text-align:center; color:var(--fg-light); font-size:13px;">企业群聊自动答疑机器人部署指南 · 2026-09-18</p>
 
 </div>
 </body>

@@ -129,7 +129,7 @@ describe("MR 进度汇总 / owner 摘要 / 续跑命令", () => {
     bot.deps.store.update("mr_reviews", () => ({
       "team/repo#184": { status: "done", group_id: MR_GID, mr_url: "https://codehub-g.huawei.com/team/repo/merge_requests/184", finished_ts: Date.now() / 1000 },
     }))
-    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: MR_GID, text: "@服务经理Bot 检视队列" }))
+    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: MR_GID, text: "@团队助手检视队列" }))
     expect(outbox.texts().join("\n")).toMatch(/队列|排队/)
     await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: MR_GID, text: "补检 184" }))
     expect(outbox.texts().join("\n")).toMatch(/补检|已受理|重新检视|首次/)

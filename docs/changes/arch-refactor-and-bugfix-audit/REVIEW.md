@@ -108,7 +108,7 @@
 
 ### 2.6 WSBot 骨架时序（DD-002 / DD-003 / DTC-501~508）
 
-- 启动序：`main()` 模块扫描 → 热加载 watch → 残留网关清理 → 拉起 WeLinkBot
+- 启动序：`main()` 模块扫描 → 热加载 watch → 残留网关清理 → 拉起消息网关
   → AGENT 构建+注册 → WSBot 实例化+sender 注册 → 回调服务 → 调度器 →
   `connect()`——与设计启动序一致。
 - 认证成功触发序：补检扫描（延迟 30s，`mr_replay_on_startup` 兜底 True 与

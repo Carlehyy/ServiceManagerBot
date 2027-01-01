@@ -416,7 +416,7 @@ def answer_question(q: str, context: str, image_path: str = "", chat_key: str = 
                     sender: str = "", bot=None) -> tuple[str, bool]:
     """codeagent 答疑：FAQ 优先 → 源码分析。返回 (答案, 是否命中知识库)。
 
-    同时告知 LLM 可通过本地回调接口给指定同事发 WeLink 消息，支持多步编排
+    同时告知 LLM 可通过本地回调接口给指定同事发企业消息，支持多步编排
     （如"查 MR → 发现需检视 → 给某人发消息"）。
     """
     from eabot.session import Scene

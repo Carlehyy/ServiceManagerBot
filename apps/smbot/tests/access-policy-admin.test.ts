@@ -242,7 +242,7 @@ describe("新版人员、角色和后台派发", () => {
     expect(JSON.stringify(readAdminAudit(f.baseDir))).not.toContain(deniedText)
   })
 
-  it("手动派发被拒时给出机器可读的 reason / code（文案与状态码沿用旧口径）；裸工号唯一后缀匹配时补全", async () => {
+  it("手动派发被拒时给出机器可读的 reason / code（状态码保持兼容，提示绑定企业消息账号）；裸工号唯一后缀匹配时补全", async () => {
     const f = await setup(configuredPolicy())
     const operator = f.cookie(1)
     const send = (payload: Record<string, unknown>, headers: Record<string, string> = operator) =>
@@ -256,7 +256,7 @@ describe("新版人员、角色和后台派发", () => {
     })
     const bearer = await send({ recipient: TARGET, text: "synthetic dispatch", confirm: true }, BEARER)
     expect(bearer.statusCode).toBe(403)
-    expect(bearer.json()).toMatchObject({ ok: false, error: "后台账号未绑定有效的 WeLink 工号", reason: "actor_not_allowed", code: "dispatch_actor_not_allowed" })
+    expect(bearer.json()).toMatchObject({ ok: false, error: "后台账号未绑定有效的企业消息账号", reason: "actor_not_allowed", code: "dispatch_actor_not_allowed" })
     const outside = await send({ recipient: OTHER, text: "synthetic dispatch", confirm: true })
     expect(outside.statusCode).toBe(403)
     expect(outside.json()).toMatchObject({ ok: false, error: "收件人不在当前角色的即时推送范围", reason: "recipient_out_of_scope" })

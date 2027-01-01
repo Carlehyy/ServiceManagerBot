@@ -1,7 +1,8 @@
 // CSV 导入和服务端共用同一份发布校验。这里只定义可编辑内容，不接受 HTML 或样式。
 import { z } from "zod"
+import { PLATFORM_NAME } from "../branding.js"
 
-export const DEFAULT_TEAM_NAME = "服务经理智能团队"
+export const DEFAULT_TEAM_NAME = PLATFORM_NAME
 export const MAP_BYTES = 1024 * 1024
 const line = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\p{Cc}\p{Zl}\p{Zp}]+$/u)
 export const teamNameSchema = line(32)

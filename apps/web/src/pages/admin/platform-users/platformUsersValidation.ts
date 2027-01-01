@@ -16,7 +16,7 @@ export function normalizePlatformUsername(value: string): string {
 export function validatePlatformUser(input: CreatePlatformUserInput): PlatformUserFormErrors {
   const errors: PlatformUserFormErrors = {}
   if (!input.username.trim()) errors.username = '请输入工号'
-  else if (!normalizePlatformUsername(input.username)) errors.username = '工号格式不正确，请输入有效的 WeLink 工号'
+  else if (!normalizePlatformUsername(input.username)) errors.username = '工号格式不正确，请输入有效的员工工号'
   if (!input.name.trim()) errors.name = '请输入姓名'
   if (!input.email.trim()) errors.email = '请输入邮箱'
   else if (!/^[^\s@]+@[^\s@]+$/.test(input.email.trim())) errors.email = '请输入有效的邮箱地址'

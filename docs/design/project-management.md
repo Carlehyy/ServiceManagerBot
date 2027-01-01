@@ -244,7 +244,7 @@ flowchart TD
 
 ### 已有能力与缺口
 
-[项目服务](../../apps/smbot/src/admin/projects.ts)已有事务、版本检查和助理批量提交回执。回执可核对重复提交，无法还原完整操作历史。[数字员工](../guides/服务经理智能团队使用指南.md)已有会话文件和执行过程能力，文件落在目标电脑的工作目录。[超级助理预览](../guides/personal-assistant-preview.md#日程管理)的[路由](../../apps/smbot/src/personal-assistant/routes.ts)在带文件时不接入项目工具或委派名册，[现有助手委派](../../apps/smbot/src/admin/digital-employee.ts)只收发文本。后续需补项目文件存储、受控的任务资料传递和结果回收，不能直接依赖私人会话附件或放开所有工具。后续可给后台审计与工具审计补充关联执行编号，项目历史仍由项目服务维护。
+[项目服务](../../apps/smbot/src/admin/projects.ts)已有事务、版本检查和助理批量提交回执。回执可核对重复提交，无法还原完整操作历史。[数字员工](../guides/平台使用指南.md)已有会话文件和执行过程能力，文件落在目标电脑的工作目录。[超级助理预览](../guides/personal-assistant-preview.md#日程管理)的[路由](../../apps/smbot/src/personal-assistant/routes.ts)在带文件时不接入项目工具或委派名册，[现有助手委派](../../apps/smbot/src/admin/digital-employee.ts)只收发文本。后续需补项目文件存储、受控的任务资料传递和结果回收，不能直接依赖私人会话附件或放开所有工具。后续可给后台审计与工具审计补充关联执行编号，项目历史仍由项目服务维护。
 
 ## 7. 指标如何支持决策
 

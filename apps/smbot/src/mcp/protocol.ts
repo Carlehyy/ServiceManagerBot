@@ -9,7 +9,7 @@ export const MCP_PROTOCOL_VERSIONS = ["2025-03-26", "2025-06-18", "2025-11-25"] 
 export const MCP_DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 export const MCP_SERVER_INFO = { name: "smbot-messaging", version: "1.0.0" } as const
 export const MCP_SERVER_INSTRUCTIONS = [
-  "这是服务经理智能团队的消息通道：以签发令牌的后台账号身份，给该账号推送范围内的同事发 WeLink 私聊。",
+  "使用签发令牌的后台账号身份，向该账号推送范围内的同事发送企业私聊消息。",
   "send_message 是主动对外发送。调用前必须已取得用户对该收件人和内容的明确同意，并传 confirm=true；",
   "不确定能发给谁时先调用 list_recipients。",
 ].join("")
@@ -21,15 +21,15 @@ export const MCP_TOOLS = [
   {
     name: MCP_LIST_TOOL,
     title: "查看可发送的收件人",
-    description: "列出当前身份可以通过服务经理智能团队私聊的收件人（完整工号），以及不能主动发送时的原因。发送前先调用它确认工号写法。",
+    description: "列出当前身份可以主动私聊的收件人（完整工号），以及不能主动发送时的原因。发送前先调用它确认工号写法。",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: MCP_SEND_TOOL,
-    title: "给指定人发 WeLink 私聊",
+    title: "发送企业私聊",
     description: [
-      "通过服务经理智能团队给指定同事发送一条 WeLink 私聊消息。",
+      "给指定同事发送一条企业私聊消息。",
       "recipient 用完整工号（如 h00914276）；裸 8 位工号在人员白名单内唯一匹配时自动补全。",
       "这是主动对外发送：必须已取得用户对该收件人和内容的明确同意，并传 confirm=true，否则不会发送。",
     ].join(""),

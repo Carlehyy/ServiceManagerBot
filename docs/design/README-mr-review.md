@@ -1,4 +1,4 @@
-# MR 自动检视使用说明（服务经理Bot）
+# MR 自动检视使用说明（团队助手）
 
 > 适用版本：ch16 ~ ch25（2026-11）
 > 维护：胡溢洋 h00914276
@@ -7,7 +7,7 @@
 
 ## 一、它能做什么
 
-在配置为 `mr_review` 模式的 WeLink 群里：
+在配置为 `mr_review` 模式的 企业群里：
 
 | 能力 | 触发方式 |
 |---|---|
@@ -79,7 +79,7 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
 |---|---|---|
 | **Note 汇总评论** | MR 评论区 | 结论 + 计数 + 行级意见索引 + 非行级风险详情（`mr_note_detail_mode=auto`；不再与行级意见重复） |
 | **Discussion 行级意见** | MR 对应代码行 | 按 `send_discussion_level`（默认 high/medium）；已有指纹去重 |
-| **作者通知** | WeLink 私聊 | 概要（风险级别 + 每条风险一行） |
+| **作者通知** | 企业私聊 | 概要（风险级别 + 每条风险一行） |
 | **群内概要** | 原群（引用原消息） | 结论 + 风险摘要；失败时含原因 |
 | **结论表情** | 原消息 | 勾/叉 |
 
@@ -110,7 +110,7 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
   - 「暂不修改 / 以后再说」→ `DISCUSSION`（保持 open），不算「非问题」
   - 关闭后该意见退出历史摘要 / 风险清单 / 新意见比对
   - LLM 失败 → 回退关键词兜底；仍不确定 → 保持 open
-  - 实质理由（≥10 字符）自动写入 服务经理Bot MR 知识库；审计日志 `logs/mr-reply-judge.jsonl`
+  - 实质理由（≥10 字符）自动写入团队助手 MR 知识库；审计日志 `logs/mr-reply-judge.jsonl`
 
 ---
 
@@ -157,7 +157,7 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
 ```
 
 - 零值分类（如未检视 0 / 未闭环 0）不占篇幅；非零的「未检视/未闭环」始终显示
-- 条目不再带 `--【服务经理Bot进度检视】：` 前缀
+- 条目不再带 `--【团队助手进度检视】：` 前缀
 - 「已合入」不再重复显示 reason；「未闭环」保留 `还有 N 个 issue 未闭环`
 
 **归类口径**：
@@ -253,7 +253,7 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
 | 检视关键字 | `[MR检视]`、`[MR队列]`、`[自动关闭]`、`[复检覆盖]`、`[MR摘要]`、`[进度汇总]` |
 | 状态文件 | `state.json`（`mr_reviews` / `mr_queue` / `mr_output_pending`） |
 | 检视产物 | `~/.mr-reviewer/temp/mr_<repo>_<id>/` |
-| skill 依赖 | `~/.cac/skills/mr-reviewer`（升级 skill 后需重做本地适配：x-auth-token、服务经理Bot 通道、详情内嵌、OneBox 跳过） |
+| skill 依赖 | `~/.cac/skills/mr-reviewer`（升级 skill 后需重做本地适配：x-auth-token、团队助手通道、详情内嵌、OneBox 跳过） |
 | 定时任务 | `tasks.json`（`mr_digest_*` 6 条；改 `enabled:false` 停用） |
 
 **重启**：停旧进程 → 清孤儿 `codeagentcli` → 验证 4081 释放 → 后台启动 → 验证 4081 归属。
@@ -268,11 +268,11 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
 | 结论是 fail | 无权限（403，看群内提示）、超时、agent 后端异常；查 `[MR检视]` 日志 |
 | 群里没收到概要 | 检视失败、MR 已合并（仅通知作者）、`mr_review_summary_reply=false` |
 | MR 评论区是空的 | 检视期间 MR 被合入（平台拒绝写评论）→ 看群内提示 |
-| 作者没收到通知 | 检查账号格式/大小写（已自动归一）、WeLink 送达状态 |
+| 作者没收到通知 | 检查账号格式/大小写（已自动归一）、企业消息送达状态 |
 | 排队提示"暂不受理" | `mr_queue_enabled=false`（旧行为）或队列已满（10） |
 | 进度里显示「无法访问」 | 该仓库 bot 无读权限（403），需申请 |
 | 进度里「未闭环」但 issue 已全关 | 已修复（unresolved=0 判已闭环）；若仍异常查 CodeHub 返回 |
-| 表情没显示 | WeLink 对无效表情名也返回成功码；表情名以实测为准（勾/叉/收到） |
+| 表情没显示 | 企业消息对无效表情名也返回成功码；表情名以实测为准（勾/叉/收到） |
 
 ---
 
@@ -305,7 +305,7 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
 
 ```
                          ┌──────────────────────────────┐
-                         │        WeLink 群 / 私聊        │
+                         │        企业群 / 私聊        │
                          └───────────────┬──────────────┘
                                          │ WS 推送 (ws://127.0.0.1:4080)
                                          ▼
@@ -385,23 +385,23 @@ https://codehub-g.huawei.com/<组>/<仓>/merge_requests/<编号>
 | `scripts/1-prepare-data/mr_repo_manager.py` | clone / fetch（复用前先 fetch 最新） | agent Stage 1 |
 | `scripts/4-submit-review/mr_note_poster.py` | 发 Note 汇总评论（含风险详情、🔄#N、已关闭意见） | 产出事务第 1 步 |
 | `scripts/4-submit-review/mr_discussion_poster.py` | 发行级意见（含指纹去重） | 产出事务第 2 步 |
-| `scripts/5-welink-notify/mr_notify_after_analysis.py` | 私聊通知作者（走 服务经理Bot 通道） | 产出事务第 3 步 |
+| `scripts/5-welink-notify/mr_notify_after_analysis.py` | 私聊通知作者（走团队助手通道） | 产出事务第 3 步 |
 
 ### 13.3 本地适配清单（**skill 升级后需逐项重做**）
 
 | # | 适配项 | 位置 | 原因 |
 |---|---|---|---|
 | 1 | 认证头 `PRIVATE-TOKEN` → **`x-auth-token`** | 5 个脚本、10 处 | idaas token 只认 x-auth-token（PRIVATE-TOKEN 返回 401） |
-| 2 | WeLink 通知双通道 | `mr_welink_notifier.py` | 小鲁班 auth 未配置时回退 服务经理Bot `send_msg.py`；账号统一小写 |
+| 2 | 企业消息通知双通道 | `mr_welink_notifier.py` | 小鲁班 auth 未配置时回退团队助手 `send_msg.py`；账号统一小写 |
 | 3 | 风险详情**内嵌** Note / 通知 | `mr_note_poster.py` / `mr_welink_notifier.py` | 不依赖 OneBox 云端链接 |
 | 4 | OneBox 上传**优雅跳过** | `upload_report_to_onebox.py` | 未配置时 exit 0，不中断流程 |
 | 5 | `share_url` / 报告链接链路清理 | 3 个脚本 | OneBox 已弃用，避免死代码 |
-| 6 | `normalize_risk_level` 支持 **medium_func→medium** | `common/generate_report_filename.py` | 服务经理Bot 扩展等级，避免显示 unknown |
+| 6 | `normalize_risk_level` 支持 **medium_func→medium** | `common/generate_report_filename.py` | 团队助手扩展等级，避免显示 unknown |
 | 7 | Note 渲染「🔄 重新检视 #N」+「本轮已关闭的意见」 | `mr_note_poster.py` | 十八章/二十一章展示需求 |
 | 8 | 错误信息捕获 **stdout**（非仅 stderr） | `mr_notify_after_analysis.py` | send_msg.py 失败信息打在 stdout，否则日志为空 |
-| 9 | 去掉 3ms 博客链接；署名改 `服务经理Bot-mr-reviewer` | `mr_note_poster.py` / `mr_welink_notifier.py` | 品牌与噪音控制 |
+| 9 | 去掉 3ms 博客链接；署名改 `团队助手-mr-reviewer` | `mr_note_poster.py` / `mr_welink_notifier.py` | 品牌与噪音控制 |
 | 10 | `mr_repo_manager` 复用前 **fetch 最新** | `mr_repo_manager.py` | K8：避免检视到旧代码 |
-| 11 | （服务经理Bot 侧）服务经理Bot MR 知识库 | `prompts/_shared/mr-knowledge.md` | 误报反馈沉淀，三个检视 prompt 共享 |
+| 11 | （团队助手侧）团队助手 MR 知识库 | `prompts/_shared/mr-knowledge.md` | 误报反馈沉淀，三个检视 prompt 共享 |
 | 12 | **去重 marker 与署名一致** | `mr_discussion_poster.py` 的 `REVIEWER_MARKER` + `LEGACY_REVIEWER_MARKERS` | 改署名后 marker 未同步 → 识别不到自己发过的意见 → 重复提交（MR 173 实盘：同位置 5 条相同意见） |
 
 > 升级 skill 后的验证顺序：`py_compile` 全部脚本 → 用 `--help` 跑通 → 对一个测试 MR 走完整链路 → 确认 Note/通知/关闭意见正常。

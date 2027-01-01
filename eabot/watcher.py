@@ -32,6 +32,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from eabot.live_config import display_bot_name
 from eabot.paths import DATA_FILE_DEFAULTS
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -202,7 +203,7 @@ def set_enabled(wid: str, owner: str, enabled: bool) -> bool:
 
 
 def is_valid_account(s: str) -> bool:
-    """是否形如 WeLink 工号：l00951924 / twx1159283（person 模式精确匹配）。"""
+    """是否形如企业消息账号：l00951924 / twx1159283（person 模式精确匹配）。"""
     try:
         from eabot.validators import account_kind, DEFAULT_PATTERNS
         return account_kind((s or "").strip(),
@@ -298,7 +299,7 @@ def build_instruction(watcher: dict, sender: str, text: str) -> str:
     max_chars = int(_live("watcher_trigger_ctx_max_chars", 500) or 500)
     ctx_text = (text or "").strip()[:max_chars]
     ctx = (
-        f"触发来源：WeLink 群 {watcher.get('group_id', '')}，"
+        f"触发来源：企业群 {watcher.get('group_id', '')}，"
         f"发送人 {sender}，消息内容：\n{ctx_text}\n\n"
     )
     return ctx + base
@@ -333,7 +334,7 @@ _WATCHER_TPL_MTIME: float = -1.0
 
 
 def _bot_display_name() -> str:
-    return _live("bot_display_name") or "服务经理Bot"
+    return display_bot_name(_live("bot_display_name"))
 
 
 def format_watcher_list(owner: str = "") -> str:
@@ -474,7 +475,7 @@ def parse_watcher(text: str, group_id: str, base: dict | None = None) -> dict:
     good_from, bad_from = split_senders(senders)
     if bad_from:
         return {"ok": False,
-                "ambiguity": "发送人必须是 WeLink 工号（如 l00619703），"
+                "ambiguity": "发送人必须是企业消息账号（如 l00619703），"
                              f"无法识别：{'、'.join(bad_from)}。"
                              "请补充对应工号后重新创建。"}
 

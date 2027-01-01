@@ -1,5 +1,5 @@
 /**
- * WeLink 身份凭据（AK/SK）的密文存储。
+ * 消息通道身份凭据（AK/SK）的密文存储。
  *
  * 本期只保存、不使用：凭据不会进入 Agent 进程、Daemon 通道的 RPC 参数或环境变量，也不会出现在日志与接口响应里。
  * 每条记录用 AES-256-GCM 单独加密，AAD 绑定 归属账号 + 助手 ID + 代次（generation）：换归属或删除后重建同名助手都解不开旧密文。
@@ -16,14 +16,14 @@ import path from "node:path"
 export const ACP_SECRETS_FILE = "acp-secrets.json"
 export const ACP_SECRETS_KEY_FILE = "acp-secrets.key"
 export const ACP_MASTER_KEY_ENV = "SMBOT_ACP_MASTER_KEY"
-export const WELINK_SECRET_MAX = 256
+export const IDENTITY_FIELD_MAX = 256
 const SECRETS_MAX_BYTES = 1024 * 1024
 const RECORDS_MAX = 200
 const RAW_KEY_BYTES = 32
 const ACP_SECRET_CONTEXT = "acp-welink-identity"
 const DPAPI_ENTROPY = "ServiceManagerBot:acp-secrets:master-key:v1"
 
-export type WelinkIdentity = { ak: string; sk: string }
+export type MessageIdentity = { ak: string; sk: string }
 export interface SecretRecord { ownerId: number; generation: string; iv: string; ciphertext: string; tag: string; updatedAt: string }
 export interface SecretDocument { version: 1; records: Record<string, SecretRecord> }
 
@@ -40,13 +40,13 @@ export class AcpSecretError extends Error {
 const PRINTABLE = /^[\x20-\x7e]+$/
 
 /** AK/SK 必须成对提供且整条替换：可打印 ASCII，各 1 到 256 个字符。 */
-export function validateWelinkIdentity(value: unknown): WelinkIdentity {
+export function validateMessageIdentity(value: unknown): MessageIdentity {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new AcpSecretError("acp_welink_identity_invalid")
   const entry = value as Record<string, unknown>
   if (Object.keys(entry).some(k => !["ak", "sk"].includes(k))) throw new AcpSecretError("acp_welink_identity_invalid")
   const { ak, sk } = entry
   for (const part of [ak, sk]) {
-    if (typeof part !== "string" || part.length === 0 || part.length > WELINK_SECRET_MAX || !PRINTABLE.test(part)) {
+    if (typeof part !== "string" || part.length === 0 || part.length > IDENTITY_FIELD_MAX || !PRINTABLE.test(part)) {
       throw new AcpSecretError("acp_welink_identity_invalid")
     }
   }
@@ -85,7 +85,7 @@ export function parseSecretDocument(value: unknown): SecretDocument {
     if (typeof ownerId !== "number" || !Number.isSafeInteger(ownerId) || ownerId < 1) throw invalid()
     if (typeof generation !== "string" || !/^[0-9a-f-]{36}$/.test(generation)) throw invalid()
     if (typeof updatedAt !== "string" || updatedAt.length > 40 || !/^\d{4}-\d{2}-\d{2}T/.test(updatedAt)) throw invalid()
-    if (typeof ciphertext !== "string" || Buffer.from(ciphertext, "base64").length > WELINK_SECRET_MAX * 2 + 16) throw invalid()
+    if (typeof ciphertext !== "string" || Buffer.from(ciphertext, "base64").length > IDENTITY_FIELD_MAX * 2 + 16) throw invalid()
     records[id(key)] = {
       ownerId, generation, updatedAt, ciphertext,
       iv: base64(record.iv, 12), tag: base64(record.tag, 16),
@@ -101,13 +101,13 @@ export function serializeSecretDocument(doc: SecretDocument): string {
 }
 
 /** 只判断“是否已配置”，不解密、不需要主密钥。 */
-export function hasWelinkIdentity(doc: SecretDocument, ownerId: number, profileId: string): boolean {
+export function hasMessageIdentity(doc: SecretDocument, ownerId: number, profileId: string): boolean {
   const record = Object.hasOwn(doc.records, profileId) ? doc.records[profileId] : undefined
   return record !== undefined && record.ownerId === ownerId
 }
 
 /** 返回去掉指定助手密文记录的新文档；入参不变。 */
-export function withoutWelinkIdentities(doc: SecretDocument, profileIds: Iterable<string>): SecretDocument {
+export function withoutMessageIdentities(doc: SecretDocument, profileIds: Iterable<string>): SecretDocument {
   const removed = new Set(profileIds)
   const records: Record<string, SecretRecord> = {}
   for (const [key, record] of Object.entries(doc.records)) if (!removed.has(key)) records[key] = record
@@ -201,11 +201,11 @@ export class AcpSecretStore {
 
   configured(ownerId: number, profileIds: readonly string[]): Set<string> {
     const doc = this.load()
-    return new Set(profileIds.filter(id => hasWelinkIdentity(doc, ownerId, id)))
+    return new Set(profileIds.filter(id => hasMessageIdentity(doc, ownerId, id)))
   }
 
   /** 返回写入了新密文记录的文档：旧记录被整条替换并换新代次。入参文档不变。 */
-  put(doc: SecretDocument, ownerId: number, profileId: string, identity: WelinkIdentity): SecretDocument {
+  put(doc: SecretDocument, ownerId: number, profileId: string, identity: MessageIdentity): SecretDocument {
     if (!Number.isSafeInteger(ownerId) || ownerId < 1) throw new AcpSecretError("acp_secret_owner_invalid")
     id(profileId)
     const key = this.masterKey(true)
@@ -224,7 +224,7 @@ export class AcpSecretStore {
   }
 
   /** 解密指定助手的凭据；归属、助手 ID、代次任一不符都解不开。本期没有运行时调用方，留给后续网关身份使用。 */
-  reveal(doc: SecretDocument, ownerId: number, profileId: string): WelinkIdentity {
+  reveal(doc: SecretDocument, ownerId: number, profileId: string): MessageIdentity {
     const record = Object.hasOwn(doc.records, profileId) ? doc.records[profileId] : undefined
     if (record === undefined) throw new AcpSecretError("acp_secret_missing")
     if (record.ownerId !== ownerId) throw new AcpSecretError("acp_secret_forbidden")

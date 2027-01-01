@@ -1,6 +1,6 @@
 # 后台「模型配置」与 Pi 模型接入
 
-参照 DeepSeek Harness 的「自定义模型 API」方式（`@deepseek-ai/dsh-llm-pi-ai` 的 `providers`：`baseURL` / `api` / `models[id, contextWindow, maxTokens]`），在服务经理Bot后台维护模型配置。平台配置文件是**唯一事实源**，Pi 受控目录里的 `models.json` / `settings.json` 只是它的单向投影。
+参照 DeepSeek Harness 的「自定义模型 API」方式（`@deepseek-ai/dsh-llm-pi-ai` 的 `providers`：`baseURL` / `api` / `models[id, contextWindow, maxTokens]`），在团队助手后台维护模型配置。平台配置文件是**唯一事实源**，Pi 受控目录里的 `models.json` / `settings.json` 只是它的单向投影。
 
 ## 事实源与投影
 

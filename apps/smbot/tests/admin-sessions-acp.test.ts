@@ -127,7 +127,7 @@ function fixture(opts: { acpTable?: "full" | "missing" | "broken" } = { acpTable
   bases.push(base)
   mkdirSync(path.join(base, "eabot_config"), { recursive: true })
   writeFileSync(path.join(base, "eabot_config", "config.json"), JSON.stringify({
-    bot_display_name: "服务经理Bot",
+    bot_display_name: "团队助手",
     admin_acct: "h00910000",
   }, null, 2), "utf8")
   const records = path.join(base, "data", "smbot-dev", "records")
@@ -619,7 +619,7 @@ function roleOf(name: string, push = { scope: "reply_only", recipients: [] as st
 /** 写入现行权限策略（access_policy）+ 旧名单（策略配置后旧名单不参与显示）。 */
 function writePolicyConfig(f: Fixture, people: Record<string, string>, extra: Record<string, unknown> = {}): void {
   writeFileSync(path.join(f.base, "eabot_config", "config.json"), JSON.stringify({
-    bot_display_name: "服务经理Bot",
+    bot_display_name: "团队助手",
     admin_acct: "h00910000",
     admins: [RP.oldAdmin], // 旧名单仍在：策略已配置，不得据此显示管理员
     team_members: [RP.oldTeam],
@@ -740,7 +740,7 @@ describe("admin sessions api：角色口径（现行策略优先，记录回退�
     f.db.close()
     // fixture() 的默认 config 没有旧名单键：补一份带旧名单、无 access_policy 的配置
     writeFileSync(path.join(f.base, "eabot_config", "config.json"), JSON.stringify({
-      bot_display_name: "服务经理Bot",
+      bot_display_name: "团队助手",
       admin_acct: "h00910000",
       admins: [RP.oldAdmin],
       team_members: [RP.oldTeam],
@@ -755,7 +755,7 @@ describe("admin sessions api：角色口径（现行策略优先，记录回退�
   it("策略键已写入但无效：如实说明无法核实，不借旧名单显示角色", async () => {
     const f = fixture()
     writeFileSync(path.join(f.base, "eabot_config", "config.json"), JSON.stringify({
-      bot_display_name: "服务经理Bot",
+      bot_display_name: "团队助手",
       admin_acct: "h00910000",
       admins: [RP.oldAdmin],
       access_policy: { version: 1 }, // 结构无效

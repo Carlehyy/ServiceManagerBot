@@ -739,7 +739,7 @@ def _archive_bad_smell_cases(bot, repo: str, mr_id: str,
 
 def _record_ignore_reason(bot, repo: str, mr_id: str, issue: dict,
                           reason: str = "") -> None:
-    """二十二章 + 三十一章：结构化误报条目写入 服务经理Bot MR 知识库。
+    """二十二章 + 三十一章：结构化误报条目写入团队助手 MR 知识库。
 
     仅当理由含**实质内容**（≥10 字符）时写入（"无影响"等短语跳过）。
     reason 非空时（二十七章 LLM 判定依据）优先使用。

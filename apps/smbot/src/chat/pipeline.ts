@@ -15,6 +15,7 @@ import {
 import {
   accessRoleFor, isBlockedPerson, type AccessPolicy, type AccessRole,
 } from "../acl/access-policy.js"
+import { displayAssistantName } from "../branding.js"
 import { normalizeGroupId, normalizePersonId } from "../validators.js"
 import { resolveRole, type Role } from "../acl/roles.js"
 import { isResetCommand, isCancelCommand, resetAck, type SessionIdleTracker } from "../session/idle.js"
@@ -102,6 +103,12 @@ export function roleIn(ctx: PipelineContext, sender: string): Role {
   return resolveRole(sender, { admins: ctx.acl.admins, teamMembers: ctx.acl.teamMembers })
 }
 
+function hasOwnReplyPrefix(text: string, configuredName: string): boolean {
+  // 同时认出升级前的回复前缀，避免机器人重新处理自己发出的消息。
+  return [configuredName, displayAssistantName(configuredName)].some(name =>
+    name && (text.startsWith(`🤖【${name}`) || text.startsWith(`【${name}】`)))
+}
+
 export function decideInbound(parsed: ParsedInbound, ctx: PipelineContext, opts?: {
   publicRounds?: number
   isDuplicate?: boolean
@@ -124,8 +131,7 @@ export function decideInbound(parsed: ParsedInbound, ctx: PipelineContext, opts?
 
   const selfSender = (ctx.selfSender || "").toLowerCase()
   const isSelf = Boolean(selfSender && sender.toLowerCase() === selfSender)
-  const b = ctx.botDisplayName
-  const isSelfPrefix = text.startsWith(`🤖【${b}`) || text.startsWith(`【${b}】`)
+  const isSelfPrefix = hasOwnReplyPrefix(text, ctx.botDisplayName)
   if (isSelf || isSelfPrefix) {
     return { action: "skip_self", convKey, buffer: allowedBuffer }
   }
@@ -170,7 +176,7 @@ export function decideInbound(parsed: ParsedInbound, ctx: PipelineContext, opts?
     return { action: "cancel", convKey, arg, mode, receiverId, buffer: allowedBuffer }
   }
   if (isResetCommand(q0)) {
-    return { action: "reset", convKey, reply: resetAck(ctx.botDisplayName), mode, receiverId, buffer: allowedBuffer }
+    return { action: "reset", convKey, reply: resetAck(displayAssistantName(ctx.botDisplayName)), mode, receiverId, buffer: allowedBuffer }
   }
 
   return {
@@ -207,7 +213,7 @@ export type SilentReason =
 export const POLICY_CLOSED_TEXT = "🤖【{{bot_display_name}}】你的工号尚未纳入服务白名单，暂不开放对话服务。如需开通请联系管理员。"
 
 export function policyClosedText(botDisplayName: string): string {
-  return POLICY_CLOSED_TEXT.replace("{{bot_display_name}}", botDisplayName)
+  return POLICY_CLOSED_TEXT.replace("{{bot_display_name}}", () => displayAssistantName(botDisplayName))
 }
 
 export interface ClassifiedInbound {
@@ -246,8 +252,7 @@ export function classifyInbound(parsed: ParsedInbound, ctx: PipelineContext): Cl
 
   const selfSender = (ctx.selfSender || "").toLowerCase()
   const isSelf = Boolean(selfSender) && sender.toLowerCase() === selfSender
-  const b = ctx.botDisplayName
-  const isSelfPrefix = text.startsWith(`🤖【${b}`) || text.startsWith(`【${b}】`)
+  const isSelfPrefix = hasOwnReplyPrefix(text, ctx.botDisplayName)
   if (isSelf || isSelfPrefix) return { kind: "skip_self", convKey, batchable: false }
 
   const person = normalizePersonId(sender)

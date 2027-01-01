@@ -41,7 +41,7 @@ export function expiryText(now: number, expiresAt: number): string {
 const CONFIRMATION_PATTERN = /^[A-Za-z0-9_-]{32}$/
 
 /**
- * 服务端预览载荷完整性校验：凭据格式、有效期、收件人三要素（姓名/工号/WeLink 账号）、
+ * 服务端预览载荷完整性校验：凭据格式、有效期、收件人三要素（姓名/工号/企业消息账号）、
  * 正文、发送模式、分片计数与逐分片原文必须全部自洽，且收件人与当前选择一致。
  * 部门只是展示信息（人员调动会变），不参与一致性比对。
  * 单分片时 parts[0] 必须与正文完全一致；多分片时逐片必须带 "(i/n)\n" 前缀且数量与计数一致。
@@ -53,7 +53,7 @@ export function previewIntegrityError(preview: PushPreview, expectedRecipient: P
   if (!Number.isFinite(preview.expiresAt) || preview.expiresAt <= 0) return '预览缺少有效的有效期'
   const { recipient } = preview
   if (!recipient.name || !recipient.employeeNo || !recipient.account) {
-    return '预览收件人信息不完整（需姓名、员工号与 WeLink 账号）'
+    return '预览收件人信息不完整（需姓名、员工号与企业消息账号）'
   }
   if (!expectedRecipient || recipient.name !== expectedRecipient.name
     || recipient.employeeNo !== expectedRecipient.employeeNo || recipient.account !== expectedRecipient.account) {
@@ -143,12 +143,12 @@ export function describeSendResult(result: PushSendResult): SendOutcomeView {
     ? {
       tone: 'ok',
       title: '模拟发送完成',
-      detail: `已写入模拟收件箱（${result.sentChunks}/${result.totalChunks} 分片）；未提交 WeLink 网关，不会外发给收件人。`,
+      detail: `已写入模拟收件箱（${result.sentChunks}/${result.totalChunks} 分片）；未提交消息网关，不会外发给收件人。`,
     }
     : {
       tone: 'ok',
       title: '已提交给网关',
-      detail: `已成功向 WeLink 网关连接提交 ${result.sentChunks}/${result.totalChunks} 个分片。这只表示客户端已把分片发往网关连接，无法确认网关已处理、实际送达或对方已读。`,
+      detail: `已向消息网关提交 ${result.sentChunks}/${result.totalChunks} 个分片。这只表示客户端已把分片发往网关连接，无法确认网关已处理、实际送达或对方已读。`,
     }
 }
 
@@ -175,7 +175,7 @@ export function describePreviewMode(mode: PushResponseMode): PreviewModeView {
     return { badge: 'secondary', label: '模拟收件箱', detail: '当前实例未接通网关：预览仅用于核对、不写入任何收件箱；确认发送后才写入模拟收件箱，不会外发给收件人。' }
   }
   if (mode === 'gateway') {
-    return { badge: 'default', label: '提交网关', detail: '确认发送后，各分片将提交给 WeLink 网关连接发送。界面只能确认提交动作已完成，无法确认网关处理、实际送达或已读。' }
+    return { badge: 'default', label: '提交网关', detail: '确认发送后，各分片将提交给消息网关发送。界面只能确认提交动作已完成，无法确认网关处理、实际送达或已读。' }
   }
   return { badge: 'destructive', label: '模式未知', detail: '服务端未返回可识别的发送模式，已禁止发送；请重新生成预览。' }
 }

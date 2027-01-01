@@ -33,7 +33,7 @@
 
 [OpenBot 团队版记忆](https://github.com/CopilotKit/OpenBot/blob/main/docs/architecture.md#personal-memory)使用 CopilotKit Intelligence 或本地表。[个人版](https://github.com/CopilotKit/OpenBot/blob/main/docs/personal-edition.md)没有独立 Memory 功能。其[自动学习](https://github.com/CopilotKit/OpenBot/blob/main/docs/automatic-learning.md#reviewing-learned-skills)另有配置和版本差异。这里将两种体验分开借鉴。下列不足是把公开机制直接用于本平台时的缺口，未经对方产品端到端验证。
 
-| 可以沿用的设计 | 服务经理场景里的不足 | 我们要补的行为 |
+| 可以沿用的设计 | 业务负责人场景里的不足 | 我们要补的行为 |
 |---|---|---|
 | [滚动摘要](https://github.com/CopilotKit/OpenBot/blob/main/shared/context-summary.ts)让长对话可继续 | 一条对话可同时谈多件事，摘要可能漏掉一句承诺。同一事项也会跨多个对话 | 每件事单独跟踪，摘要可重建。用户问进展时按事项接续 |
 | 本人写入与推断分开，保留来源、确认与 Bot 可见范围 | 全部等确认容易打断工作。直接把某个 Bot 学到的偏好共享给所有执行者又会失去语境 | 本人明确指令直接生效并可撤销。推断先局部使用，提升到长期偏好前合并确认。委派只传这次所需的输出约束 |

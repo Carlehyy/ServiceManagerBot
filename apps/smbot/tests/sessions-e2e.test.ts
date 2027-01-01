@@ -305,7 +305,7 @@ describe("会话记录端到端：写侧落盘 → 管理面列表/详情", () =
       await bot.orchestrator.safeHandle(msg({ sender: GUEST, text: "怎么申请权限" }))
       await bot.orchestrator.safeHandle(msg({ sender: TEAM, text: "帮我查一下准入手册" }))
       await bot.orchestrator.safeHandle(msg({ sender: ADMIN, text: "帮我看下入口在哪" }))
-      await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: GID, text: "@服务经理Bot 群里的入口在哪里" }))
+      await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: GID, text: "@团队助手群里的入口在哪里" }))
 
       const lines = trajLines(bot.records.trajectory)
       expect(lines).toHaveLength(4)

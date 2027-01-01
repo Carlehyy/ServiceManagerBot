@@ -12,8 +12,8 @@
   配置读取失败 → 请求异常/非 0 code）。
 
 依赖方向：仅支撑域（本模块经 init() 由入口装配注入 WS_URL /
-WELINKBOT_EXE / live 配置读取句柄）；禁止 import earobot（DTC-701/702）。
-WS_URL / WELINKBOT_EXE 为启动期静态装配值（与原 earobot 模块级常量同语义）。
+GATEWAY_EXE / live 配置读取句柄）；禁止 import earobot（DTC-701/702）。
+WS_URL / GATEWAY_EXE 为启动期静态装配值（与原 earobot 模块级常量同语义）。
 """
 import json
 import os
@@ -25,15 +25,15 @@ from pathlib import Path
 
 # ── 装配点（earobot.py import 时注入；与原 earobot 模块级常量同源） ──
 _WS_URL = "ws://127.0.0.1:4080"
-_WELINKBOT_EXE = ""
+_GATEWAY_EXE = ""
 _LIVE = None
 
 
 def init(ws_url: str, welinkbot_exe: str, live) -> None:
     """入口装配点：注入 WS 地址、网关 exe 路径与配置读取句柄（earobot._live）。"""
-    global _WS_URL, _WELINKBOT_EXE, _LIVE
+    global _WS_URL, _GATEWAY_EXE, _LIVE
     _WS_URL = ws_url
-    _WELINKBOT_EXE = welinkbot_exe
+    _GATEWAY_EXE = welinkbot_exe
     _LIVE = live
 
 
@@ -42,7 +42,7 @@ def now() -> str:
 
 
 def _ws_port_listening() -> bool:
-    """检测 WS 端口是否已在监听（WeLinkBot 已启动）。"""
+    """检测 WS 端口是否已在监听（消息网关已启动）。"""
     import socket
     host = "127.0.0.1"
     port = 4080
@@ -134,12 +134,12 @@ def _cleanup_stale_gateways() -> int:
 def start_welinkbot() -> subprocess.Popen | None:
     """启动 WeLinkBot.exe（如果配置了且存在且端口未占用）。"""
     if _ws_port_listening():
-        print(f"[{now()}] WS 端口已监听，WeLinkBot 已在运行，跳过启动")
+        print(f"[{now()}] WS 端口已监听，消息网关已在运行，跳过启动")
         return None
-    if not _WELINKBOT_EXE or not Path(_WELINKBOT_EXE).exists():
-        print(f"[{now()}] WeLinkBot.exe 未配置或不存在: {_WELINKBOT_EXE}，假设已手动启动")
+    if not _GATEWAY_EXE or not Path(_GATEWAY_EXE).exists():
+        print(f"[{now()}] WeLinkBot.exe 未配置或不存在: {_GATEWAY_EXE}，假设已手动启动")
         return None
-    print(f"[{now()}] 启动 WeLinkBot: {_WELINKBOT_EXE}")
+    print(f"[{now()}] 启动消息网关: {_GATEWAY_EXE}")
     try:
         # CREATE_NO_WINDOW（0x08000000）：给 exe 一个"不可见"的控制台。
         # 不用 DETACHED_PROCESS（0x8）：那是"无控制台"，exe 内部子进程要控制台时
@@ -147,21 +147,21 @@ def start_welinkbot() -> subprocess.Popen | None:
         # WindowsTerminal.exe -Embedding 实例，弹出一个可见终端窗口（实测屏幕
         # 矩形 122,130-1251,765，标题为 exe 路径）。CREATE_NO_WINDOW 让内部
         # 子进程链直接继承这个不可见控制台，不会触发终端委托，全链无窗。
-        # WeLinkBot 4.0.0 起是 Electron 应用：若继承 ELECTRON_RUN_AS_NODE=1
+        # 消息网关 4.0.0 起是 Electron 应用：若继承 ELECTRON_RUN_AS_NODE=1
         # （Electron 宿主工具链常注入子进程），exe 会退化为纯 Node 解释器、
         # 无输出静默退出（实测 exit 0）。启动前必须剥离该变量。
         env = {k: v for k, v in os.environ.items() if k != "ELECTRON_RUN_AS_NODE"}
         proc = subprocess.Popen(
-            [_WELINKBOT_EXE],
+            [_GATEWAY_EXE],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL, creationflags=0x08000000,  # CREATE_NO_WINDOW
             env=env,
         )
-        print(f"[{now()}] WeLinkBot 已启动 (PID={proc.pid})，等待 WS 就绪...")
+        print(f"[{now()}] 消息网关已启动 (PID={proc.pid})，等待 WS 就绪...")
         time.sleep(5)  # 等 exe 初始化 WS server
         return proc
     except Exception as e:
-        print(f"[{now()}] WeLinkBot 启动失败: {e}")
+        print(f"[{now()}] 消息网关启动失败: {e}")
         return None
 
 
@@ -170,7 +170,7 @@ def _query_group_history(group_id: str, count: int = 50,
     """三十五章：查询网关群历史消息（可选数据源，失败静默降级返回 []）。
 
     POST http://127.0.0.1:4084/im_query_history_message
-      headers: X-Api-Secret = WeLinkBot config 的 robot_api_key
+      headers: X-Api-Secret = 消息网关 config 的 robot_api_key
       body: {group_id, query_count, query_direction: 0}
     返回 data.respData.chatInfo 列表；任何异常/非 0 code 返回 []。
     """

@@ -1,4 +1,4 @@
-/** WeLinkBot WS / HTTP 协议形状。本模块不发起连接。 */
+/** 消息网关 WS / HTTP 协议形状。本模块不发起连接。 */
 
 export interface AuthFrame {
   type: "auth"

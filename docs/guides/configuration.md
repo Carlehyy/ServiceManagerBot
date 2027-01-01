@@ -1,4 +1,4 @@
-# 服务经理智能团队 配置指南
+# 团队助手配置指南
 
 > 配置化改造（`docs/config-driven-design.md`）落地后的运维手册。
 > 目标读者：部署/运维人员。TS 与 Python 共用 `eabot_config/`：`config.schema.json` 的 `access_policy` 已同步现行瘦结构，历史 Python 能力键仍登记在 schema 内供回退；共享 `config.example.json` 保留作旧模板。TS 部署模板用 `eabot_config/smbot.config.example.json`（复制后落盘仍叫 `config.json`），TS 主线现行口径以本文与代码为准。
@@ -22,7 +22,7 @@
 加载顺序（TS）：`config.json` → `local.json` **浅合并**（同名顶层键整键覆盖，不递归）→ `secrets.json`（凭据按需读取）。
 `local.json` 只覆盖开发参数：`access_policy` 与旧群名单键（`group_whitelist`/`group_blacklist`/`group_ids`/`group_member_whitelist`/`group_member_blacklist`）**只认 `config.json`，不受 `local.json` 覆盖**（权限只有一个事实来源）。
 
-> ACP 登记独立于 `config.json`：现行工作区（`acp-workspace.json` version 3）只登记账号归属、Daemon 电脑、白名单预设、工作目录、可选模型和默认电脑标记，写不进启动参数或明文凭据。电脑只能经配对添加，后台不接受手工录入的主机地址或密码。旧 `acp-agents.json` 机主私有登记与 SSH 方式遗留的 `acp-ssh/` 材料已淘汰，只供迁移和回滚。节点令牌、接入证书及 WeLink 密文分别保存在受保护的独立运行态中，通用配置接口不回显。共享角色只在 `access_policy` 里引用启用管理员账号名下的助手 ID；普通成员个人助手不能进入共享角色。登记格式、配对与绑定规则见 `docs/architecture/local-acp.md`。
+> ACP 登记独立于 `config.json`：现行工作区（`acp-workspace.json` version 3）只登记账号归属、Daemon 电脑、白名单预设、工作目录、可选模型和默认电脑标记，写不进启动参数或明文凭据。电脑只能经配对添加，后台不接受手工录入的主机地址或密码。旧 `acp-agents.json` 机主私有登记与 SSH 方式遗留的 `acp-ssh/` 材料已淘汰，只供迁移和回滚。节点令牌、接入证书及企业消息密文分别保存在受保护的独立运行态中，通用配置接口不回显。共享角色只在 `access_policy` 里引用启用管理员账号名下的助手 ID；普通成员个人助手不能进入共享角色。登记格式、配对与绑定规则见 `docs/architecture/local-acp.md`。
 
 ### 团队配置
 
@@ -87,11 +87,11 @@ Daemon 0.36.1 使用已有接入地址和凭据，无需另配消息服务。登
 - 案例、草稿、附件记录、点赞、收藏和评论存放在运行数据目录的 `smbot_community.db`，媒体文件在 `community-media/` 下按编号前两位分目录；都不进配置文件，随运行数据一起备份。
 - 帖子删除一小时后回收只有它引用的媒体；上传后一直没有被任何帖子引用的媒体保留 7 天后清理。
 
-### WeLink 主密钥投产限制
+### 企业消息主密钥投产限制
 
 - 来源优先级：`SMBOT_ACP_MASTER_KEY`（64 位 hex，或 base64 编码的 32 字节）> `eabot_config/acp-secrets.key`。来源和密钥在投产时确定后不能更换；换钥会使已登记 AK/SK 无法解密，需要成员重新填写。
 - Windows 默认密钥文件由 DPAPI CurrentUser 保护，只能由**同一 Windows 账号在同一台机器**解密。更换服务运行账号或迁移机器后，需要成员重新填写 AK/SK；仅复制密文和密钥文件不能绕过这一边界。
-- DPAPI 依赖系统自带 PowerShell。服务运行账号无法调用时，必须在**首次登记 AK/SK 之前**配置 `SMBOT_ACP_MASTER_KEY`，不能等已有密文后再换来源。主密钥不得写入页面、命令历史、工单或截图；本期 WeLink 仍仅登记，不接新的收发。
+- DPAPI 依赖系统自带 PowerShell。服务运行账号无法调用时，必须在**首次登记 AK/SK 之前**配置 `SMBOT_ACP_MASTER_KEY`，不能等已有密文后再换来源。主密钥不得写入页面、命令历史、工单或截图；本期企业消息仍仅登记，不接新的收发。
 
 ### 超级助理按成员试用
 
@@ -347,11 +347,11 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 
 > ⚠️ **为什么叫 `eabot_config/` 而不是 `config/`**（十三章）：WeLinkBot.exe 以
 > 自身所在目录为工作目录创建 `config/config.json`（含 robot_api_key/ws_port）。
-> 若有人把 WeLinkBot.exe 拷进 服务经理Bot 项目目录启动，它会把自己的配置写进
-> `config/`——与 服务经理Bot 同名目录结构性冲突。目录名带进程身份后两边永不再相遇；
-> 此时 WeLinkBot 写入的 `config/` 文件会**显式出现在 git status**（不再被忽略），
+> 若有人把 WeLinkBot.exe 拷进团队助手项目目录启动，它会把自己的配置写进
+> `config/`——与团队助手同名目录结构性冲突。目录名带进程身份后两边永不再相遇；
+> 此时消息网关写入的 `config/` 文件会**显式出现在 git status**（不再被忽略），
 > 看到即知道它被拷错位置了。旧部署升级后首次启动会**自动迁移** `config/*` →
-> `eabot_config/`（幂等；若旧配置已含 WeLinkBot 字段则拒迁并提示人工恢复）。
+> `eabot_config/`（幂等；若旧配置已含消息网关字段则拒迁并提示人工恢复）。
 
 ## 二、分层模型（L0~L3）
 
@@ -379,7 +379,7 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 | `codeagent_cwd` | `""` | codeagent 工作目录（仅回退链使用） |
 | `codeagent_ca_cert` | `""` | CA 证书路径（仅回退链使用） |
 | `welinkbot_exe` | `""` | WeLinkBot.exe 路径；留空按 `path_search_hints` 探测（支持 `*` 通配） |
-| `welinkbot_config` | `""` | WeLinkBot 配置路径 |
+| `welinkbot_config` | `""` | 消息网关配置路径 |
 | `records_dir` / `state_file` | `records` / `state.json` | 运行记录/会话状态 |
 | `data_files` | （9 项默认表） | L3 数据文件路径表：faq/faq_pending/faq_review/watchers/tasks_system/tasks_user/scheduler_state/state/duty |
 | `path_search_hints` | （2 项默认） | 空路径探测候选；占位符 `{base}`=项目根、`{home}`=用户目录 |
@@ -389,7 +389,7 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 | 字段 | 说明 |
 |---|---|
 | `agent_app_id` / `agent_api_key` | SDK 常驻 serve 后端凭据（仅 Python 回退版；缺了自动回落 `-p` 模式） |
-| `ws_secret` | WeLinkBot WS 认证口令。TS 读取顺序：`SMBOT_WS_SECRET` 环境变量 → `secrets.json` → `config.json`（空=不校验） |
+| `ws_secret` | 消息网关 WS 认证口令。TS 读取顺序：`SMBOT_WS_SECRET` 环境变量 → `secrets.json` → `config.json`（空=不校验） |
 | `codehub_token` | 预留：CodeHub MR 查询 |
 
 ## 四、L1 策略字段（改完 5 秒自动生效）
@@ -401,7 +401,7 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `group_id` | （必填） | 默认群（chat_key 兜底，不限制响应范围） |
-| `self_sender` | （必填） | 机器人 WeLink 公共账号（防自激用） |
+| `self_sender` | （必填） | 机器人企业消息公共账号（防自激用） |
 | `admin_acct` | （必填） | 管理员：/config、跨人操作（治理模式下角色认定走 `access_policy`，本键仅旧轨与迁移预览用） |
 | `bot_display_name` | 自动推导 | 回复前缀/防自激/值班提醒共用；留空从 self_sender 去 `p_` 推导 |
 | `bot_mention_names` | 兼容名单 | @ 识别名列表；留空用内置历史名单（含 EA 旧名兼容） |
@@ -432,7 +432,7 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 |---|---|---|
 | `answer_timeout_sec` | `600` | 答疑超时 |
 | `max_reply_len` | `6000` | 单条回复上限（超长截断） |
-| `send_chunk_chars` | `1200` | WS 分片长度（WeLink 超长截断保护） |
+| `send_chunk_chars` | `1200` | WS 分片长度（企业消息超长截断保护） |
 | `context_window` | `8` | 群答疑携带的上下文轮数 |
 | `public_sender_max_rounds` | `5` | 防 bot↔bot 死循环：公共账号连续应答上限 |
 | `module_scan_interval_sec` | `300` | 模块子仓自动扫描周期 |
@@ -458,7 +458,7 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 | `mr_review_max_concurrent` | `5` | 检视并发上限（1~5）；满时入队等待（见 `mr_queue_*`） |
 | `mr_review_dedup_window_sec` | `86400` | 同一 MR 完成后免检窗口（0~604800；0=不去重） |
 | `mr_review_trigger_accounts` | `[]` | 触发白名单（工号）；空=群内全员可触发 |
-| `mr_review_emoji_map` | `{"high":"叉","medium":"勾","low":"勾","none":"勾","fail":"叉"}` | 结论→WeLink 表情名（实测勾/叉有效；符号本体 `[√]` 渲染异常已废弃） |
+| `mr_review_emoji_map` | `{"high":"叉","medium":"勾","low":"勾","none":"勾","fail":"叉"}` | 结论→企业消息表情名（实测勾/叉有效；符号本体 `[√]` 渲染异常已废弃） |
 | `mr_review_summary_reply` | `true` | 检视完成后是否发概要文本 |
 | `mr_review_context_max_lines` | `500` | 预置上下文中单文件全文上限（超出截断；速度优化 P1） |
 | `mr_review_tool_budget` | `40` | 检视工具调用预算（软提醒写入 prompt；quick 固定 3） |
@@ -468,7 +468,7 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 | `mr_progress_intent_timeout_sec` | `60` | 进度意图判定 LLM 调用超时（秒） |
 | `mr_progress_intent_max_chars` | `500` | 送入判定的用户消息截断长度 |
 | `mr_progress_intent_audit` | `true` | 判定结果写入 `logs/mr-progress-intent.jsonl` |
-| `mr_auto_resolve_issues` | `true` | 重检时自动 resolve 判定为「已解决/不成立」的行级意见（仅 bot 自己创建的；部分解决/未解决保持 open）；**MR 作者**在意见下的回复由 LLM 判定语义，`NON_ISSUE` 直接关闭，实质理由自动写入 服务经理智能团队 MR 知识库 |
+| `mr_auto_resolve_issues` | `true` | 重检时自动 resolve 判定为「已解决/不成立」的行级意见（仅 bot 自己创建的；部分解决/未解决保持 open）；**MR 作者**在意见下的回复由 LLM 判定语义，`NON_ISSUE` 直接关闭，实质理由自动写入团队助手 MR 知识库 |
 | `mr_reply_judge_enabled` | `true` | 复检时用独立 LLM 判定 MR 作者回复语义（NON_ISSUE/FIXED_CLAIM/QUESTION/DISCUSSION/UNRELATED/NO_REPLY）；关闭后回退旧的关键词兜底 |
 | `mr_reply_judge_timeout_sec` | `120` | 回复语义判定单次 LLM 调用超时（秒） |
 | `mr_reply_judge_max_replies` | `5` | 每条意见最多送入判定的回复条数（取最新 N 条） |
@@ -514,7 +514,7 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 |---|---|
 | `prompts/qa.md` 等 12 个主文件 | 各 handler 的 prompt（`{{var}}` / `{{#if}}` / `{{#each}}` 语法） |
 | `prompts/_shared/` 6 个片段 | 红线 ×3、解析器 base-rules ×2、监听触发上下文；主文件经 `{{> 名字}}` 引用 |
-| `prompts/_shared/mr-knowledge.md` | **服务经理智能团队 MR 知识库**：MR 检视的项目知识积累（历史误报反馈等）；三个 mr-review prompt 经 `{{> mr-knowledge}}` 引用，作者驳回意见时新增条目即全生效 |
+| `prompts/_shared/mr-knowledge.md` | **团队助手 MR 知识库**：MR 检视的项目知识积累（历史误报反馈等）；三个 mr-review prompt 经 `{{> mr-knowledge}}` 引用，作者驳回意见时新增条目即全生效 |
 | `templates/reply-formats.json` | 回复格式（按 intent 选择） |
 | `templates/command-rules.json` | 命令正则 → 意图 |
 | `templates/skill-names.json` | 意图 → skill 名 |
@@ -533,7 +533,7 @@ Linux Docker 镜像默认设置 `SMBOT_OFFICE_WARMUP=1`。助手所有者打开�
 > TS 主线部署见 `docs/guides/runbook.md`（`npm install` / `npm run build` / `npm run build:daemon`；ACP 唯一后端，先配好 Daemon 接入监听、完成工作区 v2 → v3 迁移和团队账号准备，再由平台用户在后台「助手管理」逐台添加电脑并配对、检测环境、登记 ZCode / CodeAgent 3.x / DeepSeek / Codex 助手；共享角色只能由机主经 `PUT /api/admin/access-policy` 或修改配置绑定启用管理员账号名下的助手。TS 模板用 `eabot_config/smbot.config.example.json`，复制为 `config.json`）。
 
 ```powershell
-git clone <repo>; cd 服务经理Bot
+git clone <repo>; cd 团队助手
 pip install -r requirements.txt
 
 # 1. 生成配置（从模板复制或跑迁移脚本）
@@ -626,7 +626,7 @@ python earobot.py
 
 代理按子进程读取。Daemon 启动环境中的 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 优先，兼容小写（同名时小写优先），显式空值也保留。没有这些变量时，启动助手会查询当前 macOS 静态 HTTP/HTTPS 代理，只有 SOCKS 时使用 SOCKS。优先保留 `NO_PROXY`，否则转换系统中的域名和地址例外，始终排除回环地址。不执行 PAC 或自动发现，不向登录启动项写入代理凭据，也不调整平台连接的证书校验。
 
-Mac 版按电脑配置允许同时运行 1 到 3 条 ACP 流。电脑负载较高时限制为 1 条，严重时暂停启动新进程，已经开始的任务继续运行。仅因模型探测占满名额时，正式任务会等待探测自然结束，最多约 10 秒。超时只回收多余探测，确认退出、复查负载后再启动。旧平台未标记的 Codex 流不会被强制回收，也不适用探测专用的只读权限。从 0.24.0 起，数字员工的 Codex、ZCode、DeepSeek Harness 原生任务在执行名额用完或负载过高时，按到达顺序等待。等候不创建 Agent 进程，电脑恢复后按可用名额启动。每个 Daemon 最多等候 32 条，仍受回复存储预算限制。平台与 Daemon 0.36.0 共同支持活动续期后，原生数字员工任务排队和启动共用 10 分钟，提交后按 1 小时无进展检查空闲。双方支持静默命令核对（Daemon 0.37.0 起）时，确认仍在执行的命令继续等待并在会话内提醒。无法确认时按空闲中断。未支持活动续期的版本仍按整轮 10 分钟执行。这些时限与 WeLink 的 `answer_timeout_sec` 无关。超过容量、同一原生会话冲突和旧式连接仍可能提示忙。重启 Daemon 会尝试回收异常退出遗留的临时环境和配置副本。
+Mac 版按电脑配置允许同时运行 1 到 3 条 ACP 流。电脑负载较高时限制为 1 条，严重时暂停启动新进程，已经开始的任务继续运行。仅因模型探测占满名额时，正式任务会等待探测自然结束，最多约 10 秒。超时只回收多余探测，确认退出、复查负载后再启动。旧平台未标记的 Codex 流不会被强制回收，也不适用探测专用的只读权限。从 0.24.0 起，数字员工的 Codex、ZCode、DeepSeek Harness 原生任务在执行名额用完或负载过高时，按到达顺序等待。等候不创建 Agent 进程，电脑恢复后按可用名额启动。每个 Daemon 最多等候 32 条，仍受回复存储预算限制。平台与 Daemon 0.36.0 共同支持活动续期后，原生数字员工任务排队和启动共用 10 分钟，提交后按 1 小时无进展检查空闲。双方支持静默命令核对（Daemon 0.37.0 起）时，确认仍在执行的命令继续等待并在会话内提醒。无法确认时按空闲中断。未支持活动续期的版本仍按整轮 10 分钟执行。这些时限与企业消息的 `answer_timeout_sec` 无关。超过容量、同一原生会话冲突和旧式连接仍可能提示忙。重启 Daemon 会尝试回收异常退出遗留的临时环境和配置副本。
 
 Daemon 0.40.0 自动启用健康治理。macOS 延续原有硬件上限和系统内存压力信号，Windows 与 Linux 按每两核、每 2 GiB 内存一个名额取较小值，范围 1 至 32。CPU 达 65% 或任务库数据盘可用空间低于 1 GiB 时最多接纳 1 路，达 85% 或低于 256 MiB 时暂停新开任务。Windows 和 Linux 的可用内存采用相同的容量阈值。采样缺失时最多 1 路。空闲时每 10 秒检查，接单时共用 1 秒内的结果，连续两次好转后才提高并发。运行中的任务保留，取消和同步不等待名额。
 

@@ -21,5 +21,5 @@
     }
   ],
   "_comment_duty_reminder": "值班提醒不走调度器：Windows 计划任务 EA_DutyReminder，个人身份 welink-cli，每天 09:00，独立于 bot 进程（bot 挂了也能发）",
-  "_comment_enabled": "faq_merge 由调度器统一驱动；send_via=bot 复用分身身份与分片发送，notify_on=failure 避免与合并请求重复推送。原 WeITSM 作者的 5 个 mr_digest 任务已于服务经理Bot 部署时移除（2026-11-26）"
+  "_comment_enabled": "faq_merge 由调度器统一驱动；send_via=bot 复用分身身份与分片发送，notify_on=failure 避免与合并请求重复推送。原 WeITSM 作者的 5 个 mr_digest 任务已于消息服务部署时移除（2026-11-26）"
 }

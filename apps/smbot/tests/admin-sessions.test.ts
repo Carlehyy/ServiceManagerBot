@@ -34,7 +34,7 @@ async function appAt(opts: { withData?: boolean; config?: Record<string, unknown
   const base = mkdtempSync(path.join(tmpdir(), "smbot-sessions-"))
   mkdirSync(path.join(base, "eabot_config"), { recursive: true })
   writeFileSync(path.join(base, "eabot_config", "config.json"), JSON.stringify({
-    bot_display_name: "服务经理Bot",
+    bot_display_name: "团队助手",
     admin_acct: "h00914276",
     ...(opts.config ?? {}),
   }, null, 2))
@@ -878,7 +878,7 @@ describe("admin sessions api", () => {
     write(currentFailure, "2026-12-02T11:02:00Z", "push")
     write(currentFailure, "2026-12-02T11:03:00Z", "skip")
     const sendOnly = "dm_h00904003"
-    write(sendOnly, "2026-12-02T12:00:00Z", "turn", "replied", "", "WeLink 发送失败")
+    write(sendOnly, "2026-12-02T12:00:00Z", "turn", "replied", "", "企业消息发送失败")
     const reset = "dm_h00904004"
     write(reset, "2026-12-02T13:00:00Z", "turn", "failed", "旧执行错误")
     write(reset, "2026-12-02T13:01:00Z", "turn", "reset")
@@ -899,7 +899,7 @@ describe("admin sessions api", () => {
     expect(failed.total).toBe(1)
     expect(failed.items.map((item: { key: string }) => item.key)).toEqual([currentFailure])
     const sendDetail = (await app.inject({ method: "GET", url: `/api/admin/sessions/detail?key=${sendOnly}`, headers: AUTH })).json()
-    expect(sendDetail.turns[0].outbound.error).toBe("WeLink 发送失败")
+    expect(sendDetail.turns[0].outbound.error).toBe("企业消息发送失败")
     await app.close()
   })
 
@@ -936,7 +936,7 @@ describe("admin sessions api", () => {
     expect(appended.total).toBe(29)
     expect(appended.sessions.some((item: { key: string }) => item.key === `dm_${person}`)).toBe(true)
     writeFileSync(path.join(base, "eabot_config", "config.json"), JSON.stringify({
-      bot_display_name: "服务经理Bot",
+      bot_display_name: "团队助手",
       admin_acct: PERSON_B,
       admins: [PERSON_B],
       team_members: [],
@@ -950,7 +950,7 @@ describe("admin sessions api", () => {
   })
 
   it("attributes legacy group records by sender without cross-member leakage", async () => {
-    const { app, base } = await appAt({ config: { admins: [PERSON_A], team_members: [PERSON_E], bot_mention_names: ["小鲁班"], self_sender: "p_ServiceManager" } })
+    const { app, base } = await appAt({ config: { admins: [PERSON_A], team_members: [PERSON_E], bot_mention_names: ["小鲁班"], self_sender: "p_samplebot" } })
     const records = path.join(base, "data", "smbot-dev", "records")
     const chat = path.join(records, "chat.jsonl")
     const qa = path.join(records, "questions.jsonl")
@@ -960,7 +960,7 @@ describe("admin sessions api", () => {
     line(chat, { ts: "2026-12-01T09:00:00Z", msgId: "legacy-group-a", sender: PERSON_A, content: "旧群 A 提问", answered: true, chatKey: `group_${GID}` })
     line(chat, { ts: "2026-12-01T09:01:00Z", msgId: "legacy-group-e", sender: PERSON_E, content: "旧群 E 提问", answered: true, chatKey: `g:${GID}` })
     line(chat, { ts: "2026-12-01T09:01:10Z", msgId: "legacy-group-c", sender: PERSON_C, content: "@小鲁班 旧群 C 提问", answered: false, chatKey: `g:${GID}` })
-    line(chat, { ts: "2026-12-01T09:01:15Z", msgId: "legacy-group-d", sender: PERSON_D, content: "@p_servicemanager 旧群 D 提问", answered: false, chatKey: `g:${GID}` })
+    line(chat, { ts: "2026-12-01T09:01:15Z", msgId: "legacy-group-d", sender: PERSON_D, content: "@p_samplebot 旧群 D 提问", answered: false, chatKey: `g:${GID}` })
     line(chat, { ts: "2026-12-01T09:01:20Z", msgId: "legacy-group-noise", sender: PERSON_B, content: "哈哈哈哈宝宝 好搞笑", answered: false, chatKey: `g:${GID}` })
     line(chat, { ts: "2026-12-01T09:01:30Z", msgId: "legacy-group-other", sender: PERSON_B, content: "@其他人 普通群消息", answered: false, chatKey: `g:${GID}` })
     line(chat, { ts: "2026-12-01T09:02:00Z", msgId: "legacy-group-none", sender: "", content: "无人员群消息", answered: false, chatKey: `g:${GID}` })
@@ -1013,7 +1013,7 @@ describe("admin sessions api", () => {
     expect(e.sources).toEqual(expect.arrayContaining(["chat", "questions"]))
     // 明确 @Bot（显示名或 self_sender 账号，账号不区分大小写）即使没有 QA 也可展开；普通闲聊和 @其他人不生成会话。
     expect(list.items.find((item: { key: string }) => item.key === `group_${GID}_${PERSON_C}`)).toMatchObject({ person: PERSON_C, legacy: true, detailAllowed: true })
-    expect(list.items.find((item: { key: string }) => item.key === `group_${GID}_${PERSON_D}`)).toMatchObject({ person: PERSON_D, legacy: true, detailAllowed: true, lastQuestion: "@p_servicemanager 旧群 D 提问" })
+    expect(list.items.find((item: { key: string }) => item.key === `group_${GID}_${PERSON_D}`)).toMatchObject({ person: PERSON_D, legacy: true, detailAllowed: true, lastQuestion: "@p_samplebot 旧群 D 提问" })
     expect(list.items.some((item: { key: string }) => item.key === `group_${GID}_${PERSON_B}`)).toBe(false)
     expect(list.diagnostics.skipped.contextOnlyRecords).toBe(2)
     expect(list.diagnostics.skipped.groupLevelRecords).toBe(9)
@@ -1038,7 +1038,7 @@ describe("admin sessions api", () => {
     expect(JSON.stringify(detailC.messages)).toContain("@小鲁班 旧群 C 提问")
     const detailD = (await app.inject({ method: "GET", url: `/api/admin/sessions/detail?key=group_${GID}_${PERSON_D}`, headers: AUTH })).json()
     expect(detailD.messages).toHaveLength(1)
-    expect(detailD.messages[0]).toMatchObject({ role: "user", sender: PERSON_D, text: "@p_servicemanager 旧群 D 提问" })
+    expect(detailD.messages[0]).toMatchObject({ role: "user", sender: PERSON_D, text: "@p_samplebot 旧群 D 提问" })
     await app.close()
   })
 

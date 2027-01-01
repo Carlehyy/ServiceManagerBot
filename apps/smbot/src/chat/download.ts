@@ -31,7 +31,7 @@ export function gatewayDownloader(gw: GatewayClient): Downloader {
       }
       return local
     } catch {
-      log("消息", "下载文件超时（60s 内未收到 WeLinkBot 响应）")
+      log("消息", "下载文件超时（60s 内未收到消息网关响应）")
       return ""
     }
   }

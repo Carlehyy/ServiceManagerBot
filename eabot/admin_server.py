@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""本机管理 API：服务经理 Bot 后台一期。
+"""本机管理 API：团队助手后台一期。
 
 仅监听 127.0.0.1，所有接口需 Authorization: Bearer <共享令牌>。
 令牌来自环境变量 EABOT_ADMIN_TOKEN，或 eabot_config/admin_api.token
@@ -336,7 +336,7 @@ async def handle_status(_request):
         "scheduler": {
             "ids": list(state_tasks.keys()) if isinstance(state_tasks, dict) else [],
         },
-        "pm2Note": "停止或重启服务经理Bot 可能影响 4080 WeLink 网关，确认后再操作。",
+        "pm2Note": "停止或重启团队助手可能影响 4080 消息网关，确认后再操作。",
     })
 
 
@@ -368,7 +368,7 @@ async def handle_get_config(_request):
     secrets_path = _base() / "eabot_config" / "secrets.json"
     return web.json_response({
         "ok": True,
-        "note": "L1/L2 保存后约 5 秒热加载；L0（路径/端口/凭据）需重启服务经理Bot 才生效。凭据只显示是否已配置，不回显。",
+        "note": "L1/L2 保存后约 5 秒热加载；L0（路径/端口/凭据）需重启团队助手才生效。凭据只显示是否已配置，不回显。",
         "fields": fields,
         "values": values,
         "files": {
@@ -438,7 +438,7 @@ async def handle_put_config(request):
         "restartRequired": restart_required,
         "restartKeys": l0_keys,
         "reloaded": reloaded,
-        "message": ("含 L0 或需重启字段，请在「运行」页确认后重启服务经理Bot。"
+        "message": ("含 L0 或需重启字段，请在「运行」页确认后重启团队助手。"
                     if restart_required else "已写入。L1 字段约 5 秒内热生效。"),
     })
 
@@ -618,7 +618,7 @@ async def handle_pm2(request):
     if not isinstance(body, dict) or body.get("confirm") is not True:
         return web.json_response({
             "ok": False,
-            "error": "必须在界面确认后以 confirm=true 调用。停止或重启服务经理Bot 可能影响 4080 WeLink 网关。",
+            "error": "必须在界面确认后以 confirm=true 调用。停止或重启团队助手可能影响 4080 消息网关。",
         }, status=400)
     if "name" in body and body.get("name") not in (None, "", PM2_APP):
         return web.json_response({

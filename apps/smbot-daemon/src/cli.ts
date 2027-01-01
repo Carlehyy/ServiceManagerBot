@@ -67,7 +67,7 @@ export type CliCommand =
   | { name: "version" }
   | { name: "help" }
 
-export const USAGE = `ServiceManagerBot Daemon ${DAEMON_VERSION}
+export const USAGE = `SMBot Daemon ${DAEMON_VERSION}
 
 用法：
   smbot-daemon.exe install --server <wss://主机:端口> --pair <配对码> [--pin <平台公钥指纹> | --public-tls] [--no-autostart] [--yes]
@@ -589,7 +589,7 @@ export async function runDaemonCore(options: DaemonRunOptions): Promise<number> 
     }
   }
   if (!acquired) {
-    options.out("ServiceManagerBot Daemon 已在运行")
+    options.out("SMBot Daemon 已在运行")
     return EXIT.OK
   }
   options.onListening?.()
@@ -630,7 +630,7 @@ function runStart(context: Resolved, options: CliOptions): number {
     context.err("后台启动失败")
     return EXIT.FAILED
   }
-  context.out("已在后台启动 ServiceManagerBot Daemon")
+  context.out("已在后台启动 SMBot Daemon")
   return EXIT.OK
 }
 
@@ -642,11 +642,11 @@ async function runStop(context: Resolved): Promise<number> {
   }
   const result = await requestControl(controlPipeName(context.env, context.platform), config.controlToken, "stop")
   if (result.ok) {
-    context.out("已请求停止 ServiceManagerBot Daemon")
+    context.out("已请求停止 SMBot Daemon")
     return EXIT.OK
   }
   if (isNotRunning(result)) {
-    context.out("ServiceManagerBot Daemon 未在运行")
+    context.out("SMBot Daemon 未在运行")
     return EXIT.OK
   }
   context.err(`停止失败：${result.error ?? "未知原因"}`)

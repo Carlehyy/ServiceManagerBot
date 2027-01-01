@@ -167,7 +167,7 @@ function fixture(options: { upstream?: XiaolubanUpstream | null; limits?: Partia
 
 describe("契约与输入校验", () => {
   it("固定常量：测试正文、MCP 路径与各项上限", () => {
-    expect(XIAOLUBAN_TEST_MESSAGE).toBe("【ServiceManagerBot 测试】这是一条小鲁班连接测试消息。")
+    expect(XIAOLUBAN_TEST_MESSAGE).toBe("【企业智能协作平台测试】这是一条小鲁班连接测试消息。")
     expect(XIAOLUBAN_MCP_PATH).toBe("/mcp/integrations/xiaoluban")
     expect(XIAOLUBAN_TEXT_MAX).toBe(6000)
     expect(XIAOLUBAN_TOKEN_MAX).toBe(4096)

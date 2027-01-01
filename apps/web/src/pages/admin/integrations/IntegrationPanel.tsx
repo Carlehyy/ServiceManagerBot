@@ -68,7 +68,7 @@ export function TokenSection({ configured, token, tokenError, saveError, pending
     <div className="flex min-w-0 flex-col gap-0.5">
       <h3 id="xiaoluban-token-title" className="text-sm font-medium">发送 Token</h3>
       <p id="xiaoluban-token-help" className="text-xs text-muted-foreground">
-        向 p_xiaoluban 发送「获取发送token」获取；不要填 WeLink 密码；仅加密保存、不回显。
+        在企业消息客户端向 p_xiaoluban 发送「获取发送token」。请粘贴回复中的 Token，平台加密保存且不回显。
       </p>
     </div>
     <form noValidate className="flex flex-col gap-3" onSubmit={event => { event.preventDefault(); onSave() }}>

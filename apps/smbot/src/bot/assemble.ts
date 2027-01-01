@@ -5,6 +5,7 @@
  * 任何对应服务（入站命中一律由编排层固定回复，见 features/retired.ts）。
  */
 import path from "node:path"
+import { ASSISTANT_NAME, displayAssistantName } from "../branding.js"
 import { AgentService, AgentSessionStore, buildAgent, type AgentClient } from "../agent/index.js"
 import { GroupContextBuffer } from "../chat/group-context.js"
 import { Messenger, type SentNotice, type Transport } from "../chat/sender.js"
@@ -121,7 +122,7 @@ export function assembleBot(o: AssembleOptions): Bot {
   const messenger = new Messenger(o.transport, {
     chunkChars: Number(live("send_chunk_chars", 1200)) || 1200,
     chunkGapMs: o.chunkGapMs,
-    onGroupReply: accessPolicy ? undefined : (gid, text) => groupCtx.append(gid, String(live("self_sender", "") || "bot"), String(live("bot_display_name", "服务经理智能团队")), text),
+    onGroupReply: accessPolicy ? undefined : (gid, text) => groupCtx.append(gid, String(live("self_sender", "") || "bot"), displayAssistantName(live("bot_display_name", "")), text),
     onSent,
     accessPolicy,
   })
@@ -160,7 +161,7 @@ export function assembleBot(o: AssembleOptions): Bot {
     const legacy = accessPolicy ? undefined : effectiveRoleLists(o.loader.current)
     return {
       ...(accessPolicy ? { accessPolicy: policy ?? null } : {}),
-      botDisplayName: String(live("bot_display_name", "服务经理智能团队")),
+      botDisplayName: String(live("bot_display_name", ASSISTANT_NAME)),
       mentionNames: live<string[]>("bot_mention_names", []) ?? [],
       selfSender: String(live("self_sender", "") || ""),
       publicSenderMaxRounds: Number(live("public_sender_max_rounds", 5)) || 5,

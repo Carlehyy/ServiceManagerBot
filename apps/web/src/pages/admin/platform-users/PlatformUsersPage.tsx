@@ -253,7 +253,7 @@ export function PlatformUsersPage({ currentUsername = '' }: { currentUsername?: 
               <FrameTitle role="heading" aria-level={2}>平台账号</FrameTitle>
               {list.loaded && <Badge variant="outline">{query.trim() ? `${visible.length} / ` : null}{users.length} 个账号</Badge>}
             </div>
-            <FrameDescription>这里仅管理平台登录资格，不改变 WeLink 权限策略。</FrameDescription>
+            <FrameDescription>这里管理平台登录资格。消息通道有独立的权限策略。</FrameDescription>
           </div>
           <Button type="button" size="sm" disabled={actionsLocked} onClick={openCreate}>
             <UserPlus data-icon="inline-start" />添加用户

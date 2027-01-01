@@ -40,7 +40,7 @@ export function ConnectionConfirmDialog({ action, busy, error, returnFocusTo, on
         <AlertDialogMedia className="bg-destructive/10 text-destructive"><CircleAlert aria-hidden /></AlertDialogMedia>
         <AlertDialogTitle>{replacing ? '更换小鲁班 Token？' : '断开小鲁班？'}</AlertDialogTitle>
         <AlertDialogDescription>{replacing
-          ? '只会替换本平台加密保存的 Token，并使旧 MCP 密钥立即失效；不会撤销小鲁班官方 Token。请确认新 Token 来自 WeLink 中 p_xiaoluban 的「获取发送token」回复。'
+          ? '只会替换本平台加密保存的 Token，并使旧 MCP 密钥立即失效；不会撤销小鲁班官方 Token。请确认新 Token 由 p_xiaoluban 在企业消息客户端回复。'
           : '只会删除本平台加密保存的 Token，并使相关 MCP 密钥立即失效；不会撤销小鲁班官方 Token。重新保存 Token 后才能测试发送。'}</AlertDialogDescription>
       </AlertDialogHeader>
       {error && <Alert variant="destructive"><AlertTitle>{replacing ? '更换 Token 失败' : '断开失败'}</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}

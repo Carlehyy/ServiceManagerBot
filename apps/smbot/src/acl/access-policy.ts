@@ -243,7 +243,7 @@ export function accessGrantFingerprint(policy: AccessPolicy | null | undefined, 
   return createHash("sha256").update(JSON.stringify([id, roleId, policy.roles[roleId], policy.generation ?? ""])).digest("hex")
 }
 
-export function boundWeLinkAccount(policy: AccessPolicy | null | undefined, userId: number | undefined): string | null {
+export function boundMessageAccount(policy: AccessPolicy | null | undefined, userId: number | undefined): string | null {
   return userId && policy && own(policy.adminBindings, String(userId)) ? activePerson(policy, policy.adminBindings[String(userId)]) : null
 }
 

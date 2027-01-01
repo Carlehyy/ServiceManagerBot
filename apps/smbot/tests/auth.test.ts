@@ -54,7 +54,7 @@ async function mk(extra: BootOptions = {}) {
   mkdirSync(path.join(dir, "eabot_config"), { recursive: true })
   mkdirSync(path.join(dir, "data"), { recursive: true })
   writeFileSync(path.join(dir, "eabot_config", "config.json"), JSON.stringify({
-    bot_display_name: "服务经理Bot",
+    bot_display_name: "团队助手",
     admin_acct: "h00914276",
     group_whitelist: ["1022664912033419453"],
     group_blacklist: [],

@@ -1,4 +1,4 @@
-/** 服务经理智能团队 异常分类。 */
+/** 团队助手异常分类。 */
 export class SmbotError extends Error {
   constructor(message: string) {
     super(message)

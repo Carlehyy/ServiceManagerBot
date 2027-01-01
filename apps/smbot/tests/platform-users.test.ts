@@ -49,7 +49,7 @@ async function mk(options: { users?: unknown; sessions?: unknown; rawUsers?: str
   mkdirSync(path.join(dir, "eabot_config"), { recursive: true })
   mkdirSync(path.join(dir, "data"), { recursive: true })
   writeFileSync(path.join(dir, "eabot_config", "config.json"), JSON.stringify({
-    bot_display_name: "服务经理Bot",
+    bot_display_name: "团队助手",
     admin_acct: "h00914276",
     group_whitelist: ["1022664912033419453"],
     group_blacklist: [],
@@ -721,7 +721,7 @@ describe("账号管理只对管理员 Cookie 会话 + 同源开放", () => {
     const member = await memberCookie()
     const status = await app.inject({ url: "/api/admin/status", headers: { cookie: member } })
     expect(status.statusCode).toBe(200)
-    expect(status.json()).toMatchObject({ ok: true, bot: { displayName: "服务经理Bot" }, pm2: null })
+    expect(status.json()).toMatchObject({ ok: true, bot: { displayName: "团队助手" }, pm2: null })
     for (const url of [`${LIST}/2/password`, `${LIST}/export`, `${LIST}/`, "/api/admin/platform-user"]) {
       const r = await app.inject({ method: "POST", url, headers: { cookie: member }, payload: {} })
       expect(r.statusCode, url).toBe(404)
@@ -752,7 +752,7 @@ describe("平台通用后台接口", () => {
     expect(asAdmin.statusCode).toBe(200)
     expect(asMember.statusCode).toBe(200)
     expect(asMember.json()).toEqual(asAdmin.json())
-    expect(asMember.json()).toMatchObject({ ok: true, values: { bot_display_name: "服务经理Bot" } })
+    expect(asMember.json()).toMatchObject({ ok: true, values: { bot_display_name: "团队助手" } })
   })
 
   it("成员会话访问 account 类仍然是 admin_required", async () => {

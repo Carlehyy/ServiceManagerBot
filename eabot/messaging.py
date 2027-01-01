@@ -72,7 +72,7 @@ def strip_bot_mention(text: str) -> str:
 def is_mentioned(text: str) -> bool:
     """检查消息文本是否 @ 了机器人：名字必须紧跟 @ 之后（允许 @ 与名字间有空白），
     纯文本提及机器人名字（不带 @）不算 @，不触发应答。
-    名字后用负向前瞻 (?![A-Za-z0-9_]) 防止 @服务经理BotXyz 之类的前缀误配；
+    名字后用负向前瞻 (?![A-Za-z0-9_]) 防止 @团队助手Xyz 之类的前缀误配；
     不能用 \\b——CJK 也算词字符，\\b 在"bot请"之间不生效。
     （阶段四 4.2：@ 名单热加载）"""
     for name in _MENTION_NAMES_GETTER():
@@ -82,7 +82,7 @@ def is_mentioned(text: str) -> bool:
 
 
 def parse_ws_message(msg: dict) -> dict | None:
-    """解析 WS 推送的 WeLink 消息，返回 {sender, groupId, text, msgId} 或 None。
+    """解析 WS 推送的企业消息，返回 {sender, groupId, text, msgId} 或 None。
 
     推送格式：{type:"weLinkMessage", func:"receiveIMMessage", data:{...}}
     data 字段：showText/solidContent/content（文本）、userAccount（发送者）、
@@ -114,7 +114,7 @@ def parse_ws_message(msg: dict) -> dict | None:
     if not text:
         return None
 
-    # 解析 WeLink 引用回复卡片（cardType:65）
+    # 解析企业消息引用回复卡片（cardType:65）
     # 卡片格式：{"cardContext":{"preMsg":{"content":"被引用的原消息"},"replyMsg":{"content":"用户真正输入的回复"}},"cardType":65}
     quoted_content = ""
     if text.startswith('{"cardContext') or text.startswith('{"cardType'):
@@ -125,7 +125,7 @@ def parse_ws_message(msg: dict) -> dict | None:
             pre_msg = card.get("cardContext", {}).get("preMsg", {})
             quoted = pre_msg.get("content", "") or pre_msg.get("PcContent", "")
             if real_text:
-                # 解码 HTML 实体（WeLink 卡片里 &#x27; → ' 等）
+                # 解码 HTML 实体（企业消息卡片里 &#x27; → ' 等）
                 real_text = (real_text
                              .replace("&#x27;", "'").replace("&#39;", "'")
                              .replace("&apos;", "'").replace("&quot;", '"')

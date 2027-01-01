@@ -1,14 +1,14 @@
-# WeLink × Agent Space 穿刺联调报告
+# 企业消息 × Agent Space 穿刺联调报告
 
-> **一句话总结**：我们把 WeLink 群里 @机器人 的问题消息，实时转发到了 Agent Space 云端 Agent 去分析，整条链路已经跑通转发环节。在没有云端运行时、没有 WeLink 官方连接器的前提下，用"本地客户端 + Webhook 桥接"的方式满足了业务需求。后续希望 Agent Space 把这条路产品化。
+> **一句话总结**：我们把 企业群里 @机器人 的问题消息，实时转发到了 Agent Space 云端 Agent 去分析，整条链路已经跑通转发环节。在没有云端运行时、没有企业消息官方连接器的前提下，用"本地客户端 + Webhook 桥接"的方式满足了业务需求。后续希望 Agent Space 把这条路产品化。
 
 ---
 
 ## 一、业务背景
 
-EA 答疑机器人目前跑在本地，能力受限于单机。我们希望把用户在 WeLink 群里问的问题，送到 Agent Space 的云端 Agent 去处理，利用云端 Agent 的更强的分析能力和编排能力，为后续的智能问答、工单分流等场景打底。
+EA 答疑机器人目前跑在本地，能力受限于单机。我们希望把用户在 企业群里问的问题，送到 Agent Space 的云端 Agent 去处理，利用云端 Agent 的更强的分析能力和编排能力，为后续的智能问答、工单分流等场景打底。
 
-这次穿刺的目标很简单：**验证"WeLink 消息 → Agent Space Agent"这条路走得通走不通。**
+这次穿刺的目标很简单：**验证"企业消息 → Agent Space Agent"这条路走得通走不通。**
 
 ---
 
@@ -17,11 +17,11 @@ EA 答疑机器人目前跑在本地，能力受限于单机。我们希望把�
 整条链路可以类比为"快递寄件"：
 
 ```
-WeLink 群消息
+企业群消息
     │
     ▼
 ┌──────────────┐
-│ WeLinkBot    │  ① 收件员：WeLink 桌面端机器人，负责"听到"群消息
+│ 消息网关    │  ① 收件员：企业消息桌面端机器人，负责"听到"群消息
 │ (本地 exe)   │     监听 WebSocket 端口，把消息推出来
 └──────┬───────┘
        │ WebSocket 推送（含文本、图片、文件）
@@ -39,8 +39,8 @@ WeLink 群消息
 ```
 
 **用大白话说**：
-1. 用户在 WeLink 群里 @机器人 问了个问题（可以带截图/文件）
-2. 本地的 WeLinkBot"听"到这条消息，推给转发脚本
+1. 用户在 企业群里 @机器人 问了个问题（可以带截图/文件）
+2. 本地的消息网关"听"到这条消息，推给转发脚本
 3. 转发脚本把消息内容（文本 + 文件）打包，通过 Webhook 发到 Agent Space
 4. Agent Space 的 Agent 拿到内容，进行分析处理
 
@@ -52,20 +52,20 @@ WeLink 群消息
 
 | 组件 | 位置 | 作用 |
 |------|------|------|
-| **WeLinkBot.exe** | 本地 Windows 机器 | WeLink 桌面端 Bot，登录后提供 WebSocket 接口（127.0.0.1:4080），实时推送群聊/私聊消息，支持文件下载 |
-| **forward.py** | 本地 Windows 机器 | 转发桥接脚本，连接 WeLinkBot WS，解析消息，下载文件，组装 JSON，POST 到 Agent Space Webhook |
+| **WeLinkBot.exe** | 本地 Windows 机器 | 企业消息桌面端 Bot，登录后提供 WebSocket 接口（127.0.0.1:4080），实时推送群聊/私聊消息，支持文件下载 |
+| **forward.py** | 本地 Windows 机器 | 转发桥接脚本，连接消息网关 WS，解析消息，下载文件，组装 JSON，POST 到 Agent Space Webhook |
 | **Agent Space 事件源** | 华为云 | 接收外部事件的入口（Webhook 类型），配置 JSONPath 映射规则，将消息字段提取为 Agent 可用的变量 |
 | **Agent Space 事件任务** | 华为云 | 绑定事件源与具体 Agent，配置提示词模板，决定 Agent 如何处理收到的消息 |
 
 ### 3.2 关键技术点
 
 **消息解析与合并（debounce）**
-- WeLink 发文件时，文本和文件是分开两条消息推送的
+- 企业消息发文件时，文本和文件是分开两条消息推送的
 - forward.py 对同一发送者 1 秒内的消息做合并，避免一条问题被拆成两次转发
 - 群消息要求 @机器人 才触发（`BOT_MENTION_NAMES`），私聊直接触发
 
 **文件处理**
-- 通过 WeLinkBot 的 `im_download_file` action 下载文件（复用桌面端登录态，无需额外认证）
+- 通过消息网关的 `im_download_file` action 下载文件（复用桌面端登录态，无需额外认证）
 - 文件 base64 编码后拼入 `question` 字段传输
 - 无文件时 `fileUrl`/`fileName` 为空字符串
 
@@ -96,9 +96,9 @@ forward.py 发给 Agent Space 的 JSON body：
 
 | 缺什么 | 影响 |
 |--------|------|
-| **没有云端运行时** | 无法在云上常驻一个进程去监听 WeLink 消息、轮询 Agent 回复、回调推送给用户 |
-| **没有 WeLink 连接器** | Agent Space 没有现成的 WeLink 事件接入组件，不能像接 Kafka 那样直接订阅 |
-| **WeLink 开放 API 不明确** | 不确定 WeLink 是否提供消息接收的云端开放 API（搜索未确认） |
+| **没有云端运行时** | 无法在云上常驻一个进程去监听企业消息、轮询 Agent 回复、回调推送给用户 |
+| **没有企业消息连接器** | Agent Space 没有现成的企业消息事件接入组件，不能像接 Kafka 那样直接订阅 |
+| **企业消息开放 API 不明确** | 不确定企业消息是否提供消息接收的云端开放 API（搜索未确认） |
 | **NAT + 防火墙** | 云端无法直接连本地机器，回调链路不通 |
 
 ### 4.2 我们的解法：本地客户端 + Webhook 桥接
@@ -115,12 +115,12 @@ forward.py 发给 Agent Space 的 JSON body：
 └─────────────────────┘           └──────────────┘
 ```
 
-- **本地**：WeLinkBot.exe 保持 WeLink 登录，forward.py 常驻运行，负责收消息、打包、转发
+- **本地**：WeLinkBot.exe 保持企业消息客户端登录，forward.py 常驻运行，负责收消息、打包、转发
 - **云端**：Agent Space 通过 Webhook 接收事件，Agent 处理分析
 - **桥接**：forward.py 是"胶水"，把本地的 WS 协议转成云端的 HTTP POST
 
 **这个方案的代价**：
-- 依赖一台 Windows 机器永远开机、WeLink 永远登录
+- 依赖一台 Windows 机器永远开机、企业消息永远登录
 - 无法纳入云运维体系，不是生产级方案
 - 但作为穿刺验证，足够说明"路是通的"
 
@@ -128,7 +128,7 @@ forward.py 发给 Agent Space 的 JSON body：
 
 | 环节 | 状态 | 说明 |
 |------|------|------|
-| WeLinkBot 监听消息 | ✅ | WS 4080 正常推送群聊/私聊消息 |
+| 消息网关监听消息 | ✅ | WS 4080 正常推送群聊/私聊消息 |
 | 消息解析与 @识别 | ✅ | 群消息 @机器人 触发，私聊直接触发 |
 | 文件下载与编码 | ✅ | 通过 WS action 下载，base64 编码 |
 | debounce 合并 | ✅ | 同一发送者 1 秒内文本+文件合并 |
@@ -150,11 +150,11 @@ forward.py 发给 Agent Space 的 JSON body：
 
 这次穿刺证明了路可行，但要变成产品，需要 Agent Space 侧补两个能力：
 
-### 5.1 希望 Agent Space 做 WeLink 连接器
+### 5.1 希望 Agent Space 做企业消息连接器
 
-**现状**：我们用 forward.py 手工"胶水"拼出了 WeLink → Agent Space 的链路。
+**现状**：我们用 forward.py 手工"胶水"拼出了企业消息 → Agent Space 的链路。
 
-**期望**：Agent Space 内置 WeLink 连接器，像接 Kafka 事件源一样开箱即用。
+**期望**：Agent Space 内置企业消息连接器，像接 Kafka 事件源一样开箱即用。
 
 **好处**：
 - 不再依赖本地客户端 + 手工脚本，消息接收走云端标准通道
@@ -167,7 +167,7 @@ forward.py 发给 Agent Space 的 JSON body：
 **现状**：没有云端运行时，无法在云上常驻进程做异步处理（轮询 Agent 回复、回调推送给用户）。
 
 **期望**：Agent Space 提供云端运行时（或类似 Cloud Function / 异步任务调度的能力），支持：
-- Agent 处理完成后，主动通过 Webhook 把回复推回 WeLink
+- Agent 处理完成后，主动通过 Webhook 把回复推回企业消息
 - 或提供 AK/SK 认证的回复查询接口，让外部系统轮询拉取
 - 支持长耗时任务的异步编排
 
@@ -182,9 +182,9 @@ forward.py 发给 Agent Space 的 JSON body：
 
 | 维度 | 结论 |
 |------|------|
-| **路走得通吗** | ✅ 走得通。WeLink 消息可以实时送到 Agent Space |
+| **路走得通吗** | ✅ 走得通。企业消息可以实时送到 Agent Space |
 | **现在能上生产吗** | ❌ 不能。依赖本地机器常驻，下行链路未通，不具备可运维性 |
-| **穿刺目标达成吗** | ✅ 达成。验证了"WeLink → Agent Space"消息链路的技术可行性 |
-| **下一步** | 推动 Agent Space 补 WeLink 连接器 + 云端运行时，把手工桥接升级为产品化链路 |
+| **穿刺目标达成吗** | ✅ 达成。验证了"企业消息 → Agent Space"消息链路的技术可行性 |
+| **下一步** | 推动 Agent Space 补企业消息连接器 + 云端运行时，把手工桥接升级为产品化链路 |
 
 **一句话**：路修通了一半，能送不能回。要修全程，需要 Agent Space 侧给连接器和云端运行时两个能力。

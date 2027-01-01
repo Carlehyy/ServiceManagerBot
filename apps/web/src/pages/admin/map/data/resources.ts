@@ -11,7 +11,7 @@ export const RESOURCES: ResourceGroup[] = [
       {
         id: 'res-role-position',
         kind: 'folder',
-        title: '服务经理定位与职责',
+        title: '岗位定位与职责',
         note: '收录岗位定位、主职责与职责边界相关资料，职责汇报与组织运作介绍的原件在这里',
         // 团队空间里实际读到的子文件夹地址（已加载 3/3），比根目录更直接。
         url: 'https://onebox.huawei.com/#eSpaceGroupFile/1/3577/19189450',
@@ -20,15 +20,15 @@ export const RESOURCES: ResourceGroup[] = [
       {
         id: 'res-role-training',
         kind: 'folder',
-        title: '服务经理培训',
-        note: '收录服务经理通用培训资料',
+        title: '岗位培训',
+        note: '收录通用培训资料',
         workRefs: ['work-s14'],
       },
       {
         id: 'res-role-onboarding',
         kind: 'folder',
-        title: '服务经理上岗赋能培训',
-        note: '收录服务经理上岗前的赋能培训资料',
+        title: '岗位上岗培训',
+        note: '收录上岗前的培训资料',
         workRefs: ['work-s14'],
       },
       {
@@ -55,29 +55,29 @@ export const RESOURCES: ResourceGroup[] = [
       {
         id: 'res-role-center-briefing',
         kind: 'file',
-        title: '生产办公系统运营中心服务经理沟通（正式宣讲版）',
-        note: '用于服务经理定位、职责与组织运作的正式宣讲',
+        title: '生产办公系统运营中心岗位与协作（正式宣讲版）',
+        note: '用于介绍岗位职责和组织运作',
         workRefs: [],
       },
       {
         id: 'res-role-original-duty',
         kind: 'file',
-        title: '原运维服务经理职责清单',
-        note: '记录原运维服务经理职责，供职责演变对照',
+        title: '原运维负责人职责清单',
+        note: '记录原运维负责人职责，供职责演变对照',
         workRefs: [],
       },
       {
         id: 'res-role-work-list',
         kind: 'file',
-        title: '运维服务经理工作事项清单',
-        note: '记录运维服务经理工作事项，供工作地图对照',
+        title: '运维负责人工作事项清单',
+        note: '记录运维负责人工作事项，供工作地图对照',
         workRefs: [],
       },
       {
         id: 'res-role-checklist',
         kind: 'folder',
-        title: '服务经理checklist',
-        note: '收录服务经理工作 Checklist 及相关版本',
+        title: '岗位工作清单',
+        note: '收录工作清单及相关版本',
         workRefs: [],
       },
     ],
@@ -219,7 +219,7 @@ export const RESOURCES: ResourceGroup[] = [
       {
         id: 'res-c3-voice-guide',
         kind: 'file',
-        title: '服务经理用户问题和声音登记指导',
+        title: '用户问题与意见登记指导',
         note: '指导用户问题与声音的登记和跟踪',
         workRefs: ['work-s04', 'work-s08'],
       },
@@ -269,7 +269,7 @@ export const RESOURCES: ResourceGroup[] = [
       {
         id: 'res-c4-change-calendar',
         kind: 'file',
-        title: '服务经理年度重要变更日历',
+        title: '年度重要变更日历',
         note: '用于重要变更规划与重大变更协同',
         workRefs: ['work-s11'],
       },
@@ -283,15 +283,15 @@ export const RESOURCES: ResourceGroup[] = [
       {
         id: 'res-c4-warroom-template',
         kind: 'file',
-        title: '服务经理配置到WarRoom普通角色模板',
-        note: '用于服务经理在 WarRoom 中的角色配置',
+        title: 'WarRoom 普通角色配置模板',
+        note: '用于在 WarRoom 中配置成员角色',
         workRefs: ['work-s12'],
       },
       {
         id: 'res-c4-holiday-duty',
         kind: 'file',
-        title: '春节假期值班安排-服务经理',
-        note: '用于春节假期保障的服务经理值班安排',
+        title: '春节假期值班安排',
+        note: '用于春节假期保障',
         workRefs: ['work-s10'],
       },
     ],
@@ -326,8 +326,8 @@ export const RESOURCES: ResourceGroup[] = [
       {
         id: 'res-c5-report',
         kind: 'folder',
-        title: '服务经理报告材料',
-        note: '收录服务经理规划、进展与总结报告',
+        title: '团队报告材料',
+        note: '收录团队规划、进展与总结报告',
         workRefs: ['work-s05', 'work-s13'],
       },
       {
@@ -340,8 +340,8 @@ export const RESOURCES: ResourceGroup[] = [
       {
         id: 'res-c5-domain-interface',
         kind: 'file',
-        title: '运维服务经理接口领域信息',
-        note: '记录运维服务经理接口领域信息，支撑例行协同',
+        title: '运维负责人接口领域信息',
+        note: '记录运维负责人接口领域信息，支撑例行协同',
         workRefs: ['work-s13'],
       },
     ],
@@ -362,8 +362,8 @@ export const RESOURCES: ResourceGroup[] = [
       {
         id: 'res-plan-progress',
         kind: 'folder',
-        title: '服务经理工作进展汇报材料',
-        note: '收录服务经理重点工作进展汇报材料',
+        title: '工作进展汇报材料',
+        note: '收录重点工作进展汇报材料',
         workRefs: ['work-s05', 'work-s13'],
       },
       {
@@ -376,7 +376,7 @@ export const RESOURCES: ResourceGroup[] = [
       {
         id: 'res-plan-info',
         kind: 'folder',
-        title: '服务经理信息收集',
+        title: '团队信息收集',
         note: '收集规划、运营与领域协同所需信息',
         workRefs: ['work-s05', 'work-s08'],
       },
@@ -390,8 +390,8 @@ export const RESOURCES: ResourceGroup[] = [
       {
         id: 'res-plan-minutes',
         kind: 'file',
-        title: '服务经理例会会议纪要输出安排',
-        note: '安排服务经理例会会议纪要的输出',
+        title: '团队例会纪要编写安排',
+        note: '安排团队例会纪要的输出',
         workRefs: ['work-s13'],
       },
       {

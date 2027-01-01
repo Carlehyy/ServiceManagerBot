@@ -110,7 +110,7 @@ describe('ID 生成与校验', () => {
 })
 
 describe('助手表单', () => {
-  it('回填助手表单，owner 与 WeLink 状态不进入表单', () => {
+  it('回填助手表单，owner 与企业消息状态不进入表单', () => {
     expect(profileFormFrom(PROFILES[0])).toEqual({ id: 'writer', name: '写作助手', hostId: 'dev', preset: 'zcode', cwd: 'C:\\acp\\writer', model: '' })
     expect(profileFormFrom(null)).toEqual({ id: '', name: '', hostId: '', preset: '', cwd: '', model: '' })
     expect(profileFormFrom({ ...PROFILES[0]!, description: '复核代码' }).description).toBe('复核代码')
@@ -377,7 +377,7 @@ describe('升级结果提示', () => {
   })
 })
 
-describe('workspace 与 WeLink 保存契约', () => {
+describe('workspace 与企业消息保存契约', () => {
   it('整份保存只提交 id / name / kind / os，新增默认停用', () => {
     const body = workspacePutBody(WORKSPACE, HOSTS, [...PROFILES, { ...PROFILES[0]!, id: 'new' }])
     expect(body.hosts[0]).toEqual({ id: 'dev', name: 'Windows 开发机', kind: 'daemon', os: 'windows' })

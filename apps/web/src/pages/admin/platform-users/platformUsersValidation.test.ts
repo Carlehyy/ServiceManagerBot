@@ -22,7 +22,7 @@ describe('平台账号表单校验', () => {
       username: '请输入工号', name: '请输入姓名', email: '请输入邮箱',
     })
     expect(validatePlatformUser({ username: 'not-an-id', name: '张三', email: 'bad-email', role: 'user' })).toEqual({
-      username: '工号格式不正确，请输入有效的 WeLink 工号', email: '请输入有效的邮箱地址',
+      username: '工号格式不正确，请输入有效的员工工号', email: '请输入有效的邮箱地址',
     })
   })
 

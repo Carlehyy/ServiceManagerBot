@@ -1,7 +1,7 @@
-# 服务经理智能团队 消息推送指南（后台 /push + 推送 MCP）
+# 团队助手消息推送指南（后台 /push + 推送 MCP）
 
 > 覆盖独立「消息推送」面：后台 Web `/push`（登录 Cookie 会话）与推送专用 MCP 密钥接入（`/mcp/message-push` Streamable HTTP）。
-> 不覆盖：管理 Bearer（`eabot_config/smbot_admin.token`，它既不能发消息也不能管密钥）、WeLink 账号绑定派发（`/api/admin/dispatch` 与 `access_policy` 的 adminBindings）、Bot 聊天白名单（dm_whitelist 等，消息推送完全不读它们），以及**角色派发 MCP**（旧 `/mcp` 端点与令牌接口 `/api/admin/mcp-tokens`，见 [mcp-messaging.md](mcp-messaging.md)）——那是「以绑定工号身份、按角色推送范围发私聊」的另一条通道；消息推送有自己独立的端点、密钥与存储，不与它互通，也不改动它的任何行为。
+> 不覆盖：管理 Bearer（`eabot_config/smbot_admin.token`，它既不能发消息也不能管密钥）、企业消息账号绑定派发（`/api/admin/dispatch` 与 `access_policy` 的 adminBindings）、Bot 聊天白名单（dm_whitelist 等，消息推送完全不读它们），以及**角色派发 MCP**（旧 `/mcp` 端点与令牌接口 `/api/admin/mcp-tokens`，见 [mcp-messaging.md](mcp-messaging.md)）——那是「以绑定工号身份、按角色推送范围发私聊」的另一条通道；消息推送有自己独立的端点、密钥与存储，不与它互通，也不改动它的任何行为。
 > 本文只写产品口径与运维步骤，不记录任何一次验收或运行的结果。文中出现的姓名、工号、账号均为合成身份（与 `apps/smbot/tests/mcp-message-push.test.ts` 同款），不对应任何真实员工；真实人员数据只存在于受保护的运行环境（在线目录接口），不入库、不截图、不进工单。
 
 ## 一、能力边界（先读）
@@ -9,7 +9,7 @@
 - **单人确切私聊，无广播**：一次发送只允许一位确切收件人。Web 确认界面一次一人；MCP 的 `send_message` 只收单个账号。不存在任何群发/广播入口——「全员范围」密钥也只是“可向目录内任意收件人发”，仍逐条发送。
 - **收件人唯一事实来源是在线员工目录**（W3 找人搜索，见第二节）。Cookie 缺失或失效、接口报错或超时时，所有涉及收件人的操作都 fail closed：检索/预览和密钥白名单保存失败，确认发送会中止且返回未提交或部分结果，不会沿用旧结果，也不会回落到 Bot 聊天白名单。
 - **两套凭据互不通用**：Web `/push` 只认后台登录 Cookie 会话（`smbot_session`，同源）；`/mcp/message-push` 只认消息推送密钥（`smcp_` 前缀）的 Bearer。管理 Bearer、Cookie 会话与角色派发 MCP 令牌（`smbmcp_`）调 `/mcp/message-push` 一律 401；消息推送密钥调不了任何管理接口，也调不了旧 `/mcp`。
-- **发送模式随装配自动确定**：未连 WeLink 网关（开发/自测默认）时只写**隔离发件箱**（`data/smbot-outbox.jsonl`，隔离模式在 `data/smbot-dev/` 下），不外发；只有现网切换（`SMBOT_CONNECT_GATEWAY=1`，见 [运行手册](runbook.md)）后才提交网关。预览徽标与发送结果都会标明当前模式（outbox/gateway）。
+- **发送模式随装配自动确定**：未连消息网关（开发/自测默认）时只写**隔离发件箱**（`data/smbot-outbox.jsonl`，隔离模式在 `data/smbot-dev/` 下），不外发；只有现网切换（`SMBOT_CONNECT_GATEWAY=1`，见 [运行手册](runbook.md)）后才提交网关。预览徽标与发送结果都会标明当前模式（outbox/gateway）。
 - **提交 ≠ 处理/送达/已读**：gateway 模式下的 `submitted` 只表示**成功提交到网关连接**（发送层对私聊文本不携带请求 ID、也收不到网关回执，仅确认写入了连接）；网关是否处理、消息是否送达对方、对方是否已读**均无法确认**，发送结果不跟踪这些。
 
 ## 二、在线员工目录（W3 找人搜索）
@@ -28,8 +28,8 @@
 
 ### 2.2 返回与裁剪
 
-- 只取四项：`employee_cn_name` → 姓名、`empNumber` → 工号、`w3_account`（或 `welink_id`）→ WeLink 账号、`department_name` → 部门（只用于界面区分同名人员）。
-- 姓名、工号、账号任一缺失、账号不是完整 WeLink person 账号、姓名含控制字符的记录整条丢弃；按账号去重。部门缺失或非法时置空，不因此丢记录。
+- 只取四项：`employee_cn_name` → 姓名、`empNumber` → 工号、`w3_account`（或 `welink_id`）→ 企业消息账号、`department_name` → 部门（只用于界面区分同名人员）。
+- 姓名、工号、账号任一缺失、账号不是完整企业消息 person 账号、姓名含控制字符的记录整条丢弃；按账号去重。部门缺失或非法时置空，不因此丢记录。
 - 部门不参与身份核验（预览一致性比对与发送前复核都只看姓名与工号），也不进审计。手机号、邮箱等其它字段一律丢弃：不落盘、不进日志、不回给调用方。
 - 服务只在内存里缓存**检索结果** 30 秒（上限 500 条）；按账号核验（预览、发送前逐片复核、白名单保存）**每次都重新查询**。
 
@@ -75,23 +75,23 @@ Cookie 缺失或为空、接口返回非 200、非 JSON、正文 `status` 不是
 
 只读批量解析接口 `POST /api/admin/message-push/directory/lookup`，供其它后台页面按工号展示姓名与部门：
 
-- 请求体 `{accounts: string[]}`：1–500 个 WeLink 账号；数量越界或类型不对返回 HTTP 400 `invalid_accounts`。账号经大小写 / 首尾空白归一后去重，不是完整 WeLink 账号的条目按「未解析」原样返回，不拖垮整次解析。
+- 请求体 `{accounts: string[]}`：1–500 个企业消息账号；数量越界或类型不对返回 HTTP 400 `invalid_accounts`。账号经大小写 / 首尾空白归一后去重，不是完整企业消息账号的条目按「未解析」原样返回，不拖垮整次解析。
 - 返回 `{employees:[{name, employeeNo, account, department}], unresolved: string[]}`；字段裁剪口径同 2.2（只取姓名 / 工号 / 账号 / 部门，其余一律丢弃）。
 - 需要登录会话且同源；目录不可用（含 Cookie 缺失 / 失效）返回 503 `directory_unavailable`，调用方回落为只显示工号。
 - 服务端内存缓存约 5 分钟（含「查无此人」，目录故障不缓存）：不落盘、不发消息、不写审计。
-- 添加人员时的单人检索沿用 `GET /api/admin/message-push/recipients?query=`（只返回在职人员）；目录搜不到时可手输 WeLink 工号。
+- 添加人员时的单人检索沿用 `GET /api/admin/message-push/recipients?query=`（只返回在职人员）；目录搜不到时可手输企业消息账号。
 
 ## 三、后台 Web `/push` 使用（操作人）
 
 ### 3.1 入口与登录
 
 - 后台 Ctrl+K「更多页面」中的「消息推送」，或直接访问 `/push`（正式入口 `http://127.0.0.1:3111/push`，见第六节）。
-- 用平台账号密码登录（Cookie 会话）。**不需要**绑定 WeLink 工号，也用不到 `smbot_admin.token`。已完成首次改密的平台账号均可使用此页，具备向在线目录内任意在职员工逐个推送的能力；平台账号不按人员名单或角色推送范围限制。只有账号名册与账号创建/重置接口由保留账号 `admin` 专用。
+- 用平台账号密码登录（Cookie 会话）。**不需要**绑定企业消息账号，也用不到 `smbot_admin.token`。已完成首次改密的平台账号均可使用此页，具备向在线目录内任意在职员工逐个推送的能力；平台账号不按人员名单或角色推送范围限制。只有账号名册与账号创建/重置接口由保留账号 `admin` 专用。
 - 页面两个 Tab：**发送**（检索 → 编写 → 预览 → 确认）与**推送密钥**（第四节）。
 
 ### 3.2 检索收件人
 
-- 输入 2–80 个字符（NFKC 归一后）的姓名、工号或完整 WeLink 账号。
+- 输入 2–80 个字符（NFKC 归一后）的姓名、工号或完整企业消息账号。
 - **工号与账号列只做完整匹配**（两列恰好同时命中时两条都返回，由操作人自己选择）；没有完整命中时才按姓名包含匹配。
 - 单次最多返回 20 条，超出时界面提示结果被截断（`truncated`），请换更精确的检索词。
 - 每条结果附带部门，用于区分同名人员；部门会随人员调动变化，只作展示，不作为核验依据。
@@ -161,7 +161,7 @@ Cookie 缺失或为空、接口返回非 200、非 JSON、正文 `status` 不是
 
 ### 4.3 工具 `list_recipients`
 
-- 入参 `query`：至少 2 个字符的姓名、工号或完整 WeLink 账号。
+- 入参 `query`：至少 2 个字符的姓名、工号或完整企业消息账号。
 - **只在当前密钥授权范围内检索**：白名单密钥检索不到范围外的人（返回空，不报错、不泄露范围）；已离职的人任何密钥都检索不到。
 - 最多返回 20 条（`truncated` 标志同 Web）；返回项含部门，仅用于区分同名人员。
 
@@ -171,7 +171,7 @@ Cookie 缺失或为空、接口返回非 200、非 JSON、正文 `status` 不是
 
 | 参数 | 约束 |
 |---|---|
-| `recipient` | **单个完整的 WeLink 账号**（person 账号，如 `t00900001` 形态）。**不能用 HR 工号（employeeNo）代替**——工号只用于检索定位 |
+| `recipient` | **单个完整的企业消息账号**（person 账号，如 `t00900001` 形态）。**不能用 HR 工号（employeeNo）代替**——工号只用于检索定位 |
 | `text` | 纯文本正文，不支持格式排版；上限 6000 UTF-16 码元，规则与 Web 相同 |
 | `confirm` | 必须显式传 `true` 才会真正发送 |
 | `request_id` | 调用方生成的 **UUID**（幂等键） |
@@ -236,7 +236,7 @@ npm run build
 
 1. 不支持广播/群发；一次一个确切收件人（Web 与 MCP 一致）。
 2. 目录 Cookie 与 MCP 密钥文件是运行态：不入库、不截图、不进工单；替换 Cookie 文件用 `.tmp` + rename，不要在运行时原地编辑；目录查询结果不落盘。
-3. 管理 Bearer（`smbot_admin.token`）不是消息推送凭据；MCP 密钥也不是管理凭据；Web 推送无需 WeLink 绑定。
+3. 管理 Bearer（`smbot_admin.token`）不是消息推送凭据；MCP 密钥也不是管理凭据；Web 推送无需企业消息绑定。
 4. 推送 MCP（`/mcp/message-push`、`smcp_` 密钥、`smbot_push_mcp_keys.json`）与角色派发 MCP（`/mcp`、`smbmcp_` 令牌、`smbot_mcp_tokens.json`）是两套独立凭据与存储，互不通用；本面不改变角色派发的任何行为。
 5. 开发期不连网关（不设 `SMBOT_CONNECT_GATEWAY=1`）；禁止占用 4080/4081/4082。
 6. 发送失败、超时、结果未知一律不自动重发：先核对（发件箱/审计/网关侧），再重新预览（Web）或换新 `request_id`（MCP）手动重发。

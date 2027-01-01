@@ -119,7 +119,7 @@ export class ConfigLoader {
       if (missing.length) return { ok: false, status: 400, errors: missing.map(([id, role]) => (
         status === "invalid" ? `ACP 登记配置无效，无法校验角色 ${id} 的绑定` : `角色 ${id} 绑定了未登记的 ACP Agent ${role.agentId}`
       ) ) }
-      // 成员名下的个人助手不能进入共享的 WeLink 角色：保存策略时按归属拒绝（运行时路由还会再拦一次）。
+      // 成员名下的个人助手不能进入共享的企业消息角色：保存策略时按归属拒绝（运行时路由还会再拦一次）。
       const personal = changedBindings.filter(([, role]) => !this.acpRegistry.shareable(role.agentId!))
       if (personal.length) {
         return { ok: false, status: 400, errors: personal.map(([id]) => `角色 ${id} 不能绑定个人助手（仅管理员名下的助手可用于共享角色）`) }

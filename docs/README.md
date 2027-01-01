@@ -1,6 +1,6 @@
 # 文档索引
 
-> **现行口径**：TypeScript 单进程（`apps/smbot` + `apps/web`）；WeLink 答疑使用 ACP，助手运行在目标机的用户级 Daemon 上；目标机支持 Windows、macOS 和 Linux，当前连接器覆盖 Codex、ZCode 和 DeepSeek Harness，保留原有兼容预设。开发在 macOS 或 Windows 上进行，现网在 Windows 上运行。
+> **现行口径**：TypeScript 单进程（`apps/smbot` + `apps/web`）；企业消息答疑使用 ACP，助手运行在目标机的用户级 Daemon 上；目标机支持 Windows、macOS 和 Linux，当前连接器覆盖 Codex、ZCode 和 DeepSeek Harness，保留原有兼容预设。开发在 macOS 或 Windows 上进行，现网在 Windows 上运行。
 >
 > **怎么用这份索引**：标「现行」的文档与代码同步维护；标「参考」的文档部分内容仍有效，按备注取用；标「历史」「归档」的文档描述的是已下线的能力或旧架构，只作回滚与设计背景参考。文档与现行代码冲突时，以代码、`architecture/local-acp.md` 和 `guides/runbook.md` 为准。
 
@@ -20,7 +20,7 @@
 | [平台运行](guides/operations.md) | 现行 | 跨案例发现、根因反证、Codex 任务书、改动验证和单案复核 |
 | `runbook.md` | 现行 | 运行手册：隔离自测、Daemon 接入启用、`access_policy` 迁移、ACP 工作区迁移、知识治理（隔离自测、启用门槛、回退、待核对处置）、现网切换、回滚、Python 回退、Daemon 故障排查 |
 | `configuration.md` | 现行 | 配置文件总览、`SMBOT_*` 环境变量（含知识治理的 WeKnora 接入）、L0–L3 分层与字段清单。第六节起的部署步骤偏 Python 回退版 |
-| `服务经理智能团队使用指南.md` | 现行 | 面向成员的使用指南：添加电脑、答疑、业务命令、知识治理、常见问题 |
+| `平台使用指南.md` | 现行 | 面向成员的使用指南：添加电脑、答疑、业务命令、知识治理、常见问题 |
 | `knowledge.md` | 现行（候选实现） | 知识治理：成员 `/knowledge` 与管理员 `/admin/knowledge` 的旅程、私人库的独立口令与权限边界、两把工作区密钥、HTTPS 入口、部署方核对、投产门槛。真实 WeKnora、Windows 真机与现网均未验证 |
 | `mcp-messaging.md` | 现行 | 角色派发 MCP `send_message`：范围、令牌与排查 |
 | `message-push.md` | 现行 | 独立「消息推送」页 `/push` 与推送专用 MCP `/mcp/message-push` |
@@ -73,7 +73,7 @@
 | [超级助理与事件中枢协作方案](design/personal-assistant-event-routing.md) | 分成员试用设计与隔离验证 | 助理切换和回退、晨报与晚报、真实模型对照、个人决策、项目进展与长期运行验收建议 |
 | [用户画像方案对比](design/user-portrait.md) | 前期调研 | Octop 画像与主流记忆方法对比、个人会话来源、隔离与评测建议 |
 | [三个月个人工作洞察实验](design/user-portrait-experiment.md) | 隔离实验 | 260 项合成任务、两种 GLM 模型、逐周依据核查与调用成本 |
-| [四类服务经理的独立复测](design/user-portrait-independent.md) | 隔离实验 | 750 段多轮会话、40 个观察窗口、偏好更新、错漏分析与逐次用量 |
+| [四类业务岗位的独立复测](design/user-portrait-independent.md) | 隔离实验 | 750 段多轮会话、40 个观察窗口、偏好更新、错漏分析与逐次用量 |
 | [个人工作洞察的二次复核实验](design/user-portrait-review.md) | 隔离实验 | 6 位模拟成员、1,035 段会话、60 个窗口，比较初判与复核的正确率和召回率 |
 | [个人工作洞察跨行业盲测](design/user-portrait-blind.md) | 隔离实验 | 固定上轮规则，检验 8 个行业的准确性、召回、建议重复与下周复用机会 |
 | [普通用户画像与新发现](design/user-portrait-ordinary.md) | 隔离实验 | 10 位模拟用户、13 周会话，逐项核对四维记忆、跨会话发现与下一次任务 |
@@ -115,7 +115,7 @@
 | `scheduled-tasks.md`、`watchers.md`、`deploy-guide.html`、`architecture.html` | Python 旧版的架构与部署文档，已加历史标注 |
 | `EA_CHANGELOG.md` | CodeAgent EA 版本 Changelog 汇编 |
 | `code-review.md` | 早期代码检视记录 |
-| `agent-space/` | WeLink × Agent Space 穿刺联调报告与转发脚本 |
+| `agent-space/` | 企业消息 × Agent Space 穿刺联调报告与转发脚本 |
 
 ## 发布记录（`releases/`）
 

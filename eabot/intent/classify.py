@@ -30,13 +30,13 @@ def init(*, command_rules, router_prompt_template, agent_getter,
     _ROUTER_TIMEOUT = router_timeout
 
 
-# 引用/转述前缀：WeLink 引用他人消息时会拼成「姓名 工号：原文」，
+# 引用/转述前缀：企业消息引用他人消息时会拼成「姓名 工号：原文」，
 # 转述命令时写成「曹俊 00949692：/监听删除 xxx」。不剥掉的话命令会被
 # 当成普通问题丢给 codeagent，整条鉴权流程被绕过。
 _QUOTE_PREFIX_RES = (
     re.compile(r"^回复\s*[【\[]\s*[^】\]]*\s*[】\]]\s*[:：]\s*"),
     re.compile(r"^[^\s:：]{1,24}\s+[a-zA-Z]?(?:wx)?\d{6,10}\s*[:：]\s*"),
-    # @ 提及：账号里可能带空格（如 @Service Bot），WeLink 用 U+2005 作分隔
+    # @ 提及：账号里可能带空格（如 @Service Bot），企业消息用 U+2005 作分隔
     re.compile(r"^@[^/\n]{1,30}?[\s\u2005\u00a0]+(?=/)"),
     re.compile(r"^[^\s:：]{1,24}\s*[:：]\s*"),
 )

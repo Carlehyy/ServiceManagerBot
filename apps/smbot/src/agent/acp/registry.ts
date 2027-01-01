@@ -117,7 +117,7 @@ export class AcpRegistry {
     return result
   }
 
-  /** 能否用于共享的 WeLink 角色：只有管理员名下的助手；登记表无效或角色不可判定一律为否。 */
+  /** 能否用于共享的企业消息角色：只有管理员名下的助手；登记表无效或角色不可判定一律为否。 */
   shareable(agentId: string): boolean {
     const agent = this.catalog().agents.get(agentId)
     if (agent === undefined) return false

@@ -819,8 +819,8 @@ function seed(baseDir: string): string {
   const checked = validateAccessPolicy(policy)
   if (!checked.policy) throw new Error(`合成权限策略无效: ${checked.errors.join("；")}`)
   writeFileSync(path.join(configDir, "config.json"), JSON.stringify({
-    bot_display_name: "服务经理智能团队",
-    bot_mention_names: ["服务经理智能团队", "服务经理Bot", "ServiceManagerBot", "服务经理"],
+    bot_display_name: "团队助手",
+    bot_mention_names: ["团队助手"],
     self_sender: "p_smbot",
     send_chunk_chars: 1200,
     enable_intent_router: false,

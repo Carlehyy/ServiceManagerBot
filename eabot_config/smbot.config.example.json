@@ -1,7 +1,7 @@
 {
-  "_comment": "TypeScript 部署示例。复制为 eabot_config/config.json，填写本机 WeLink 身份，登录后台配置人员与角色。团队账号、已配对的电脑和 ACP 助手在后台按账号归属管理，助手经用户电脑上的常驻 Daemon 运行（不再使用 SSH）；共享角色只能绑定启用管理员名下的助手。网关口令放在 secrets.json。",
-  "bot_display_name": "服务经理智能团队",
-  "bot_mention_names": ["服务经理智能团队", "服务经理Bot", "ServiceManagerBot", "服务经理"],
+  "_comment": "TypeScript 部署示例。复制为 eabot_config/config.json，填写本机 消息通道身份，登录后台配置人员与角色。团队账号、已配对的电脑和 ACP 助手在后台按账号归属管理，助手经用户电脑上的常驻 Daemon 运行（不再使用 SSH）；共享角色只能绑定启用管理员名下的助手。网关口令放在 secrets.json。",
+  "bot_display_name": "团队助手",
+  "bot_mention_names": ["团队助手"],
   "self_sender": "p_smbot",
   "group_whitelist": [],
   "group_blacklist": [],

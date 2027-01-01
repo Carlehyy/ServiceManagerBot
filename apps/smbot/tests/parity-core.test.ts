@@ -33,7 +33,7 @@ describe("pyRegex（Python Unicode \\b/\\w）", () => {
     expect(pyRegex("^/help\\b", "i").test("/helper")).toBe(false)
   })
   it("字符类里的 \\w 与无意义转义", () => {
-    expect(pyRegex("^[\\w-]+$").test("服务_经理-1")).toBe(true)
+    expect(pyRegex("^[\\w-]+$").test("团队_助手-1")).toBe(true)
     expect(pyRegex("a\\:b").test("a:b")).toBe(true)
   })
 })
@@ -46,7 +46,7 @@ describe("intent.classify", () => {
     expect(matchCommand("回复【张三】：/定时列表")).toBeNull()
     expect(matchCommand("第一行\n/teamwork 一起看")).toBe("teamwork")
     expect(matchCommand("怎么配置环境")).toBeNull()
-    expect(stripQuotePrefix("@服务经理Bot /help")).toBe("/help")
+    expect(stripQuotePrefix("@团队助手 /help")).toBe("/help")
     // 已下线命令由 retired 匹配器固定兜住（同一候选口径：整句/剥引用前缀/逐行）
     expect(matchRetiredCommand("胡溢洋 h00914276：/监听删除 w1")).toBe("watch")
     expect(matchRetiredCommand("回复【张三】：/定时列表")).toBe("schedule")

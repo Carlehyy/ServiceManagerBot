@@ -12,7 +12,7 @@
 - parse_quick_result：quick 深度模式下 agent 回复的 RISK:<level> 解析
 
 表情名实测（2026-11-18）：勾/叉有效；符号本体 [√] 渲染异常已废弃；
-WeLinkBot 对无效表情名同样返回 IM.0000——errorCode 不可作有效性判据。
+消息网关对无效表情名同样返回 IM.0000——errorCode 不可作有效性判据。
 
 T13 编排收敛（步序⑥，DD-002/DD-101）核验结论：本模块仅依赖标准库
 （36 个纯函数与 MRReviewTask 数据类零改动），无 entry/runtime 反向依赖；
@@ -185,7 +185,7 @@ def map_risk_emoji(risk_level: str, emoji_map=None) -> str:
 
 
 def emoji_payload(emoji_name: str) -> str:
-    """表情名 → WeLink 表情协议编码 U+2060[名字]（实测：勾/叉/收到）。"""
+    """表情名 → 企业消息表情协议编码 U+2060[名字]（实测：勾/叉/收到）。"""
     name = (emoji_name or "").strip()
     if not name:
         return ""
@@ -433,7 +433,7 @@ def classify_mr(entry, unresolved_count=None, mr_state: str = "",
     """十九章：单个 MR 的进度归类。返回 (category, reason)。
 
     category ∈ 未检视/未闭环/已闭环/已合入/已关闭/无法访问；
-    reason 用于输出 "链接 --【服务经理Bot进度检视】：{reason}"。
+    reason 用于输出 "链接 --【团队助手进度检视】：{reason}"。
     闭环语义（与十六/十八章一致）：risk 叉=未闭环；勾=已闭环（待合入）；
     issue 全部关闭（unresolved=0）优先判已闭环；403 无权限单列「无法访问」。
     """
@@ -895,7 +895,7 @@ def filter_risks_by_closed(risks, closed_items, code_reader=None,
 
 
 def append_mr_knowledge(knowledge_path, entry: str, max_items: int = 50) -> bool:
-    """二十二章：把作者回复的忽略理由自动追加到 服务经理Bot MR 知识库。
+    """二十二章：把作者回复的忽略理由自动追加到团队助手 MR 知识库。
 
     去重（相同条目跳过）+ 条目上限（超出淘汰最旧的非表头行）。
     返回是否写入。失败返回 False（不影响主流程）。
@@ -908,7 +908,7 @@ def append_mr_knowledge(knowledge_path, entry: str, max_items: int = 50) -> bool
         if p.exists():
             content = p.read_text(encoding="utf-8")
         else:
-            content = "# 服务经理Bot MR 知识库\n"
+            content = "# 团队助手 MR 知识库\n"
         if text in content:
             return False  # 去重
         lines = content.rstrip("\n").splitlines()
@@ -1008,7 +1008,7 @@ def upsert_bad_smell_case(kb_path, case: dict) -> bool:
         p = Path(kb_path)
         content = p.read_text(encoding="utf-8") if p.exists() else ""
         if not content.strip():
-            content = "# 服务经理Bot MR 知识库\n"
+            content = "# 团队助手 MR 知识库\n"
         lines = content.rstrip("\n").splitlines()
         block = _bad_smell_block_lines(case)
         # 定位已有块（首行前缀匹配）

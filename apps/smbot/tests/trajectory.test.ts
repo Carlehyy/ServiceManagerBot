@@ -228,7 +228,7 @@ describe("轨迹：回合身份字段（私聊/群聊）", () => {
 describe("轨迹：出站去重（正文 vs 分片）", () => {
   it("单条发送 + 全文 → 正文保留、replies 不重复保留", async () => {
     const { rec, file } = mkRec()
-    const full = "🤖【服务经理Bot】\n最终答案"
+    const full = "🤖【团队助手】\n最终答案"
     await rec.withTurn(seed(), async () => {
       rec.noteReply(full, { chunk: true, sent: true, via: "userReply" })
       rec.noteReply(full, { fromKb: false, sent: true })

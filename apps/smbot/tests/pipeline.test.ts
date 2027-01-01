@@ -9,8 +9,8 @@ import { DENY_NO_PERM_TEXT } from "../src/acl/index.js"
 const GID = "1022664912033419453"
 const ADMIN = "h00914276"
 const ctx = {
-  botDisplayName: "服务经理Bot",
-  mentionNames: ["服务经理Bot"],
+  botDisplayName: "团队助手",
+  mentionNames: ["团队助手"],
   selfSender: "p_autofixbot",
   publicSenderMaxRounds: 5,
   acl: {
@@ -25,7 +25,7 @@ const ctx = {
 
 function msg(partial: Partial<{ sender: string; groupId: string; text: string; msgId: string; senderName: string; quoted_content: string }>) {
   return {
-    sender: "t00100001", groupId: GID, text: "@服务经理Bot 你好", msgId: "m1",
+    sender: "t00100001", groupId: GID, text: "@团队助手你好", msgId: "m1",
     quoted_content: "", senderName: "张三", ...partial,
   }
 }
@@ -57,7 +57,7 @@ describe("reset / idle", () => {
 
 describe("inbound pipeline", () => {
   it("unregistered group is silent even when mentioned", () => {
-    const r = decideInbound(msg({ groupId: "999", text: "@服务经理Bot 你好" }), ctx)
+    const r = decideInbound(msg({ groupId: "999", text: "@团队助手你好" }), ctx)
     expect(r.action).toBe("silent")
     expect(shouldWriteWritableTranscript(r)).toBe(false)
   })
@@ -75,7 +75,7 @@ describe("inbound pipeline", () => {
   })
 
   it("person deny replies 没有权限 and does not write transcript", () => {
-    const r = decideInbound(msg({ text: "@服务经理Bot hi" }), {
+    const r = decideInbound(msg({ text: "@团队助手 hi" }), {
       ...ctx,
       acl: { ...ctx.acl, memberBlacklistMap: { [GID]: ["t00100001"] } },
     })
@@ -113,9 +113,9 @@ describe("inbound pipeline", () => {
 
   it("handle 结果带入口角色：管理员名单优先于团队成员名单", () => {
     const acl = { ...ctx.acl, admins: ["t00100001"], teamMembers: ["t00100001", "z00804913"] }
-    const admin = decideInbound(msg({ text: "@服务经理Bot hi" }), { ...ctx, acl })
-    const team = decideInbound(msg({ sender: "z00804913", text: "@服务经理Bot hi" }), { ...ctx, acl })
-    const guest = decideInbound(msg({ sender: "x00000009", text: "@服务经理Bot hi" }), { ...ctx, acl })
+    const admin = decideInbound(msg({ text: "@团队助手 hi" }), { ...ctx, acl })
+    const team = decideInbound(msg({ sender: "z00804913", text: "@团队助手 hi" }), { ...ctx, acl })
+    const guest = decideInbound(msg({ sender: "x00000009", text: "@团队助手 hi" }), { ...ctx, acl })
     expect(admin.action === "handle" && admin.role).toBe("admin")
     expect(team.action === "handle" && team.role).toBe("team")
     expect(guest.action === "handle" && guest.role).toBe("guest")
@@ -125,7 +125,7 @@ describe("inbound pipeline", () => {
   })
 
   it("admin always allowed including unregistered group", () => {
-    const r = decideInbound(msg({ sender: ADMIN, groupId: "999", text: "@服务经理Bot 在吗" }), {
+    const r = decideInbound(msg({ sender: ADMIN, groupId: "999", text: "@团队助手在吗" }), {
       ...ctx, acl: { ...ctx.acl, groupWhitelist: [] },
     })
     expect(r.action).toBe("handle")
@@ -133,10 +133,10 @@ describe("inbound pipeline", () => {
   })
 
   it("reset command drops session and does not write transcript", () => {
-    const r = decideInbound(msg({ text: "@服务经理Bot 新任务" }), ctx)
+    const r = decideInbound(msg({ text: "@团队助手新任务" }), ctx)
     expect(r.action).toBe("reset")
     if (r.action === "reset") {
-      expect(r.reply).toBe(resetAck("服务经理Bot"))
+      expect(r.reply).toBe(resetAck("团队助手"))
       expect(r.mode).toBe("quote")
       expect(r.convKey).toBe("group_" + GID + "_t00100001")
     }
@@ -153,13 +153,13 @@ describe("inbound pipeline", () => {
   })
 
   it("skips self messages but may buffer in allowed group", () => {
-    const r = decideInbound(msg({ sender: "p_AutoFixBot", text: "🤖【服务经理Bot】已回复" }), ctx)
+    const r = decideInbound(msg({ sender: "p_AutoFixBot", text: "🤖【团队助手】已回复" }), ctx)
     expect(r.action).toBe("skip_self")
     if (r.action === "skip_self") expect(r.buffer?.groupId).toBe(GID)
   })
 
   it("same person different places have different keys", () => {
-    const g = decideInbound(msg({ text: "@服务经理Bot a" }), ctx)
+    const g = decideInbound(msg({ text: "@团队助手 a" }), ctx)
     const d = decideInbound(msg({ groupId: "", sender: "t00100001", text: "a" }), ctx)
     expect(g.convKey).toBe("group_" + GID + "_t00100001")
     expect(d.convKey).toBe("dm_t00100001")
@@ -171,26 +171,21 @@ describe("messaging", () => {
     const p = parseWsMessage({
       type: "weLinkMessage",
       func: "receiveIMMessage",
-      data: { showText: "@服务经理Bot 你好", userAccount: "sip:h00914276@hw2014", groupId: GID, msgId: "9" },
+      data: { showText: "@团队助手你好", userAccount: "sip:h00914276@hw2014", groupId: GID, msgId: "9" },
     })
     expect(p?.sender).toBe("h00914276")
     expect(p?.text).toContain("你好")
-    expect(isMentioned(p!.text, ["服务经理Bot"])).toBe(true)
-    expect(isMentioned("服务经理Bot 请看", ["服务经理Bot"])).toBe(false)
-    expect(stripBotMention("@服务经理Bot 你好", ["服务经理Bot"])).toBe("你好")
+    expect(isMentioned(p!.text, ["团队助手"])).toBe(true)
+    expect(isMentioned("团队助手请看", ["团队助手"])).toBe(false)
+    expect(stripBotMention("@团队助手你好", ["团队助手"])).toBe("你好")
   })
 
-  it("新品牌名置首时 @ 剥离不被泛化别名截断，且旧别名仍兼容", () => {
-    // 与 smbot.config.example.json 的过渡名单同序：新全名必须在泛化「服务经理」之前，
-    // 否则 @服务经理智能团队 会先被「服务经理」剥掉，问题残留「智能团队 …」。
+  it("旧配置按完整提及名优先剥离", () => {
     const names = ["服务经理智能团队", "服务经理Bot", "ServiceManagerBot", "服务经理"]
-    expect(isMentioned("@服务经理智能团队 你好", names)).toBe(true)
-    expect(stripBotMention("@服务经理智能团队 你好", names)).toBe("你好")
-    expect(stripBotMention("@服务经理智能团队 /help", names)).toBe("/help")
-    // 旧别名过渡期保留
-    expect(isMentioned("@服务经理Bot 你好", names)).toBe(true)
-    expect(stripBotMention("@服务经理Bot 你好", names)).toBe("你好")
-    expect(stripBotMention("@服务经理 你好", names)).toBe("你好")
+    for (const name of names) {
+      expect(isMentioned(`@${name} 你好`, names)).toBe(true)
+      expect(stripBotMention(`@${name} 你好`, names)).toBe("你好")
+    }
   })
 
   it("parses quote card", () => {

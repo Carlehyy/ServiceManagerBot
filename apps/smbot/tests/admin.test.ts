@@ -12,7 +12,7 @@ async function appAt() {
   mkdirSync(path.join(base, "eabot_config"), { recursive: true })
   mkdirSync(path.join(base, "data"), { recursive: true })
   writeFileSync(path.join(base, "eabot_config", "config.json"), JSON.stringify({
-    bot_display_name: "服务经理Bot",
+    bot_display_name: "团队助手",
     admin_acct: "h00914276",
     group_whitelist: ["1022664912033419453"],
     group_blacklist: [],
@@ -52,7 +52,7 @@ describe("admin api", () => {
     expect(ok.statusCode).toBe(200)
     expect(ok.json().pm2Note).toContain("weitsmbot")
     expect(ok.json()).toMatchObject({ pm2: null, pm2Error: "隔离环境未启用本机诊断", ports: {} })
-    expect(ok.json().bot.displayName).toBe("服务经理Bot")
+    expect(ok.json().bot.displayName).toBe("团队助手")
     await app.close()
   })
 

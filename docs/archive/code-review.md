@@ -54,7 +54,7 @@ status: issues_found
   - 202 响应体不符合 `AcceptedPromptResponse` 契约（`prompt_id/message_id/workspace_id` 缺失）时，`_parse_response` 内 `AcceptedPromptResponse.from_dict()` 直接抛 `KeyError`；
   - 202 响应 `status != "accepted"` 时 `from_dict` 抛 `ValueError`。
 
-  这些异常从 `_prompt` 抛出，`finally` 只清 `_results/_waiters`，`SdkAgent.ask()` 也只捕获 `TimeoutError`（`agent_client.py:892-897`），于是异常继续上抛到 `FallbackAgent._retry_on_fallback()` 的 `except Exception`，被**当作“未受理”**处理并立刻调用 `-p` 后端重发同一 prompt。这与“`accepted=True` 绝不能重发”的约束直接冲突：agent 可能已经发过 WeLink 消息、提过 MR、改过文件。
+  这些异常从 `_prompt` 抛出，`finally` 只清 `_results/_waiters`，`SdkAgent.ask()` 也只捕获 `TimeoutError`（`agent_client.py:892-897`），于是异常继续上抛到 `FallbackAgent._retry_on_fallback()` 的 `except Exception`，被**当作“未受理”**处理并立刻调用 `-p` 后端重发同一 prompt。这与“`accepted=True` 绝不能重发”的约束直接冲突：agent 可能已经发过企业消息、提过 MR、改过文件。
 - 修复建议：
   1. 在 POST 之前先把 `slot["accepted"]` 置为“可能已受理”的保守状态，或按阶段记录 `slot["phase"]="posting"`；网络类异常（超时、连接重置、解析失败）统一转成 `error="transport_uncertain"` + `accepted=True`，让 `_retry_on_fallback` 拒绝降级。
   2. 对 `session_prompt_async` 的解析异常做显式捕获（`KeyError/ValueError/httpx.HTTPError`），不要让它冒泡成“transport_error”。

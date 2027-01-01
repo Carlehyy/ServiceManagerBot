@@ -50,7 +50,7 @@ import { McpTokenStore, registerMcpMessageRoutes, mcpTokensPath, MCP_TOKENS_FILE
 const SHARED_ADMIN_TOKEN = "shared-admin-bearer-token"
 const KEYS_URL = "/api/admin/message-push/keys"
 
-// 合成员工：账号只落在测试正则形态内，绝不是任何真实 WeLink 账号配置。
+// 合成员工：账号只落在测试正则形态内，绝不是任何真实企业消息账号配置。
 const EMPLOYEES = [
   { name: "张三", employeeNo: "90001", account: "t00900001", active: true },
   { name: "李四", employeeNo: "90002", account: "t00900002", active: true },
@@ -64,7 +64,7 @@ function makeBase(tag: string, withPolicy = false): string {
   mkdirSync(path.join(base, "eabot_config"), { recursive: true })
   mkdirSync(path.join(base, "data"), { recursive: true })
   writeFileSync(path.join(base, "eabot_config", "config.json"), JSON.stringify({
-    bot_display_name: "服务经理Bot",
+    bot_display_name: "团队助手",
     admin_acct: "t00900001",
     ...(withPolicy ? { access_policy: emptyAccessPolicy() } : {}),
     dm_whitelist: [],

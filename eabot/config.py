@@ -271,12 +271,12 @@ def _coerce_number(raw, field_name: str) -> float:
     raise ConfigError(f"配置 {field_name} 应为数值，当前为: {raw!r}")
 
 
-# WeLinkBot 写入自身 config.json 的特有字段（启动时生成/回写）——
-# 用来识别「旧 config 目录已被 WeLinkBot 污染」
-_WELINKBOT_MARKERS = ("robot_api_key", "config_path", "ws_port")
+# 消息网关写入自身 config.json 的特有字段（启动时生成/回写）——
+# 用来识别「旧 config 目录已被消息网关污染」
+_GATEWAY_CONFIG_MARKERS = ("robot_api_key", "config_path", "ws_port")
 
-# 目录名（十三章：带进程身份，防 WeLinkBot 被拷进项目目录时把自己的
-# config/config.json 写进 服务经理Bot 配置目录——同名目录结构性冲突）
+# 目录名（十三章：带进程身份，防消息网关被拷进项目目录时把自己的
+# config/config.json 写进团队助手配置目录——同名目录结构性冲突）
 CONFIG_DIR_NAME = "eabot_config"
 _LEGACY_DIR_NAME = "config"
 
@@ -285,9 +285,9 @@ def _migrate_legacy_config_dir(base_dir: Path) -> bool:
     """十三章：旧 config/ 目录 → eabot_config/ 自动迁移（幂等，启动时执行）。
 
     触发条件：新目录没有 config.json 且旧目录有 → 整目录搬迁。
-    防误伤：旧 config.json 含 WeLinkBot 标记字段（robot_api_key 等）
+    防误伤：旧 config.json 含消息网关标记字段（robot_api_key 等）
     → 拒绝迁移并打印指引（配置已被第三方 exe 污染，需人工比对恢复）。
-    旧目录保留不删（评审定案：留给 WeLinkBot 有地方写）。
+    旧目录保留不删（评审定案：留给消息网关有地方写）。
     返回是否发生了迁移。
     """
     old_dir = base_dir / _LEGACY_DIR_NAME
@@ -296,17 +296,17 @@ def _migrate_legacy_config_dir(base_dir: Path) -> bool:
     new_main = new_dir / "config.json"
     if not old_main.exists() or new_main.exists():
         return False
-    # 防误伤：旧配置像 WeLinkBot 的吗？
+    # 防误伤：旧配置像消息网关的吗？
     try:
         data = json.loads(old_main.read_text(encoding="utf-8-sig"))
     except Exception:
         data = {}
-    if isinstance(data, dict) and any(m in data for m in _WELINKBOT_MARKERS):
-        print(f"[配置] ❌ 检测到旧 config/config.json 含 WeLinkBot 字段"
-              f"（robot_api_key/config_path/ws_port），疑似已被 WeLinkBot 覆盖。\n"
-              f"  拒绝自动迁移。请人工比对恢复 服务经理Bot 配置到 "
+    if isinstance(data, dict) and any(m in data for m in _GATEWAY_CONFIG_MARKERS):
+        print(f"[配置] ❌ 检测到旧 config/config.json 含消息网关字段"
+              f"（robot_api_key/config_path/ws_port），疑似已被消息网关覆盖。\n"
+              f"  拒绝自动迁移。请人工比对恢复团队助手配置到 "
               f"{new_main} 后重启。\n"
-              f"  （WeLinkBot.exe 请勿放在 服务经理Bot 项目目录内启动——"
+              f"  （WeLinkBot.exe 请勿放在团队助手项目目录内启动——"
               f"见 docs/guides/configuration.md）")
         return False
     # 迁移：旧目录下全部文件搬过去（不删旧目录）

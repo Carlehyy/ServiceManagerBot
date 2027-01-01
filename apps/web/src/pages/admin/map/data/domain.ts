@@ -5,7 +5,7 @@ export const DOMAINS: DomainData[] = [
   {
     id: 'domain-metaerp',
     name: 'MetaERP',
-    summary: 'MetaERP 是服务经理当前承接的领域，覆盖销售、供应链、财经业务与供应、采购、财经、MetaIT & GC 产品。',
+    summary: 'MetaERP 业务覆盖销售、供应链、财经业务与供应、采购、财经、MetaIT & GC 产品。',
     pending: '业务流按培养计划展开为 3 类学习主题；两份汇报材料称 MetaERP 有 4 大业务流、74 个关键业务场景，第 4 类业务流与场景明细待确认。',
     pendingTone: 'pending',
     flows: [

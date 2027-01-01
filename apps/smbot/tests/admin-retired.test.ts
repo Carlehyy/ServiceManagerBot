@@ -36,7 +36,7 @@ async function appAt(opts: {
   writeFileSync(path.join(base, "templates", "help-text.md"), "Python 共享帮助\n", "utf8")
   // 旧复数键与退役键写在磁盘配置里（历史现场）；本地 schema 刻意只登记旧复数，模拟共享 schema 落后一个版本
   writeFileSync(path.join(base, "eabot_config", "config.json"), JSON.stringify({
-    bot_display_name: "服务经理Bot",
+    bot_display_name: "团队助手",
     admin_acct: "h00914276",
     group_whitelist: ["1022664912033419453"],
     group_blacklist: [],
@@ -125,7 +125,7 @@ describe("退役接口不再触发", () => {
     const j = r.json()
     expect(j).not.toHaveProperty("scheduler")
     expect(JSON.stringify(j)).not.toContain("scheduler")
-    expect(j.bot.displayName).toBe("服务经理Bot")
+    expect(j.bot.displayName).toBe("团队助手")
     await app.close()
   })
 })

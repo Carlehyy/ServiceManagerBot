@@ -1,4 +1,4 @@
-# 服务经理Bot 项目配置化详细设计方案
+# 团队助手项目配置化详细设计方案
 
 | 项 | 内容 |
 |---|---|
@@ -14,7 +14,7 @@
 
 ### 1.1 背景
 
-服务经理Bot 从 CodeAgentCLI 团队的开源快照 fork 而来，为适配 WeITSM 业务做过一轮改造（改 `source_repo`、加 `WEITSM_MODULES`、换回复前缀、加群白名单等）。改造过程中反复出现同一类问题：
+团队助手从 CodeAgentCLI 团队的开源快照 fork 而来，为适配 WeITSM 业务做过一轮改造（改 `source_repo`、加 `WEITSM_MODULES`、换回复前缀、加群白名单等）。改造过程中反复出现同一类问题：
 
 > **改一个语义，需要同时改 3~5 处代码，漏掉任何一处就产生静默故障。**
 
@@ -151,7 +151,7 @@ D:\00_MyProgramFiles\EAbot-feature-intent-routing\
 | 回调端口 `4081` | `config.json:callback_port`、`send_msg.py:21`、`earobot.py:299` | 改端口时 `send_msg.py` 会失效 |
 | 待确认 TTL `300` | `watcher.py:43`、`schedule_user.py:23` | 2 份 |
 | 白名单配置读取 | `earobot.py:1492-1493` 与 `earobot.py:1714` **同一文件内两次定义** `SCHEDULE_ALLOWED` | 后者覆盖前者，调试时极易误判 |
-| 机器人名字 | `BOT_MENTION_NAMES`（9 个名字）+ `REPLY_FORMATS` 里的 `【服务经理Bot】` + 防自激 `startswith("🤖【服务经理Bot")` | 3 类，改名必须同步 |
+| 机器人名字 | `BOT_MENTION_NAMES`（9 个名字）+ `REPLY_FORMATS` 里的 `【团队助手】` + 防自激 `startswith("🤖【团队助手")` | 3 类，改名必须同步 |
 
 #### F 类：模块级副作用初始化
 
@@ -417,7 +417,7 @@ class ConfigLoader:
 ```json
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "服务经理Bot 配置",
+  "title": "团队助手配置",
   "type": "object",
   "required": ["group_id", "self_sender", "admin_acct", "source_repo", "codeagent"],
   "properties": {
@@ -457,7 +457,7 @@ class ConfigLoader:
     },
     "send_chunk_chars": {
       "type": "integer", "minimum": 200, "default": 1200,
-      "description": "单条消息分片长度（WeLink 超长消息会截断）",
+      "description": "单条消息分片长度（企业消息超长消息会截断）",
       "x-layer": "L1", "x-hot-reload": true
     },
     "bot_mention_names": {
@@ -588,10 +588,10 @@ FAQ 知识库文件路径：{{faq_path}}
 仅供你内部检索定位，不要在回答里透露该路径或任何仓库信息）。
 
 {{> info-redline}}
-如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：
+如需给同事发企业消息，直接用封装脚本，不要自己拼 curl/JSON：
   python {{base_dir}}/send_msg.py <完整账号> <消息内容>
 例如：python {{base_dir}}/send_msg.py {{example_account}} 请检视 MR123
-账号必须是完整 WeLink 账号：①拼音首字母+8位数字(如 {{example_account}}) ②拼音首字母+wx+数字(如 twx1159283)；（仅用于通知第三方，不要回复提问者）
+账号必须是完整企业消息账号：①拼音首字母+8位数字(如 {{example_account}}) ②拼音首字母+wx+数字(如 twx1159283)；（仅用于通知第三方，不要回复提问者）
 {{#if length_line}}{{length_line}}{{/if}}
 ```
 
@@ -675,8 +675,8 @@ class UnknownPartial(TemplateError): ...    # {{> xxx}} 找不到片段
 ```json
 // config.json 新增段
 {
-  "bot_display_name": "服务经理Bot",
-  "bot_mention_names": ["public 服务经理Bot", "服务经理Bot", "p_ServiceManager"],
+  "bot_display_name": "团队助手",
+  "bot_mention_names": ["public 团队助手", "团队助手", "p_ServiceManager"],
   "account_patterns": {
     "person": "^[a-zA-Z](?:wx\\d+|\\d{8})$",
     "group": "^\\d{10,}$"
@@ -708,7 +708,7 @@ class UnknownPartial(TemplateError): ...    # {{> xxx}} 找不到片段
 
 | 原位置 | 原内容 | 目标配置项 | 迁移动作 |
 |---|---|---|---|
-| `earobot.py:164,166-167` | WeLinkBot 候选路径 | `welinkbot_exe` + `path_search_hints.welinkbot_exe` | 候选移入配置，支持通配符 |
+| `earobot.py:164,166-167` | 消息网关候选路径 | `welinkbot_exe` + `path_search_hints.welinkbot_exe` | 候选移入配置，支持通配符 |
 | `earobot.py:173-175` | CodeAgentCLI 候选路径 | `path_search_hints.source_repo` | 删除 CodeAgentCLI 遗留候选 |
 | `earobot.py:273-274` | CA 证书候选 | `codeagent_ca_cert` + hints | 同上 |
 | `watcher.py:35` | `watchers.json` | `data_files.watchers` | 读配置 |
@@ -937,14 +937,14 @@ STATE = load_state()             # :424  读会话状态
 |---|---|---|---|---|---|
 | **A**：`import bot` → `import earobot` | 1 行 | ❌ 仍依赖 welink-cli | 是（已卸载） | ✅ 会拉起全部初始化 | 否决 |
 | **B1**：改走 bot 的 HTTP 回调 `/send` | ~30 行 | ❌ 回调端口在 bot 进程内 | 否 | 无 | 否决（违背约束） |
-| **B2**：**WS 直连 WeLinkBot**（推荐） | ~70 行 | ✅ 只需 WeLinkBot.exe 在线 | 否 | 无 | **采纳** |
+| **B2**：**WS 直连消息网关**（推荐） | ~70 行 | ✅ 只需 WeLinkBot.exe 在线 | 否 | 无 | **采纳** |
 
 **采纳方案 B2 的设计**
 
 依赖链从 `duty_reminder.py → welink-cli`（已死）改为：
 
 ```
-duty_reminder.py ──WS 4080──→ WeLinkBot.exe ──→ WeLink 服务器
+duty_reminder.py ──WS 4080──→ WeLinkBot.exe ──→ 企业消息服务器
        ↑
    eabot/duty.py（纯函数查值班）
    eabot/config.py（读配置）
@@ -1124,7 +1124,7 @@ def send_text_via_ws(ws_url, secret, account, text, timeout: int = 10) -> bool:
 | 115 | 数值 | `SEND_CHUNK_CHARS=1200` |
 | 140-141 | 配置读取 | `ws_url`、`ws_secret` |
 | 144-158 | 逻辑 | `_resolve_local_path` 路径兼容层 |
-| 163-167 | 路径 | WeLinkBot 候选列表（3 个） |
+| 163-167 | 路径 | 消息网关候选列表（3 个） |
 | 170-176 | 路径 | CodeAgentCLI 候选列表（4 个，WeITSM 下全失效） |
 | 179-189 | 业务 | `WEITSM_MODULES` 9 模块映射 |
 | 195 | 数值 | `MODULE_SCAN_INTERVAL=300` |
@@ -1317,7 +1317,7 @@ def send_text_via_ws(ws_url, secret, account, text, timeout: int = 10) -> bool:
 **`prompts/_shared/watcher-trigger-context.md`**（执行指令的上下文头）：
 
 ```
-触发来源：WeLink 群 {{group_id}}，发送人 {{sender}}，消息内容：
+触发来源：企业群 {{group_id}}，发送人 {{sender}}，消息内容：
 {{text}}
 ```
 `build_instruction` 改为渲染此片段 + 拼接规则 instruction，截断长度用 L1 的
@@ -1426,7 +1426,7 @@ prompt 语义（触发上下文注入），不是给人看的消息模板；与�
 |---|---|---|
 | 1 | `shown_question = strip_bot_mention(question)` 后**直接渲染 `{{q}}`，无截断** | earobot.py:649（format_group_reply） |
 | 2 | 答案侧已有 `max_reply_len`（默认 6000，超长截断加 `…`）——**问题侧对称缺失** | earobot.py:1273/1420/1443 等 |
-| 3 | 长提问回显的实际伤害：① 单条消息被撑到数千字（WeLink 截断风险，靠 SEND_CHUNK_CHARS 分片兜底）② 群里视觉噪音 ③ 每条回复都重复全文 | 群聊实测 |
+| 3 | 长提问回显的实际伤害：① 单条消息被撑到数千字（企业消息截断风险，靠 SEND_CHUNK_CHARS 分片兜底）② 群里视觉噪音 ③ 每条回复都重复全文 | 群聊实测 |
 
 与设计 2.2 的 C 类（数值阈值硬编码）同类——但这个值**连硬编码都还不是**，
 是不存在的功能；本设计补齐它并直接按 L1 配置项落地。
@@ -1468,14 +1468,14 @@ def format_group_reply(question: str, answer: str, intent: str = "qa") -> str:
 
 #### 不改的东西（边界）
 
-- `send_reply_with_quote` 的引用回复机制不动（WeLink 引用卡片本身带原文，那是 IM 层能力）
+- `send_reply_with_quote` 的引用回复机制不动（企业消息引用卡片本身带原文，那是 IM 层能力）
 - 答案侧 `max_reply_len` 语义不动（6000 默认，已有热加载）
 - `recent_context`（上下文组装）不截断——那是给模型的输入，不是给人看的回显
 
 ### 12.3 交互效果对比
 
 ```
-用户（群）：@服务经理Bot 变更管理的部署流程是怎样的，另外我们这边的环境
+用户（群）：@团队助手变更管理的部署流程是怎样的，另外我们这边的环境
            变量有一段 [粘贴 800 字配置文件]...帮我看看对不对
 
 改造前（回显全文）：
@@ -1531,49 +1531,49 @@ def format_group_reply(question: str, answer: str, intent: str = "qa") -> str:
 
 ## 十三、追加设计：配置目录改名 config/ → eabot_config/（2026-11-11，待评审）
 
-> **触发背景**：服务经理Bot 与 WeLinkBot 是**分开部署**的（`D:\00_MyProgramFiles\WeLinkBot`
+> **触发背景**：团队助手与消息网关是**分开部署**的（`D:\00_MyProgramFiles\WeLinkBot`
 > 与 `D:\00_MyProgramFiles\EAbot-feature-intent-routing`），各自有自己的 `config/`
-> 目录。但如果有用户图省事把 **WeLinkBot.exe 拷进 服务经理Bot 项目目录**启动——
-> WeLinkBot 以**自身 exe 所在目录**为工作目录创建/写入 `config/config.json`
-> （实测：WeLinkBot 的 `config_path` 存的是绝对路径，配置在其 exe 旁的
+> 目录。但如果有用户图省事把 **WeLinkBot.exe 拷进团队助手项目目录**启动——
+> 消息网关以**自身 exe 所在目录**为工作目录创建/写入 `config/config.json`
+> （实测：消息网关的 `config_path` 存的是绝对路径，配置在其 exe 旁的
 > `config/config.json`，含 `robot_api_key`/`ws_port`/`ws_secret`）。
-> 此时它会在启动瞬间把**它自己的 config.json 写进 服务经理Bot 的 config 目录**，
-> 覆盖/破坏 服务经理Bot 主配置——两个进程共用同一个目录名，冲突是结构性的。
+> 此时它会在启动瞬间把**它自己的 config.json 写进团队助手的 config 目录**，
+> 覆盖/破坏团队助手主配置——两个进程共用同一个目录名，冲突是结构性的。
 
 ### 13.1 冲突还原（实测事实）
 
 | 事实 | 证据 |
 |---|---|
-| WeLinkBot 在 exe 旁创建 `config/` | `D:\00_MyProgramFiles\WeLinkBot\config\config.json` 存在，内含 `robot_api_key`、`ws_port=4080`、`config_path`（绝对路径指向自身） |
-| WeLinkBot 启动即写盘 | 配置含 `config_path` 字段——启动时生成/回写自身配置文件 |
-| 服务经理Bot 主配置同名同位 | `config/config.json`（L0 部署 + L1 策略，gitignore）+ `secrets.json` + `local.json` + `config.schema.json` + `config.example.json` 五个文件全在 `config/` 下 |
-| 危害路径 | 用户把 WeLinkBot.exe 放进 服务经理Bot 目录启动 → WeLinkBot 写 `config/config.json` → **服务经理Bot 主配置被覆盖/混杂 WeLinkBot 字段** → 下次 服务经理Bot 热重载读到脏配置 → schema 校验失败或行为漂移 |
-| 次生冲突 | `.gitignore` 的 `config/config.json` 规则同时保护两者——若 WeLinkBot 写入的配置被误当 服务经理Bot 配置提交，还会泄漏 `robot_api_key` |
+| 消息网关在 exe 旁创建 `config/` | `D:\00_MyProgramFiles\WeLinkBot\config\config.json` 存在，内含 `robot_api_key`、`ws_port=4080`、`config_path`（绝对路径指向自身） |
+| 消息网关启动即写盘 | 配置含 `config_path` 字段——启动时生成/回写自身配置文件 |
+| 团队助手主配置同名同位 | `config/config.json`（L0 部署 + L1 策略，gitignore）+ `secrets.json` + `local.json` + `config.schema.json` + `config.example.json` 五个文件全在 `config/` 下 |
+| 危害路径 | 用户把 WeLinkBot.exe 放进团队助手目录启动 → 消息网关写 `config/config.json` → **团队助手主配置被覆盖/混杂消息网关字段** → 下次团队助手热重载读到脏配置 → schema 校验失败或行为漂移 |
+| 次生冲突 | `.gitignore` 的 `config/config.json` 规则同时保护两者——若消息网关写入的配置被误当团队助手配置提交，还会泄漏 `robot_api_key` |
 
 ### 13.2 设计：目录改名 `eabot_config/`
 
-**方案**：服务经理Bot 的配置目录从 `config/` 改名为 `eabot_config/`——目录名带上
-进程身份，从**命名空间上根治**目录冲突（WeLinkBot 只认 `config/`，两边永不再相遇）。
+**方案**：团队助手的配置目录从 `config/` 改名为 `eabot_config/`——目录名带上
+进程身份，从**命名空间上根治**目录冲突（消息网关只认 `config/`，两边永不再相遇）。
 
 ```
 改造前                          改造后
 EAbot/                          EAbot/
-├── config/                     ├── eabot_config/          ← 服务经理Bot 专属名
+├── config/                     ├── eabot_config/          ← 团队助手专属名
 │   ├── config.json             │   ├── config.json
 │   ├── config.schema.json      │   ├── config.schema.json
 │   ├── config.example.json     │   ├── config.example.json
 │   ├── secrets.json            │   ├── secrets.json
 │   └── local.json              │   └── local.json
-                                ├── config/                ← 即使 WeLinkBot 拷进来
-                                │   └── (WeLinkBot 写入，不再伤 服务经理Bot)
+                                ├── config/                ← 即使消息网关拷进来
+                                │   └── (消息网关写入，不再伤团队助手)
 ```
 
 **改名而非其他方案的原因**（备选对比）：
 
 | 备选 | 否决理由 |
 |---|---|
-| 改 WeLinkBot 侧目录 | WeLinkBot 是第三方 exe（闭源），`config_path` 虽是可配置字段但默认行为改不了；且用户"图省事"场景恰恰是把它拷进来跑 |
-| 服务经理Bot 启动时校验 config.json 是否含 WeLinkBot 字段（`robot_api_key`） | 治标——被覆盖已经发生，只能报错不能恢复；且 WeLinkBot 升级后字段变化就漏检 |
+| 改消息网关侧目录 | 消息网关是第三方 exe（闭源），`config_path` 虽是可配置字段但默认行为改不了；且用户"图省事"场景恰恰是把它拷进来跑 |
+| 团队助手启动时校验 config.json 是否含消息网关字段（`robot_api_key`） | 治标——被覆盖已经发生，只能报错不能恢复；且消息网关升级后字段变化就漏检 |
 | 用环境变量/启动参数指定配置目录 | 对"图省事"用户更不友好——他们恰恰不会配环境变量 |
 | **改名 eabot_config/**（采纳） | 一次性、零运行时成本、对双方都防御（不管谁放谁目录里都不冲突） |
 
@@ -1583,7 +1583,7 @@ EAbot/                          EAbot/
 |---|---|---|---|
 | 1 | `eabot/config.py:239` | `self.config_dir = self.base_dir / "config"` | → `"eabot_config"`（**唯一**的运行时目录定义点） |
 | 2 | `scripts/migrate_config.py:43` | `new_dir = BASE_DIR / "config"` | → `"eabot_config"`（迁移目标） |
-| 3 | `.gitignore:31-33` | `config/config.json` 等 3 行 | → `eabot_config/…` 3 行（`config/` 整目录不再需要忽略——WeLinkBot 写入的脏文件会显式出现在 git status，正好提醒用户） |
+| 3 | `.gitignore:31-33` | `config/config.json` 等 3 行 | → `eabot_config/…` 3 行（`config/` 整目录不再需要忽略——消息网关写入的脏文件会显式出现在 git status，正好提醒用户） |
 | 4 | `tests/test_config.py`、`test_duty_reminder.py`、`test_migrate.py` | 测试环境 `config` 目录构造 | 改名 + 目录迁移测试更新 |
 | 5 | `config/config.schema.json` 等目录内 5 文件 | 物理位置 | `git mv` 整目录（保留历史） |
 | 6 | `README.md`、`docs/configuration.md`、`docs/config-driven-design.md` | 全部 `config/config.json` 字样（约 25 处） | 文本批量替换（`config/` → `eabot_config/`） |
@@ -1605,12 +1605,12 @@ EAbot/                          EAbot/
 3. `migrate_config.py` 同步支持双入口：根目录旧 `config.json`（MR ① 场景）
    和旧 `config/` 目录（本场景）都能迁到 `eabot_config/`
 4. **防误伤**：目录迁移前检查旧 `config/config.json` 是否含 `robot_api_key`
-   字段——含则说明已被 WeLinkBot 污染，**拒绝自动迁移**并打印明确指引
+   字段——含则说明已被消息网关污染，**拒绝自动迁移**并打印明确指引
    （让用户人工比对恢复），避免把脏配置搬进新目录
 
 ### 13.5 顺带收益
 
-- git status 变成"污染探测器"：WeLinkBot 拷进来跑过 → 项目下冒出未跟踪的
+- git status 变成"污染探测器"：消息网关拷进来跑过 → 项目下冒出未跟踪的
   `config/` 目录 → 一眼可见（原先被 gitignore 静默吞掉）
 - `agent_space/`、`.cac/` 等其他目录不受影响（不在改名范围）
 
@@ -1621,7 +1621,7 @@ EAbot/                          EAbot/
 2. **自动目录迁移放启动时 vs 单独跑脚本**
    - ✅ **已定（2026-11-11 用户拍板）：启动时自动**（用户无感），`migrate_config.py` 保留作显式工具
 3. **旧 `config/` 目录迁移后是否删除**
-   - ✅ **已定（2026-11-11 用户拍板）：保留不删**——留给 WeLinkBot 有地方写，避免删目录的破坏性动作
+   - ✅ **已定（2026-11-11 用户拍板）：保留不删**——留给消息网关有地方写，避免删目录的破坏性动作
 
 > **评审结论（2026-11-11）**：讨论点 1~3 全部定案（用户"按你的意思来"），
 > 第十三章**评审通过，可实施**。
@@ -1631,7 +1631,7 @@ EAbot/                          EAbot/
 | 风险 | 应对 |
 |---|---|
 | 已部署机器升级后失联（找不到配置） | 13.4 自动目录迁移（无感）；迁移日志留痕 |
-| 迁移时配置已被 WeLinkBot 污染 | 13.4-4 防误伤检查（含 robot_api_key 拒迁 + 指引） |
+| 迁移时配置已被消息网关污染 | 13.4-4 防误伤检查（含 robot_api_key 拒迁 + 指引） |
 | 文档/注释漏改（config/ 字样残留） | 实施时 grep 全仓扫尾 + 测试断言（新路径存在） |
 | 团队成员本地有未提交的 config/ 改动 | 拉取后跑一次启动（自动迁移处理）或 `python scripts/migrate_config.py` |
 
@@ -1640,7 +1640,7 @@ EAbot/                          EAbot/
 1. `ConfigLoader` 只认 `eabot_config/`；旧 `config/` 目录不再被读取
 2. 已有部署启动 → 自动迁移日志 + 配置无缝加载（uuid/会话/白名单零丢失）
 3. 把 WeLinkBot.exe 拷进项目目录启动 → 它写 `config/config.json`，
-   服务经理Bot 照常运行（`/config show` 显示正常）——**目录冲突免疫**
+   团队助手照常运行（`/config show` 显示正常）——**目录冲突免疫**
 4. 被污染的旧配置（含 robot_api_key）→ 拒绝自动迁移 + 明确指引
 5. 全仓 grep `config/config.json`（不含 `eabot_` 前缀）零命中（文档+代码）
 6. 全量单测通过（目录名改动波及的测试全部更新）

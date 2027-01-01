@@ -1,5 +1,5 @@
 /**
- * 用与现网相同的 chitchat 人设链路，问「你好，介绍一下你自己」，不发 WeLink 消息。
+ * 用与现网相同的 chitchat 人设链路，问「你好，介绍一下你自己」，不发企业消息。
  *   npx tsx scripts/pi-identity-smoke.ts
  */
 import path from "node:path"
@@ -33,6 +33,6 @@ console.log(`ok=${r.ok} 扩展=${JSON.stringify(rt.loadedExtensions())} yolo=${r
 console.log(`回复: ${JSON.stringify(r.text)}`)
 agent.close()
 if (!r.ok || !r.text) { console.error("对话失败"); process.exit(1) }
-if (!r.text.includes("服务经理Bot")) { console.error("回复未自称服务经理Bot"); process.exit(2) }
+if (!r.text.includes("团队助手")) { console.error("回复未自称团队助手"); process.exit(2) }
 if (claimsWeitsmIdentity(r.text)) { console.error("回复仍把自身定位成 WeITSM 助手"); process.exit(3) }
 console.log("人设校验通过")

@@ -80,7 +80,7 @@ describe("runDaemonCore", () => {
     })
     expect(code).toBe(EXIT.OK)
     expect(context.listens).toBe(attempts)
-    expect(context.output).toEqual(["ServiceManagerBot Daemon 已在运行"])
+    expect(context.output).toEqual(["SMBot Daemon 已在运行"])
     expect(context.connects).toBe(0)
   })
 
@@ -88,7 +88,7 @@ describe("runDaemonCore", () => {
     const { code, context } = await runWith({ takeover: false, listenErrors: [eaddrinuse()] })
     expect(code).toBe(EXIT.OK)
     expect(context.listens).toBe(1)
-    expect(context.output).toEqual(["ServiceManagerBot Daemon 已在运行"])
+    expect(context.output).toEqual(["SMBot Daemon 已在运行"])
     expect(context.connects).toBe(0)
   })
 

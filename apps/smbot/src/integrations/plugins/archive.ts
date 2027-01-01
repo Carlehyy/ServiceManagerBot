@@ -23,7 +23,7 @@ export type Manifest = z.infer<typeof manifest>
 export const builtin = {
   id: "xiaoluban",
   name: "小鲁班",
-  description: "使用本人的小鲁班连接发送 WeLink 消息",
+  description: "使用本人的小鲁班连接发送企业消息",
   version: "1.0.0",
   kind: "builtin",
   tools: ["send_welink_message"],

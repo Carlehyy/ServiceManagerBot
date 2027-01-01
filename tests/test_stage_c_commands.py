@@ -126,7 +126,7 @@ class TestHandleSession(unittest.TestCase):
         from eabot.template import render as render_tpl
         from earobot import _session_tpl
         out = render_tpl(_session_tpl("usage"),
-                         {"bot_display_name": "服务经理Bot"})
+                         {"bot_display_name": "团队助手"})
         self.assertIn("/新话题", out)
         self.assertIn("/会话重置", out)
 

@@ -131,7 +131,7 @@ scripts/1-prepare-data/build_review_context.py
         def _render_refs() -> str    # 引用者摘要（grep ≤5）
 ```
 
-### 3.2 配置项（服务经理Bot `eabot_config/config.schema.json`，L1 热加载）
+### 3.2 配置项（团队助手 `eabot_config/config.schema.json`，L1 热加载）
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
@@ -194,7 +194,7 @@ scripts/1-prepare-data/build_review_context.py
 
 | 项 | 结果 |
 |---|---|
-| 代码 | skill 新增 `build_review_context.py`（49KB/0.26s 实测生成）；`prompts/mr-review.md`/`mr-review-quick.md` 注入 context+预算+禁区；`mr_repo_manager.py` K8 fetch；服务经理Bot schema/config +2 字段（context_max_lines/tool_budget）、`_run_mr_review` 注入 4 个 prompt 变量、**同 repo 互斥 K6**（并发 3 前置） |
+| 代码 | skill 新增 `build_review_context.py`（49KB/0.26s 实测生成）；`prompts/mr-review.md`/`mr-review-quick.md` 注入 context+预算+禁区；`mr_repo_manager.py` K8 fetch；团队助手 schema/config +2 字段（context_max_lines/tool_budget）、`_run_mr_review` 注入 4 个 prompt 变量、**同 repo 互斥 K6**（并发 3 前置） |
 | 测试 | 247 全绿（+3 context 单测：截断/引用者/路径逃逸拒绝） |
 | **quick 重放** | MR 354（3 文件）quick 模式 **265 秒（4.4min）**，`RISK:medium` 正确解析；基线对比——优化前 quick 对 1 行 diff MR 282 就要 303 秒。P1/P3 生效（更大的 MR 反而更快），**但未达 ≤2min 目标** |
 | quick 判级观察 | quick 对 354 判 **medium**，而 full 精判 **high**（禁用态绕过）——quick 粗判偏乐观，印证评审要点 4 关闭两段式的决定（避免初步结论误导） |

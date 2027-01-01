@@ -1,4 +1,4 @@
-# MR 描述：服务经理Bot 配置化改造 + 多群 memory 独立化（MR ① + MR ②）
+# MR 描述：团队助手配置化改造 + 多群 memory 独立化（MR ① + MR ②）
 
 > 分支：`feature/intent-routing-configuration-driven` → 目标：`feature/intent-routing`
 > commit 范围：`9c499d1..a5018ab`（19 个 commit）
@@ -51,7 +51,7 @@ agent 会话 key 从裸 `chat_key` 升级为**命名空间结构**，解决三�
 | `eabot/prompts.py` | 50 | PromptStore：prompt 文件加载 + mtime 缓存 + `_shared/` partials |
 | `eabot/validators.py` | 37 | 账号正则单一来源（config `account_patterns` 可热改） |
 | `eabot/duty.py` | 41 | 值班查询纯函数（零模块级副作用，earobot/duty_reminder 共用） |
-| `eabot/ws_sender.py` | 38 | WS 直连 WeLinkBot 发送（duty_reminder 通道，不依赖 bot 进程） |
+| `eabot/ws_sender.py` | 38 | WS 直连消息网关发送（duty_reminder 通道，不依赖 bot 进程） |
 | `eabot/errors.py` | 5 | 共享 ConfigError |
 | `eabot/__init__.py` | 10 | 包说明 |
 

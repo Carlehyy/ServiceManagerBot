@@ -1,7 +1,7 @@
 /**
  * 发送层（对拍 wsbot.send_* 与 sender.BotSender/GatewaySender）：
  * Messenger 负责分片/引用/表情；底层 Transport 可替换：
- * - GatewayTransport：经 WeLinkBot 网关（仅切换后启用）
+ * - GatewayTransport：经消息网关（仅切换后启用）
  * - OutboxTransport：开发期测试替身，只写内存与 logs/smbot-outbox.jsonl，不会进任何群
  *
  * 新策略接线（permission-governance）：

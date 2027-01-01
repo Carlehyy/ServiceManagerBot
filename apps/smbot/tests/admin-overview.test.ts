@@ -46,7 +46,7 @@ async function appAt(options: FixtureOptions = {}) {
   }
   const state = options.policy ?? "valid"
   writeFileSync(loader.configPath(), JSON.stringify({
-    bot_display_name: options.displayName ?? "服务经理Bot",
+    bot_display_name: options.displayName ?? "团队助手",
     ...(state === "valid" ? { access_policy: policy } : {}),
     ...(state === "invalid" ? { access_policy: { version: 99 } } : {}),
   }), "utf8")
@@ -84,7 +84,7 @@ describe("admin overview api", () => {
     expect(res.statusCode).toBe(200)
     expect(res.json()).toMatchObject({
       ok: true,
-      bot: { displayName: "服务经理Bot" },
+      bot: { displayName: "团队助手" },
       meta: { dataMode: "isolated", partial: false },
       health: {
         overall: "ok", gateway: { state: "disabled" }, agent: { state: "ok", backend: "acp" },
@@ -102,7 +102,7 @@ describe("admin overview api", () => {
 
   it("falls back to the product name when displayName is blank", async () => {
     const { snapshot } = await appAt({ displayName: "  " })
-    expect((await snapshot()).bot.displayName).toBe("服务经理智能团队")
+    expect((await snapshot()).bot.displayName).toBe("团队助手")
   })
 
   it.each([

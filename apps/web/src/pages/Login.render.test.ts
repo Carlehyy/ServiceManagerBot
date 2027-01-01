@@ -23,7 +23,7 @@ describe('团队登录入口', () => {
 
   it('读取名称期间不显示其他团队，仍可填写账号和密码', () => {
     const html = render('')
-    expect(html).not.toContain('服务经理智能团队')
+    expect(html).not.toMatch(/<h1[^>]*>企业智能协作平台<\/h1>/)
     expect(html).toMatch(/autocomplete="username"/i)
     expect(html).toMatch(/autocomplete="current-password"/i)
     expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled/)

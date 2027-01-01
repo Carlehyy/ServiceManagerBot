@@ -121,7 +121,7 @@ describe("游客：固定口径提示，不拉起模型", () => {
   it("游客在 MR 检视群贴链接不触发检视（也不触发 agent）", async () => {
     const url = "https://codehub-g.huawei.com/team/repo/merge_requests/42"
     const { bot, outbox, agent } = makeBot({ reply: () => "RISK: low" })
-    await bot.orchestrator.safeHandle(msg({ sender: GUEST, groupId: MR_GID, text: `@服务经理Bot 请检视 ${url}` }))
+    await bot.orchestrator.safeHandle(msg({ sender: GUEST, groupId: MR_GID, text: `@团队助手请检视 ${url}` }))
     expect(agent.calls).toHaveLength(0)
     expect(textsOf(outbox)).toContain("当前角色「游客」未开通智能问答")
     expect(Object.keys(bot.mr.state())).toHaveLength(0)
@@ -130,7 +130,7 @@ describe("游客：固定口径提示，不拉起模型", () => {
 
   it("游客群聊 @ 仍只回本群（引用回复），回复只有固定口径提示", async () => {
     const { bot, outbox, agent } = makeBot()
-    await bot.orchestrator.safeHandle(msg({ sender: GUEST, groupId: GID, text: "@服务经理Bot 怎么申请权限" }))
+    await bot.orchestrator.safeHandle(msg({ sender: GUEST, groupId: GID, text: "@团队助手怎么申请权限" }))
     expect(agent.calls).toHaveLength(0)
     const reply = outbox.frames.find((f) => f.action === "im_send_combine_forward_message_reply")!
     expect(reply).toBeTruthy()
@@ -161,7 +161,7 @@ describe("团队成员：未开通 Agent 一律固定口径提示", () => {
   it("MR 检视群贴链接：团队成员收到固定提示，不触发检视", async () => {
     const url = "https://codehub-g.huawei.com/team/repo/merge_requests/42"
     const { bot, outbox, agent } = makeBot({ reply: () => "RISK: low" })
-    await bot.orchestrator.safeHandle(msg({ sender: TEAM, groupId: MR_GID, text: `@服务经理Bot 请检视 ${url}` }))
+    await bot.orchestrator.safeHandle(msg({ sender: TEAM, groupId: MR_GID, text: `@团队助手请检视 ${url}` }))
     expect(textsOf(outbox)).toContain("当前角色「团队成员」未开通智能问答")
     expect(agent.calls).toHaveLength(0)
     expect(Object.keys(bot.mr.state())).toHaveLength(0)
@@ -172,7 +172,7 @@ describe("团队成员：未开通 Agent 一律固定口径提示", () => {
     const { bot, outbox } = makeBot()
     await bot.orchestrator.safeHandle(msg({ sender: TEAM, text: "帮我查源码" }))
     const dmReply = outbox.frames.filter((f) => f.action === "im_send_text_message_to_single").at(-1)!
-    await bot.orchestrator.safeHandle(msg({ sender: TEAM, groupId: GID, text: "@服务经理Bot 帮我查源码" }))
+    await bot.orchestrator.safeHandle(msg({ sender: TEAM, groupId: GID, text: "@团队助手帮我查源码" }))
     const groupReply = outbox.frames.filter((f) => f.action === "im_send_combine_forward_message_reply").at(-1)!
     expect(String(dmReply.params.text)).toContain("当前角色「团队成员」未开通智能问答")
     expect(String(groupReply.params.replyContent)).toContain("当前角色「团队成员」未开通智能问答")
@@ -221,7 +221,7 @@ describe("t10/F2：handleLockedLegacy 角色 fail-closed（不默认管理员）
 describe("t10/F3：入口管理员旁路按生效 admins 名单（显式接管贯通）", () => {
   it("admins 显式且不含 admin_acct：该账号不再未登记群唤醒，也不获管理员能力（按游客固定口径）", async () => {
     const { bot, outbox } = makeBot({ config: { admins: [USER], team_members: [] } })
-    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: "999", text: "@服务经理Bot hi" }))
+    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: "999", text: "@团队助手 hi" }))
     expect(outbox.frames).toHaveLength(0)
     await bot.orchestrator.safeHandle(msg({ sender: ADMIN, text: "/config show" }))
     expect(textsOf(outbox)).toContain("当前角色「游客」未开通智能问答")
@@ -233,7 +233,7 @@ describe("t10/F3：入口管理员旁路按生效 admins 名单（显式接管�
       config: { admins: undefined, team_members: undefined },
       reply: (p) => (p.includes("意图分类器") ? "qa" : "管理员答案"),
     })
-    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: "999", text: "@服务经理Bot 在吗" }))
+    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: "999", text: "@团队助手在吗" }))
     expect(textsOf(outbox)).toContain("管理员答案")
     expect(agent.calls.some((c) => !c.once)).toBe(true)
     bot.close()
@@ -252,8 +252,8 @@ describe("按来源建立会话并按原路回复（dm_/group_ 键、A/B 群隔�
       config: { group_whitelist: [GID, gidB] },
       reply: (p) => (p.includes("意图分类器") ? "qa" : "答案"),
     })
-    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: GID, text: "@服务经理Bot 甲群独有问题" }))
-    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: gidB, text: "@服务经理Bot 乙群独有问题" }))
+    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: GID, text: "@团队助手甲群独有问题" }))
+    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: gidB, text: "@团队助手乙群独有问题" }))
     await bot.orchestrator.safeHandle(msg({ sender: ADMIN, text: "私聊独有问题" }))
     const qa = agent.calls.filter((c) => !c.once)
     const a = qa.find((c) => c.prompt.includes("甲群独有问题"))!

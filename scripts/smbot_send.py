@@ -1,4 +1,4 @@
-"""服务经理Bot（TypeScript 版）给 agent 用的发消息脚本：python smbot_send.py <账号> <消息>
+"""团队助手（TypeScript 版）给 agent 用的发消息脚本：python smbot_send.py <账号> <消息>
 
 只投递到 TS 服务的回调端口（SMBOT_CALLBACK_PORT，默认 4181）。
 拒绝 4081：开发期绝不把消息打进现网 Python Bot 的回调。

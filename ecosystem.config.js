@@ -1,5 +1,5 @@
 // Python 版 PM2 配置，仅作 TypeScript 现网出问题后的回退，不再作为主运行入口。
-// ecosystem.config.js —— 服务经理Bot PM2 无窗托管配置
+// ecosystem.config.js —— 团队助手 PM2 无窗托管配置
 //
 // 本文件只描述托管方式，启动由运维执行：
 //   pm2 start ecosystem.config.js          # 常驻托管（首次）
@@ -37,7 +37,7 @@ module.exports = {
       windowsHide: true,           // 子进程不弹控制台窗口（fork 模式默认即 true，显式声明）
       min_uptime: '20s',           // 存活不足 20s 记一次启动失败
       max_restarts: 10,           // 连续启动失败上限，防配置错误时无限重启刷屏
-      restart_delay: 3000,        // 重启前等 3s，给 WeLinkBot 的 4080 端口释放留时间
+      restart_delay: 3000,        // 重启前等 3s，给消息网关的 4080 端口释放留时间
       max_memory_restart: '500M'   // RSS 超 500M 自动重启（兜底防内存缓慢泄漏）
     }
   ]

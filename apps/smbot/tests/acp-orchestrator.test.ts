@@ -244,8 +244,8 @@ function world(o: { policy: Record<string, unknown>; registry?: Registry; config
   mkdirSync(path.dirname(w.logs.alpha!))
   writeFileSync(w.script, AGENT_SCRIPT, "utf8")
   writeStamped(w, w.configPath, JSON.stringify({
-    bot_display_name: "服务经理Bot",
-    bot_mention_names: ["服务经理Bot"],
+    bot_display_name: "团队助手",
+    bot_mention_names: ["团队助手"],
     self_sender: "p_smbot",
     enable_intent_router: true,
     send_chunk_chars: 1200,
@@ -550,7 +550,7 @@ describe("ACP 编排链路：绑定角色的一轮对话", () => {
     const [answered] = agentPrompts(log)
     expect(answered?.text).toContain("请使用 chitchat skill")
     expect(answered?.text).not.toContain("group-answer skill")
-    expect(texts(outbox)).toEqual([expect.stringMatching(/^🤖【服务经理Bot】alpha\|done$/)])
+    expect(texts(outbox)).toEqual([expect.stringMatching(/^🤖【团队助手】alpha\|done$/)])
     expect(trajectoryOf(bot, message.msgId)[0]?.intent).toBe("chitchat")
 
   })
@@ -567,7 +567,7 @@ describe("ACP 编排链路：绑定角色的一轮对话", () => {
     expect(outbox.frames).toEqual([])
     expect(existsSync(log)).toBe(false)
 
-    const message = gm(BOUND, `@服务经理Bot ${QUESTION}`)
+    const message = gm(BOUND, `@团队助手 ${QUESTION}`)
     await deliver(bot, message)
 
     // 群回复走引用原消息，不发纯文本。
@@ -1026,7 +1026,7 @@ describe("ACP 编排链路：同一角色的多会话话题", () => {
     const w = world({ policy: policy(), config: { group_whitelist: [GID] } })
     const { bot } = open(w)
     const log = w.logs.alpha!
-    const send = (text: string) => deliver(bot, gm(BOUND, `@服务经理Bot ${text}`))
+    const send = (text: string) => deliver(bot, gm(BOUND, `@团队助手 ${text}`))
     await send("你好，主话题闲聊")
     await send("/新话题")
     await send("你好，分支闲聊")
@@ -1306,23 +1306,23 @@ describe("ACP 编排链路：同一角色的多会话话题", () => {
     const { bot, outbox } = open(w)
     const log = w.logs.alpha!
 
-    await deliver(bot, gm(BOUND, "@服务经理Bot 甲在群里的问题"))
-    await deliver(bot, gm(PEER, "@服务经理Bot 乙在群里的问题"))
+    await deliver(bot, gm(BOUND, "@团队助手甲在群里的问题"))
+    await deliver(bot, gm(PEER, "@团队助手乙在群里的问题"))
     const a0 = qaOf(log, "甲在群里的问题")
     const b0 = qaOf(log, "乙在群里的问题")
     expect(a0.sessionId).not.toBe(b0.sessionId)
 
     // 乙重置：只影响乙的来源槽，甲的会话不动。
     outbox.frames.length = 0
-    await deliver(bot, gm(PEER, "@服务经理Bot /会话重置"))
+    await deliver(bot, gm(PEER, "@团队助手 /会话重置"))
     expect(quotes(outbox).map((f) => String(f.params.replyContent ?? ""))).toEqual([expect.stringContaining("已开启新任务")])
     await until(() => exited(log, b0.pid!), "乙的答疑进程退出")
 
-    await deliver(bot, gm(BOUND, "@服务经理Bot 甲的后续问题"))
+    await deliver(bot, gm(BOUND, "@团队助手甲的后续问题"))
     const a1 = qaOf(log, "甲的后续问题")
     expect(a1.pid).toBe(a0.pid)
     expect(a1.sessionId).toBe(a0.sessionId)
-    await deliver(bot, gm(PEER, "@服务经理Bot 乙的后续问题"))
+    await deliver(bot, gm(PEER, "@团队助手乙的后续问题"))
     const b1 = qaOf(log, "乙的后续问题")
     expect(b1.pid).not.toBe(b0.pid)
     expect(b1.sessionId).not.toBe(b0.sessionId)

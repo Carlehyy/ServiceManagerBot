@@ -21,7 +21,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # 回复前缀里的机器人显示名：由入口装配点注入（热加载的 bot_display_name），未注入时用默认品牌名
 _BOT_NAME_GETTER = None
-_DEFAULT_BOT_NAME = "服务经理Bot"
+_DEFAULT_BOT_NAME = "团队助手"
 
 
 def set_bot_display_name_getter(getter) -> None:

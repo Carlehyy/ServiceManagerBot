@@ -1,14 +1,14 @@
-# 服务经理Bot 定时任务 — 使用与设计说明
+# 团队助手定时任务 — 使用与设计说明
 
 > ⚠️ **历史文档**：Python 旧版架构，仅作回滚参考；现网为 TypeScript smbot + Pi 智能后端（CodeAgent 仅显式回退）。
 > 归档自 `docs/guides/scheduled-tasks.md`（2026-11-28）；现行运行/回退口径见 `docs/guides/runbook.md` 与 `docs/architecture/pi-backend.md`。
 
-> 用户用自然语言让 服务经理Bot 定时跑 codeagent 并把结果发回来。
+> 用户用自然语言让团队助手定时跑 codeagent 并把结果发回来。
 > 验证日期：2026-11-02（解析链路与任务落盘实测通过；定时执行待 bot 机验证）
 
 ## 一句话
 
-在 WeLink 里对 服务经理Bot 说「每天 9 点帮我看下待我检视的 MR 列表」，它会解析成 cron、回显预览、等你确认，然后到点自动跑 codeagent 并把结果发给你。
+在企业消息里对团队助手说「每天 9 点帮我看下待我检视的 MR 列表」，它会解析成 cron、回显预览、等你确认，然后到点自动跑 codeagent 并把结果发给你。
 
 ## 用法
 
@@ -41,7 +41,7 @@
 创建时 bot 会先回显：
 
 ```
-🤖【服务经理Bot·定时】请确认下面的任务：
+🤖【团队助手·定时】请确认下面的任务：
 
 📌 标题：每日检视MR列表提醒
 ⏰ 时间：2026-11-03 09:00 起，cron=`0 9 * * *`
@@ -136,7 +136,7 @@
           → call_codeagent_with_session()
           → extract_final_reply()
   → _notify(task)
-      → CliSender.send_text() → welink-cli → WeLink
+      → CliSender.send_text() → welink-cli → 企业消息
   → 状态写 scheduler_state.json
 ```
 

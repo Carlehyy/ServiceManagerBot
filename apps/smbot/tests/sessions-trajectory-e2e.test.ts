@@ -52,7 +52,7 @@ function mkLegacyFixture(): LegacyFixture {
 
   // 升级前的私聊问答（真实 Pi 会话槽存在，但没有 trajectory）。
   line(chat, { ts: "2026-01-05T09:00:00.000Z", msgId: "legacy-m1", sender: ADMIN, content: "升级前的历史问题", answered: true, chatKey: `dm_${ADMIN}` })
-  line(chat, { ts: "2026-01-05T09:10:03.000Z", msgId: "legacy-m2", sender: USER, content: "@服务经理Bot 升级前的群聊问题", answered: true, chatKey: `g:${GID}` })
+  line(chat, { ts: "2026-01-05T09:10:03.000Z", msgId: "legacy-m2", sender: USER, content: "@团队助手升级前的群聊问题", answered: true, chatKey: `g:${GID}` })
   line(chat, { ts: "2026-01-05T09:10:04.000Z", msgId: "legacy-context", sender: USER, content: "普通群闲聊，没有 @Bot", answered: false, chatKey: `g:${GID}` })
   line(qa, { ts: "2026-01-05T09:00:02.000Z", sender: ADMIN, question: "升级前的历史问题", answer: "升级前的历史回答", from_kb: true, chatKey: `dm_${ADMIN}` })
 

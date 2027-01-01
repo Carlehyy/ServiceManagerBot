@@ -76,7 +76,7 @@ export function AddPlatformUserDialog({ open, busy, error, onOpenChange, onSubmi
               onChange={event => update('username', event.target.value)} />
             {errors.username
               ? <FieldError id="platform-user-username-error">{errors.username}</FieldError>
-              : <FieldDescription>请输入有效的 WeLink 工号，最终由服务端校验。</FieldDescription>}
+              : <FieldDescription>请输入有效的员工工号，最终由服务端校验。</FieldDescription>}
           </Field>
           <Field data-invalid={Boolean(errors.name)}>
             <FieldLabel htmlFor="platform-user-name">姓名<RequiredMark /></FieldLabel>

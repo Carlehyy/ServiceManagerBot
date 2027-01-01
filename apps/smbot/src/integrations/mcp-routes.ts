@@ -14,8 +14,8 @@ import type { XiaolubanService } from "./service.js"
 const BODY_LIMIT = 64 * 1024
 const SEND_TOOL: Tool = {
   name: "send_welink_message",
-  title: "小鲁班发送 WeLink 私聊",
-  description: "以小鲁班名义发 WeLink 私聊，单向且不可撤回。收件人默认为调用者本人工号、可指定他人；调用前向用户展示收件人与完整正文并取得确认再传 confirm: true。请保留 request_id；结果未确认时先到 WeLink 核对，不要自动重发或换一个 ID 再发。同一 request_id 只对应一次发送，换收件人或改正文都须换新的 request_id。服务已受理不代表已送达。",
+  title: "小鲁班发送企业私聊",
+  description: "以小鲁班名义发企业私聊，单向且不可撤回。收件人默认为调用者本人工号、可指定他人；调用前向用户展示收件人与完整正文并取得确认再传 confirm: true。请保留 request_id；结果未确认时先到企业消息客户端核对，不要自动重发或换一个 ID 再发。同一 request_id 只对应一次发送，换收件人或改正文都须换新的 request_id。服务已受理不代表已送达。",
   inputSchema: {
     type: "object",
     properties: {
@@ -94,12 +94,12 @@ function buildServer(service: XiaolubanService, token: string, accountId: number
       if (recipient === null) return toolError("invalid_request", explicit === undefined ? RECIPIENT_DEFAULT_UNAVAILABLE : RECIPIENT_INVALID)
       const result = await service.sendWithKey(token, parsed.data.text, parsed.data.request_id, recipient)
       const ok = result.outcome === "accepted"
-      const message = ok ? "小鲁班已受理，请到 WeLink 核对是否收到"
-        : result.outcome === "unknown" ? "结果未确认，请先到 WeLink 核对，不要自动重发" : "小鲁班未受理本次发送"
+      const message = ok ? "小鲁班已受理，请到企业消息客户端核对是否收到"
+        : result.outcome === "unknown" ? "结果未确认，请先到企业消息客户端核对，不要自动重发" : "小鲁班未受理本次发送"
       return { isError: !ok, content: [{ type: "text" as const, text: JSON.stringify({ ok, ...result, message }) }] }
     } catch (error) {
       return error instanceof IntegrationError ? toolError(error.code, error.message)
-        : toolError("tool_failed", "结果未确认，请先到 WeLink 核对，不要自动重发")
+        : toolError("tool_failed", "结果未确认，请先到企业消息客户端核对，不要自动重发")
     }
   })
   return server

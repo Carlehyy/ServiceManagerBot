@@ -154,7 +154,7 @@ export function startFeishu(ctx: AdapterContext): void {
 
 async function dingEndpoint(config: Record<string, string>, signal: AbortSignal) {
   const response = await request("https://api.dingtalk.com/v1.0/gateway/connections/open", signal, {
-    clientId: config.appId, clientSecret: config.secret, ua: "ServiceManagerBot/1.0",
+    clientId: config.appId, clientSecret: config.secret, ua: "SMBot/1.0",
     subscriptions: [{ type: "CALLBACK", topic: ROBOT_TOPIC }],
   })
   const { endpoint, ticket } = z.object({ endpoint: z.string(), ticket: z.string().min(1) }).parse(response)

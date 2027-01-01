@@ -11,7 +11,7 @@ CREATE TABLE embeddings (
   is_enabled boolean, embedding vector(3)
 );
 INSERT INTO embeddings VALUES
- (1,'a','服务经理执行巡检','d','c','c',0,true,'[1,0,0]'),
+ (1,'a','值班人员执行巡检','d','c','c',0,true,'[1,0,0]'),
  (2,'a','巡检','d','c','c-q',0,true,'[1,0,0]'),
  (3,'b','巡检','d2','f','f',0,true,'[1,0,0]'),
  (4,'a','巡检','d3','z','z',0,false,'[1,0,0]'),

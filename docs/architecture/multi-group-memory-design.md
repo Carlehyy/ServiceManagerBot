@@ -1,4 +1,4 @@
-# 服务经理Bot 多群 memory 独立化详细设计方案（MR ②）
+# 团队助手多群 memory 独立化详细设计方案（MR ②）
 
 | 项 | 内容 |
 |---|---|
@@ -15,7 +15,7 @@
 
 ### 1.1 背景
 
-服务经理Bot 的 agent 会话（`agent_client.py`）目前以 **`chat_key` 为唯一隔离单位**：一个群（`g:490481024`）= 一条连续会话历史。这在"单业务答疑机器人"阶段是合理的，但随着功能扩展暴露出三个问题：
+团队助手的 agent 会话（`agent_client.py`）目前以 **`chat_key` 为唯一隔离单位**：一个群（`g:490481024`）= 一条连续会话历史。这在"单业务答疑机器人"阶段是合理的，但随着功能扩展暴露出三个问题：
 
 | 问题 | 表现 | 根因 |
 |---|---|---|
@@ -23,7 +23,7 @@
 | **P2 红线边界与会话边界错位** | 内部群（红线豁免、可谈 MR）与普通群（完整红线）**共用同一套 FAQ/sessions 语义**：`answer_question` 的 prompt 每次按 chat_key 动态注入红线，但 **session 历史里没有红线记忆**——在内部群聊过的 MR 细节，如果上下文被携带到任何跨群场景（如 teamwork 私聊续聊），就可能泄漏 | 会话隔离单位与红线分级的隔离单位不一致 |
 | **P3 场景会话与群会话纠缠** | `log:{ck}`、`teamwork:{ck}` 已经是"chat_key 前缀式"的场景会话——说明**场景隔离的需求早已存在**，但目前只是字符串拼接约定，无统一模型、无管理命令、无 TTL 策略 | 缺统一的 namespace 抽象 |
 
-**触发事件**：团队 2026-11-09 规划 MR ② 专项；同时走读 astrbot_plugin_user_policy（会话层隔离的成熟实现）与 hindsight（存储层隔离的工业实现）完成，两者的隔离模型可互为印证地落到 服务经理Bot。
+**触发事件**：团队 2026-11-09 规划 MR ② 专项；同时走读 astrbot_plugin_user_policy（会话层隔离的成熟实现）与 hindsight（存储层隔离的工业实现）完成，两者的隔离模型可互为印证地落到团队助手。
 
 ### 1.2 目标
 
@@ -36,7 +36,7 @@
 ### 1.3 非目标
 
 - 不做多租户（多 bot 实例）——会话 key 本就含群号，天然隔离
-- 不做长期记忆存储（向量库/事实抽取）——那是 hindsight 的领域；服务经理Bot 的"记忆"= codeagent session 历史 + FAQ，**保持现状**，将来若上记忆库，bank 接口预留对接（见 8.2）
+- 不做长期记忆存储（向量库/事实抽取）——那是 hindsight 的领域；团队助手的"记忆"= codeagent session 历史 + FAQ，**保持现状**，将来若上记忆库，bank 接口预留对接（见 8.2）
 - 不做跨 bot 的记忆共享/导入
 - 不做按"群成员"粒度的会话隔离（astrbot 有，我们暂不需要——群答疑场景下成员级隔离反而割裂群内共同上下文；仅留扩展位）
 
@@ -254,10 +254,10 @@ schema 扩 5 字段（`config/config.schema.json`），全部 L1 热加载。
 |---|---|---|
 | namespace = scope×tier×topic 组合键 | astrbot memory_isolation | 借"组合键"思想；**改造**：可读拼接替代 sha256（运维可直读 state.json） |
 | binding 落盘 + 切换续用 | astrbot `_shared_conversation_id` + agent_client 兼容续用链 | 两者印证：会话 id 可跨 key 结构迁移续用 → 3.4 迁移方案的可行性依据 |
-| topic 轮换保留旧槽 | astrbot persona 切换拷贝初始历史 | **简化**：不拷贝历史（服务经理Bot 场景切换=断上下文，非继承） |
+| topic 轮换保留旧槽 | astrbot persona 切换拷贝初始历史 | **简化**：不拷贝历史（团队助手场景切换=断上下文，非继承） |
 | bank 命名与扩展位 | hindsight `list_banks`/`_resolve_bank` | 预留：SessionRouter 的 key 即未来 bank id；8.2 对接外部记忆库时每 namespace 一 bank |
 | 会话审计 | hindsight webhooks/audit | 简化落地：`logs/session-audit.jsonl` |
-| 写合并/原子写 | astrbot auto_persona + 服务经理Bot 现有 save_state | 已有，无新增 |
+| 写合并/原子写 | astrbot auto_persona + 团队助手现有 save_state | 已有，无新增 |
 
 ---
 
@@ -327,9 +327,9 @@ schema 扩 5 字段（`config/config.schema.json`），全部 L1 热加载。
    - ✅ **已定（2026-11-10 用户拍板）：暂不做权限控制，所有群成员可用**——与 @ 提问同门槛（伤害等级：低、可逆、限本群；将来若滥用，加白名单校验仅 5 行）
 5. **MR ② 分支策略**
    - ✅ **已定（2026-11-10 用户拍板）：不等 MR ① 合入，直接续在 `feature/intent-routing-configuration-driven` 分支提交**——三个实施阶段各成一个 commit，标题格式统一：
-     `服务经理Bot 多群 memory 独立化详细设计方案MR_阶段 A：SessionKey + SessionRouter 骨架`
-     `服务经理Bot 多群 memory 独立化详细设计方案MR_阶段 B：handler 接线 + 红线联动`
-     `服务经理Bot 多群 memory 独立化详细设计方案MR_阶段 C：/会话 命令族 + 文档`
+     `团队助手多群 memory 独立化详细设计方案MR_阶段 A：SessionKey + SessionRouter 骨架`
+     `团队助手多群 memory 独立化详细设计方案MR_阶段 B：handler 接线 + 红线联动`
+     `团队助手多群 memory 独立化详细设计方案MR_阶段 C：/会话 命令族 + 文档`
 
 > **评审结论（2026-11-10）**：讨论点 1~5 **全部定案**（用户逐项拍板）。**方案评审通过，立即在当前分支实施**。
 

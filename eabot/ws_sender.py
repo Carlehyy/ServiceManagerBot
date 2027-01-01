@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""WS 直连 WeLinkBot 发消息（设计 8.3 / 阶段四 4.5）。
+"""WS 直连消息网关发消息（设计 8.3 / 阶段四 4.5）。
 
 duty_reminder.py 的发送通道：不依赖 bot 进程（bot 挂了也能发，保住
 tasks.json 记录的原设计约束），只依赖 WeLinkBot.exe 的 WS 4080 桥接。
@@ -37,7 +37,7 @@ def send_text_via_ws(ws_url: str, secret: str, account: str, text: str,
                      timeout: float = 10.0) -> bool:
     """同步封装：连接 → auth → 发 im_send_text_message_to_single → 关闭。
 
-    返回 False 的场景：WeLinkBot 未运行（连接失败）/ auth 失败 / 超时。
+    返回 False 的场景：消息网关未运行（连接失败）/ auth 失败 / 超时。
     异常不抛出（打印后返回 False），调用方按退出码报告。
     """
     try:

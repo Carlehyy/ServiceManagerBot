@@ -171,7 +171,7 @@ export async function executeHttp(
           headers: {
             ...auth,
             Accept: t.github ? "application/vnd.github+json" : "application/json",
-            ...(t.github && { "User-Agent": "ServiceManagerBot", "X-GitHub-Api-Version": "2026-03-10" }),
+            ...(t.github && { "User-Agent": "SMBot", "X-GitHub-Api-Version": "2026-03-10" }),
             ...(body && { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }),
             ...(idem && { "Idempotency-Key": id }),
           },

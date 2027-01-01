@@ -112,7 +112,7 @@ export function parseWorkspace(value: unknown): WorkspaceData {
     const host = hostById.get(hostId)
     if (!host) throw new Error(`助手 ${id} 引用的主机不存在，请先调整助手的运行位置`)
     const owner = ownerId(entry.ownerId, "助手")
-    // 归属一致：助手与它运行的主机必须属于同一个账号，节点令牌与 WeLink 凭据因此始终同属一人。
+    // 归属一致：助手与它运行的主机必须属于同一个账号，节点令牌与企业消息凭据因此始终同属一人。
     if (owner !== host.ownerId) throw new Error(`助手 ${id} 与其主机的归属账号不一致`)
     if (!isAcpPresetId(entry.preset)) throw new Error("请选择受支持的 ACP 预设")
     const os = host.os
@@ -165,7 +165,7 @@ function unavailable(status: "missing" | "invalid"): WorkspaceSnapshot {
  */
 export class AcpWorkspace {
   readonly file: string
-  /** 配置目录（即工作区文件所在目录）：节点令牌哈希、WeLink 凭据密文与事务日志都按它定位。 */
+  /** 配置目录（即工作区文件所在目录）：节点令牌哈希、旧消息身份凭据密文与事务日志都按它定位。 */
   readonly configDir: string
   private marker = ""
   private snapshot = unavailable("missing")

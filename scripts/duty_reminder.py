@@ -23,6 +23,7 @@ sys.path.insert(0, str(BASE_DIR))
 
 from eabot.config import ConfigLoader, ConfigError  # noqa: E402
 from eabot.duty import get_oncall_name  # noqa: E402
+from eabot.live_config import display_bot_name  # noqa: E402
 from eabot.ws_sender import send_text_via_ws  # noqa: E402
 
 
@@ -48,9 +49,7 @@ def main() -> int:
         return 0
 
     self_sender = cfg.get("self_sender", "") or "p_ServiceManager"
-    bot_name = (cfg.get("bot_display_name")
-                or (self_sender[2:] if self_sender.startswith("p_") else self_sender)
-                or "服务经理智能团队")
+    bot_name = display_bot_name(cfg.get("bot_display_name") or self_sender.removeprefix("p_"))
     msg = build_message(bot_name)
     print(f"[{now()}] 消息: {msg}")
 

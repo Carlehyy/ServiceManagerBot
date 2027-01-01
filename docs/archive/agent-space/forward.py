@@ -1,7 +1,7 @@
 """
-WeLink → Agent Space 单向转发器
+企业消息 → Agent Space 单向转发器
 
-功能：收 WeLink 群聊/私聊消息 → POST 到 Agent Space Webhook → Agent 在云端答疑
+功能：收 企业群聊/私聊消息 → POST 到 Agent Space Webhook → Agent 在云端答疑
 不回复群、不做本地答疑、不影响 earobot.py
 
 用法：python agent_space/forward.py
@@ -30,7 +30,7 @@ CFG = json.loads((BASE_DIR / "config.json").read_text(encoding="utf-8"))
 
 WS_URL = CFG["ws_url"]
 WS_SECRET = CFG.get("ws_secret", "")
-WELINKBOT_EXE = CFG.get("welinkbot_exe", "")
+GATEWAY_EXE = CFG.get("welinkbot_exe", "")
 SELF_SENDER = CFG.get("self_sender", "")
 BOT_MENTION_NAMES = CFG.get("bot_mention_names", [])
 # 显示名：config 显式配置优先，回退 self_sender 去 p_ 前缀推导（与 earobot 同规则）。
@@ -69,23 +69,23 @@ def _ws_port_listening() -> bool:
 
 def start_welinkbot():
     if _ws_port_listening():
-        print(f"[{now()}] WS 端口已监听，WeLinkBot 已在运行，跳过启动")
+        print(f"[{now()}] WS 端口已监听，消息网关已在运行，跳过启动")
         return None
-    if not WELINKBOT_EXE or not Path(WELINKBOT_EXE).exists():
-        print(f"[{now()}] WeLinkBot.exe 未找到: {WELINKBOT_EXE}")
+    if not GATEWAY_EXE or not Path(GATEWAY_EXE).exists():
+        print(f"[{now()}] WeLinkBot.exe 未找到: {GATEWAY_EXE}")
         return None
-    print(f"[{now()}] 启动 WeLinkBot: {WELINKBOT_EXE}")
+    print(f"[{now()}] 启动消息网关: {GATEWAY_EXE}")
     try:
         proc = subprocess.Popen(
-            [WELINKBOT_EXE],
+            [GATEWAY_EXE],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL, creationflags=0x00000008,
         )
-        print(f"[{now()}] WeLinkBot 已启动 (PID={proc.pid})，等待 WS 就绪...")
+        print(f"[{now()}] 消息网关已启动 (PID={proc.pid})，等待 WS 就绪...")
         time.sleep(5)
         return proc
     except Exception as e:
-        print(f"[{now()}] WeLinkBot 启动失败: {e}")
+        print(f"[{now()}] 消息网关启动失败: {e}")
         return None
 
 
@@ -212,7 +212,7 @@ class Forwarder:
             print(f"[{now()}] WS send_action 失败: {e}")
 
     async def ws_download_file(self, um_url: str, access_code: str, filename: str) -> bytes | None:
-        """通过 WeLinkBot WS 下载文件，返回二进制内容。"""
+        """通过消息网关 WS 下载文件，返回二进制内容。"""
         print(f"[{now()}] WS 下载文件: {filename}")
         self._pending_action = asyncio.get_event_loop().create_future()
         await self.send_action("im_download_file", {
@@ -438,7 +438,7 @@ class Forwarder:
 # ── 主入口 ────────────────────────────────────────────────────
 
 async def main():
-    print(f"[{now()}] ═══ WeLink → Agent Space 单向转发器启动 ═══")
+    print(f"[{now()}] ═══ 企业消息 → Agent Space 单向转发器启动 ═══")
     print(f"[{now()}] WS: {WS_URL}")
     print(f"[{now()}] Webhook: {WEBHOOK_URL}")
     print(f"[{now()}] self_sender: {SELF_SENDER}")

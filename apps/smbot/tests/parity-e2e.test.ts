@@ -20,7 +20,7 @@ describe("编排：基础路由", () => {
     const { bot, outbox, agent } = makeBot({ reply: (p) => (p.includes("意图分类器") ? "qa" : "群答案") })
     await bot.orchestrator.safeHandle(msg({ groupId: GID, text: "今天发布 EA.30" }))
     expect(outbox.frames).toHaveLength(0)
-    await bot.orchestrator.safeHandle(msg({ groupId: GID, text: "@服务经理Bot 发布了什么" }))
+    await bot.orchestrator.safeHandle(msg({ groupId: GID, text: "@团队助手发布了什么" }))
     const reply = outbox.frames.at(-1)!
     expect(reply.action).toBe("im_send_combine_forward_message_reply")
     expect(String(reply.params.replyContent)).toContain("群答案")
@@ -31,7 +31,7 @@ describe("编排：基础路由", () => {
   it("未登记群静默；名单外私聊按游客固定提示（无 Agent、无 FAQ，不拒绝也不放开能力）", async () => {
     const { bot, outbox } = makeBot()
     // 未登记群对非管理员静默（默认 sender USER 属管理员名单，会按 t10/F3 入口旁路放行，故用游客身份验证）
-    await bot.orchestrator.safeHandle(msg({ sender: "x00000009", groupId: "999", text: "@服务经理Bot hi" }))
+    await bot.orchestrator.safeHandle(msg({ sender: "x00000009", groupId: "999", text: "@团队助手 hi" }))
     expect(outbox.frames).toHaveLength(0)
     await bot.orchestrator.safeHandle(msg({ sender: "x00000009", text: "怎么申请权限" }))
     const texts = outbox.frames.map((f) => String(f.params.text ?? f.params.replyContent ?? "")).join("\n")
@@ -88,7 +88,7 @@ describe("已下线命令：固定回复，不转模型", () => {
     expect(String(outbox.frames.at(-1)!.params.text)).toContain("定时任务功能已下线")
     await bot.orchestrator.safeHandle(msg({ sender: ADMIN, text: "回复【张三】：/监听 有人说 X 时提醒我" }))
     expect(String(outbox.frames.at(-1)!.params.text)).toContain("消息监听功能已下线")
-    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: GID, text: "@服务经理Bot /自动修复 干跑" }))
+    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: GID, text: "@团队助手 /自动修复 干跑" }))
     expect(String(outbox.frames.at(-1)!.params.replyContent)).toContain("/autofix（/自动修复）功能已下线")
     expect(agent.calls.length).toBe(0)
   })
@@ -107,7 +107,7 @@ describe("MR 检视群：免 @ 识别链接 → 表情 → 检视 → 结论表�
     await bot.orchestrator.safeHandle(msg({ groupId: MR_GID, text: "https://codehub-g.huawei.com/team/repo/merge_requests/43" }))
     expect(outbox.frames.length).toBe(n + 1)
     expect(String(outbox.frames.at(-1)!.params.replyContent)).toContain("已排队")
-    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: MR_GID, text: "@服务经理Bot 检视队列" }))
+    await bot.orchestrator.safeHandle(msg({ sender: ADMIN, groupId: MR_GID, text: "@团队助手检视队列" }))
     expect(String(outbox.frames.at(-1)!.params.replyContent)).toContain("排队中 1 个")
     release()
     await bot.mr.idle()

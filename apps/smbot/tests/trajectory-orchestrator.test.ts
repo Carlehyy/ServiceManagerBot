@@ -260,7 +260,7 @@ describe("trajectory 端到端：写入时机与早退原因", () => {
     try {
       const file = bot.records.trajectory
       await bot.orchestrator.safeHandle(msg({ sender: "z00999999", text: "你好" })) // 黑名单私聊 → denied
-      await bot.orchestrator.safeHandle(msg({ sender: GUEST, groupId: "888888888", text: "@服务经理Bot 在吗" })) // 未登记群 → silent
+      await bot.orchestrator.safeHandle(msg({ sender: GUEST, groupId: "888888888", text: "@团队助手在吗" })) // 未登记群 → silent
       await bot.orchestrator.safeHandle(msg({ sender: USER, groupId: GID, text: "今天发布 EA.30" })) // 未 @ → buffered
       await bot.orchestrator.safeHandle(msg({ sender: ADMIN, text: "同一个问题" })) // replied
       await bot.orchestrator.safeHandle(msg({ sender: ADMIN, text: "同一个问题" })) // duplicate
@@ -302,7 +302,7 @@ describe("trajectory 端到端：写入时机与早退原因", () => {
     const { bot } = mkTrajBot()
     try {
       for (let i = 0; i < 6; i++) {
-        await bot.orchestrator.safeHandle(msg({ sender: "p_agent9", groupId: GID, text: `@服务经理Bot 播报 ${i}` }))
+        await bot.orchestrator.safeHandle(msg({ sender: "p_agent9", groupId: GID, text: `@团队助手播报 ${i}` }))
       }
       const lines = trajLines(bot.records.trajectory)
       expect(lines).toHaveLength(6)

@@ -25,10 +25,10 @@
 
 ### 1.2 技术选型与实现策略
 
-1. **行为模式 = 判定链上的可配置分支，不是独立引擎**：服务经理Bot 是单进程 asyncio 消息泵，行为模块实现为 `handle_message` 入口处的「模式解析 + 分发」，两种模式共享既有设施（表情回执、路由、agent_client），不做新进程/新框架。
+1. **行为模式 = 判定链上的可配置分支，不是独立引擎**：团队助手是单进程 asyncio 消息泵，行为模块实现为 `handle_message` 入口处的「模式解析 + 分发」，两种模式共享既有设施（表情回执、路由、agent_client），不做新进程/新框架。
 2. **配置化**（沿用四层体系，全部 L1 热加载）：新增 `group_behaviors`（群→模式映射）+ `mr_review_*` 细项；schema 校验、`/config` 热生效，与现有 68 字段同机制。
 3. **检视执行复用 mr-reviewer skill**：不重复实现检视逻辑。bot 通过既有 `agent_client`（SDK 常驻会话优先，故障自动降级 `-p`——十四章机制直接受益）发起一个 `mr_review` 场景会话，prompt 指示 agent 按 mr-reviewer 流程检视指定 MR URL；**结论读取走 skill 的产物约定**（`~/.mr-reviewer/temp/mr_{repo}_{mrId}/mr_coordinator.json` 的 `risk_level` 字段），不解析聊天文本。
-4. **表情协议复用**：`send_emoji_reply`（earobot.py:2551）原样复用，仅传入不同 `emoji_id`。**表情名已实测**（2026-11-18 用户从 WeLink 直发表情抓 WS 推送）：`U+2060[收到]` / `U+2060[勾]`（√） / `U+2060[叉]`（×）——协议 `U+2060[中文名]` 对所有表情同构，**名字用中文而非符号本体**。
+4. **表情协议复用**：`send_emoji_reply`（earobot.py:2551）原样复用，仅传入不同 `emoji_id`。**表情名已实测**（2026-11-18 用户从企业消息直发表情抓 WS 推送）：`U+2060[收到]` / `U+2060[勾]`（√） / `U+2060[叉]`（×）——协议 `U+2060[中文名]` 对所有表情同构，**名字用中文而非符号本体**。
 5. **安全基线**（security-rules）：MR URL 按**白名单正则**提取（仅 codehub 域名 + `merge_requests/<数字>`，规则 6.10）；URL 作为 CLI/会话参数传递用参数列表不拼 shell（规则 6.13）；正则避免嵌套量词防 ReDoS（规则 6.15）；token 由 codehub-cli 自管、bot 不触碰凭据（规则 9.1.5/9.1.1）；日志记 URL 与工号、不记消息全文（规则 12.2/9.1.5）。
 
 ### 1.3 两个模式的动作序列
@@ -81,7 +81,7 @@
 ### 2.2 时序图（MR 链接 → 结论表情）
 
 ```
-群成员      WeLink        earobot(handle_message)      agent_client            codeagent会话           WeLinkBot WS
+群成员      企业消息        earobot(handle_message)      agent_client            codeagent会话           消息网关 WS
   │ 贴MR链接    │                  │                          │                       │                     │
   │────────────▶│────────消息推送──▶│                          │                       │                     │
   │             │                  │ 模式解析=mr_review         │                       │                     │
@@ -112,7 +112,7 @@
 | K7 | 结论映射 | 配置 `mr_review_emoji_map`（默认 `{"high": "叉", "medium": "勾", "low": "勾", "none": "勾", "fail": "叉"}`），表情名经 `U+2060[名]` 协议编码（勾/叉为实测有效名）；`fail`（检视失败）默认同 × 并另发文本说明 |
 | K8 | 概要消息 | 检视完成后发一条文本：`MR#42 检视完成：风险等级 🟡 medium（详情见 MR 评论区）`——开关 `mr_review_summary_reply`（默认 true）；文案走 `templates/behavior-formats.json`（L2） |
 | K9 | 权限 | 触发白名单 `mr_review_trigger_accounts`（默认空=群内全员可触发；配了则仅名单内工号的链接生效，规则 4.6 最小权限） |
-| K10 | WeLink 表情名（**双向实测完成**） | 2026-11-18 实测：①接收方向（用户直发表情抓 WS 推送）——`√`→`U+2060[勾]`、`×`→`U+2060[叉]`，协议同构但名字是中文；②发送方向（bot 对新鲜消息实际回表情，用户肉眼确认）——**勾/叉渲染正常**，符号本体 `U+2060[√]` PC 字体异常小、移动端不渲染（废弃）。**重要**：无效表情名同样返回 `errorCode=IM.0000`——**errorCode 不可作为有效性判据，须肉眼验证**。表情名仍配置化（`mr_review_emoji_map`），后续可热改 |
+| K10 | 企业消息表情名（**双向实测完成**） | 2026-11-18 实测：①接收方向（用户直发表情抓 WS 推送）——`√`→`U+2060[勾]`、`×`→`U+2060[叉]`，协议同构但名字是中文；②发送方向（bot 对新鲜消息实际回表情，用户肉眼确认）——**勾/叉渲染正常**，符号本体 `U+2060[√]` PC 字体异常小、移动端不渲染（废弃）。**重要**：无效表情名同样返回 `errorCode=IM.0000`——**errorCode 不可作为有效性判据，须肉眼验证**。表情名仍配置化（`mr_review_emoji_map`），后续可热改 |
 
 ### 2.4 异常场景设计
 
@@ -146,7 +146,7 @@ class MRReviewTask:               # 一次检视任务的生命周期
     mr_url, repo, mr_id, trigger_by, status    # pending/running/done/fail
     async def run(self, bot)      # agent 会话→读产物→映射→表情+概要→落盘
 
-class BehaviorDispatcher:         # handle_message 入口的模式分发（挂到 WeLinkBotSession）
+class BehaviorDispatcher:         # handle_message 入口的模式分发（挂到消息网关Session）
     @staticmethod resolve(group_id) -> BehaviorProfile
     async def handle_mr_link(self, bot, msg, mr) -> bool   # 返回 True 表示消息已被链接分支消费
 ```
@@ -158,7 +158,7 @@ class BehaviorDispatcher:         # handle_message 入口的模式分发（挂�
 类图（文字版）：
 
 ```
-WeLinkBotSession ──uses──▶ BehaviorDispatcher ──uses──▶ MRLinkExtractor(纯函数)
+消息网关Session ──uses──▶ BehaviorDispatcher ──uses──▶ MRLinkExtractor(纯函数)
         │                        │
         │                        └─owns─▶ MRReviewTask ──uses──▶ agent_client(既有)
         │                                              │
@@ -274,7 +274,7 @@ WeLinkBotSession ──uses──▶ BehaviorDispatcher ──uses──▶ MRLi
 | 3 | 12 单测 + 全量回归（226 存量） | 0.5 天 |
 | 4 | MR 群真实链路演练（贴链接→收到→检视→结论表情）+ 文档 | 0.5 天 |
 
-合计约 2 人天。风险集中点：WeLink 表情协议实测（有配置化兜底）、检视产物路径推导（repo 名从 URL 提取的边界——多级组名仓库）。
+合计约 2 人天。风险集中点：企业消息表情协议实测（有配置化兜底）、检视产物路径推导（repo 名从 URL 提取的边界——多级组名仓库）。
 
 ## 十一、实施结果（2026-11-18）
 

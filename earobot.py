@@ -1,9 +1,9 @@
-"""服务经理Bot 入口（单进程 WS 架构，T16 收敛后为启动序装配层）。
+"""团队助手入口（单进程 WS 架构，T16 收敛后为启动序装配层）。
 架构：WeLinkBot.exe(后台) ↔ WS ws://127.0.0.1:4080 ↔ 本进程（收发消息）
 业务实现全部在 eabot/ 各域模块（mr_review/intent/messaging/logsink/
 scheduler_tasks/wsbot/callback_server 等），本文件只做：配置/模板/状态
 装配 + 各域 init 注入 + main() 启动序（模块扫描→热加载 watch→残留网关
-清理→WeLinkBot 拉起→AGENT 构建→WSBot 实例化→回调服务→调度器→connect）。
+清理→启动消息网关→AGENT 构建→WSBot 实例化→回调服务→调度器→connect）。
 用法：先启动 WeLinkBot.exe（或由本脚本自动拉起），python earobot.py
 """
 import asyncio
@@ -62,17 +62,16 @@ GROUP_IDS = set(str(g) for g in CFG.get("group_ids", []) if str(g).strip())
 # WeITSM 内部白名单群：信息红线（MR/CR 等内部信息）在这些群豁免，可正常披露
 # bot↔bot 防死循环：p_ 开头公共账号在同一会话连续触发回复的轮次上限，
 # 超过后停止应答该公共账号，直到有真人（非 p_ 账号）发言重置计数
-# SOURCE_REPO / WELINKBOT_EXE / CODEAGENT_CA_CERT 在下方经 _resolve_local_path 解析（本机路径兼容）
+# SOURCE_REPO / GATEWAY_EXE / CODEAGENT_CA_CERT 在下方经 _resolve_local_path 解析（本机路径兼容）
 SELF_SENDER = CFG.get("self_sender", "")
 ADMIN_ACCT = CFG.get("admin_acct", "")  # 管理员账号：FAQ 合并等系统消息私聊发给该账号
 # 机器人显示名（回复模板/防自激共用；L1 策略层，热加载基础就绪）
 BOT_DISPLAY_NAME = CFG.get("bot_display_name") or (
-    SELF_SENDER[2:] if SELF_SENDER.startswith("p_") else SELF_SENDER) or "服务经理Bot"
+    SELF_SENDER[2:] if SELF_SENDER.startswith("p_") else SELF_SENDER) or "团队助手"
 CODEAGENT = CFG["codeagent"]
 MAX_REPLY_LEN = CFG["max_reply_len"]
 # @ 识别名兜底名单（config bot_mention_names 未配置时生效）。
-# 只保留现用名——历史名已清除：它们是群内另一 bot 实例的显示名，
-# 保留会导致 @ 它的消息被本 bot 抢答（2026-11-17 实际事故）。
+# 旧网关账号尚在使用这些提及名。实际使用的账号改名后，通过配置更新提及名单。
 BOT_MENTION_NAMES = ["服务经理Bot", "ServiceManagerBot", "服务经理", "p_ServiceManager"]
 
 # L1 热加载访问层（阶段四 4.2）：白名单/阈值/@ 名单等改为读当前快照，
@@ -121,13 +120,13 @@ LOG_SESSION_TTL = int(CFG.get("agent_log_session_ttl_sec", 600))
 # 日志包超过该大小（MB）时放宽超时并提示用户（schema 默认值=原硬编码）
 LARGE_LOG_ZIP_MB = int(CFG.get("large_log_zip_mb", 10)); LARGE_LOG_TIMEOUT = int(CFG.get("large_log_timeout_sec", 3600))
 
-# WeLink 单条消息过长会被截断（实测 4800+ 字符只剩首行），超过此长度按行分片发送
+# 企业消息的单条正文过长会被截断（实测 4800+ 字符只剩首行），超过此长度按行分片发送
 SEND_CHUNK_CHARS = int(CFG.get("send_chunk_chars", 1200))
 WS_URL = CFG.get("ws_url", "ws://127.0.0.1:4080"); WS_SECRET = CFG.get("ws_secret", "")
 from eabot.paths import resolve_local_path as _resolve_local_path  # noqa: E402  T16-E6b
 
 # WeLinkBot.exe：优先已安装副本（config），其次仓库 gateway/，再次本机 Downloads
-WELINKBOT_EXE = _resolve_local_path(
+GATEWAY_EXE = _resolve_local_path(
     CFG.get("welinkbot_exe", ""),
     [str(BASE_DIR / "gateway" / "WeLinkBot_3.0.4.0.exe"),
      str(BASE_DIR / "gateway" / "WeLinkBot_3.0.4.0-Beta.exe"),
@@ -193,7 +192,7 @@ info_redline = _logsink.info_redline
 REPLY_FORMATS = {k: v for k, v in _load_json_tpl("reply-formats.json").items() if not k.startswith("_")}
 # 十六章：行为模式交互文案（L2 热加载）
 BEHAVIOR_FORMATS = {k: v for k, v in _load_json_tpl("behavior-formats.json").items() if not k.startswith("_")}
-_FALLBACK_REPLY_TPL = "🤖【{bot}】\n{a}".format(bot=BOT_DISPLAY_NAME, a="{a}")
+_FALLBACK_REPLY_TPL = "🤖【{bot}】\n{a}".format(bot=_bot_display_name(), a="{a}")
 
 # 状态持久化（T17 迁移：核心在 eabot/state.py，此处为兼容导入 + 装配点）
 
@@ -378,12 +377,12 @@ _logsink.init(
     internal_group_ids=lambda: _internal_group_ids(),
     live=lambda key, default=None: _live(key, default),
     strip_bot_mention=_messaging.strip_bot_mention, reply_formats=REPLY_FORMATS,
-    fallback_reply_tpl=_FALLBACK_REPLY_TPL, bot_display_name=BOT_DISPLAY_NAME,
+    fallback_reply_tpl=_FALLBACK_REPLY_TPL, bot_display_name=_bot_display_name(),
     biz_files=("watchers.json", "tasks.json", "tasks_user.json", "FAQ.md"))
 
 strip_bot_mention = _messaging.strip_bot_mention; is_mentioned = _messaging.is_mentioned
 from eabot import gateway as _gateway  # noqa: E402  T18：网关生命周期（DD-005）
-_gateway.init(ws_url=WS_URL, welinkbot_exe=WELINKBOT_EXE, live=_live)
+_gateway.init(ws_url=WS_URL, welinkbot_exe=GATEWAY_EXE, live=_live)
 _cleanup_stale_gateways = _gateway._cleanup_stale_gateways; start_welinkbot = _gateway.start_welinkbot
 _query_group_history = _gateway._query_group_history
 
@@ -438,7 +437,7 @@ async def main():
     print(f"[{now()}] 默认群: {GROUP_ID}")
     from eabot.access_control import effective_group_whitelist as _eff_groups
     _gw = _eff_groups(_live("group_whitelist", ()), _live("group_ids", ()))
-    print(f"[{now()}] 群白名单: {sorted(_gw) if _gw else '（空：所有群均静默，请在后台登记服务经理相关群）'}")
+    print(f"[{now()}] 群白名单: {sorted(_gw) if _gw else '（空：所有群均静默，请在后台登记允许应答的群）'}")
     print(f"[{now()}] WS: {WS_URL}")
     print(f"[{now()}] sessions: {len(STATE.get('sessions', {}))} 个聊天会话")
     print(f"[{now()}] source_repo: {SOURCE_REPO}")

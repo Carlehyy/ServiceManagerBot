@@ -3,7 +3,7 @@
  *
  * - 只用登录 Cookie 鉴权。Cookie 存 eabot_config/smbot_w3_cookie.txt（gitignored 运行态），
  *   每次请求重读，替换文件立即生效；接口不需要 Referer，也不带任何其它凭据。
- * - 只查在职人员（dismission_flag:"N"）。返回记录只取姓名、工号、WeLink 账号与部门四项
+ * - 只查在职人员（dismission_flag:"N"）。返回记录只取姓名、工号、企业消息账号与部门四项
  *   （部门只用于界面区分同名人员），其余字段（手机号、邮箱等）一律丢弃：不落盘、不进日志、不回给调用方。
  * - 任何失败（Cookie 缺失或失效、HTTP 非 200、非 JSON、status 非 success、超时、网络错误）
  *   都抛 503 directory_unavailable，失败结果不缓存：预览与发送前逐片复核每次实时查询，检索在缓存未命中时实时查询。
@@ -127,7 +127,7 @@ export class W3EmployeeDirectory implements EmployeeDirectoryProvider {
   async search(query: unknown, allowed: (account: string) => boolean): Promise<EmployeeSearch> {
     const key = typeof query === "string" && query.length <= QUERY_MAX ? searchKey(query) : ""
     if (key.length < QUERY_MIN || key.length > QUERY_MAX) {
-      throw new PushError(400, "invalid_query", "请输入至少 2 个字符的姓名、工号或完整 WeLink 账号")
+      throw new PushError(400, "invalid_query", "请输入至少 2 个字符的姓名、工号或完整企业消息账号")
     }
     const page = await this.load(`search:${key}`, String(query).normalize("NFKC").trim(), true)
     const inScope = page.rows.filter((employee) => allowed(employee.account))
@@ -148,7 +148,7 @@ export class W3EmployeeDirectory implements EmployeeDirectoryProvider {
   }
 
   /**
-   * 批量按 WeLink 账号取姓名/部门（消息路由页展示用）。逐个账号在线查询（与 find 同一口径），
+   * 批量按企业消息账号取姓名/部门（消息路由页展示用）。逐个账号在线查询（与 find 同一口径），
    * 结果连同「查无此人」缓存 lookupTtlMs；非法账号直接按未解析返回，不发请求。
    * 目录故障（Cookie 缺失/失效、超时、非 200）整体抛 503，保留已成功的查询，不缓存失败账号，停止分派后续查询。
    * 个别账号被通讯录判为敏感词（query_rejected）只算未解析，不影响其余账号。
@@ -330,7 +330,7 @@ export class W3EmployeeDirectory implements EmployeeDirectoryProvider {
     if (status !== "success") {
       // 通讯录的敏感词拦截：问题在检索词本身，不算目录不可用（与联系人页一致，只提示敏感词）。
       if (status === "fail" && payload.error_code === "Error.001") {
-        throw new PushError(400, "query_rejected", "该检索词被通讯录判定为敏感词，无法检索，请换用工号或完整 WeLink 账号")
+        throw new PushError(400, "query_rejected", "该检索词被通讯录判定为敏感词，无法检索，请换用工号或完整企业消息账号")
       }
       const message = typeof payload.message === "string" ? payload.message : ""
       const auth = status === "401" || /login|登录/i.test(message)

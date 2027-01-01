@@ -1,5 +1,5 @@
 /**
- * WeLink 凭据密文存储：AES-256-GCM、AAD 绑定归属与助手、主密钥来源、文档严格解析。
+ * 旧消息身份凭据密文存储：AES-256-GCM、AAD 绑定归属与助手、主密钥来源、文档严格解析。
  * 全部用合成凭据与临时目录；不读取、不打印任何真实密钥或凭据。
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
@@ -7,8 +7,8 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import {
-  ACP_SECRETS_FILE, ACP_SECRETS_KEY_FILE, AcpSecretStore, AcpSecretError, emptySecretDocument, hasWelinkIdentity,
-  parseSecretDocument, serializeSecretDocument, validateWelinkIdentity, withoutWelinkIdentities, type KeyProtector,
+  ACP_SECRETS_FILE, ACP_SECRETS_KEY_FILE, AcpSecretStore, AcpSecretError, emptySecretDocument, hasMessageIdentity,
+  parseSecretDocument, serializeSecretDocument, validateMessageIdentity, withoutMessageIdentities, type KeyProtector,
 } from "../src/agent/acp/secrets.js"
 import { commitWorkspace } from "../src/agent/acp/workspace-commit.js"
 import { WORKSPACE_MAX_BYTES } from "../src/agent/acp/workspace.js"
@@ -41,10 +41,10 @@ function fixture(options: ConstructorParameters<typeof AcpSecretStore>[1] = { ke
 
 describe("凭据校验", () => {
   it("AK 与 SK 必须成对、可打印 ASCII、各 1 到 256 位，不允许夹带其它字段", () => {
-    expect(validateWelinkIdentity(IDENTITY)).toEqual(IDENTITY)
-    expect(validateWelinkIdentity({ ak: "a".repeat(256), sk: "b".repeat(256) }).ak).toHaveLength(256)
+    expect(validateMessageIdentity(IDENTITY)).toEqual(IDENTITY)
+    expect(validateMessageIdentity({ ak: "a".repeat(256), sk: "b".repeat(256) }).ak).toHaveLength(256)
     for (const bad of [null, "x", {}, { ak: "a" }, { ak: "", sk: "b" }, { ak: "a", sk: "b", extra: 1 }, { ak: "a", sk: "带中文" }, { ak: "a\n", sk: "b" }, { ak: "a".repeat(257), sk: "b" }]) {
-      expect(() => validateWelinkIdentity(bad)).toThrow(AcpSecretError)
+      expect(() => validateMessageIdentity(bad)).toThrow(AcpSecretError)
     }
   })
 })
@@ -89,13 +89,13 @@ describe("加解密与 AAD 绑定", () => {
     expect(() => otherKey.reveal(doc, 1, "helper")).toThrow("acp_secret_undecryptable")
   })
 
-  it("hasWelinkIdentity 只看记录与归属，不解密；withoutWelinkIdentities 返回新文档", () => {
+  it("hasMessageIdentity 只看记录与归属，不解密；withoutMessageIdentities 返回新文档", () => {
     const { store } = fixture()
     const doc = store.put(emptySecretDocument(), 1, "helper", IDENTITY)
-    expect(hasWelinkIdentity(doc, 1, "helper")).toBe(true)
-    expect(hasWelinkIdentity(doc, 2, "helper")).toBe(false)
-    expect(hasWelinkIdentity(doc, 1, "missing")).toBe(false)
-    const removed = withoutWelinkIdentities(doc, ["helper"])
+    expect(hasMessageIdentity(doc, 1, "helper")).toBe(true)
+    expect(hasMessageIdentity(doc, 2, "helper")).toBe(false)
+    expect(hasMessageIdentity(doc, 1, "missing")).toBe(false)
+    const removed = withoutMessageIdentities(doc, ["helper"])
     expect(removed.records).toEqual({})
     expect(doc.records.helper).toBeDefined()
   })

@@ -11,7 +11,7 @@
 | 原 Web「手动派发」 | 已下线 | 角色界面与对应卡片已移除，不再提供 Web 操作入口 |
 | MCP `send_message` | Agent / MCP 客户端 | 用后台账号签发的 MCP 令牌调用 `/mcp` |
 
-MCP `send_message` 只能做一件事：**以某个 WeLink 工号的身份，给该工号有权主动推送的同事发一条私聊**。
+MCP `send_message` 只能做一件事：**以某个企业消息账号的身份，给该工号有权主动推送的同事发一条私聊**。
 
 - 没有「发给任何人」：收件人必须在生效的人员名单里，且在发起工号的角色推送范围内。
 - 没有邮件、群发、群消息。
@@ -113,8 +113,8 @@ MCP `send_message` 只能做一件事：**以某个 WeLink 工号的身份，给
 | `GET /mcp`、`DELETE /mcp` 返回 405 | 本服务无状态、不开 SSE 流 | 只用 `POST`，每个请求一条 JSON-RPC 消息 |
 | `isError` + `actor_not_allowed` | 后台账号没绑工号 | 请机主经 `PUT /api/admin/access-policy` 的 `adminBindings` 绑定工号 |
 | `isError` + `push_not_allowed` / `recipient_out_of_scope` | 角色没开即时派发，或收件人不在范围里 | 由机主经 `PUT /api/admin/access-policy` 或修改配置开启即时派发 / 调整推送范围，保存策略 |
-| `isError` + `recipient_not_allowed` | 收件人未列名或被拉黑 | 请机主核对 WeLink 入站策略 |
-| `isError` + `send_failed` | 服务经理智能团队 没连上 WeLink 网关，或网关拒收 | 检查网关 4080 与进程日志 |
+| `isError` + `recipient_not_allowed` | 收件人未列名或被拉黑 | 请机主核对 消息入站策略 |
+| `isError` + `send_failed` | 团队助手没连上消息网关，或网关拒收 | 检查网关 4080 与进程日志 |
 | `isError` + `rate_limited` | 触发限流 | 稍后重试 |
 
 服务端是**无状态**的 Streamable HTTP：不分配会话、不提供服务器推送，`initialize` 之后发 `notifications/initialized`（回 202）即可调用工具。

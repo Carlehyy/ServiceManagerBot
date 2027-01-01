@@ -1,8 +1,8 @@
 {
-  "name": "service-manager-bot",
+  "name": "smbot",
   "version": "1.0.0-rc.4",
   "private": true,
-  "description": "服务经理智能团队：WeLink 团队机器人（TypeScript 正式运行形态；Python 版保留作回退）",
+  "description": "企业智能协作平台，包含超级助理、数字员工和团队协作",
   "author": "胡溢洋 <h00914276>",
   "license": "UNLICENSED",
   "type": "module",

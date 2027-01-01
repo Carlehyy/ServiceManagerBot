@@ -35,7 +35,7 @@ function sender(
       {
         name,
         effect: "write",
-        description: "用本人的小鲁班连接发送 WeLink 消息。recipient 为收件人工号，省略时发给本人，text 为完整正文。",
+        description: "用本人的小鲁班连接发送企业消息。recipient 为收件人工号，省略时发给本人，text 为完整正文。",
         parameters: { ...z.toJSONSchema(schema), type: "object" },
         propose(args, prior, original) {
           if (prior.length) throw new TurnError("请一次发送一条小鲁班消息。")
@@ -56,10 +56,10 @@ function sender(
       const result = await plugins.xiao.sendConfirmed(member, generation, step.binding, text, recipient)
       checkpoint(0, result.outcome === "accepted" || result.outcome === "rejected" ? result.outcome : "uncertain")
       return result.outcome === "accepted"
-        ? "小鲁班已受理，请在 WeLink 核对收件。"
+        ? "小鲁班已受理，请在企业消息客户端核对收件。"
         : result.outcome === "rejected"
           ? "小鲁班未受理，请检查连接。"
-          : "发送结果待核实，请先在 WeLink 核对，不要重复发送。"
+          : "发送结果待核实，请先在企业消息客户端核对，不要重复发送。"
     },
   }
 }

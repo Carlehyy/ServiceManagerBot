@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs"
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import { z } from "zod"
+import { displayTeamName } from "../branding.js"
 import { atomicWriteJson } from "../config/loader.js"
 import { dataMode, runtimeDataPath } from "../paths.js"
 import { isAdminUser, isSameOriginRequest } from "./auth.js"
@@ -16,6 +17,10 @@ function read(file: string, stat = statSync(file, { throwIfNoEntry: false })): T
   if (!stat) return { revision: 0, name: DEFAULT_TEAM_NAME, map: null }
   if (stat.size > FILE_BYTES) throw new Error("team settings too large")
   return settingsSchema.parse(JSON.parse(readFileSync(file, "utf8")))
+}
+
+function settingsView(settings: TeamSettings): TeamSettings {
+  return { ...settings, name: displayTeamName(settings.name) }
 }
 
 function guard(req: FastifyRequest, reply: FastifyReply, admin: boolean) {
@@ -36,7 +41,7 @@ export function registerTeamRoutes(app: FastifyInstance, deps: AdminDeps) {
       const stat = statSync(file, { throwIfNoEntry: false })
       if (!stat) return { name: DEFAULT_TEAM_NAME }
       const stamp = [stat.ino, stat.ctimeMs, stat.mtimeMs, stat.size].join("-")
-      if (branding?.stamp !== stamp) branding = { stamp, name: read(file, stat).name }
+      if (branding?.stamp !== stamp) branding = { stamp, name: displayTeamName(read(file, stat).name) }
       return { name: branding.name }
     } catch { return unavailable(reply) }
   })
@@ -49,7 +54,7 @@ export function registerTeamRoutes(app: FastifyInstance, deps: AdminDeps) {
   app.get("/api/admin/team", async (req, reply) => {
     guard(req, reply, true)
     if (reply.sent) return
-    try { return read(file) }
+    try { return settingsView(read(file)) }
     catch { return unavailable(reply) }
   })
   app.patch("/api/admin/team", { bodyLimit: MAP_BYTES + 1024 }, async (req, reply) => {
@@ -68,7 +73,7 @@ export function registerTeamRoutes(app: FastifyInstance, deps: AdminDeps) {
       branding = undefined
       recordAdminAudit({ baseDir: deps.baseDir, operator: req.authUser!.username, category: "名单与策略",
         action: "name" in result.data ? "team-name-update" : "team-map-publish", target: String(next.revision) })
-      return next
+      return settingsView(next)
     } catch { return unavailable(reply) }
   })
 }

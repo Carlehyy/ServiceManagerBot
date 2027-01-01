@@ -39,7 +39,7 @@
 - **划分原则**：模块域 = intent routing / behavior / session+ws_sender / mr-review[service/protection/resume/digest]+faq / 支撑域（config、errors、validators、duty、paths、template、prompts、gateway）/ entry。ch35 补检扫描与网关清理归入 mr-review 的 **resume 子模块**与 **gateway 生命周期管理**（`_classify_resume_scan` 纯函数可直接迁移）。
 - **分解方式**：渐进式分层重构——先收敛入口职责到编排层，再按模块域逐个搬迁；每步行为不变、337 单测全绿后再进行下一步。
 - **协调机制**：`RuntimeContext` 依赖注入（业务域通过 context 获取 STATE/config/sender 等能力，不直接 import earobot 全局符号）；`CFG` 全局变量保留过渡兼容并标注"禁新引用"（现有 `_live()` 读配置路径逐步迁移到 context）；`STATE` 跨线程访问收敛为 context 内受控访问点（消除时序竞争面）。
-- **技术栈**：纯 Python 标准库 + 既有 SDK（welink WS 网关、codehub CLI、codeagent SDK），不引入新框架/组件/数据库/前端/新外部 API。
+- **技术栈**：纯 Python 标准库 + 既有 SDK（企业消息 WS 网关、codehub CLI、codeagent SDK），不引入新框架/组件/数据库/前端/新外部 API。
 
 **ADDED（架构原则，可验证化）**：
 
@@ -133,7 +133,7 @@
 
 ##### DD-001 6.1.6 集成设计
 
-不涉及新增集成；被检对象涉及既有 WeLinkBot 网关（WS 4080 / HTTP 4084）、CodeHub、codeagent SDK，均为只读观察。
+不涉及新增集成；被检对象涉及既有消息网关（WS 4080 / HTTP 4084）、CodeHub、codeagent SDK，均为只读观察。
 
 ##### DD-001 6.1.7 日志设计
 
@@ -263,7 +263,7 @@ classDiagram
 
 ##### DD-003 6.1.6 集成设计
 
-- 集成点：WeLinkBot HTTP 4084 `im_query_history_message`（鉴权 `X-Api-Secret`，取 `_live("welinkbot_config")` 指向文件的 `robot_api_key`）；本地 `RECORDS_DIR/chat.jsonl`；`STATE` 落盘文件。
+- 集成点：消息网关 HTTP 4084 `im_query_history_message`（鉴权 `X-Api-Secret`，取 `_live("welinkbot_config")` 指向文件的 `robot_api_key`）；本地 `RECORDS_DIR/chat.jsonl`；`STATE` 落盘文件。
 - 故障应对：见 6.1.1 三级降级；`_resume_interrupted` 自身异常仅打印（L5201 同款策略）。
 
 ##### DD-003 6.1.7 日志设计
@@ -310,7 +310,7 @@ classDiagram
 
 ##### DD-004 6.1.6 集成设计
 
-集成点（CodeHub CLI、codeagent、WeLink 发送）故障应对策略维持现状（各步骤 try/except + `_step` 重试，L3085）。
+集成点（CodeHub CLI、codeagent、企业消息发送）故障应对策略维持现状（各步骤 try/except + `_step` 重试，L3085）。
 
 ##### DD-004 6.1.7 日志设计
 
@@ -324,7 +324,7 @@ classDiagram
 
 **关联UC**: UC001（检查对象）、UC002（迁移）
 
-`eabot/gateway.py` 聚合：`start_welinkbot`（L2796，端口已监听跳过/未配置假设手动启动/`DETACHED_PROCESS` 启动+5s 等待）、`_ws_port_listening`（L2707，从 `WS_URL` 正则解析 host/port 探测）、`_cleanup_stale_gateways`（L2725，规则不变：仅 Windows、仅杀同名 `WeLinkBot_3.0.4.0.exe` 且非 4080 端口 owner 的 PID、任一解析失败打印不阻塞）、`_query_group_history`（L1192）。依赖仅支撑域（config 读 welinkbot_config 路径）。风险点固化：镜像名硬编码 `WeLinkBot_3.0.4.0.exe`（L2734）——作为配置一致性排查候选项（与 welinkbot 实际版本演进的漂移风险），在 UC003 排查中评估是否改为从 `WELINKBOT_EXE` 推导，评估未定前不动。
+`eabot/gateway.py` 聚合：`start_welinkbot`（L2796，端口已监听跳过/未配置假设手动启动/`DETACHED_PROCESS` 启动+5s 等待）、`_ws_port_listening`（L2707，从 `WS_URL` 正则解析 host/port 探测）、`_cleanup_stale_gateways`（L2725，规则不变：仅 Windows、仅杀同名 `WeLinkBot_3.0.4.0.exe` 且非 4080 端口 owner 的 PID、任一解析失败打印不阻塞）、`_query_group_history`（L1192）。依赖仅支撑域（config 读 welinkbot_config 路径）。风险点固化：镜像名硬编码 `WeLinkBot_3.0.4.0.exe`（L2734）——作为配置一致性排查候选项（与 welinkbot 实际版本演进的漂移风险），在 UC003 排查中评估是否改为从 `GATEWAY_EXE` 推导，评估未定前不动。
 
 ##### DD-005 6.1.2 类设计
 
@@ -465,7 +465,7 @@ classDiagram
 
 - 新业务功能、新用户可见行为、新配置项（ch35 的 5 个配置键语义/默认值/开关行为不变）
 - ch 系列业务规则本身的重构（只调结构不改规则：检视规则、回复保护规则、摘要口径均不动）
-- 数据库/前端/部署架构变更；welink CLI、CodeHub 平台等外部系统组件
+- 数据库/前端/部署架构变更；企业消息 CLI、CodeHub 平台等外部系统组件
 - FAQ_review.json 工作区修改与 openspec/ 目录处置
 - `WeLinkBot_3.0.4.0.exe` 镜像名硬编码改配置化（仅评估记录，未拍板不动）
 - chat.jsonl 大文件早停优化（仅排查候选，确认无风险后另行实施）

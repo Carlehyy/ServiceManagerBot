@@ -69,8 +69,8 @@ function makeStrictBot(o: {
   const baseDir = o.baseDir ?? mkdtempSync(path.join(os.tmpdir(), "smbot-strict-"))
   mkdirSync(path.join(baseDir, "eabot_config"), { recursive: true })
   const config: Record<string, unknown> = {
-    bot_display_name: "服务经理Bot",
-    bot_mention_names: ["服务经理Bot"],
+    bot_display_name: "团队助手",
+    bot_mention_names: ["团队助手"],
     self_sender: "p_smbot",
     group_whitelist: [GID],
     enable_intent_router: true,
@@ -151,7 +151,7 @@ describe("严格轨：策略未启用与空策略", () => {
 describe("严格轨：群消息可证 @（fail closed）与旧群名单失效", () => {
   it("群消息无可证 @（文本手打 @名字 不算证据）：静默零外发", async () => {
     const { bot, outbox } = makeStrictBot()
-    bot.orchestrator.receive(msg({ groupId: GID, text: "@服务经理Bot 你好" }))
+    bot.orchestrator.receive(msg({ groupId: GID, text: "@团队助手你好" }))
     await pump(bot)
     expect(outbox.frames.length).toBe(0)
     bot.close()
@@ -159,7 +159,7 @@ describe("严格轨：群消息可证 @（fail closed）与旧群名单失效", 
 
   it("@全体（含混合）：静默零外发", async () => {
     const { bot, outbox } = makeStrictBot()
-    bot.orchestrator.receive(msg({ groupId: GID, text: "@所有人 服务经理Bot 帮大家看下" }))
+    bot.orchestrator.receive(msg({ groupId: GID, text: "@所有人团队助手帮大家看下" }))
     await pump(bot)
     expect(outbox.frames.length).toBe(0)
     bot.close()
@@ -175,7 +175,7 @@ describe("严格轨：群消息可证 @（fail closed）与旧群名单失效", 
 
   it("自身回显：不响应、零外发", async () => {
     const { bot, outbox } = makeStrictBot()
-    bot.orchestrator.receive(msg({ sender: "p_smbot", groupId: GID, text: "🤖【服务经理Bot】已回复" }))
+    bot.orchestrator.receive(msg({ sender: "p_smbot", groupId: GID, text: "🤖【团队助手】已回复" }))
     await pump(bot)
     expect(outbox.frames.length).toBe(0)
     bot.close()
@@ -190,7 +190,7 @@ describe("严格轨：群消息可证 @（fail closed）与旧群名单失效", 
         group_member_blacklist: { [GID]: [ADMIN] },
       },
     })
-    bot.orchestrator.receive(msg({ groupId: GID, text: "@服务经理Bot 群内测试", mention: atBot() }))
+    bot.orchestrator.receive(msg({ groupId: GID, text: "@团队助手群内测试", mention: atBot() }))
     await pump(bot)
     const quotes = outbox.frames.filter((f) => f.action === "im_send_combine_forward_message_reply")
     expect(quotes.length).toBeGreaterThan(0)
@@ -206,7 +206,7 @@ describe("严格轨：群消息可证 @（fail closed）与旧群名单失效", 
 
   it("群聊与私聊同一份策略黑名单：被拉黑的人在群里 @ 机器人同样静默、零外发、不入会话", async () => {
     const { bot, outbox, agent } = makeStrictBot({ policy: buildPolicy(DEFAULT_PEOPLE, { blocked: [ADMIN] }) })
-    bot.orchestrator.receive(msg({ groupId: GID, text: "@服务经理Bot 群内测试", mention: atBot() }))
+    bot.orchestrator.receive(msg({ groupId: GID, text: "@团队助手群内测试", mention: atBot() }))
     await pump(bot)
     expect(outbox.frames).toHaveLength(0)
     expect(agent.calls).toHaveLength(0)
@@ -220,7 +220,7 @@ describe("严格轨：群消息可证 @（fail closed）与旧群名单失效", 
 
   it("名单外工号在群里 @ 机器人：只回一次固定提示（引用到本群），不拉起模型、不入会话；私聊同口径", async () => {
     const { bot, outbox, agent } = makeStrictBot()
-    const anchor = msg({ sender: UNKNOWN, groupId: GID, text: "@服务经理Bot 帮我看下工单", mention: atBot() })
+    const anchor = msg({ sender: UNKNOWN, groupId: GID, text: "@团队助手帮我看下工单", mention: atBot() })
     bot.orchestrator.receive(anchor)
     await pump(bot)
     // 固定提示走固定原路回复：恰好一帧群引用（无表情回执、无其它外发），锚定触发的那条消息
@@ -247,7 +247,7 @@ describe("严格轨：群消息可证 @（fail closed）与旧群名单失效", 
 
   it("合成可信 @ 证据：正常按群引用回复，且 @ 名不进问题文本", async () => {
     const { bot, outbox, agent } = makeStrictBot()
-    bot.orchestrator.receive(msg({ groupId: GID, text: "@服务经理Bot 查一下工单", mention: atBot() }))
+    bot.orchestrator.receive(msg({ groupId: GID, text: "@团队助手查一下工单", mention: atBot() }))
     await pump(bot)
     const quotes = bot ? outbox.frames.filter((f) => f.action === "im_send_combine_forward_message_reply") : []
     expect(quotes.length).toBeGreaterThan(0)
@@ -255,13 +255,13 @@ describe("严格轨：群消息可证 @（fail closed）与旧群名单失效", 
     expect(String(quotes[0]!.params.replyContent)).toContain("默认回答")
     const chats = agent.calls.filter((c) => !c.once)
     expect(chats.some((c) => c.prompt.includes("查一下工单"))).toBe(true)
-    expect(chats.some((c) => c.prompt.includes("@服务经理Bot"))).toBe(false)
+    expect(chats.some((c) => c.prompt.includes("@团队助手"))).toBe(false)
     bot.close()
   })
 
   it("mr_review 群的 MR 自动触发在严格轨关闭：链接消息按正常问答处理", async () => {
     const { bot, outbox } = makeStrictBot({ config: { group_behaviors: { [GID]: "mr_review" } } })
-    bot.orchestrator.receive(msg({ groupId: GID, text: "@服务经理Bot https://codehub.example/mr/123", mention: atBot() }))
+    bot.orchestrator.receive(msg({ groupId: GID, text: "@团队助手 https://codehub.example/mr/123", mention: atBot() }))
     await pump(bot)
     const t = texts({ outbox })
     expect(t.some((x) => x.includes("默认回答"))).toBe(true)
@@ -520,7 +520,7 @@ describe("严格轨：最终授权逐片校验（guard）", () => {
 
   it("合并等待期内策略黑名单收紧：群消息出队复核静默，零外发、不入会话", async () => {
     const { bot, outbox, configPath, config } = makeStrictBot()
-    bot.orchestrator.receive(msg({ groupId: GID, text: "@服务经理Bot 查一下工单", mention: atBot() }))
+    bot.orchestrator.receive(msg({ groupId: GID, text: "@团队助手查一下工单", mention: atBot() }))
     // 合并批等待期内（batchDebounce 20ms）在策略黑名单里拉黑发送人：出队复核默认拒
     writeFileSync(configPath, JSON.stringify({ ...config, access_policy: buildPolicy(DEFAULT_PEOPLE, { blocked: [ADMIN] }) }), "utf8")
     await pump(bot)
@@ -544,7 +544,7 @@ describe("严格轨：最终授权逐片校验（guard）", () => {
         return "默认回答"
       },
     })
-    const p1 = bot.orchestrator.safeHandle(msg({ groupId: GID, text: "@服务经理Bot 慢问题", mention: atBot() }))
+    const p1 = bot.orchestrator.safeHandle(msg({ groupId: GID, text: "@团队助手慢问题", mention: atBot() }))
     for (let i = 0; i < 100 && !started; i++) await sleep(10)
     // 处理中在策略黑名单里拉黑发送人：回信前复核静默
     writeFileSync(configPath, JSON.stringify({ ...config, access_policy: buildPolicy(DEFAULT_PEOPLE, { blocked: [ADMIN] }) }), "utf8")
@@ -703,9 +703,9 @@ describe("严格轨：在跑回合追加消息的回复锚点", () => {
         return "合并后的答案"
       },
     })
-    const p1 = bot.orchestrator.safeHandle(msg({ groupId: GID, text: "@服务经理Bot 问题甲", msgId: "anchor-old", mention: atBot() }))
+    const p1 = bot.orchestrator.safeHandle(msg({ groupId: GID, text: "@团队助手问题甲", msgId: "anchor-old", mention: atBot() }))
     for (let i = 0; i < 100 && answering === 0; i++) await sleep(10)
-    const p2 = bot.orchestrator.safeHandle(msg({ groupId: GID, text: "@服务经理Bot 追加乙", msgId: "anchor-new", mention: atBot() }))
+    const p2 = bot.orchestrator.safeHandle(msg({ groupId: GID, text: "@团队助手追加乙", msgId: "anchor-new", mention: atBot() }))
     await p2
     release()
     await p1
@@ -730,9 +730,9 @@ describe("严格轨：在跑回合追加消息的回复锚点", () => {
       if (!started) { started = true; await gate; return true } // 首条 FAQ 回复挂起（不外发）
       return origReply(isPrivate, receiverId, msgId, text, guard)
     }
-    const p1 = bot.orchestrator.safeHandle(msg({ sender: GUEST, groupId: GID, text: "@服务经理Bot 问题A", msgId: "faq-old", mention: atBot() }))
+    const p1 = bot.orchestrator.safeHandle(msg({ sender: GUEST, groupId: GID, text: "@团队助手问题A", msgId: "faq-old", mention: atBot() }))
     for (let i = 0; i < 100 && !started; i++) await sleep(10)
-    const p2 = bot.orchestrator.safeHandle(msg({ sender: GUEST, groupId: GID, text: "@服务经理Bot 追加B", msgId: "faq-new", mention: atBot() }))
+    const p2 = bot.orchestrator.safeHandle(msg({ sender: GUEST, groupId: GID, text: "@团队助手追加B", msgId: "faq-new", mention: atBot() }))
     await p2
     release()
     await p1

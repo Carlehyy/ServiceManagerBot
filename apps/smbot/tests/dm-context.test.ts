@@ -14,7 +14,7 @@ describe("私聊：同一人的上下文与会话", () => {
     const { bot, agent } = makeBot({
       reply: (p) => {
         if (p.includes("意图分类器")) return "qa"
-        if (p.includes("请使用 chitchat skill")) return "你好呀，我是服务经理Bot"
+        if (p.includes("请使用 chitchat skill")) return "你好呀，我是团队助手"
         return "你先问了「你好」，然后问了「我刚才给你发了哪些消息呢」"
       },
     })
@@ -22,13 +22,13 @@ describe("私聊：同一人的上下文与会话", () => {
     await say(bot, "我刚才给你发了哪些消息呢")
     const router = agent.calls.filter((c) => c.once && c.prompt.includes("意图分类器")).at(-1)!
     expect(router.prompt).toContain("你好")
-    expect(router.prompt).toContain("我是服务经理Bot") // 机器人上一轮的回复也在
+    expect(router.prompt).toContain("我是团队助手") // 机器人上一轮的回复也在
     expect(router.prompt.split("我刚才给你发了哪些消息呢").length - 1).toBe(1) // 当前这条不重复进上下文
     const chat = agent.calls.filter((c) => !c.once)
     const chitchat = chat.find((c) => c.prompt.includes("请使用 chitchat skill"))!
     const qa = chat.find((c) => c.prompt.includes("私聊中有这么一个问题"))!
     expect(qa.prompt).toContain("私聊最近记录")
-    expect(qa.prompt).toContain("你好呀，我是服务经理Bot")
+    expect(qa.prompt).toContain("你好呀，我是团队助手")
     expect(qa.chatKey).toBe(chitchat.chatKey) // A：同一个会话
     expect(qa.chatKey).toContain("dm_z00100001")
     bot.close()
@@ -37,8 +37,8 @@ describe("私聊：同一人的上下文与会话", () => {
   it("群聊的闲聊仍是独立会话，且不带私聊历史", async () => {
     const { bot, agent } = makeBot({ reply: (p) => (p.includes("意图分类器") ? "qa" : "好的") })
     await say(bot, "你好", USER) // 私聊先留一条
-    await say(bot, "@服务经理Bot 你好", USER, GID)
-    await say(bot, "@服务经理Bot 怎么申请权限", USER, GID)
+    await say(bot, "@团队助手你好", USER, GID)
+    await say(bot, "@团队助手怎么申请权限", USER, GID)
     const chat = agent.calls.filter((c) => !c.once)
     const groupChitchat = chat.find((c) => c.chatKey.startsWith("chitchat|group_"))
     const groupQa = chat.find((c) => c.chatKey.startsWith("chat|group_"))
@@ -80,7 +80,7 @@ describe("ACP 答疑提示词", () => {
 
 describe("出站兜底过滤接入编排", () => {
   it("答疑回复里的路径与权限拒绝字样不会发给用户", async () => {
-    const leaked = "无法读取 FAQ 知识库文件（路径 D:\\h00914276\\个人项目\\ServiceManagerBot\\data\\FAQ.md 超出当前工作目录权限，读取被策略拒绝）。\n结论：请在登录页点击忘记密码。"
+    const leaked = "无法读取 FAQ 知识库文件（路径 D:\\h00914276\\个人项目\\SandboxBot\\data\\FAQ.md 超出当前工作目录权限，读取被策略拒绝）。\n结论：请在登录页点击忘记密码。"
     const { bot, outbox } = makeBot({ reply: (p) => (p.includes("意图分类器") ? "qa" : leaked) })
     await say(bot, "怎么重置密码")
     const all = sentTexts(outbox).join("\n")

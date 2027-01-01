@@ -9,6 +9,7 @@ from eabot import behavior as _behavior
 
 _LIVE = None                # 闭包：调用时读 earobot._live（测试可 patch）
 _BOT_DISPLAY_NAME = ""
+_LEGACY_BOT_NAMES = ("服务经理Bot", "服务经理智能团队", "ServiceManagerBot", "ServiceManager")
 _ADMIN_ACCT = ""
 _MAX_REPLY_LEN = 6000
 _BOT_MENTION_NAMES: list = []
@@ -56,9 +57,13 @@ def mr_review_group_ids() -> list:
     return sorted(ids)
 
 
+def display_bot_name(value) -> str:
+    name = str(value or "").strip()
+    return "团队助手" if not name or name in _LEGACY_BOT_NAMES else name
+
+
 def bot_display_name() -> str:
-    v = _LIVE("bot_display_name", "")
-    return v or _BOT_DISPLAY_NAME
+    return display_bot_name(_LIVE("bot_display_name", "") or _BOT_DISPLAY_NAME)
 
 
 def admin_acct() -> str:

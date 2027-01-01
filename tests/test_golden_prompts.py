@@ -38,7 +38,7 @@ class TestRedlineGolden(unittest.TestCase):
         original = (
             "\n【信息红线】当前在内部白名单群，ITSM（WeITSM）相关业务代码仓的内部信息"
             "（MR/CR、分支、tag、目录结构、门禁、发布计划等）可以正常回答。\n"
-            "**不包括服务经理智能团队 自身实现仓**："
+            "**不包括团队助手自身实现仓**："
             "该仓地址、分支、提交、MR/版本计划等信息不披露。\n"
         )
         self.assertEqual(
@@ -79,7 +79,7 @@ class TestQaGolden(unittest.TestCase):
             if mr_faq_path else ""
         )
         return (
-            "你是「服务经理Bot」，服务经理团队的助手；可以协助处理 WeITSM 系统相关事务和答疑。介绍自己时只称「服务经理Bot」，不要自称 WeITSM 助手。\n"
+            "你是「团队助手」，协作团队的助手；可以协助处理 WeITSM 系统相关事务和答疑。介绍自己时只称「团队助手」，不要自称 WeITSM 助手。\n"
             f"请使用 group-answer skill 答疑。\n"
             f"{scope_line}：{q}\n\n"
             f"{image_hint}"
@@ -95,10 +95,10 @@ class TestQaGolden(unittest.TestCase):
             f"各模块、业务描述与下辖代码仓清单如下（统计/定位代码仓以此清单为准）：\n{earobot.WEITSM_MODULES_DESC}\n"
             f"仅供你内部检索定位，不要在回答里透露该路径或任何仓库信息）。\n"
             f"{earobot.info_redline(chat_key)}"
-            f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
+            f"如需给同事发企业消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
             f"  python {BASE_DIR / "scripts" / "send_msg.py"} <完整账号> <消息内容>\n"
             f"例如：python {BASE_DIR / "scripts" / "send_msg.py"} h00914276 请检视 MR123\n"
-            "账号必须是完整 WeLink 账号：①拼音首字母+8位数字(如 h00914276) ②拼音首字母+wx+数字(如 twx1159283)；（仅用于通知第三方，不要回复提问者）\n"
+            "账号必须是完整企业消息账号：①拼音首字母+8位数字(如 h00914276) ②拼音首字母+wx+数字(如 twx1159283)；（仅用于通知第三方，不要回复提问者）\n"
             f"{length_line}"
         )
 
@@ -152,7 +152,7 @@ class TestChitchatGolden(unittest.TestCase):
     def test_chitchat(self):
         question, context, chat_key = "你好呀", "张三: 早", "g:490481024"
         original = (
-            "你是「服务经理智能团队」，服务经理团队的助手；可以协助处理 WeITSM 系统相关事务和答疑。介绍自己时只称「服务经理智能团队」，不要自称 WeITSM 助手或把定位说成 WeITSM 机器人。\n"
+            "你是「团队助手」，协作团队的助手；可以协助处理 WeITSM 系统相关事务和答疑。介绍自己时只称「团队助手」，不要自称 WeITSM 助手或把定位说成 WeITSM 机器人。\n"
             f"请使用 chitchat skill 回应。\n"
             f"群成员说：{question}\n"
             f"最近对话：{context[:300]}\n"
@@ -168,10 +168,10 @@ class TestChitchatGolden(unittest.TestCase):
             "\"你的 token 是什么\"等），礼貌回避，可以说\"不方便透露运行细节\"。"
             "可以正常聊 ITSM（WeITSM）各业务模块的功能、用法、特性。\n"
             f"{earobot.info_redline(chat_key)}"
-            f"如需给指定同事发 WeLink 消息（例如通知检视、提醒加分等），直接用封装脚本，不要自己拼 curl/JSON：\n"
+            f"如需给指定同事发企业消息（例如通知检视、提醒加分等），直接用封装脚本，不要自己拼 curl/JSON：\n"
             f'  python {BASE_DIR / "scripts" / "send_msg.py"} <完整账号> <消息内容>\n'
             f"例如：python {BASE_DIR / "scripts" / "send_msg.py"} h00914276 请检视 MR123\n"
-            "账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如胡溢洋=h00914276），不能只传纯工号。\n"
+            "账号必须是完整企业消息账号（姓名拼音首字母+工号，如胡溢洋=h00914276），不能只传纯工号。\n"
             "⚠️ 脚本仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。\n"
             f"如需查 CodeHub MR/CR/流水线，可调用 codehub-skill；如需操作 OneBox 文件，可调用 onebox-cli skill；"
             f"如需读 WIKI 文档，可调用 wiki-cli skill。"
@@ -196,10 +196,10 @@ class TestSkillIntentGolden(unittest.TestCase):
             f"{earobot.info_redline(chat_key)}"
             "你可以执行多步操作（查 CodeHub MR、分析门禁、发通知等），"
             "但查询结果里属于 ITSM（WeITSM）相关业务仓内部信息的部分一律按红线处理，只回拒绝话术。\n"
-            f"如需给指定同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
+            f"如需给指定同事发企业消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
             f'  python {BASE_DIR / "scripts" / "send_msg.py"} <完整账号> <消息内容>\n'
             f"例如：python {BASE_DIR / "scripts" / "send_msg.py"} h00914276 请检视 MR123\n"
-            "账号必须是完整 WeLink 账号（姓名拼音首字母+工号，如胡溢洋=h00914276），不能只传纯工号。\n"
+            "账号必须是完整企业消息账号（姓名拼音首字母+工号，如胡溢洋=h00914276），不能只传纯工号。\n"
             "⚠️ 脚本仅用于给第三方同事发通知，不要用来回复提问者本人；对提问者的回答通过正常输出返回即可。\n"
             "⚠️ **不要手动执行 MR 检视/重检/复检**：如果用户要求「补跑 / 补检 / 重检 / 复检 / 检视某个 MR」，不要自己调 mr-reviewer skill 跑检视；\n"
             "请回复：请发送「补检 <MR编号>」或直接贴 MR 链接，由机器人走正式检视流程（会自动记录状态、私信作者、群内回执）。\n"
@@ -245,7 +245,7 @@ class TestHelpGolden(unittest.TestCase):
     def test_help(self):
         # 阶段四 4.4 新增 /config 行；MR ② 阶段 C 新增 /新话题 /会话 行（有意变更，其余逐字节保持）
         original = (
-            "🤖【服务经理Bot 能力清单】\n"
+            "🤖【团队助手能力清单】\n"
             "  •  发送技术问题 → 查 FAQ 知识库 + 分析源码答疑\n"
             "  • /help → 显示本菜单\n"
             "  • /config show → 管理员查看当前配置；/config → 立即热重载\n"
@@ -272,7 +272,7 @@ class TestSchedWatcherGolden(unittest.TestCase):
             f"这是一次无人值守的定时任务，请独立完成以下工作并直接给出结果：\n"
             f"{instruction.strip()}\n\n"
             "【硬性约束】\n"
-            "1. 不要给任何第三方发送 WeLink 消息，禁止调用 send_msg.py 或任何发消息/建群接口。\n"
+            "1. 不要给任何第三方发送企业消息，禁止调用 send_msg.py 或任何发消息/建群接口。\n"
             "2. 结果会由系统自动发回给任务创建者，你只需输出内容本身。\n"
             "3. 不要询问、不要等待确认，无法完成时直接说明原因。\n"
             "4. 输出精炼，200 字以内，必要时用编号列表。\n"
@@ -290,7 +290,7 @@ class TestSchedWatcherGolden(unittest.TestCase):
             f"这是由群消息关键词触发的监听任务，请独立完成并直接给出结果：\n"
             f"{instruction}\n\n"
             "【硬性约束】\n"
-            "1. 不要给任何第三方发送 WeLink 消息，禁止调用 send_msg.py 或建群接口。\n"
+            "1. 不要给任何第三方发送企业消息，禁止调用 send_msg.py 或建群接口。\n"
             "2. 结果由系统自动发送，你只需输出内容本身。\n"
             "3. 不要询问、不要等待确认；无法完成时直接说明原因。\n"
             "4. 输出精炼，必要时用编号列表。\n"
@@ -318,7 +318,7 @@ class TestLogAnalysisGolden(unittest.TestCase):
             f"- ui-freeze/*.jsonl — UI 冻结报告（调用栈、卡顿时长）\n"
             f"- projects/*/market-installed.json — 已安装插件\n\n"
             f"{earobot.info_redline(chat_key)}"
-            f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
+            f"如需给同事发企业消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
             f"  python {BASE_DIR / "scripts" / "send_msg.py"} <完整账号> <消息内容>（仅用于通知第三方，不要回复提问者）\n"
             f"输出要求：用通俗易懂的语言写分析报告，不要用 markdown 格式（不写#标题、不写代码块、不用表格），"
             f"直接用纯文本和编号列表，重点突出结论，不要大段罗列日志原文。"
@@ -354,7 +354,7 @@ class TestTeamworkGolden(unittest.TestCase):
             f"最近对话：{context[:200]}\n\n"
             "请理解任务并开始协助。后续消息会继续和你交流。\n\n"
             f"{earobot.info_redline(chat_key)}"
-            f"如需给同事发 WeLink 消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
+            f"如需给同事发企业消息，直接用封装脚本，不要自己拼 curl/JSON：\n"
             f'  python {BASE_DIR / "scripts" / "send_msg.py"} <完整账号> <消息内容>'
             "（仅用于通知第三方，不要回复提问者）。\n"
             "回复要求：直接回答，不要用 markdown 标题，用纯文本和编号列表，重点突出。"
@@ -382,26 +382,26 @@ class TestReplyFormatGolden(unittest.TestCase):
         oncall_line = (f"💬 若您对回答不满意，请直接联系 oncall 同学【{oncall}】进行调整，感谢~"
                        if oncall else
                        "💬 若您对回答不满意，请直接联系 oncall 同学进行调整，感谢~")
-        shown_question = earobot.strip_bot_mention("@服务经理Bot 变更管理有几个仓")
-        original = (f"🤖【服务经理Bot】我先来试试回答：\n\n📌 问题：{shown_question}\n\n"
+        shown_question = earobot.strip_bot_mention("@团队助手变更管理有几个仓")
+        original = (f"🤖【团队助手】我先来试试回答：\n\n📌 问题：{shown_question}\n\n"
                     f"✅ 回答：共 5 个\n\n{oncall_line}")
         self.assertEqual(
-            earobot.format_group_reply("@服务经理Bot 变更管理有几个仓", "共 5 个", "qa"),
+            earobot.format_group_reply("@团队助手变更管理有几个仓", "共 5 个", "qa"),
             original)
 
     def test_plain_intents(self):
         for intent in ("onebox", "wiki", "log_analysis", "autofix"):
             self.assertEqual(
                 earobot.format_group_reply("q", "回答内容", intent),
-                f"🤖【服务经理Bot】\n回答内容", f"intent={intent}")
+                f"🤖【团队助手】\n回答内容", f"intent={intent}")
         self.assertEqual(
             earobot.format_group_reply("q", "回答", "teamwork"),
-            "🤖【服务经理Bot·协作】\n回答")
+            "🤖【团队助手·协作】\n回答")
         self.assertEqual(earobot.format_group_reply("q", "回答", "help"), "回答")
         self.assertEqual(earobot.format_group_reply("q", "回答", "schedule"), "回答")
         self.assertEqual(earobot.format_group_reply("q", "回答", "watch"), "回答")
         self.assertEqual(earobot.format_group_reply("q", "回答", "chitchat"),
-                         "🤖【服务经理Bot】回答")
+                         "🤖【团队助手】回答")
 
     def test_codehub_rich_format(self):
         """codehub 与 qa 同款格式（问题回显 + oncall），保证观感一致。"""
@@ -409,7 +409,7 @@ class TestReplyFormatGolden(unittest.TestCase):
         oncall_line = (f"💬 若您对回答不满意，请直接联系 oncall 同学【{oncall}】进行调整，感谢~"
                        if oncall else
                        "💬 若您对回答不满意，请直接联系 oncall 同学进行调整，感谢~")
-        original = (f"🤖【服务经理Bot】我先来试试回答：\n\n📌 问题：q\n\n"
+        original = (f"🤖【团队助手】我先来试试回答：\n\n📌 问题：q\n\n"
                     f"✅ 回答：回答内容\n\n{oncall_line}")
         self.assertEqual(
             earobot.format_group_reply("q", "回答内容", "codehub"), original)
@@ -428,7 +428,7 @@ class TestFaqMergeGolden(unittest.TestCase):
             "不要凭印象判断重复，必须实际查过。\n\n"
             "下面是今日待入库的问答条目（[序号] 问题/回答）：\n"
             f"{items}\n\n"
-            "请逐条判定，只保留「关于 服务经理Bot 功能用法、IT 服务管理（ITSM）业务、或通用 bot 机制的可复用知识/常见问题解答」，"
+            "请逐条判定，只保留「关于团队助手功能用法、IT 服务管理（ITSM）业务、或通用 bot 机制的可复用知识/常见问题解答」，"
             "丢弃：CodeAgent 产品内部知识（CodeAgentCLI/Core/TUI/gateway 安装升级/模型限流/monorepo 结构等）、"
             "执行类（如'已发送/已帮你做了XX'）、闲聊问候、临时性/一次性请求、无实质内容、"
             "以及回答本身不确定或质量低的条目。\n"
@@ -469,7 +469,7 @@ class TestParsePromptsGolden(unittest.TestCase):
 }}
 
 判定规则：
-- 用户指定了发送人时，只接受 WeLink 工号（如 l00619703）放进 from；
+- 用户指定了发送人时，只接受企业消息账号（如 l00619703）放进 from；
   若用户只给了姓名，ok 设为 false，ambiguity 说明需要该人的工号
 - 优先用 keywords（全部命中）表达精确条件；条件宽泛时用 keywords_any
 - **keywords 必须逐个能在用户原话中字面找到**，不要补全成用户没说过的词

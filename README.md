@@ -110,7 +110,7 @@ Daemon 0.34.0 在数字员工输入区提示本人桌面会话的占用、断连
 
 支持附件的数字员工会话可点闪电图标，把常用指令插入草稿再编辑发送。手机上先点输入框即可看到该图标。快捷内容随个人账号保存。
 
-[使用数字员工](docs/guides/服务经理智能团队使用指南.md#5-在数字员工里和助手对话)
+[使用数字员工](docs/guides/平台使用指南.md#5-在数字员工里和助手对话)
 
 </td>
 <td width="60%"><a href="docs/assets/readme/employee.webp"><img src="docs/assets/readme/employee.webp" width="100%" alt="数字员工完整工作区，网络助手从验收表格继续起草客户通知"></a></td>
@@ -124,7 +124,7 @@ Daemon 0.34.0 在数字员工输入区提示本人桌面会话的占用、断连
 
 在「团队沟通」中按项目找人、私聊、查找消息和文件。手机切回前台或浏览器恢复页面时，未读数和会话自动刷新。弱网中断后会自动补取消息。多窗口同时打开时，只有当前聚焦窗口中可见的消息才会标为已读。也可以让[超级助理](docs/guides/personal-assistant-preview.md#团队私聊)查找你和同事的聊天记录、确认后向多人分别发送私聊，或开启新私聊自动摘要和自动拟回复。助理结合近期聊天和你对这位同事的表达习惯准备草稿，遇到临时故障会自动重试。仍未生成时可查看具体原因并点击「重新拟回复」，确认后才会发送。任务详情可直接联系负责人。任务卡片仅在双方都有查看权限时可用，消息转任务和附件存入项目均需本人确认。
 
-[管理项目与任务](docs/guides/服务经理智能团队使用指南.md#7-日程管理)
+[管理项目与任务](docs/guides/平台使用指南.md#7-日程管理)
 
 </td>
 <td><a href="docs/assets/readme/projects.webp"><img src="docs/assets/readme/projects.webp" width="100%" alt="日程管理完整工作区，在同一项目的甘特图与九项任务清单之间切换"></a></td>
@@ -136,7 +136,7 @@ Daemon 0.34.0 在数字员工输入区提示本人桌面会话的占用、断连
 
 用文档记录工作，用白板梳理思路。个人笔记仅自己可见。
 
-[使用文档和白板](docs/guides/服务经理智能团队使用指南.md#8-个人笔记)
+[使用文档和白板](docs/guides/平台使用指南.md#8-个人笔记)
 
 </td>
 <td><a href="docs/assets/readme/notes.webp"><img src="docs/assets/readme/notes.webp" width="100%" alt="个人笔记完整工作区，验收碰头会的讨论要点、决定与两项后续行动"></a></td>
@@ -156,7 +156,7 @@ Daemon 0.34.0 在数字员工输入区提示本人桌面会话的占用、断连
 </table>
 
 - **[知识治理](docs/guides/knowledge.md)**　检索个人或共享知识库，回到原文核对依据。
-- **[轻量应用](docs/guides/服务经理智能团队使用指南.md#-轻量应用后台轻量应用)**　把常用工具发布成网页应用，分享给同事。
+- **[轻量应用](docs/guides/平台使用指南.md#-轻量应用后台轻量应用)**　把常用工具发布成网页应用，分享给同事。
 
 ## 开放社区
 
@@ -164,15 +164,15 @@ Daemon 0.34.0 在数字员工输入区提示本人桌面会话的占用、断连
 
 [![开放社区的优秀实践，展示分批验收案例、工单时限计算器、团队作者和可下载的清单](docs/assets/readme/community.webp)](docs/assets/readme/community.webp)
 
-[浏览优秀实践](https://ai.carleopoc.top/community#best-practices) · [分享第一篇案例](docs/guides/服务经理智能团队使用指南.md#6-在优秀实践分享你的做法) · [配置团队信源](docs/guides/configuration.md#团队热点话题)
+[浏览优秀实践](https://ai.carleopoc.top/community#best-practices) · [分享第一篇案例](docs/guides/平台使用指南.md#6-在优秀实践分享你的做法) · [配置团队信源](docs/guides/configuration.md#团队热点话题)
 
 ## 随时随地协作
 
 | 在哪里工作 | 怎么接着做 |
 | --- | --- |
 | [浏览器](https://ai.carleopoc.top/) | 进入完整工作区，在处理项目、笔记或资料时唤起超级助理。 |
-| [手机](docs/guides/服务经理智能团队使用指南.md#手机接续对话) | 在账户菜单打开「远程控制」，用手机扫码登录，接续数字员工对话、查看项目和笔记。 |
-| [桌面灵动岛](docs/guides/服务经理智能团队使用指南.md#桌面灵动岛) | 使用同一成员账号登录桌面客户端，同步数字员工消息、任务状态和已读位置。 |
+| [手机](docs/guides/平台使用指南.md#手机接续对话) | 在账户菜单打开「远程控制」，用手机扫码登录，接续数字员工对话、查看项目和笔记。 |
+| [桌面灵动岛](docs/guides/平台使用指南.md#桌面灵动岛) | 使用同一成员账号登录桌面客户端，同步数字员工消息、任务状态和已读位置。 |
 | [消息通道](docs/guides/message-channels.md) | 在微信、飞书、钉钉或 Discord 与助手对话，也可以用 MQTT 和 Webhook 接收设备与业务事件。 |
 
 ## 快速开始
@@ -203,7 +203,7 @@ npm run preview:assistant
 
 ## 文档与开发
 
-[文档索引](docs/README.md) · [成员指南](docs/guides/服务经理智能团队使用指南.md) · [云端 Docker 部署](docs/guides/cloud-docker.md) · [运行与回滚](docs/guides/runbook.md) · [更新记录](CHANGELOG.md)
+[文档索引](docs/README.md) · [成员指南](docs/guides/平台使用指南.md) · [云端 Docker 部署](docs/guides/cloud-docker.md) · [运行与回滚](docs/guides/runbook.md) · [更新记录](CHANGELOG.md)
 
 <details>
 <summary>系统架构、源码入口与本地检查</summary>
@@ -233,4 +233,4 @@ flowchart TB
 
 </details>
 
-仓库标识 `ServiceManagerBot` · [许可声明](package.json) `UNLICENSED`
+[许可声明](package.json) `UNLICENSED`

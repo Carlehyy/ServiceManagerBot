@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "服务经理智能团队 配置（L0 基础设施 + L1 策略）",
+  "title": "团队助手配置（L0 基础设施 + L1 策略）",
   "description": "阶段一一次性切换后的唯一配置来源。凭据字段（agent_app_id/agent_api_key/ws_secret/codehub_token）通常放 config/secrets.json，与本文件深合并后生效。",
   "type": "object",
   "required": ["group_id", "self_sender", "admin_acct", "source_repo", "records_dir", "state_file", "answer_timeout_sec", "max_reply_len"],
@@ -66,8 +66,8 @@
     },
     "self_sender": {
       "type": "string",
-      "description": "机器人公共账号（WeLink 登录身份）；bot_display_name 留空时由它推导",
-      "example": "p_ServiceManager",
+      "description": "机器人公共账号（企业消息登录身份）；bot_display_name 留空时由它推导",
+      "example": "p_samplebot",
       "x-layer": "L1", "x-hot-reload": true
     },
     "admin_acct": {
@@ -85,7 +85,7 @@
     "team_members": {
       "type": "array", "items": {"type": "string"},
       "default": [],
-      "description": "服务经理团队成员工号名单（一人一角色）。缺省时从旧分散白名单派生（dm_whitelist ∪ group_member_whitelist 各群并集 ∪ schedule_allowed ∪ watcher_allowed ∪ mr_progress_allowed ∪ mr_review_trigger_accounts）；一旦显式写入（哪怕空数组）即接管，旧键不再参与角色认定，空名单=名单外全员游客。",
+      "description": "协作团队成员工号名单（一人一角色）。缺省时从旧分散白名单派生（dm_whitelist ∪ group_member_whitelist 各群并集 ∪ schedule_allowed ∪ watcher_allowed ∪ mr_progress_allowed ∪ mr_review_trigger_accounts）；一旦显式写入（哪怕空数组）即接管，旧键不再参与角色认定，空名单=名单外全员游客。",
       "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
     },
     "team_workspace_root": {
@@ -150,7 +150,7 @@
     "group_whitelist": {
       "type": "array", "items": {"type": "string"},
       "default": [],
-      "description": "群白名单：只有名单中的群才会响应。与 group_ids 取并集。两者都空时所有群均静默（不上线前请先登记服务经理相关群）。",
+      "description": "群白名单：只有名单中的群才会响应。与 group_ids 取并集。两者都空时所有群均静默（不上线前请先登记业务负责人相关群）。",
       "x-layer": "L1", "x-hot-reload": true, "x-dest": "frozenset"
     },
     "group_blacklist": {
@@ -307,7 +307,7 @@
     "mr_review_emoji_map": {
       "type": "object",
       "default": {"high": "叉", "medium_func": "叉", "medium": "勾", "low": "勾", "none": "勾", "fail": "叉"},
-      "description": "risk_level→WeLink 表情名（实测勾/叉有效；medium_func=功能性风险但三要素不全仍打叉；符号本体[√]渲染异常已废弃）；发送时自动封装 U+2060[]",
+      "description": "risk_level→企业消息表情名（实测勾/叉有效；medium_func=功能性风险但三要素不全仍打叉；符号本体[√]渲染异常已废弃）；发送时自动封装 U+2060[]",
       "x-layer": "L1", "x-hot-reload": true
     },
     "mr_review_summary_reply": {
@@ -446,7 +446,7 @@
     "mr_resume_scan_history": {
       "type": "boolean",
       "default": false,
-      "description": "三十五章：重启扫描叠加网关历史消息（WeLink-CLI 就绪后可开）",
+      "description": "三十五章：重启扫描叠加网关历史消息（需安装旧个人消息命令行工具）",
       "x-layer": "L1", "x-hot-reload": true, "x-dest": "bool"
     },
     "mr_resume_scan_groups": {
@@ -490,7 +490,7 @@
     "account_patterns": {
       "type": "object",
       "default": {"person": "^[a-zA-Z](?:wx\\d+|\\d{8})$", "group": "^\\d{10,}$"},
-      "description": "WeLink 账号正则（person=个人 / group=群 ID），单一事实来源",
+      "description": "企业消息账号正则（person=个人 / group=群 ID），单一事实来源",
       "x-layer": "L1", "x-hot-reload": true
     },
     "duty_reminder_group_id": {
@@ -625,7 +625,7 @@
     "ws_url": {
       "type": "string",
       "default": "ws://127.0.0.1:4080",
-      "description": "WeLinkBot.exe WS 桥接地址",
+      "description": "消息网关的 WebSocket 桥接地址",
       "x-layer": "L0", "x-hot-reload": false
     },
     "callback_port": {
@@ -660,13 +660,13 @@
     "welinkbot_exe": {
       "type": "string",
       "default": "",
-      "description": "WeLinkBot.exe 路径（可选，bot 启动时拉起）",
+      "description": "消息网关可执行文件的路径（可选，助手启动时拉起）",
       "x-layer": "L0", "x-hot-reload": false
     },
     "welinkbot_config": {
       "type": "string",
       "default": "",
-      "description": "WeLinkBot 配置文件路径（可选）",
+      "description": "消息网关配置文件的路径（可选）",
       "x-layer": "L0", "x-hot-reload": false
     },
     "records_dir": {
@@ -728,7 +728,7 @@
     "ws_secret": {
       "type": "string",
       "default": "",
-      "description": "WeLinkBot WS 认证口令（放 config/secrets.json）",
+      "description": "消息网关 WS 认证口令（放 config/secrets.json）",
       "x-layer": "L0", "x-hot-reload": false
     },
     "codehub_token": {

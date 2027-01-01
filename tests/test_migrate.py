@@ -34,7 +34,7 @@ class _Env:
             "max_reply_len": 6000,
             "records_dir": "records",
             "state_file": "state.json",
-            "self_sender": "p_ServiceManager",
+            "self_sender": "p_samplebot",
             "admin_acct": "a123",
         }
         (self.tmp / "config.json").write_text(

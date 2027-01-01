@@ -473,14 +473,14 @@ describe('应用外壳', () => {
     expect(sidebar({ route: '/admin/knowledge' })).not.toContain('返回平台工作区')
   })
 
-  it('侧栏左上角是工作区名：两个工作区都显示「服务经理智能团队」，不带副标题', () => {
+  it('侧栏左上角是工作区名：两个工作区都显示「企业智能协作平台」，不带副标题', () => {
     for (const route of ['/map', '/admin/users'] as const) {
       const html = sidebar({ route })
       expect(html).toContain(`>${WORKSPACE_TITLE}</span>`)
-      expect(WORKSPACE_TITLE).toBe('服务经理智能团队')
+      expect(WORKSPACE_TITLE).toBe('企业智能协作平台')
       // 副标题去掉后只剩单行标题，图标与标题由 Brand 的 items-center 等高居中。
       expect(html).not.toContain('数字员工工作台')
-      expect(html).not.toContain('服务经理Bot')
+      expect(html).not.toContain('服务经理智能团队')
     }
   })
 

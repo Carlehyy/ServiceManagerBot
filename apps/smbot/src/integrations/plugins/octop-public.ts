@@ -37,7 +37,7 @@ export async function bounded<T>(scope: Scope, work: (read: PublicRead) => Promi
         headers: {
           ...(format === "sina" ? { Referer: "https://finance.sina.com.cn" } : {}),
           Accept: format === "xml" ? "application/atom+xml,application/xml" : "application/json",
-          "User-Agent": "ServiceManagerBot/1.0",
+          "User-Agent": "SMBot/1.0",
         },
       })
       if (!response.ok || !response.body) {

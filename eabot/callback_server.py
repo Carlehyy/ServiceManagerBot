@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """HTTP 回调服务域（T16-E3：自 earobot.py 迁移，路径与报文契约不变）。
 
-涵盖：/send（codeagent 经 curl POST 发 WeLink 消息）、/review（后台
+涵盖：/send（codeagent 经 curl POST 发企业消息）、/review（后台
 CodeAgent 会话触发 MR 检视的管理注入入口）、start_callback_server 装配。
 
 依赖经 init 注入（earobot import 时装配）；admin_acct/live 为闭包——
@@ -47,9 +47,9 @@ def now() -> str:
 async def handle_callback_send(request):
     """HTTP 回调：codeagent 通过 curl POST 发消息给指定人。
 
-    account 必须传完整 WeLink 账号（拼音首字母+工号，如 h00914276），
+    account 必须传完整企业消息账号（拼音首字母+工号，如 h00914276），
     不能传纯工号。WS im_send_text_message_to_single 的 account 参数需要
-    WeLink 账号格式，传纯工号会导致消息退回 bot 自己。
+    企业消息账号格式，传纯工号会导致消息退回 bot 自己。
     """
     try:
         # 兼容非 UTF-8 请求体：Windows curl 可能发 GBK；也容忍单引号包裹的伪 JSON

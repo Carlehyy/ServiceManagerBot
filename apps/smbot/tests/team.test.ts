@@ -1,6 +1,6 @@
 import Fastify from "fastify"
 import { randomUUID } from "node:crypto"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { expect, it } from "vitest"
@@ -36,7 +36,14 @@ it("团队配置隔离身份，原子发布，拒绝过期、非法和损坏的�
     const readMap = "/api/team/map"
     const patch = (headers: Record<string, string | undefined>, payload: object) => app.inject({ method: "PATCH", url, headers, payload })
     const change = { name: "示例团队", revision: 0 }
-    expect((await app.inject(name)).json()).toEqual({ name: "服务经理智能团队" })
+    expect((await app.inject(name)).json()).toEqual({ name: "企业智能协作平台" })
+    const file = runtimeDataPath(baseDir, "team", "isolated")
+    mkdirSync(path.dirname(file), { recursive: true })
+    const legacy = JSON.stringify({ revision: 0, name: "服务经理智能团队", map: null })
+    writeFileSync(file, legacy)
+    expect((await app.inject(name)).json()).toEqual({ name: "企业智能协作平台" })
+    expect((await app.inject({ url, headers: admin })).json()).toEqual({ revision: 0, name: "企业智能协作平台", map: null })
+    expect(readFileSync(file, "utf8")).toBe(legacy)
     expect((await app.inject(readMap)).statusCode).toBe(401)
     expect((await app.inject({ url: readMap, headers: { authorization: "Bearer " + token } })).statusCode).toBe(403)
     expect((await app.inject({ url: readMap, headers: member })).statusCode).toBe(403)
@@ -61,7 +68,6 @@ it("团队配置隔离身份，原子发布，拒绝过期、非法和损坏的�
     expect((await app.inject({ url: readMap, headers: member })).json()).toEqual({ map })
     expect((await patch(admin, { name: "再改名", revision: 2 })).json()).toEqual({ map, revision: 3, name: "再改名" })
     expect((await app.inject(name)).json()).toEqual({ name: "再改名" })
-    const file = runtimeDataPath(baseDir, "team", "isolated")
     writeFileSync(file, "{")
     expect((await app.inject(name)).statusCode).toBe(503)
     expect((await app.inject({ url: readMap, headers: member })).statusCode).toBe(503)

@@ -1,8 +1,9 @@
 /**
- * 服务经理智能团队 TypeScript 入口。
+ * 企业智能协作平台 TypeScript 入口。
  * 开发期默认监听 4181 / 4182 / 3111，绝不抢占现网 4080/4081/4082，也不连接现网网关。
  */
 import path from "node:path"
+import { PLATFORM_NAME, displayAssistantName } from "./branding.js"
 import { ConfigLoader } from "./config/loader.js"
 import { allowProductionPorts, resolvePorts } from "./config/ports.js"
 import { resolveDaemonDownloadOrigin, resolveDaemonListen } from "./config/daemon.js"
@@ -31,10 +32,10 @@ async function main(): Promise<void> {
   try { loader.load() } catch (e) { log("配置", `加载警告: ${e}`) }
 
   const token = loadOrCreateToken(path.join(baseDir, CONFIG_DIR_NAME))
-  const display = String(loader.get("bot_display_name", "服务经理智能团队"))
+  const display = displayAssistantName(loader.get("bot_display_name", ""))
 
   console.log("============================================================")
-  console.log(`  服务经理智能团队  (TypeScript)  ${nowText()}`)
+  console.log(`  ${PLATFORM_NAME}  (TypeScript)  ${nowText()}`)
   console.log(`  作者：胡溢洋 / h00914276`)
   console.log(`  显示名：${display}`)
   console.log(`  仓库根：${baseDir}`)

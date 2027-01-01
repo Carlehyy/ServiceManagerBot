@@ -14,7 +14,7 @@ export interface GatewayClientOptions {
 
 /**
  * 网关适配。默认不连接。禁止指向现网 4080。
- * 开发期不要调用 startWeLinkBot / 不要接管已有进程。
+ * 开发期由隔离收件箱替代网关连接。
  */
 export class GatewayClient extends EventEmitter {
   private ws: WebSocket | null = null
@@ -27,7 +27,7 @@ export class GatewayClient extends EventEmitter {
 
   async connect(): Promise<void> {
     if (!this.opts.connect) {
-      log("网关", "开发模式：不连接 WeLink 网关（未设置 SMBOT_CONNECT_GATEWAY=1）")
+      log("网关", "开发模式：不连接消息网关（未设置 SMBOT_CONNECT_GATEWAY=1）")
       return
     }
     if (isProductionWsUrl(this.opts.url)) {

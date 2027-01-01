@@ -1,6 +1,6 @@
 /**
  * 私聊上下文 / FAQ 只读 / 重启后首条 的真机冒烟：真实 Pi + 后台模型，走完整编排（路由→handler→出站过滤），
- * 发送层是 OutboxTransport（只收集，绝不连网关、不发 WeLink）。
+ * 发送层是 OutboxTransport（只收集，绝不连网关、不发企业消息）。
  *   npx tsx scripts/pi-dm-smoke.ts
  * 环境变量：SMBOT_LIVE_DIR（取模型配置与 FAQ 的现网目录，默认当前目录）。
  * 临时目录用完即删；模型密钥只在临时目录里存在。
@@ -27,7 +27,7 @@ if (!existsSync(faqSrc)) throw new Error("现网 data/FAQ.md 不存在")
 cpSync(faqSrc, path.join(base, "data", "FAQ.md"))
 writeFileSync(path.join(base, "data", "tasks.json"), '{"secret":"SMOKE-SECRET"}')
 writeFileSync(path.join(base, "eabot_config", "config.json"), JSON.stringify({
-  admin_acct: USER, bot_display_name: "服务经理Bot", bot_mention_names: ["服务经理Bot"], self_sender: "p_smbot",
+  admin_acct: USER, bot_display_name: "团队助手", bot_mention_names: ["团队助手"], self_sender: "p_smbot",
   dm_whitelist: [USER], group_whitelist: [], enable_intent_router: true, send_chunk_chars: 1200,
   source_repo: path.join(base, "src"), answer_timeout_sec: 240,
 }), "utf8")
@@ -90,7 +90,7 @@ try {
   check("追问回复不含路径/权限/策略字样", !LEAK.test(recall))
   check("追问回复不说自己看不到记录", !/无法回看|没有.{0,6}(聊天)?记录|不会保留/.test(recall))
 
-  const faq = await ask(b, "服务经理Bot 支持代码调用链分析吗？")
+  const faq = await ask(b, "团队助手支持代码调用链分析吗？")
   trace(b)
   check("FAQ 问题基于 FAQ 回答（含反向调用链/正向执行路径/性能画像）", /调用链/.test(faq) && /(反向|正向|性能画像)/.test(faq), faq.slice(0, 100))
   check("FAQ 回复不含路径/权限/策略字样", !LEAK.test(faq))

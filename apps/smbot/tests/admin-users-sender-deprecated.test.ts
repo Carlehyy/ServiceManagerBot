@@ -48,7 +48,7 @@ describe("sender_* 只读弃用语义：不参与接入判定（document-behavio
     mkdirSync(path.join(base, "eabot_config"), { recursive: true })
     mkdirSync(path.join(base, "data"), { recursive: true })
     writeFileSync(path.join(base, "eabot_config", "config.json"), JSON.stringify({
-      bot_display_name: "服务经理Bot",
+      bot_display_name: "团队助手",
       admin_acct: ADMIN,
       dm_whitelist: [],
       dm_blacklist: [],

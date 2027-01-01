@@ -1,6 +1,6 @@
 # 超级助理的运行与扩展
 
-适用于隔离开发模式。成员操作见[本地预览指南](personal-assistant-preview.md)。当前使用 Pi Agent Core，无需为成员配备独立电脑。已有的 ACP 助手、数字员工、WeLink 答疑链路独立运行。
+适用于隔离开发模式。成员操作见[本地预览指南](personal-assistant-preview.md)。当前使用 Pi Agent Core，无需为成员配备独立电脑。已有的 ACP 助手、数字员工、企业消息答疑链路独立运行。
 
 ## 一条消息如何执行
 

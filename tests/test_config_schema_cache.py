@@ -25,7 +25,7 @@ SCHEMA_PATH = (Path(__file__).resolve().parent.parent / "eabot_config"
 # 最小合法配置（与 tests/test_config.py 同口径；路径由 fixture 填真实目录）
 MINIMAL = {
     "group_id": "490481024",
-    "self_sender": "p_ServiceManager",
+    "self_sender": "p_samplebot",
     "admin_acct": "h00914276",
     "records_dir": "records",
     "state_file": "state.json",

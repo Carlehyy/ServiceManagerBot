@@ -45,11 +45,11 @@ export function registerMessagePushRoutes(app: FastifyInstance, auth: AuthServic
     return push.sendWeb(body.confirmation, source)
   }))
   // 按账号批量取姓名/部门（消息路由页展示）：只读目录，不发消息。账号大小写/首尾空白归一后去重，
-  // 不是完整 WeLink 账号的条目按「未解析」原样返回，不让一条脏数据拖垮整次解析。
+  // 不是完整企业消息账号的条目按「未解析」原样返回，不让一条脏数据拖垮整次解析。
   app.post(`${ROUTE}/directory/lookup`, { bodyLimit: 64 * 1024 }, handler(async (req, source) => {
     const raw = isRecord(req.body) ? req.body.accounts : undefined
     if (!Array.isArray(raw) || raw.length < 1 || raw.length > LOOKUP_MAX || raw.some((account) => typeof account !== "string")) {
-      throw new PushError(400, "invalid_accounts", `accounts 需要是 1–${LOOKUP_MAX} 个 WeLink 账号的数组`)
+      throw new PushError(400, "invalid_accounts", `accounts 需要是 1–${LOOKUP_MAX} 个企业消息账号的数组`)
     }
     const accounts = raw.map((account) => normalizePersonId(account) ?? account.trim())
     const result = await push.lookup(accounts, source)

@@ -4,7 +4,7 @@
  * 每次尝试（含被拒）都记审计；被拒原因以机器可读的 reason 返回，界面据此说明「为什么发不了」。
  * 审计只记操作人、收件人与内容字数，绝不记录正文。
  */
-import { accessRoleFor, activePerson, authorizePush, boundWeLinkAccount, type AccessPolicy } from "../acl/access-policy.js"
+import { accessRoleFor, activePerson, authorizePush, boundMessageAccount, type AccessPolicy } from "../acl/access-policy.js"
 import type { PushRecheck, PushResult } from "../chat/sender.js"
 import { normalizePersonId } from "../validators.js"
 import { recordAdminAudit } from "./audit.js"
@@ -103,7 +103,7 @@ export function describePushAccess(policy: AccessPolicy | null | undefined, user
   const bound = userId !== undefined && policy && Object.hasOwn(policy.adminBindings, String(userId))
     ? policy.adminBindings[String(userId)]
     : null
-  const actor = boundWeLinkAccount(policy, userId)
+  const actor = boundMessageAccount(policy, userId)
   const access = actor ? accessRoleFor(policy, actor) : null
   const empty = { actor, roleId: null, roleName: null, canSend: false, recipients: [] as string[] }
   if (!bound) return { ...empty, reason: "unbound" }
@@ -148,14 +148,14 @@ export async function governedDispatch(deps: DispatchDeps, input: DispatchInput)
   }
 
   const operatorId = input.operatorId
-  const actor = boundWeLinkAccount(policyOf(), operatorId)
-  if (!actor) return deny(403, "actor_not_allowed", "后台账号未绑定有效的 WeLink 工号", "后台账号未绑定有效的 WeLink 工号")
+  const actor = boundMessageAccount(policyOf(), operatorId)
+  if (!actor) return deny(403, "actor_not_allowed", "后台账号未绑定有效的企业消息账号", "后台账号未绑定有效的企业消息账号")
   const decision = authorizePush(policyOf(), actor, "immediate", resolved.recipient)
   if (!decision.ok) return deny(403, denyReason(decision.reason), "收件人不在当前角色的即时推送范围", decision.reason)
   if (!deps.pushDispatch) return deny(403, "channel_unavailable", "收件人不在当前角色的即时推送范围", "派发通道未启用")
 
   // 逐分片来源复核：会话/令牌失效，或绑定工号在等待期内被解绑、改绑，都中止后续分片。
-  const recheck: PushRecheck = () => (input.sourceValid?.() ?? true) && boundWeLinkAccount(policyOf(), operatorId) === actor
+  const recheck: PushRecheck = () => (input.sourceValid?.() ?? true) && boundMessageAccount(policyOf(), operatorId) === actor
   let result: PushResult
   try {
     result = await deps.pushDispatch(text, decision.recipient, actor, recheck)

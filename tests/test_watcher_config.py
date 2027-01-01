@@ -69,10 +69,10 @@ class TestWatcherTemplatesGolden(unittest.TestCase):
     """6.2：模板渲染与改造前硬编码逐字节一致（TTL 用例固定 5）。"""
 
     def test_list_empty_golden(self):
-        original = ("🤖【服务经理Bot·监听】你还没有配置监听规则。\n"
+        original = ("🤖【团队助手·监听】你还没有配置监听规则。\n"
                     "用法：/监听 有人问「变更管理怎么提单」时，记录到 FAQ_pending")
         rendered = render_tpl(watcher_mod._watcher_tpl("list_empty"), {
-            "bot_display_name": "服务经理Bot",
+            "bot_display_name": "团队助手",
             "usage_example": "有人问「变更管理怎么提单」时，记录到 FAQ_pending"})
         self.assertEqual(rendered, original)
         # 通过 format_watcher_list 走真实链路
@@ -83,7 +83,7 @@ class TestWatcherTemplatesGolden(unittest.TestCase):
                 "keywords": ["已发布"], "keywords_any": [],
                 "regex": "", "instruction": "记录发布信息"}
         original = (
-            "🤖【服务经理Bot·监听】请确认下面的规则：\n\n"
+            "🤖【团队助手·监听】请确认下面的规则：\n\n"
             "📌 标题：发布监听\n"
             "👀 监听群：490481024\n"
             "👤 发送人：h00914276\n"
@@ -112,7 +112,7 @@ class TestWatcherTemplatesGolden(unittest.TestCase):
         # usage 模板虽不经 handle_watch 触发（裸 /监听 走列表分支），
         # 保留为可渲染资产（未来若需详细帮助可直接接线）
         rendered = render_tpl(watcher_mod._watcher_tpl("usage"), {
-            "bot_display_name": "服务经理Bot",
+            "bot_display_name": "团队助手",
             "usage_example": "有人问「变更管理怎么提单」时，记录到 FAQ_pending"})
         self.assertIn("/监听 有人问「变更管理怎么提单」", rendered)
         self.assertIn("/监听列表", rendered)
@@ -126,11 +126,11 @@ class TestWatcherTemplatesGolden(unittest.TestCase):
 
     def test_parse_failed_golden(self):
         original = (
-            "🤖【服务经理Bot·监听】没能理解这个触发规则：置信度不足\n"
+            "🤖【团队助手·监听】没能理解这个触发规则：置信度不足\n"
             "请说清楚：谁（可省略）、说什么关键词、命中后做什么。"
         )
         rendered = render_tpl(watcher_mod._watcher_tpl("parse_failed"), {
-            "bot_display_name": "服务经理Bot", "ambiguity": "置信度不足"})
+            "bot_display_name": "团队助手", "ambiguity": "置信度不足"})
         self.assertEqual(rendered, original)
 
     def test_notify_result_golden(self):
@@ -159,7 +159,7 @@ class TestWatcherTemplatesGolden(unittest.TestCase):
         finally:
             watcher_mod.list_watchers = orig_list
         original = (
-            "🤖【服务经理Bot·监听】共 1 条：\n"
+            "🤖【团队助手·监听】共 1 条：\n"
             "\n▸ `watch_x`  规则A\n"
             "   启用 | 条件=`发布/完成` | 群=490481024\n"
             "   冷却 300s\n\n"
@@ -176,7 +176,7 @@ class TestWatcherTemplatesGolden(unittest.TestCase):
         watcher_mod.find_watcher = lambda wid, owner="": w
         out = watcher_mod.format_watcher_detail("watch_x", "who")
         original = (
-            "🤖【服务经理Bot·监听】规则A\n"
+            "🤖【团队助手·监听】规则A\n"
             "状态：已暂停\n"
             "群：（全部群）\n"
             "发送人：（任何人）\n"
@@ -195,7 +195,7 @@ class TestWatcherTemplatesGolden(unittest.TestCase):
             {"group_id": "490481024", "instruction": "做某事"},
             "h00914276", "EA.30已发布，请查收")
         original = (
-            "触发来源：WeLink 群 490481024，"
+            "触发来源：企业群 490481024，"
             "发送人 h00914276，消息内容：\nEA.30已发布，请查收\n\n"
             "做某事"
         )

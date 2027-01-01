@@ -8,8 +8,10 @@
  * - 这里的校验函数既服务管理接口也服务 MCP：路由层的严格校验之外，核心在真正动作前再校验一次。
  */
 
+import { PLATFORM_NAME } from "../branding.js"
+
 /** 界面“发送测试”的固定正文；测试与 MCP 走同一个幂等账本。 */
-export const XIAOLUBAN_TEST_MESSAGE = "【ServiceManagerBot 测试】这是一条小鲁班连接测试消息。"
+export const XIAOLUBAN_TEST_MESSAGE = `【${PLATFORM_NAME}测试】这是一条小鲁班连接测试消息。`
 /** 给异机 Agent 用的 MCP 入口路径（与现有 /mcp、/mcp/message-push 相互独立）。 */
 export const XIAOLUBAN_MCP_PATH = "/mcp/integrations/xiaoluban"
 
@@ -26,7 +28,7 @@ export const XIAOLUBAN_MCP_TOKEN_PREFIX = "smxb_"
 /** 鉴权入口接受的密钥明文长度上限：超长输入不计算哈希，直接判无效。 */
 export const XIAOLUBAN_MCP_TOKEN_MAX = 128
 /**
- * 收件人（WeLink 账号，通常是工号）的形态：去掉首尾空白后，3 到 32 位英文字母或数字，
+ * 收件人（企业消息账号，通常是工号）的形态：去掉首尾空白后，3 到 32 位英文字母或数字，
  * 例如 h00914276、t00900001、WX1339991、00822680。不含空格、@、连字符、中文或其它符号。
  * 收件人是每次请求带来的，服务端不设固定值，也不做缺省兜底。
  */

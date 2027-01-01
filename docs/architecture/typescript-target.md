@@ -1,11 +1,11 @@
-# 服务经理智能团队 TypeScript 架构
+# 团队助手 TypeScript 架构
 
 作者：胡溢洋 / h00914276  
 版本：1.0.0-rc.4（正式运行形态；Python 版仅作回退）
 
 > **ACP-only 升级覆盖说明（2026-12-11，分支 `tmp/acp-module-upgrade-20261211`，未切换现网）**：本文的进程形态、端口与安全隔离仍有效，但以下小节已按现行实现被取代——「Agent 后端」（本机 ACP 是唯一后端，Pi/http/codeagent 旧取值不再启用任何后端，见 `local-acp.md`）、「调度器」（定时任务整体下线，`SMBOT_SCHEDULER` 不再使用）、「FAQ / 记录」与「`/autofix` 权限」（旧 FAQ 工作台与自动修复下线）。后台侧栏现为 8 个页面，`/sessions` 与 `/push` 经 Ctrl+K「更多页面」可达；原 `/overview`、`/roles`、`/system` 页面已下线，`/`、`/overview`、`/schedule`、`/system` 及未知路径跳 `/map`，`/roles` 跳 `/users`，`/models` 跳 `/assistants`。现行口径见 `docs/architecture/local-acp.md`、`docs/guides/runbook.md` 与 `apps/web/src/pages/admin/OWNERSHIP.md`。
 
-本仓库以 **TypeScript 单进程** 为正式运行形态：消息处理、管理 API、管理后台都在 `apps/smbot` + `apps/web` 里。Python 版（`earobot.py` / `eabot/`，PM2 名 `weitsmbot`，端口 4081/4082）保留作回退，不要删除。配置目录仍为 `eabot_config/`（不要改名为 `config/`，以免和 WeLinkBot 冲突）。WeLinkBot.exe 仍是第三方依赖，放在 `gateway/`。
+本仓库以 **TypeScript 单进程** 为正式运行形态：消息处理、管理 API、管理后台都在 `apps/smbot` + `apps/web` 里。Python 版（`earobot.py` / `eabot/`，PM2 名 `weitsmbot`，端口 4081/4082）保留作回退，不要删除。配置目录仍为 `eabot_config/`（不要改名为 `config/`，以免和消息网关冲突）。WeLinkBot.exe 仍是第三方依赖，放在 `gateway/`。
 
 运行、切换与回退步骤见 `docs/guides/runbook.md`。最近一次基线校验见 `docs/releases/1.0.0-rc.4.md`。
 
@@ -20,7 +20,7 @@
 ## 目录
 
 - `apps/smbot/src/`：正式进程源码（不要放到仓库根 `src/`，那个目录是 WeITSM 工作区，已被 gitignore）
-  - `index.ts` 入口：拉起回调 / 管理 / 后台监听。开发期不启动、不接管现网 WeLinkBot，也不连接 4080。
+  - `index.ts` 入口：拉起回调 / 管理 / 后台监听。开发期不启动、不接管现网消息网关，也不连接 4080。
   - `gateway/`：WS/HTTP 协议适配
   - `session/`：一人一场所 `dm_{人}` / `group_{群}_{人}`；空闲 30 分钟或「新任务」/「/会话重置」清上下文；兼容旧的 scene|scope|tier|topic 路由
   - `acl/`：严格轨按 `access_policy` 工号名单管控——白名单可对话、黑名单静默、名单外回固定提示；群聊与私聊共用同一份名单，旧群门禁仅旧轨（`legacyTestMode`）保留
@@ -44,7 +44,7 @@
 
 管理令牌：`SMBOT_ADMIN_TOKEN` 或 `eabot_config/smbot_admin.token`（与现网 `admin_api.token` 分开）。
 
-默认**不**连接 WeLink 网关。`SMBOT_CONNECT_GATEWAY=1` 且目标为 `ws://127.0.0.1:4080` 时会被拒绝，除非同时设置 `SMBOT_ALLOW_PROD_PORTS=1`（仅现网切换时使用）。即使允许生产端口，也**永远不能监听 4080**（那是 WeLinkBot）。
+默认**不**连接消息网关。`SMBOT_CONNECT_GATEWAY=1` 且目标为 `ws://127.0.0.1:4080` 时会被拒绝，除非同时设置 `SMBOT_ALLOW_PROD_PORTS=1`（仅现网切换时使用）。即使允许生产端口，也**永远不能监听 4080**（那是消息网关）。
 
 ## 开发期安全隔离
 

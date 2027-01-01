@@ -3,7 +3,7 @@
  *
  * 行为对齐现网接口：POST JSON + Cookie 鉴权；未登录返回 HTTP 200 且正文 status:"401"；
  * 成功返回 { status:"success", data:{ data:[记录], total } }。记录故意带手机号、邮箱等多余字段，
- * 用来证明目录提供方只保留姓名、工号、WeLink 账号与部门（部门只用于展示）。
+ * 用来证明目录提供方只保留姓名、工号、企业消息账号与部门（部门只用于展示）。
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"

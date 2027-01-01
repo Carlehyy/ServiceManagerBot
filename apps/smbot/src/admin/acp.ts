@@ -10,7 +10,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify"
 import { ACCESS_POLICY_KEY, readAccessPolicy } from "../acl/access-policy.js"
 import { acpPresets } from "../agent/acp/launch.js"
 import type { AcpRegistry } from "../agent/acp/registry.js"
-import { AcpSecretStore, hasWelinkIdentity, withoutWelinkIdentities, type SecretDocument } from "../agent/acp/secrets.js"
+import { AcpSecretStore, hasMessageIdentity, withoutMessageIdentities, type SecretDocument } from "../agent/acp/secrets.js"
 import { AcpError, ACP_ERROR, type AcpConnection } from "../agent/acp/stdio.js"
 import { ACP_AGENT_ID, parseWorkspace, WORKSPACE_MAX_BYTES, WORKSPACE_VERSION, type AcpHost, type AcpProfile, type WorkspaceData, type WorkspaceSnapshot } from "../agent/acp/workspace.js"
 import { commitWorkspace } from "../agent/acp/workspace-commit.js"
@@ -29,14 +29,14 @@ const NEW_HOST = "清单里有尚未配对的电脑。请先在「添加电脑�
 export const ACP_IDENTITY_BODY_MAX = 16 * 1024
 
 // 提交失败的提示。涉及密文与主密钥时只引导检查服务运行账号、权限与备份恢复，
-// 绝不建议删除或移走密文文件、重新生成密钥：那会让已保存的 WeLink 凭据永久丢失。
+// 绝不建议删除或移走密文文件、重新生成密钥：那会让已保存的企业消息凭据永久丢失。
 const COMMIT_ERRORS: Record<string, string> = {
   acp_workspace_write_failed: "保存失败，已恢复原配置。请检查配置目录的写入权限后重试",
   acp_workspace_commit_pending: "保存未完成且自动恢复失败，配置目录留有事务日志，服务会在下次读写时自动收尾。请联系管理员检查",
   acp_journal_recovery_failed: "上一次保存尚未收尾且无法自动恢复。请联系管理员检查配置目录中的事务日志",
   acp_workspace_too_large: "助手配置保存后超过大小上限（256 KB），未保存任何改动。请精简主机、助手或工作目录等内容后重试",
-  acp_secrets_invalid: "WeLink 凭据密文文件已损坏，未保存任何改动。请保留该文件并联系管理员从备份恢复，不要删除或移走它，否则已保存的凭据会丢失",
-  acp_secrets_unreadable: "WeLink 凭据密文文件无法读取，未保存任何改动。请检查服务账号对配置目录的读取权限，或文件是否被占用；不要删除或移走它，否则已保存的凭据会丢失",
+  acp_secrets_invalid: "旧消息身份凭据密文文件已损坏，未保存任何改动。请保留该文件并联系管理员从备份恢复，不要删除或移走它，否则已保存的凭据会丢失",
+  acp_secrets_unreadable: "旧消息身份凭据密文文件无法读取，未保存任何改动。请检查服务账号对配置目录的读取权限，或文件是否被占用；不要删除或移走它，否则已保存的凭据会丢失",
   acp_master_key_unavailable: "凭据主密钥无法解开，未保存任何改动。请确认服务仍以保存凭据时的同一系统账号运行（主密钥由该账号保护），或联系管理员检查 SMBOT_ACP_MASTER_KEY 与密钥文件；不要删除密钥文件或凭据密文文件",
   acp_master_key_unreadable: "凭据主密钥文件无法读取，未保存任何改动。请检查服务账号对配置目录里密钥文件的读取权限；不要删除密钥文件或凭据密文文件，否则已保存的凭据会丢失",
   acp_master_key_invalid: "凭据主密钥不可用，未保存任何改动。请检查 SMBOT_ACP_MASTER_KEY（32 字节密钥的十六进制或 Base64）与密钥文件；不要重新生成密钥，也不要删除凭据密文文件",
@@ -97,7 +97,7 @@ function canShareProfile(operator: AcpOperator, profile: { ownerId: number }): b
   return operator.userId !== null && !operator.isAdmin && profile.ownerId === operator.userId
 }
 
-/** 按操作人裁剪可见分区，并标出已配置 WeLink 凭据的助手（只给布尔值或 null，不返回任何凭据）。 */
+/** 按操作人裁剪可见分区，并标出已配置企业消息凭据的助手（只给布尔值或 null，不返回任何凭据）。 */
 function view(registry: AcpRegistry, operator: AcpOperator, store: AcpSecretStore, daemon: AcpDaemonService | undefined): View {
   const current = registry.workspace.read()
   const secrets = loadSecrets(store)
@@ -124,7 +124,7 @@ function view(registry: AcpRegistry, operator: AcpOperator, store: AcpSecretStor
     secretsStatus: secrets === null ? "unavailable" : "ready",
     profiles: profiles.map((profile) => ({
       ...profile,
-      welinkConfigured: secrets === null ? null : hasWelinkIdentity(secrets, profile.ownerId, profile.id),
+      welinkConfigured: secrets === null ? null : hasMessageIdentity(secrets, profile.ownerId, profile.id),
       canShare: canShareProfile(operator, profile),
     })),
     offlineAgentIds: current.offlineAgentIds.filter((id) => ids.has(id)),
@@ -317,7 +317,7 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
     }
     const removedProfiles = current.profiles.filter(p => !ids.has(p.id)).map(p => p.id)
     const result = commitWorkspace(registry.configDir, next,
-      removedProfiles.length ? (doc) => withoutWelinkIdentities(doc, removedProfiles) : undefined, secrets)
+      removedProfiles.length ? (doc) => withoutMessageIdentities(doc, removedProfiles) : undefined, secrets)
     if (!result.ok) return reject(result.status, COMMIT_ERRORS[result.error] ?? "保存失败，未保存任何改动", { code: result.error, ...(result.partial ? { partial: true } : {}) })
     // 电脑被删除后，它的节点登记与在线连接一并清掉；助手配置已经落盘，这一步只动平台自己的登记文件。
     daemon?.pruneHosts(next.hosts.map((host) => host.id))
@@ -330,7 +330,7 @@ export function registerAcpRoutes(app: FastifyInstance, deps: AdminDeps): void {
   app.put("/api/admin/acp/assistants/:id/welink-identity", { bodyLimit: ACP_IDENTITY_BODY_MAX }, async (req, reply) => {
     const access = acpAccess(req)
     if (!access.ok) return reply.code(access.status).send({ ok: false, error: access.error })
-    return reply.code(410).send({ ok: false, error: "助手的 WeLink 身份配置已停用，请刷新页面" })
+    return reply.code(410).send({ ok: false, error: "助手的 消息通道身份配置已停用，请刷新页面" })
   })
 
   app.post("/api/admin/acp/test", async (req, reply) => {

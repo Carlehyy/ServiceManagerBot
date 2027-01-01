@@ -35,7 +35,7 @@ async function appAt(seed: { config?: Record<string, unknown>; local?: Record<st
   mkdirSync(path.join(base, "prompts"), { recursive: true })
   mkdirSync(path.join(base, "templates"), { recursive: true })
   writeFileSync(path.join(base, "eabot_config", "config.json"), JSON.stringify({
-    bot_display_name: "服务经理Bot",
+    bot_display_name: "团队助手",
     admin_acct: "h00914276",
     group_whitelist: ["1022664912033419453"],
     group_blacklist: [],
@@ -404,7 +404,7 @@ describe("admin /api/admin/config 密钥与防线契约", () => {
       expect(key.toLowerCase().startsWith("smbot_weknora_"), key).toBe(false)
     }
     expect(j.values.SMBOT_WEKNORA).toBe("SYNTHETIC-LOOKALIKE")
-    expect(j.values.bot_display_name).toBe("服务经理Bot")
+    expect(j.values.bot_display_name).toBe("团队助手")
     await app.close()
   })
 

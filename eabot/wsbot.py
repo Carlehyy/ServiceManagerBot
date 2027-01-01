@@ -332,7 +332,7 @@ class WSBot:
     async def send_group_message(self, text: str, group_id: str) -> bool:
         """发消息到群/个人。
 
-        WeLink 单条消息过长会被截断（实测 4800+ 字符只剩第一行），
+        企业消息单条消息过长会被截断（实测 4800+ 字符只剩第一行），
         因此超过 SEND_CHUNK_CHARS 时按行切片分多条发送。
         """
         chunks = _split_message(text)
@@ -684,7 +684,7 @@ class WSBot:
 
     def _record_ignore_reason(self, repo: str, mr_id: str, issue: dict,
                               reason: str = "") -> None:
-        """二十二章 + 三十一章：结构化误报条目写入 服务经理Bot MR 知识库。
+        """二十二章 + 三十一章：结构化误报条目写入团队助手 MR 知识库。
 
         （T09 迁移：实现在 eabot/mr_review/protection.py，行为不变。）
         """
@@ -896,7 +896,7 @@ class WSBot:
             print(f"[{now()}] 下载响应: {str(result)[:300]}")
             local_path = result.get("result", "") if isinstance(result, dict) else ""
             if local_path:
-                # WeLinkBot 先返回路径再异步写盘：等文件出现且非空。
+                # 消息网关先返回路径再异步写盘：等文件出现且非空。
                 # 写盘可能分块、带停顿，无法靠"大小稳定"判完成，
                 # 完整性由下游 _extract_zip 的多次重试兜底（qa 路径 codeagent 晚读也天然避让）。
                 for _ in range(150):  # 最多等 15s
@@ -908,7 +908,7 @@ class WSBot:
                     time.sleep(0.1)
             return local_path
         except asyncio.TimeoutError:
-            print(f"[{now()}] 下载文件超时（60s 内未收到 WeLinkBot 响应）")
+            print(f"[{now()}] 下载文件超时（60s 内未收到消息网关响应）")
             return ""
         finally:
             self._pending_actions.pop(req_id, None)
@@ -927,11 +927,15 @@ class WSBot:
         mentioned = (not is_private) and is_mentioned(text)
         decision = _acl_decision(sender, group_id)
 
-        # 跳过机器人自己的消息（防自激循环）。WeLink 推送的 sender 大小写不稳定
+        # 跳过机器人自己的消息（防自激循环）。企业消息推送的 sender 大小写不稳定
         # （配置 p_AutoFixBot vs 实际 p_autofixbot），必须忽略大小写比较。
         is_self = bool(SELF_SENDER and sender.lower() == SELF_SENDER.lower())
         _b = _bot_display_name()
-        is_self_prefix = text.startswith(f"🤖【{_b}") or text.startswith(f"【{_b}】")
+        configured_name = _live("bot_display_name", "") or CFG.get("bot_display_name") or SELF_SENDER.removeprefix("p_")
+        is_self_prefix = any(
+            name and text.startswith((f"🤖【{name}", f"【{name}】"))
+            for name in (_b, configured_name)
+        )
         if (is_self or is_self_prefix) and (not is_private) and decision != DENY_SILENT:
             # 机器人自己的回复也写入该群只读缓冲；不写入个人可写会话。
             try:
@@ -1072,7 +1076,7 @@ class WSBot:
 
             # 管理员私聊且有待审核队列：先按 FAQ 审核批复处理，不走正常答疑。
             # 仅 ADMIN_ACCT 本人可触发，其他用户私聊照常走答疑。
-            # sender 大小写不稳定（WeLink 推送差异），须忽略大小写比较。
+            # sender 大小写不稳定（企业消息推送差异），须忽略大小写比较。
             if is_private and sender.lower() == _admin_acct().lower() and _load_review_queue():
                 # 先判断这条消息是否真的是批复；不是则继续走正常答疑，不吞消息。
                 if _parse_review_reply(text, _load_review_queue())[0] is not None:
@@ -1497,14 +1501,14 @@ class WSBot:
             if entry and entry[0] == action and not entry[1].done():
                 entry[1].set_result(result)
             else:
-                # WeLinkBot 没回传 _reqId 时，按 action 名找匹配的未完成 future
+                # 消息网关没回传 _reqId 时，按 action 名找匹配的未完成 future
                 for pending_action, f in self._pending_actions.values():
                     if pending_action == action and not f.done():
                         f.set_result(result)
                         break
             return
 
-        # WeLink 消息推送：按 sender 聚合 1 秒内的消息，避免文本+图片被拆成两次回答
+        # 企业消息推送：按 sender 聚合 1 秒内的消息，避免文本+图片被拆成两次回答
         if msg.get("type") == "weLinkMessage":
             parsed = parse_ws_message(msg)
             if parsed:
@@ -1616,7 +1620,7 @@ class WSBot:
             except websockets.ConnectionClosed:
                 print(f"[{now()}] [WS] 连接关闭")
             except ConnectionRefusedError:
-                print(f"[{now()}] [WS] 连接被拒（WeLinkBot 未启动？）")
+                print(f"[{now()}] [WS] 连接被拒（消息网关未启动？）")
             except Exception as e:
                 print(f"[{now()}] [WS] 错误: {e}")
             finally:

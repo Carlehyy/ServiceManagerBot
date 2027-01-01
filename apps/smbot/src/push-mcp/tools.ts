@@ -3,7 +3,7 @@
  *
  * 工具面：
  * - list_recipients：必填 query，只在当前密钥授权范围内检索（服务层按 check() 授权过滤）。
- * - send_message：单目标确切 WeLink 账号 + 纯文本 + 显式 confirm:true + request_id UUID（服务层幂等）。
+ * - send_message：单目标确切企业消息账号 + 纯文本 + 显式 confirm:true + request_id UUID（服务层幂等）。
  *
  * 授权重查：每次工具调用（含服务层每个分片回调 check()）都重读密钥存储并确认签发账号仍在，
  * 范围修改/密钥删除/签发账号删除立即生效。
@@ -51,8 +51,8 @@ export function buildMcpServer(deps: McpRouteDeps, store: McpTokenStore, accepte
     "list_recipients",
     {
       title: "检索收件人",
-      description: "按姓名、工号或完整 WeLink 账号在当前密钥授权范围内检索收件人；只会返回范围内的生效员工。",
-      inputSchema: { query: z.string().min(1).describe("检索词：至少 2 个字符的姓名、工号，或完整 WeLink 账号") },
+      description: "按姓名、工号或完整企业消息账号在当前密钥授权范围内检索收件人；只会返回范围内的生效员工。",
+      inputSchema: { query: z.string().min(1).describe("检索词：至少 2 个字符的姓名、工号，或完整企业消息账号") },
     },
     async ({ query }) => {
       try {
@@ -68,9 +68,9 @@ export function buildMcpServer(deps: McpRouteDeps, store: McpTokenStore, accepte
     "send_message",
     {
       title: "发送消息",
-      description: "向单个确切 WeLink 账号发送纯文本消息。必须显式传 confirm=true 确认发送，并提供 request_id（UUID）幂等键。幂等范围有限：仅对同一密钥、当前服务进程内 24 小时有效，服务重启后即失效。发送结果异常（非重复请求错误）时不要自动重试，应先人工核对状态。",
+      description: "向单个确切企业消息账号发送纯文本消息。必须显式传 confirm=true 确认发送，并提供 request_id（UUID）幂等键。幂等范围有限：仅对同一密钥、当前服务进程内 24 小时有效，服务重启后即失效。发送结果异常（非重复请求错误）时不要自动重试，应先人工核对状态。",
       inputSchema: {
-        recipient: z.string().min(1).describe("收件人的完整 WeLink 账号（工号），仅支持单个确切账号"),
+        recipient: z.string().min(1).describe("收件人的完整企业消息账号（工号），仅支持单个确切账号"),
         text: z.string().min(1).describe("纯文本正文（不支持格式排版）"),
         confirm: z.literal(true).describe("必须显式传 true 才会真正发送"),
         request_id: z.uuid().describe("调用方生成的 UUID；同一密钥 24 小时内重复提交不会重复发送（进程重启后失效）"),

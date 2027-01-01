@@ -1,6 +1,6 @@
 /**
  * 助手工作区迁移（v2 SSH 版 → v3 Daemon 版）：dry-run 只出计划，apply 先备份再落地，重复执行不再改动。
- * 全部用临时目录里的合成旧配置（v2 工作区、机主登记、权限策略、WeLink 凭据密文、SSH 材料目录、会话库）。
+ * 全部用临时目录里的合成旧配置（v2 工作区、机主登记、权限策略、旧消息身份凭据密文、SSH 材料目录、会话库）。
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -102,7 +102,7 @@ function fixture(secrets: string[] = ["zcode-remote", "deepseek-win"]) {
 }
 
 describe("迁移计划（dry-run，v2 → v3）", () => {
-  it("SSH 主机与绑定其上的助手全部淘汰，并列出机主登记、WeLink 凭据、SSH 材料、角色绑定与会话行；不改任何文件", () => {
+  it("SSH 主机与绑定其上的助手全部淘汰，并列出机主登记、企业消息凭据、SSH 材料、角色绑定与会话行；不改任何文件", () => {
     const f = fixture()
     const before = f.snapshot()
     const plan = planAcpMigration(f.input)

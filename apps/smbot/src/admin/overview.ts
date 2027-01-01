@@ -1,3 +1,4 @@
+import { displayAssistantName } from "../branding.js"
 import type { FastifyInstance } from "fastify"
 import { ACCESS_POLICY_KEY, type AccessPolicy } from "../acl/access-policy.js"
 import { dataMode, type DataMode } from "../paths.js"
@@ -140,7 +141,7 @@ export function buildOverviewSnapshot(deps: AdminDeps): OverviewResponse {
 
   return {
     ok: true,
-    bot: { displayName: String(deps.loader.get("bot_display_name", "服务经理智能团队") || "").trim() || "服务经理智能团队" },
+    bot: { displayName: displayAssistantName(deps.loader.get("bot_display_name", "")) },
     meta: { dataMode: mode, generatedAt: new Date().toISOString(), partial: errors.length > 0 },
     health,
     pending,

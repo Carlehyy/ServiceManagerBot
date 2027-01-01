@@ -49,7 +49,7 @@ export interface AccessPolicy {
   people: Record<string, string>
   blocked: string[]
   roles: Record<string, AccessRole>
-  /** 后台账号的稳定 ID（字符串）→ WeLink 工号。 */
+  /** 后台账号的稳定 ID（字符串）→ 企业消息账号。 */
   adminBindings: Record<string, string>
 }
 

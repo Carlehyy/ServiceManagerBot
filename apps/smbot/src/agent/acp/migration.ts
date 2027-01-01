@@ -3,7 +3,7 @@
  *
  * 处理对象：
  * - v2 工作区：SSH 主机与绑定在它们上面的助手整体淘汰。主机只能经 Daemon 配对重新添加，
- *   助手随后在新主机上重建；淘汰助手的 WeLink 凭据密文一并清除。
+ *   助手随后在新主机上重建；淘汰助手的 旧消息身份凭据密文一并清除。
  * - 机主登记文件 acp-agents.json（任意本机命令，已淘汰，运行时不再读取）；
  * - 平台为 SSH 主机生成的密钥与信任记录（配置目录 acp-ssh/），移入备份目录，新版不再使用；
  * - 权限策略里指向已淘汰助手的角色绑定；会话库里这些助手的 ACP 恢复行。
@@ -20,7 +20,7 @@ import path from "node:path"
 import { ACCESS_POLICY_KEY, readAccessPolicy } from "../../acl/access-policy.js"
 import { atomicWriteJson } from "../../config/loader.js"
 import { ACP_REGISTRY_FILE } from "./registry.js"
-import { AcpSecretStore, ACP_SECRETS_FILE, withoutWelinkIdentities } from "./secrets.js"
+import { AcpSecretStore, ACP_SECRETS_FILE, withoutMessageIdentities } from "./secrets.js"
 import {
   ACP_WORKSPACE_FILE, WORKSPACE_MAX_BYTES, WORKSPACE_VERSION, parseWorkspace, serializeWorkspace,
   type AcpHost, type AcpProfile,
@@ -51,7 +51,7 @@ export interface AcpMigrationPlan {
   retiredProfiles: RetiredItem[]
   retiredOfflineAgentIds: string[]
   retiredRegistryAgents: RetiredItem[]
-  /** 将被清除 WeLink 凭据的助手数量。 */
+  /** 将被清除企业消息凭据的助手数量。 */
   welinkIdentities: number
   /** 凭据密文文件：缺失视为没有凭据；读不了时 apply 拒绝继续。 */
   secrets: "absent" | "ready" | "unavailable"
@@ -255,7 +255,7 @@ export function applyAcpMigration(input: MigrationInput, plan: AcpMigrationPlan 
   }
   if (!plan.changes) return { ok: true, ...none }
   if (plan.secrets === "unavailable") {
-    return { ok: false, ...none, error: "WeLink 凭据密文文件无法读取，未做任何改动。请检查服务账号对配置目录的读取权限，或从备份恢复该文件；不要删除或移走它，否则已保存的凭据会丢失" }
+    return { ok: false, ...none, error: "旧消息身份凭据密文文件无法读取，未做任何改动。请检查服务账号对配置目录的读取权限，或从备份恢复该文件；不要删除或移走它，否则已保存的凭据会丢失" }
   }
   // 迁移后的内容先在内存里定稿：超过读取上限的文件一写下去整个工作区都会判为无效。
   const workspaceNext = plan.workspace === "missing" ? null : Buffer.from(serializeWorkspace({
@@ -280,16 +280,16 @@ export function applyAcpMigration(input: MigrationInput, plan: AcpMigrationPlan 
   } catch (error) {
     return { ok: false, ...none, backupDir, error: `会话库未能清理，配置文件未改动。请停止服务后重试（${(error as Error).message}）` }
   }
-  // 淘汰助手的 WeLink 凭据：整条密文记录移除，不需要解密；记录全部移除时密文文件一并删除。
+  // 淘汰助手的企业消息凭据：整条密文记录移除，不需要解密；记录全部移除时密文文件一并删除。
   let secretsNext: Buffer | null | undefined
   try {
     if (plan.welinkIdentities > 0) {
       const store = new AcpSecretStore(configDir)
       const records = store.load().records
-      secretsNext = store.bytes(withoutWelinkIdentities({ version: 1, records }, Object.keys(records).filter((id) => !keep.has(id))))
+      secretsNext = store.bytes(withoutMessageIdentities({ version: 1, records }, Object.keys(records).filter((id) => !keep.has(id))))
     }
   } catch {
-    return { ok: false, ...none, backupDir, removedSessions, partial: removedSessions > 0, error: "WeLink 凭据密文文件无法读取，助手配置未改动。请检查配置目录的读取权限后重试；不要删除或移走密文文件" }
+    return { ok: false, ...none, backupDir, removedSessions, partial: removedSessions > 0, error: "旧消息身份凭据密文文件无法读取，助手配置未改动。请检查配置目录的读取权限后重试；不要删除或移走密文文件" }
   }
   // 从未有过工作区时不凭空创建空文件，只清理机主登记与 SSH 材料。
   const commit = commitWorkspaceFiles(configDir, [

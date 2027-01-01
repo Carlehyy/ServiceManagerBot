@@ -47,7 +47,7 @@ mkdirSync(buildDir, { recursive: true })
 mkdirSync(releaseDir, { recursive: true })
 
 const version = readVersion()
-console.log(`构建 ServiceManagerBot Daemon ${version}`)
+console.log(`构建 SMBot Daemon ${version}`)
 
 // 所有依赖必须打进 bundle：SEA 环境里没有 node_modules。
 // bufferutil / utf-8-validate 是 ws 的可选加速依赖，未安装时 ws 自己会回退，标成 external 才能打包。

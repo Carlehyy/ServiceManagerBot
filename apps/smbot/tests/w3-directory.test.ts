@@ -56,7 +56,7 @@ async function unavailable(promise: Promise<unknown>): Promise<PushError> {
 }
 
 describe("在线员工目录（W3 找人搜索）", () => {
-  it("只返回姓名、工号、WeLink 账号与部门，且只查在职人员", async () => {
+  it("只返回姓名、工号、企业消息账号与部门，且只查在职人员", async () => {
     const f = await setup()
     const result = await f.make().search("合成同名", () => true)
     expect(result).toEqual({

@@ -43,8 +43,8 @@ function buildPolicy(people: Record<string, string>, opts: { blocked?: string[];
 /** 严格轨真实装配不再注入任何旧名单（assemble.ts 只在 legacy 测试轨注入）。 */
 function ctxOf(policy?: AccessPolicy | null): PipelineContext {
   return {
-    botDisplayName: "服务经理Bot",
-    mentionNames: ["服务经理Bot"],
+    botDisplayName: "团队助手",
+    mentionNames: ["团队助手"],
     selfSender: SELF,
     publicSenderMaxRounds: 5,
     acl: {},
@@ -90,6 +90,16 @@ function syntheticMention(note?: string): ParsedInbound["mention"] {
 }
 
 describe("严格入站判定 classifyInbound", () => {
+  it("旧机器人配置仍识别旧提及和新旧回复前缀", () => {
+    const ctx = { ...ctxOf(buildPolicy({ [ADMIN]: "admin" })), botDisplayName: "服务经理Bot", mentionNames: ["服务经理Bot"] }
+    const group = { groupId: GID, mention: syntheticMention() }
+    for (const name of ["团队助手", "服务经理Bot"]) {
+      expect(classifyInbound(msg({ ...group, text: `🤖【${name}】已回复` }), ctx).kind).toBe("skip_self")
+    }
+    const tagged = msg({ ...group, text: "@服务经理Bot 请查看工单" })
+    expect(classifyInbound(tagged, ctx)).toMatchObject({ kind: "allow", question: "请查看工单" })
+    expect(classifyInbound({ ...tagged, mention: undefined }, ctx).kind).toBe("silent")
+  })
   it("策略黑名单（policy.blocked）先行：静默，无固定文案、无任何上下文写入", () => {
     const policy = buildPolicy({ [ADMIN]: "admin", [BLOCKED]: "admin" }, { blocked: [BLOCKED] })
     const cls = classifyInbound(msg({ sender: BLOCKED, text: "帮我看下工单" }), ctxOf(policy))
@@ -190,7 +200,7 @@ describe("严格入站判定 classifyInbound", () => {
 
   it("群无可证 @：文本里手打 @名字 不算证据，静默且零上下文副作用", () => {
     const policy = buildPolicy({ [ADMIN]: "admin" })
-    const cls = classifyInbound(msg({ groupId: GID, text: "@服务经理Bot 你好" }), ctxOf(policy))
+    const cls = classifyInbound(msg({ groupId: GID, text: "@团队助手你好" }), ctxOf(policy))
     expect(cls.kind).toBe("silent")
     expect(cls.reason).toBe("not_mentioned")
     expect(cls.buffer).toBeUndefined()
@@ -199,14 +209,14 @@ describe("严格入站判定 classifyInbound", () => {
 
   it("@全体（含混合）单列静默原因：不是定向 @", () => {
     const policy = buildPolicy({ [ADMIN]: "admin" })
-    const cls = classifyInbound(msg({ groupId: GID, text: "@所有人 服务经理Bot 帮大家看下" }), ctxOf(policy))
+    const cls = classifyInbound(msg({ groupId: GID, text: "@所有人团队助手帮大家看下" }), ctxOf(policy))
     expect(cls.kind).toBe("silent")
     expect(cls.reason).toBe("at_all_or_mixed")
     expect(cls.buffer).toBeUndefined()
     // 验证器明确给出 at_all 附注（不可证明定向）同样归为 at_all_or_mixed
     const viaNote = classifyInbound(msg({ groupId: GID, text: "通知", mention: syntheticMention("at_all") }), ctxOf(policy))
     expect(viaNote.reason).toBe("at_all_or_mixed")
-    const mixed = classifyInbound(msg({ groupId: GID, text: "@所有人 @服务经理Bot 通知", mention: syntheticMention() }), ctxOf(policy))
+    const mixed = classifyInbound(msg({ groupId: GID, text: "@所有人 @团队助手通知", mention: syntheticMention() }), ctxOf(policy))
     expect(mixed).toMatchObject({ kind: "silent", reason: "at_all_or_mixed", batchable: false })
     expect(mixed.buffer).toBeUndefined()
   })
@@ -235,7 +245,8 @@ describe("严格入站判定 classifyInbound", () => {
     const cls = classifyInbound(msg({ text: "帮我看下工单" }), ctxOf(emptyAccessPolicy()))
     expect(cls.kind).toBe("policy_closed")
     expect(cls.batchable).toBe(true)
-    expect(policyClosedText("服务经理Bot")).toContain("尚未纳入服务白名单")
+    expect(policyClosedText("服务经理Bot")).toMatch(/^🤖【团队助手】.*尚未纳入服务白名单/)
+    expect(policyClosedText("工单值守")).toMatch(/^🤖【工单值守】/)
   })
 
   it("空有效策略：已验证群（可证 @ + msgId + 群 ID 合法）同样回固定提示，未验证群静默", () => {
@@ -260,7 +271,7 @@ describe("严格入站判定 classifyInbound", () => {
     expect(dm.mentioned).toBe(true)
     expect(shouldWriteBusinessData(dm)).toBe(true)
 
-    const grp = classifyInbound(msg({ sender: ADMIN, groupId: GID, text: "@服务经理Bot 帮我看下工单", mention: syntheticMention() }), ctxOf(policy))
+    const grp = classifyInbound(msg({ sender: ADMIN, groupId: GID, text: "@团队助手帮我看下工单", mention: syntheticMention() }), ctxOf(policy))
     expect(grp.kind).toBe("allow")
     expect(grp.question).toBe("帮我看下工单")
     expect(grp.receiverId).toBe(GID)
@@ -276,7 +287,7 @@ describe("严格入站判定 classifyInbound", () => {
   it("严格轨的自身回显和机器人格式文本都不进群缓冲", () => {
     const ctx = ctxOf(buildPolicy({ [ADMIN]: "admin" }))
     for (const sender of [SELF, ADMIN]) {
-      const skipped = classifyInbound(msg({ sender, groupId: GID, text: "🤖【服务经理Bot】已回复", mention: syntheticMention() }), ctx)
+      const skipped = classifyInbound(msg({ sender, groupId: GID, text: "🤖【团队助手】已回复", mention: syntheticMention() }), ctx)
       expect(skipped).toMatchObject({ kind: "skip_self", batchable: false })
       expect(skipped.buffer).toBeUndefined()
     }
@@ -284,7 +295,7 @@ describe("严格入站判定 classifyInbound", () => {
 })
 
 describe("@ 证据（可注入协议验证器）", () => {
-  const wsMsg = { type: "weLinkMessage", func: "receiveIMMessage", data: { showText: "@服务经理Bot 你好", userAccount: ADMIN, groupId: GID, msgId: "w1", userName: "张三" } }
+  const wsMsg = { type: "weLinkMessage", func: "receiveIMMessage", data: { showText: "@团队助手你好", userAccount: ADMIN, groupId: GID, msgId: "w1", userName: "张三" } }
 
   it("无验证器（真实装配现状）：任何文本都不产生 @ 证据（fail closed）", () => {
     const parsed = parseWsMessage(structuredClone(wsMsg))
@@ -293,7 +304,7 @@ describe("@ 证据（可注入协议验证器）", () => {
     expect(hasVerifiedMention(parsed!)).toBe(false)
     // 旧文本匹配能命中（legacy 展示用），但不构成放行证据
     expect(looksLikeAtAll("@所有人 看下")).toBe(true)
-    expect(looksLikeAtAll("@服务经理Bot 你好")).toBe(false)
+    expect(looksLikeAtAll("@团队助手你好")).toBe(false)
   })
 
   it("注入验证器：verified 证据被带上且来源可审计", () => {

@@ -27,7 +27,7 @@ class AdminApiTests(unittest.IsolatedAsyncioTestCase):
         }
         (root / "eabot_config" / "config.schema.json").write_text(json.dumps(schema), encoding="utf-8")
         (root / "eabot_config" / "config.json").write_text(json.dumps({
-            "bot_display_name": "服务经理Bot",
+            "bot_display_name": "团队助手",
             "ws_url": "ws://127.0.0.1:4080",
             "group_ids": ["1"],
             "agent_api_key": "SHOULD-NOT-LEAK",
@@ -70,7 +70,7 @@ class AdminApiTests(unittest.IsolatedAsyncioTestCase):
         data = await r.json()
         self.assertEqual(data["values"]["agent_api_key"], {"secret": True, "configured": True})
         self.assertNotIn("SHOULD-NOT-LEAK", json.dumps(data))
-        self.assertEqual(data["values"]["bot_display_name"], "服务经理Bot")
+        self.assertEqual(data["values"]["bot_display_name"], "团队助手")
         self.assertEqual(data["fields"]["ws_url"]["layer"], "L0")
         self.assertTrue(data["fields"]["group_ids"]["hotReload"])
 

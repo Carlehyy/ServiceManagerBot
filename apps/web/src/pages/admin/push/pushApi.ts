@@ -10,7 +10,7 @@
  * - POST /message-push/send     {confirmation}         => { mode, status, sentChunks, totalChunks, code? }；
  *   无效 / 过期 / 重放的 confirmation 以结构化 HTTP 错误（{error, code}）返回。
  * - POST /message-push/directory/lookup {accounts}      => { employees:[{name,employeeNo,account,department}],
- *   unresolved:string[] }；按 WeLink 账号批量解析姓名/部门（只读目录、不发消息），目录不可用 503。
+ *   unresolved:string[] }；按企业消息账号批量解析姓名/部门（只读目录、不发消息），目录不可用 503。
  * - 密钥：GET/POST /message-push/keys、PATCH/DELETE /message-push/keys/:id；
  *   GET 返回 {keys, enabled}，未启用入口时仅可查询和撤销；PATCH 不接受名称。
  * HTTP 错误体统一 { error, code }；401 与 lib/api.ts 一致派发全局 smbot:unauthorized。
@@ -139,7 +139,7 @@ function normalizeKey(v: unknown): PushKey {
   }
 }
 
-/** 通讯录检索：姓名 / 工号 / WeLink 账号。空关键词直接拒绝（不发请求）。 */
+/** 通讯录检索：姓名 / 工号 / 企业消息账号。空关键词直接拒绝（不发请求）。 */
 export async function searchPushRecipients(query: string, signal?: AbortSignal): Promise<PushRecipientResult> {
   const q = query.trim()
   if (!q) return { employees: [], truncated: false }
@@ -150,7 +150,7 @@ export async function searchPushRecipients(query: string, signal?: AbortSignal):
   }
 }
 
-/** 批量按 WeLink 账号解析的结果：查到的给姓名/部门；查不到（离职、无完整账号）的原样放在 unresolved。 */
+/** 批量按企业消息账号解析的结果：查到的给姓名/部门；查不到（离职、无完整账号）的原样放在 unresolved。 */
 export interface PushLookupResult { employees: PushEmployee[]; unresolved: string[] }
 
 /**

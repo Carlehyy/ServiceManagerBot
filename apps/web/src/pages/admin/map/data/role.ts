@@ -1,4 +1,4 @@
-/** 服务经理的定位、主职责、职责边界与协作角色。 */
+/** 业务负责人的定位、主职责、职责边界与协作角色。 */
 import type { RoleData } from './types'
 
 export const ROLE: RoleData = {
@@ -60,7 +60,7 @@ export const ROLE: RoleData = {
       id: 'boundary-1',
       title: '两类应用的控制方式不同',
       text: '资金收付安全应用实行独立控制，非资金收付安全相关应用承担协同控制，两类应用的控制方式不同。',
-      pending: 'Checklist v2.0 已将上线准入审核、独立控制相关工作项调整为上线准入规则落地；两份汇报材料仍把服务经理定义为独立控制审核、上线准入的最后一道关卡，调整后的最终审核与决策权归属待统一。',
+      pending: 'Checklist v2.0 已将上线准入审核、独立控制相关工作项调整为上线准入规则落地；两份汇报材料仍把业务负责人定义为独立控制审核、上线准入的最后一道关卡，调整后的最终审核与决策权归属待统一。',
       sources: [
         { doc: 'ppt-duty-v13', loc: 'A23—A24' },
         { doc: 'ppt-org-v13', loc: 'B6、B8—B9' },
@@ -70,7 +70,7 @@ export const ROLE: RoleData = {
     {
       id: 'boundary-2',
       title: '对目标负责不等于亲自执行技术措施',
-      text: '服务经理统筹目标、进展与问题闭环，产品 SRE Leader 与产品团队负责可用性措施的实际落地和技术执行。',
+      text: '业务负责人统筹目标、进展与问题闭环，产品 SRE Leader 与产品团队负责可用性措施的实际落地和技术执行。',
       sources: [
         { doc: 'ppt-duty-v13', loc: 'A16' },
       ],
@@ -86,7 +86,7 @@ export const ROLE: RoleData = {
     {
       id: 'boundary-4',
       title: '桥梁不能成为瓶颈',
-      text: '流程明确、职责清晰的事务直接对接产品团队，服务经理聚焦复杂专项和无明确责任人的事项。',
+      text: '流程明确、职责清晰的事务直接对接产品团队，业务负责人聚焦复杂专项和无明确责任人的事项。',
       sources: [
         { doc: 'ppt-duty-v13', loc: 'A21—A22' },
         { doc: 'ppt-org-v13', loc: 'B3—B4' },
@@ -95,7 +95,7 @@ export const ROLE: RoleData = {
     {
       id: 'boundary-5',
       title: '专业安全技术与问题的责任边界',
-      text: '专业安全技术与问题由安全 COE 或安全专家负责，服务经理与 OCC 协同支撑安全相关统一性事项。',
+      text: '专业安全技术与问题由安全 COE 或安全专家负责，业务负责人与 OCC 协同支撑安全相关统一性事项。',
       pending: '安全接口的具体责任方在A21表述为平台一部，B3表述为安全COE或者安全专家负责专业性的技术和问题，责任边界待统一。',
       sources: [
         { doc: 'ppt-duty-v13', loc: 'A21' },

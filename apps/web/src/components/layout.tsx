@@ -1,4 +1,5 @@
 import { TeamName } from '@/lib/team-name'
+import { PLATFORM_NAME } from '../../../smbot/src/branding'
 import { useContext, type ReactNode } from 'react'
 import { Inbox } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -96,7 +97,7 @@ export function EmptyState({ title, desc, action, icon }: { title: string; desc?
 }
 
 export function Footer() {
-  return <footer className="border-t bg-card px-6 py-3 text-xs text-muted-foreground"><span>服务经理智能团队 · 数字员工工作台</span></footer>
+  return <footer className="border-t bg-card px-6 py-3 text-xs text-muted-foreground"><span>{PLATFORM_NAME} · 数字员工工作台</span></footer>
 }
 
 /** 代码窗口（JSON / 日志 / 原始记录）。 */

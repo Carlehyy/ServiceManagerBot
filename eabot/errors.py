@@ -26,7 +26,7 @@ __all__ = ["EAbotError", "ConfigError"]
 
 
 class EAbotError(Exception):
-    """服务经理Bot 异常分类基类（统一异常策略锚点；存量异常零改动）。"""
+    """团队助手异常分类基类（统一异常策略锚点；存量异常零改动）。"""
 
 
 class ConfigError(EAbotError):

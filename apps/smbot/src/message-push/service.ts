@@ -50,7 +50,7 @@ function requireGrant(source: PushSource): PushGrant {
 
 function requireAccount(input: unknown): string {
   const account = normalizePersonId(input)
-  if (!account || account !== input) throw new PushError(400, "invalid_recipient", "请选择一个完整的 WeLink 员工账号")
+  if (!account || account !== input) throw new PushError(400, "invalid_recipient", "请选择一个完整的企业消息账号")
   return account
 }
 
@@ -77,7 +77,7 @@ export class MessagePushService {
   }
 
   /**
-   * 批量解析 WeLink 账号的姓名/部门（消息路由页展示用）：只要来源仍有效即可，与推送范围无关——
+   * 批量解析企业消息账号的姓名/部门（消息路由页展示用）：只要来源仍有效即可，与推送范围无关——
    * 这里只读目录、不发消息、不落盘、不审计。目录实现没有批量接口时逐个按账号核验回落。
    */
   async lookup(accounts: readonly string[], source: PushSource): Promise<EmployeeLookup> {

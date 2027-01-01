@@ -1,17 +1,17 @@
-/** MetaERP 领域服务经理的四阶段学习框架与原文学习要点。 */
+/** MetaERP 领域的四阶段学习框架与学习要点。 */
 import type { GrowthStage } from './types'
 
 export const GROWTH: GrowthStage[] = [
   {
     id: 'growth-s1',
-    title: '一、服务经理职责',
+    title: '一、岗位职责',
     desc: '建立对岗位定位、五项职责、职责边界与能力要求的整体认识。',
     topics: [
       {
         id: 'growth-t1',
-        title: 'MetaERP服务经理JD与两次汇报材料',
+        title: 'MetaERP 岗位说明与两次汇报材料',
         points: [
-          '1）服务经理岗位定位与职责演变',
+          '1）岗位定位与职责演变',
           '2）五项主要职责及职责边界与取舍原则',
           '3）两次汇报材料要点',
           '4）岗位能力要求与后续讲次落点',

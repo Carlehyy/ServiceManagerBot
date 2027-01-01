@@ -1,5 +1,5 @@
 /**
- * 助手工作区管理接口验收（Daemon 版）：成员分区、管理员全量、退役的 WeLink 配置与历史密文删除联动，
+ * 助手工作区管理接口验收（Daemon 版）：成员分区、管理员全量、退役的企业消息配置与历史密文删除联动，
  * 以及工作区视图里的 Daemon 状态与每台电脑的节点状态、连接测试。
  *
  * 请求全部经进程内注入完成：后台端口不监听、不联网。需要 Daemon 的用例在 127.0.0.1 的空闲端口上
@@ -32,8 +32,8 @@ const URL_WORKSPACE = "/api/admin/acp/workspace"
 const URL_TEST = "/api/admin/acp/test"
 const URL_SHARE = (id: string) => `/api/admin/acp/assistants/${id}/share`
 const TOKEN = "synthetic-workspace-token"
-const AK = "synthetic-welink-ak-7781"
-const SK = "synthetic-welink-sk-7781"
+const AK = "synthetic-identity-ak-7781"
+const SK = "synthetic-identity-sk-7781"
 const CHANGED = "助手或主机配置已更新，请核对最新配置后重试"
 const NO_AGENT = "助手不存在或无权访问"
 const NEW_HOST = "清单里有尚未配对的电脑。请先在「添加电脑」里生成安装命令完成配对，再刷新页面"
@@ -545,7 +545,7 @@ describe("保存工作区", () => {
   })
 })
 
-describe("历史 WeLink 凭据", () => {
+describe("历史企业消息凭据", () => {
   function seedLegacyIdentity(w: World) {
     const store = new AcpSecretStore(w.configDir)
     const doc = store.put(store.load(), w.memberId, "helper", { ak: AK, sk: SK })

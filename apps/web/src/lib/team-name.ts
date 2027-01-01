@@ -1,6 +1,7 @@
 import { createContext, useEffect, useState } from 'react'
+import { PLATFORM_NAME } from '../../../smbot/src/branding'
 
-export const DEFAULT_NAME = '服务经理智能团队'
+export const DEFAULT_NAME = PLATFORM_NAME
 export const TeamName = createContext(DEFAULT_NAME)
 export const NAME_CHANGED = 'smbot:team-name-changed'
 
@@ -54,6 +55,8 @@ export function useTeamName() {
       window.clearInterval(timer)
     }
   }, [])
-  useEffect(() => { document.title = name ? name + ' · 服务工作台' : '服务工作台' }, [name])
+  useEffect(() => {
+    document.title = name && name !== PLATFORM_NAME ? `${name} · ${PLATFORM_NAME}` : PLATFORM_NAME
+  }, [name])
   return name
 }

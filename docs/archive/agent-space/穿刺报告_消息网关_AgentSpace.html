@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WeLink × Agent Space 穿刺联调报告</title>
+<title>企业消息 × Agent Space 穿刺联调报告</title>
 <style>
   :root {
     --blue: #2563eb;
@@ -180,10 +180,10 @@
 
 <!-- Hero -->
 <div class="hero">
-  <h1>WeLink × Agent Space 穿刺联调报告</h1>
+  <h1>企业消息 × Agent Space 穿刺联调报告</h1>
   <p class="subtitle">
-    验证 WeLink 群聊消息实时转发到 Agent Space 云端 Agent 的技术可行性。<br>
-    在没有云端运行时、没有 WeLink 连接器的前提下，用"本地客户端 + Webhook 桥接"满足业务需求。
+    验证 企业群聊消息实时转发到 Agent Space 云端 Agent 的技术可行性。<br>
+    在没有云端运行时、没有企业消息连接器的前提下，用"本地客户端 + Webhook 桥接"满足业务需求。
   </p>
   <p class="date">2026-10-14</p>
 </div>
@@ -193,14 +193,14 @@
   <!-- 一句话总结 -->
   <div class="summary-box">
     <h2>📋 一句话总结</h2>
-    <p>路修通了一半，能送不能回。WeLink 消息可以实时送到 Agent Space，但 Agent 回复取不回来/推不回去。要修全程，需要 Agent Space 侧给<b>连接器</b>和<b>云端运行时</b>两个能力。</p>
+    <p>路修通了一半，能送不能回。企业消息可以实时送到 Agent Space，但 Agent 回复取不回来/推不回去。要修全程，需要 Agent Space 侧给<b>连接器</b>和<b>云端运行时</b>两个能力。</p>
   </div>
 
   <!-- 一、业务背景 -->
   <div class="card">
     <h2><span class="icon">🎯</span> 一、业务背景</h2>
-    <p>EA 答疑机器人目前跑在本地，能力受限于单机。我们希望把用户在 WeLink 群里问的问题，送到 Agent Space 的云端 Agent 去处理，利用云端 Agent 更强的分析能力和编排能力，为后续的智能问答、工单分流等场景打底。</p>
-    <p>这次穿刺的目标很简单：<strong>验证"WeLink 消息 → Agent Space Agent"这条路走得通走不通。</strong></p>
+    <p>EA 答疑机器人目前跑在本地，能力受限于单机。我们希望把用户在 企业群里问的问题，送到 Agent Space 的云端 Agent 去处理，利用云端 Agent 更强的分析能力和编排能力，为后续的智能问答、工单分流等场景打底。</p>
+    <p>这次穿刺的目标很简单：<strong>验证"企业消息 → Agent Space Agent"这条路走得通走不通。</strong></p>
   </div>
 
   <!-- 二、消息链路 -->
@@ -211,8 +211,8 @@
     <div class="flow">
       <div class="flow-node flow-node-1">
         <div class="step-num">1</div>
-        <div class="title">WeLinkBot（收件员）</div>
-        <div class="desc">WeLink 桌面端机器人，负责"听到"群消息<br>监听 WebSocket 端口，把消息推出来</div>
+        <div class="title">消息网关（收件员）</div>
+        <div class="desc">企业消息桌面端机器人，负责"听到"群消息<br>监听 WebSocket 端口，把消息推出来</div>
       </div>
       <div class="flow-arrow">
         ↓
@@ -236,8 +236,8 @@
 
     <h3>用大白话说</h3>
     <ol>
-      <li>用户在 WeLink 群里 @机器人 问了个问题（可以带截图/文件）</li>
-      <li>本地的 WeLinkBot"听"到这条消息，推给转发脚本</li>
+      <li>用户在 企业群里 @机器人 问了个问题（可以带截图/文件）</li>
+      <li>本地的消息网关"听"到这条消息，推给转发脚本</li>
       <li>转发脚本把消息内容（文本 + 文件）打包，通过 Webhook 发到 Agent Space</li>
       <li>Agent Space 的 Agent 拿到内容，进行分析处理</li>
     </ol>
@@ -256,12 +256,12 @@
         <tr>
           <td><strong>WeLinkBot.exe</strong></td>
           <td>本地 Windows 机器</td>
-          <td>WeLink 桌面端 Bot，登录后提供 WebSocket 接口（127.0.0.1:4080），实时推送群聊/私聊消息，支持文件下载</td>
+          <td>企业消息桌面端 Bot，登录后提供 WebSocket 接口（127.0.0.1:4080），实时推送群聊/私聊消息，支持文件下载</td>
         </tr>
         <tr>
           <td><strong>forward.py</strong></td>
           <td>本地 Windows 机器</td>
-          <td>转发桥接脚本，连接 WeLinkBot WS，解析消息，下载文件，组装 JSON，POST 到 Agent Space Webhook</td>
+          <td>转发桥接脚本，连接消息网关 WS，解析消息，下载文件，组装 JSON，POST 到 Agent Space Webhook</td>
         </tr>
         <tr>
           <td><strong>Agent Space 事件源</strong></td>
@@ -280,14 +280,14 @@
 
     <p><strong>消息解析与合并（debounce）</strong></p>
     <ul>
-      <li>WeLink 发文件时，文本和文件是分开两条消息推送的</li>
+      <li>企业消息发文件时，文本和文件是分开两条消息推送的</li>
       <li>forward.py 对同一发送者 1 秒内的消息做合并，避免一条问题被拆成两次转发</li>
       <li>群消息要求 @机器人 才触发，私聊直接触发</li>
     </ul>
 
     <p><strong>文件处理</strong></p>
     <ul>
-      <li>通过 WeLinkBot 的 <code>im_download_file</code> action 下载文件（复用桌面端登录态，无需额外认证）</li>
+      <li>通过消息网关的 <code>im_download_file</code> action 下载文件（复用桌面端登录态，无需额外认证）</li>
       <li>文件 base64 编码后拼入 <code>question</code> 字段传输</li>
       <li>无文件时 <code>fileUrl</code>/<code>fileName</code> 为空字符串</li>
     </ul>
@@ -320,9 +320,9 @@
         <tr><th>缺什么</th><th>影响</th></tr>
       </thead>
       <tbody>
-        <tr><td><strong>没有云端运行时</strong></td><td>无法在云上常驻一个进程去监听 WeLink 消息、轮询 Agent 回复、回调推送给用户</td></tr>
-        <tr><td><strong>没有 WeLink 连接器</strong></td><td>Agent Space 没有现成的 WeLink 事件接入组件，不能像接 Kafka 那样直接订阅</td></tr>
-        <tr><td><strong>WeLink 开放 API 不明确</strong></td><td>不确定 WeLink 是否提供消息接收的云端开放 API（搜索未确认）</td></tr>
+        <tr><td><strong>没有云端运行时</strong></td><td>无法在云上常驻一个进程去监听企业消息、轮询 Agent 回复、回调推送给用户</td></tr>
+        <tr><td><strong>没有企业消息连接器</strong></td><td>Agent Space 没有现成的企业消息事件接入组件，不能像接 Kafka 那样直接订阅</td></tr>
+        <tr><td><strong>企业消息开放 API 不明确</strong></td><td>不确定企业消息是否提供消息接收的云端开放 API（搜索未确认）</td></tr>
         <tr><td><strong>NAT + 防火墙</strong></td><td>云端无法直接连本地机器，回调链路不通</td></tr>
       </tbody>
     </table>
@@ -351,13 +351,13 @@
     </div>
 
     <ul>
-      <li><strong>本地</strong>：WeLinkBot.exe 保持 WeLink 登录，forward.py 常驻运行，负责收消息、打包、转发</li>
+      <li><strong>本地</strong>：WeLinkBot.exe 保持企业消息客户端登录，forward.py 常驻运行，负责收消息、打包、转发</li>
       <li><strong>云端</strong>：Agent Space 通过 Webhook 接收事件，Agent 处理分析</li>
       <li><strong>桥接</strong>：forward.py 是"胶水"，把本地的 WS 协议转成云端的 HTTP POST</li>
     </ul>
 
     <div class="callout callout-warn">
-      <p><strong>⚠️ 这个方案的代价</strong>：依赖一台 Windows 机器永远开机、WeLink 永远登录；无法纳入云运维体系，不是生产级方案。但作为穿刺验证，足够说明"路是通的"。</p>
+      <p><strong>⚠️ 这个方案的代价</strong>：依赖一台 Windows 机器永远开机、企业消息永远登录；无法纳入云运维体系，不是生产级方案。但作为穿刺验证，足够说明"路是通的"。</p>
     </div>
 
     <h3>4.3 已验证跑通的环节</h3>
@@ -366,7 +366,7 @@
         <tr><th>环节</th><th>状态</th><th>说明</th></tr>
       </thead>
       <tbody>
-        <tr><td>WeLinkBot 监听消息</td><td><span class="badge badge-ok">✅ 通过</span></td><td>WS 4080 正常推送群聊/私聊消息</td></tr>
+        <tr><td>消息网关监听消息</td><td><span class="badge badge-ok">✅ 通过</span></td><td>WS 4080 正常推送群聊/私聊消息</td></tr>
         <tr><td>消息解析与 @识别</td><td><span class="badge badge-ok">✅ 通过</span></td><td>群消息 @机器人 触发，私聊直接触发</td></tr>
         <tr><td>文件下载与编码</td><td><span class="badge badge-ok">✅ 通过</span></td><td>通过 WS action 下载，base64 编码</td></tr>
         <tr><td>debounce 合并</td><td><span class="badge badge-ok">✅ 通过</span></td><td>同一发送者 1 秒内文本+文件合并</td></tr>
@@ -404,9 +404,9 @@
     <h2><span class="icon">🚀</span> 五、后续诉求</h2>
     <p>这次穿刺证明了路可行，但要变成产品，需要 Agent Space 侧补两个能力：</p>
 
-    <h3>5.1 希望 Agent Space 做 WeLink 连接器</h3>
-    <p><strong>现状</strong>：我们用 forward.py 手工"胶水"拼出了 WeLink → Agent Space 的链路。</p>
-    <p><strong>期望</strong>：Agent Space 内置 WeLink 连接器，像接 Kafka 事件源一样开箱即用。</p>
+    <h3>5.1 希望 Agent Space 做企业消息连接器</h3>
+    <p><strong>现状</strong>：我们用 forward.py 手工"胶水"拼出了企业消息 → Agent Space 的链路。</p>
+    <p><strong>期望</strong>：Agent Space 内置企业消息连接器，像接 Kafka 事件源一样开箱即用。</p>
     <p><strong>好处</strong>：</p>
     <ul>
       <li>不再依赖本地客户端 + 手工脚本，消息接收走云端标准通道</li>
@@ -419,7 +419,7 @@
     <p><strong>现状</strong>：没有云端运行时，无法在云上常驻进程做异步处理（轮询 Agent 回复、回调推送给用户）。</p>
     <p><strong>期望</strong>：Agent Space 提供云端运行时（或类似 Cloud Function / 异步任务调度的能力），支持：</p>
     <ul>
-      <li>Agent 处理完成后，主动通过 Webhook 把回复推回 WeLink</li>
+      <li>Agent 处理完成后，主动通过 Webhook 把回复推回企业消息</li>
       <li>或提供 AK/SK 认证的回复查询接口，让外部系统轮询拉取</li>
       <li>支持长耗时任务的异步编排</li>
     </ul>
@@ -439,10 +439,10 @@
         <tr><th>维度</th><th>结论</th></tr>
       </thead>
       <tbody>
-        <tr><td><strong>路走得通吗</strong></td><td><span class="badge badge-ok">✅ 走得通</span> WeLink 消息可以实时送到 Agent Space</td></tr>
+        <tr><td><strong>路走得通吗</strong></td><td><span class="badge badge-ok">✅ 走得通</span> 企业消息可以实时送到 Agent Space</td></tr>
         <tr><td><strong>现在能上生产吗</strong></td><td><span class="badge badge-no">❌ 不能</span> 依赖本地机器常驻，下行链路未通，不具备可运维性</td></tr>
-        <tr><td><strong>穿刺目标达成吗</strong></td><td><span class="badge badge-ok">✅ 达成</span> 验证了"WeLink → Agent Space"消息链路的技术可行性</td></tr>
-        <tr><td><strong>下一步</strong></td><td>推动 Agent Space 补 WeLink 连接器 + 云端运行时，把手工桥接升级为产品化链路</td></tr>
+        <tr><td><strong>穿刺目标达成吗</strong></td><td><span class="badge badge-ok">✅ 达成</span> 验证了"企业消息 → Agent Space"消息链路的技术可行性</td></tr>
+        <tr><td><strong>下一步</strong></td><td>推动 Agent Space 补企业消息连接器 + 云端运行时，把手工桥接升级为产品化链路</td></tr>
       </tbody>
     </table>
 

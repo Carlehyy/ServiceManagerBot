@@ -4,7 +4,7 @@
  *   npx tsx scripts/pi-smoke.ts [--seed-preset <apiKey>] [model...]
  *
  * --seed-preset：把预置内网 provider 与密钥写入 eabot_config/smbot_models.json（gitignored）。
- * 不连 WeLink、不占端口；只写 {baseDir}/.smbot-pi-agent 与 temp/。
+ * 不连企业消息、不占端口；只写 {baseDir}/.smbot-pi-agent 与 temp/。
  */
 import { existsSync, mkdirSync, rmSync } from "node:fs"
 import path from "node:path"

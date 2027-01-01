@@ -93,7 +93,7 @@
 |------|------|
 | 完整限定名 | earobot（迁移后 eabot/mr_review/resume.py） |
 | 类类型 | Util/Service（纯函数 + WSBot 协程） |
-| 外部依赖 | STATE、CONFIG（5 个 ch35 键）、chat.jsonl、网关 HTTP 4084、WeLink 发送 |
+| 外部依赖 | STATE、CONFIG（5 个 ch35 键）、chat.jsonl、网关 HTTP 4084、企业消息发送 |
 | 关联spec/UC | UC001 规则 1/2/3、UC002 规则 3 / KB-04~KB-06 |
 | 测试类型 | 方法测试 + 接口Mock测试 |
 
@@ -157,7 +157,7 @@
 | behavior IO | behavior 内 IO 调用点 | 抛 OSError | 断言日志与不崩溃 |
 | ConfigLoader | schema 文件 mtime | `_Env` 控制触碰时间 | 未变/已变 |
 
-> 真实进程/网络/WeLink 发送一律 mock，不在 UT 中起真网关（与既有 337 项口径一致）。
+> 真实进程/网络/企业消息发送一律 mock，不在 UT 中起真网关（与既有 337 项口径一致）。
 
 ## 5 UT 用例清单
 
@@ -700,6 +700,6 @@
 - 测试体系为 **unittest**（`python -m unittest discover -s tests`），不引入 pytest/新框架（validation-design §4/§8.2 实测口径）。
 - 现有 337 项用例不删不弱化，只增补；测试失败定位为重构破坏则回退该步（`git revert`），不得改测试迁就（KB-14、DD §10）。
 - 所有 DTC 预期值以 delta-spec/delta-design 为唯一来源；实现与用例意图冲突时改实现。
-- 真实网络/进程/WeLink 发送一律 mock；不起真网关、不跑真 MR 检视。
+- 真实网络/进程/企业消息发送一律 mock；不起真网关、不跑真 MR 检视。
 - 新增用例文件建议命名与模块域对齐（test_architecture.py、test_state_controlled.py、test_gateway_cleanup.py、test_faq_cache.py、test_config_schema_cache.py、test_behavior_io_degrade.py、test_resume_scan_invariant.py），实施阶段可合并到既有文件（沿用 test_behavior_module.py 的 TestCh35 等类组织），但 DTC 编号与追溯关系不变。
 - 本清单用例数（27 项 DTC）为设计下限；实施阶段允许在同一意图下合并/拆分测试方法，DTC 追溯编号必须在测试 docstring 中标注。

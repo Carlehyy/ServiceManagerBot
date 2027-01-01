@@ -32,7 +32,7 @@ async function appAt() {
   mkdirSync(path.join(base, "eabot_config"), { recursive: true })
   mkdirSync(path.join(base, "data"), { recursive: true })
   writeFileSync(path.join(base, "eabot_config", "config.json"), JSON.stringify({
-    bot_display_name: "服务经理Bot",
+    bot_display_name: "团队助手",
     admin_acct: "t00990001",
     group_whitelist: [LEGACY_GID],
     group_blacklist: [],
@@ -91,7 +91,7 @@ describe("旧群名单键退役：后台只读保留、不再接受编辑", () =
       expect(r.json().retired).toEqual([key])
     }
     const cfg = cfgFileOf(base)
-    expect(cfg.bot_display_name).toBe("服务经理Bot")
+    expect(cfg.bot_display_name).toBe("团队助手")
     expect(cfg.group_whitelist).toEqual([LEGACY_GID])
     expect(cfg.group_member_blacklist).toEqual({ [LEGACY_GID]: ["t00100002"] })
     await app.close()

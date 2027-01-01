@@ -1,5 +1,5 @@
 /**
- * 员工目录检索（姓名 / 工号 / WeLink 账号）：防抖 + AbortSignal，结果由服务端截断。
+ * 员工目录检索（姓名 / 工号 / 企业消息账号）：防抖 + AbortSignal，结果由服务端截断。
  * 目录是在线查询（只返回在职人员）；结果附带部门用于区分同名人员；收件人只来自该目录检索，
  * 与机器人访问名单（Bot ACL）互不掺和。
  */
@@ -77,8 +77,8 @@ export function RecipientSearchInput({ value, onChange, placeholder, disabled, i
   return <InputGroup>
     <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
     <InputGroupInput id={id} value={value} disabled={disabled} maxLength={RECIPIENT_MAX_QUERY}
-      aria-label={placeholder ?? '姓名 / 工号 / WeLink 账号'}
-      placeholder={placeholder ?? '姓名 / 工号 / WeLink 账号'}
+      aria-label={placeholder ?? '姓名 / 工号 / 企业消息账号'}
+      placeholder={placeholder ?? '姓名 / 工号 / 企业消息账号'}
       onChange={e => onChange(e.target.value)} />
   </InputGroup>
 }
@@ -111,7 +111,7 @@ export function RecipientResults({ query, state, selectedAccounts, onPick, maxRo
 }) {
   if (query.trim().length < RECIPIENT_MIN_QUERY) {
     return <EmptyState icon={<Search />} title="检索在职同事"
-      desc={`输入至少 ${RECIPIENT_MIN_QUERY} 个字符，可用姓名、工号或 WeLink 账号在线检索。`} />
+      desc={`输入至少 ${RECIPIENT_MIN_QUERY} 个字符，可用姓名、工号或企业消息账号在线检索。`} />
   }
   if (state.status === 'loading') return <RecipientResultsLoading />
   if (state.status === 'error') {
@@ -126,7 +126,7 @@ export function RecipientResults({ query, state, selectedAccounts, onPick, maxRo
   }
   if (state.status === 'idle') return null
   if (state.employees.length === 0) {
-    return <EmptyState icon={<UserRoundSearch />} title={`没有匹配「${query.trim()}」的在职同事`} desc="请检查关键词，或改用姓名、工号与 WeLink 账号检索。" />
+    return <EmptyState icon={<UserRoundSearch />} title={`没有匹配「${query.trim()}」的在职同事`} desc="请检查关键词，可用姓名、工号或企业消息账号重新检索。" />
   }
   const selected = new Set(selectedAccounts ?? [])
   return <div className={cn('overflow-hidden rounded-lg border', maxRows && 'max-h-72 overflow-y-auto')}>
@@ -154,14 +154,14 @@ export function RecipientResults({ query, state, selectedAccounts, onPick, maxRo
   </div>
 }
 
-/** 已选收件人的信息卡内容：姓名 / 员工号 / WeLink 账号 / 部门。 */
+/** 已选收件人的信息卡内容：姓名 / 员工号 / 企业消息账号 / 部门。 */
 export function RecipientSummary({ employee }: { employee: PushEmployee }) {
   return <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1.5 text-sm">
     <dt className="text-xs text-muted-foreground">姓名</dt>
     <dd className="truncate font-medium">{employee.name || '—'}</dd>
     <dt className="text-xs text-muted-foreground">员工号</dt>
     <dd className="truncate font-mono text-xs">{employee.employeeNo || '—'}</dd>
-    <dt className="text-xs text-muted-foreground">WeLink 账号</dt>
+    <dt className="text-xs text-muted-foreground">企业消息账号</dt>
     <dd className="truncate font-mono text-xs">{employee.account || '—'}</dd>
     {employee.department && <>
       <dt className="text-xs text-muted-foreground">部门</dt>

@@ -25,18 +25,18 @@ export const DISPATCH_DENY_TEXT: Record<DispatchDenyReason, string> = {
   invalid_recipient: "收件人必须是完整工号（如 h00914276），且在人员白名单内。",
   empty_text: "消息内容不能为空。",
   text_too_long: `消息内容超过 ${DISPATCH_TEXT_MAX} 字。`,
-  actor_not_allowed: "签发令牌的后台账号没有绑定有效的 WeLink 工号，请联系机主在权限策略（access_policy 的 adminBindings）中补齐绑定。",
+  actor_not_allowed: "签发令牌的后台账号没有绑定有效的企业消息账号，请联系机主在权限策略（access_policy 的 adminBindings）中补齐绑定。",
   push_not_allowed: "绑定工号所在的角色没有开启即时派发，或推送范围是「仅原路回复」，请先由管理员调整该角色的权限策略。",
   recipient_not_allowed: "收件人不在生效的人员白名单内。",
   recipient_out_of_scope: "收件人不在当前角色的推送范围内。",
   channel_unavailable: "派发通道未启用。",
   policy_not_configured: "权限策略未配置或无效。",
   source_revoked: "发送途中授权被撤销，剩余内容没有发出。",
-  send_failed: "发送失败：服务经理智能团队 没有连上 WeLink 网关，或网关拒收了这条消息。",
+  send_failed: "发送失败：消息网关未连接，或网关拒收了这条消息。",
 }
 
 const PUSH_ACCESS_TEXT: Record<PushAccessReason, string> = {
-  unbound: "后台账号没有绑定有效的 WeLink 工号。",
+  unbound: "后台账号没有绑定有效的企业消息账号。",
   unassigned: "绑定的工号没有有效角色（不在白名单或已拉黑）。",
   push_off: "角色没有开启即时派发。",
   reply_only: "角色的推送范围是「仅原路回复」。",

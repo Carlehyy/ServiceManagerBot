@@ -322,7 +322,7 @@ describe('助手配置对话框', () => {
     expect(browse).not.toContain('disabled=""')
     expect(html).not.toContain('assistant-cwd-hint')
     expect(html).not.toContain('此电脑')
-    expect(html).not.toMatch(/WeLink 身份|assistant-welink|Access Key|Secret Key/)
+    expect(html).not.toMatch(/消息通道身份|assistant-welink|Access Key|Secret Key/)
   })
 })
 

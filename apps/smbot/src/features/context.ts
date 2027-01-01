@@ -1,4 +1,5 @@
 /** 业务 handler 共享依赖（装配点注入，handler 不直接读全局）。 */
+import { displayAssistantName } from "../branding.js"
 import type { AgentService } from "../agent/service.js"
 import type { AgentSource } from "../agent/clients.js"
 import type { AgentResult } from "../agent/result.js"
@@ -84,7 +85,7 @@ export function acpFailure(h: HandlerInput, result: AgentResult): HandlerResult 
 }
 
 export function botName(d: BotDeps): string {
-  return String(d.live("bot_display_name", "服务经理智能团队") || "服务经理智能团队")
+  return displayAssistantName(d.live("bot_display_name", ""))
 }
 
 export function adminAcct(d: BotDeps): string {

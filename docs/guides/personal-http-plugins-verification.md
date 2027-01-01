@@ -1,6 +1,6 @@
 # 个人 HTTP 插件 3.1–3.5 验证记录
 
-2026-12-24，macOS 独立转测环境。只使用两个普通测试成员、合成业务数据和两个独立的本机 HTTPS 服务。未连接 WeLink 网关，未发布正式环境。测试用例见 [HTTP 专项](../../apps/smbot/tests/http-plugins.test.ts)、[既有个人插件](../../apps/smbot/tests/personal-plugins.test.ts)和[使用指南](personal-http-plugins.md)。
+2026-12-24，macOS 独立转测环境。只使用两个普通测试成员、合成业务数据和两个独立的本机 HTTPS 服务。未连接消息网关，未发布正式环境。测试用例见 [HTTP 专项](../../apps/smbot/tests/http-plugins.test.ts)、[既有个人插件](../../apps/smbot/tests/personal-plugins.test.ts)和[使用指南](personal-http-plugins.md)。
 
 ## 实际业务调用
 

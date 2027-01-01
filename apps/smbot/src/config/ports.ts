@@ -37,7 +37,7 @@ export function assertSafePorts(p: ListenPorts, env: NodeJS.Dict<string> = proce
   const allowProd = allowProductionPorts(env)
   for (const port of [p.callback, p.admin, p.ui]) {
     if (port === PRODUCTION_PORTS.ws) {
-      throw new Error("拒绝占用网关端口 4080（属于 WeLinkBot）。回调/管理请用 4081/4082 或开发口 4181/4182。")
+      throw new Error("拒绝占用网关端口 4080（属于消息网关）。回调/管理请用 4081/4082 或开发口 4181/4182。")
     }
     if (!allowProd && (port === PRODUCTION_PORTS.callback || port === PRODUCTION_PORTS.admin)) {
       throw new Error(`拒绝占用现网端口 ${port}（4081/4082 属于生产回调/管理口）。开发请用 4181/4182/3111。切换现网时需显式设置 SMBOT_ALLOW_PROD_PORTS=1。`)
@@ -45,7 +45,7 @@ export function assertSafePorts(p: ListenPorts, env: NodeJS.Dict<string> = proce
   }
   if (p.connectGateway && isProductionWsUrl(p.wsUrl) && !allowProd) {
     throw new Error(
-      "拒绝连接到现网 WeLink 网关 4080：同 appid 只能有一个 WS 连接，连上会挤掉仍在运行的进程。开发请关闭 SMBOT_CONNECT_GATEWAY；切换现网时需同时设置 SMBOT_ALLOW_PROD_PORTS=1 与 SMBOT_CONNECT_GATEWAY=1。",
+      "拒绝连接到现网消息网关 4080：同 appid 只能有一个 WS 连接，连上会挤掉仍在运行的进程。开发请关闭 SMBOT_CONNECT_GATEWAY；切换现网时需同时设置 SMBOT_ALLOW_PROD_PORTS=1 与 SMBOT_CONNECT_GATEWAY=1。",
     )
   }
 }

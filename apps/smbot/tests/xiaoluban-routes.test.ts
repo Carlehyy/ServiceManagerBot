@@ -78,7 +78,7 @@ const ALL = [ADMIN, MEMBER, PEER, OPS] as const
 
 /**
  * 合成账号：两个管理员、三个普通成员；FRESH 尚未完成首次改密。
- * 账号名只用于测试，不对应任何真实 WeLink 账号；它们符合收件人的形态（3 到 32 位字母或数字），
+ * 账号名只用于测试，不对应任何真实企业消息账号；它们符合收件人的形态（3 到 32 位字母或数字），
  * 因为 MCP 不传 recipient 时的缺省收件人就是密钥所属账号的用户名。
  */
 const ACCOUNTS = [
@@ -132,7 +132,7 @@ function makeBase(tag: string, accounts = ACCOUNTS): string {
   mkdirSync(dir, { recursive: true })
   mkdirSync(path.join(base, "data"), { recursive: true })
   writeFileSync(path.join(dir, "config.json"), JSON.stringify({
-    bot_display_name: "服务经理智能团队", admin_acct: "t00900001", access_policy: emptyAccessPolicy(),
+    bot_display_name: "团队助手", admin_acct: "t00900001", access_policy: emptyAccessPolicy(),
     dm_whitelist: [], dm_blacklist: [], sender_whitelist: [], sender_blacklist: [],
   }), "utf8")
   writeFileSync(path.join(dir, "config.schema.json"), JSON.stringify({ properties: {} }))

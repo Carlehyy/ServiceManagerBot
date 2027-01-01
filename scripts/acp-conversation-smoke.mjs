@@ -1,5 +1,5 @@
 /**
- * 真机端到端「持续对话」验收：WeLink 侧私聊消息 → 机器人编排 → AgentService → Daemon → Agent，
+ * 真机端到端「持续对话」验收：企业消息侧私聊消息 → 机器人编排 → AgentService → Daemon → Agent，
  * 两名用户交错多轮对话，验证整条链路持续可用、上下文连续、互不串线，并能从断线中自愈。
  * 只在已获授权的隔离环境中使用，见 docs/architecture/local-acp.md。
  *
@@ -674,8 +674,8 @@ async function setupPlatform() {
 
   mkdirSync(path.join(baseDir, "eabot_config"), { recursive: true })
   atomicWriteJson(path.join(baseDir, "eabot_config", "config.json"), {
-    bot_display_name: "服务经理智能团队",
-    bot_mention_names: ["服务经理智能团队"],
+    bot_display_name: "团队助手",
+    bot_mention_names: ["团队助手"],
     self_sender: "p_smbot",
     // 意图分类按生产默认值（开启）：每一轮问答先经一次一次性 ACP 调用把消息分类，再由会话槽位里的会话作答。
     // --no-intent-router 才关闭它，用于「每轮恰好一次 prompt、始终同一条连接」的严格计数口径。
