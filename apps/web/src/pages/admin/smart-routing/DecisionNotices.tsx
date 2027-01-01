@@ -4,6 +4,7 @@ import { AlarmClock, ArrowRight, BellOff } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import { isPageDeparting, watchPageDeparture } from '@/lib/page-departure'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/reui/badge'
 import { CardTitle, CardContent, CardFooter } from '@/components/ui/card'
@@ -154,11 +155,18 @@ export function DecisionNotices(props: NoticeSlots & { username: string }) {
   const [seen, acknowledge] = useState<Set<string>>()
   const typing = useEditing()
   const smallViewport = useShortViewport()
+  const mobileEmployee = useIsMobile() && !!workspaceSlot && target === workspaceSlot
   const inAssistant = !!slot?.closest('.assistant-thread')
   const short = smallViewport || inAssistant
   const [showShort, setShowShort] = useState(false)
   useEffect(() => { if (!short) setShowShort(false) }, [short])
-  const compact = minimized || (typing && !inAssistant) || (short && !showShort)
+  // 数字员工的手机入口只在本会话内展开，不改其它工作区的最小化偏好。
+  const [openSlot, setOpenSlot] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    setOpenSlot(previous => mobileEmployee && !typing && key && previous === target ? previous : null)
+  }, [mobileEmployee, typing, target, key])
+  const compact = mobileEmployee ? (typing || openSlot !== target)
+    : minimized || (typing && !inAssistant) || (short && !showShort)
   const listing = expanded && rows.length > 1
   const available = !!target && active && !busyElsewhere && !timeline && !opened && !reading
   const visible = available && !compact && !listing
@@ -321,9 +329,13 @@ export function DecisionNotices(props: NoticeSlots & { username: string }) {
   const newUrgent = rows.some(row => additions.has(row.key) && row.kind === '紧急')
   const age = waitLabel(batch.asOf - (chosen ?? rows[0]!).at)
   const card = (
-    <NoticeDeck floating={target === footerSlot} rows={rows} now={batch.asOf} current={key} compact={compact}
+    <NoticeDeck floating={target === footerSlot} mobileEmployee={mobileEmployee} rows={rows} now={batch.asOf} current={key} compact={compact}
       listing={listing} saving={saving} minimize={value => {
         if (!value && typing && document.activeElement instanceof HTMLElement) document.activeElement.blur()
+        if (mobileEmployee) {
+          setOpenSlot(value ? null : target)
+          return
+        }
         if (short) setShowShort(!value)
         minimize(value)
       }} expand={expand} choose={choose} additions={additions}>

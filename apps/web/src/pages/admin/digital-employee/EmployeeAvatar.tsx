@@ -43,13 +43,17 @@ const presenceLabels = {
   unknown: '暂时无法确认连接状态',
 }
 
-export function EmployeeContactAvatar({ agent, mood, size }: {
-  agent: DigitalEmployeeAgent; mood?: Mood; size?: 'sm' | 'default' | 'lg'
+export function EmployeeContactAvatar({ agent, mood, size, compact }: {
+  agent: DigitalEmployeeAgent; mood?: Mood; size?: 'sm' | 'default' | 'lg'; compact?: boolean
 }) {
   const refresh = useContext(PresenceContext)
   const block = employeeAgentBlock(agent)
   const presence = block === 'disabled' ? block : refresh ?? block ?? (agent.online === true ? 'available' : 'unknown')
   const label = presence === 'disabled' && agent.shared ? '助手已被所有者停用' : presenceLabels[presence]
+  if (compact) return <span className="employee-byline flex min-w-0 items-center gap-1 text-xs text-muted-foreground" data-presence={presence}>
+    <span className="min-w-0 truncate" title={agent.name}>{agent.name}</span>
+    <span className="truncate" title={label}>{presence === 'available' ? '在线' : label}</span>
+  </span>
   return <Tooltip disableHoverableContent>
     <TooltipTrigger asChild>
       <span className="relative inline-flex shrink-0" title="" role="img" aria-label={label} data-presence={presence}>

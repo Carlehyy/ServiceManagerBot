@@ -4,7 +4,7 @@ import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
 import { useReplyScroll } from './useReplyScroll'
 import { useMessageWindow } from './useMessageWindow'
 import { QuestionRail } from './QuestionRail'
-import { MobileChatMenu, MobilePrompt, MobileSession, type MobileMessage } from './MobileConversation'
+import { MobileChatMenu, MobileMessageMenu, MobilePrompt, MobileSession, type MobileMessage } from './MobileConversation'
 import { island } from '@/lib/island'
 import { ChatNoticeSlot, transcriptSpace, type NoticeTarget } from '../smart-routing/ChatNoticeSlot'
 import { type QueueItem, type QueueMode } from './digitalEmployeeApi'
@@ -161,6 +161,17 @@ function replyDuration(ms?: number, precise = false) {
   return minutes % 60 ? hours + ' ' + (minutes % 60) + ' 分' : hours
 }
 
+// 只有当前页内相邻、已完成的问答才能共用一行。页首孤立的回复仍须显示自己的用时。
+function mobileTurnTime(messages: DigitalEmployeeMessage[], index: number, unread?: string) {
+  const start = messages[index]?.role === 'user' ? index : index - 1
+  const question = messages[start]
+  const reply = messages[start + 1]
+  if (question?.role === 'user' && question.status === 'complete' &&
+      reply?.role === 'assistant' && reply.status === 'complete' && reply.id !== unread) {
+    return replyDuration(reply.elapsedMs, true)
+  }
+}
+
 function messageTime(seconds: number) {
   const date = new Date(seconds * 1000)
   return (date.getMonth() + 1) + '月' + date.getDate() + '日 ' + String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0')
@@ -212,8 +223,10 @@ function ChatMessageRow({ mobile, question, agent, locate, quote, branch, regene
   const shown = message.status === 'running' ? '' : message.text
   const elapsed = replyDuration(message.elapsedMs, !!mobile)
   const iconSize = mobile ? 'icon' : 'icon-xs'
-  const body = <span className={agent ? employeeTone(agent) : undefined}><span className="employee-ink">{quoted.body}</span></span>
+  const body = mobile ? quoted.body : <span className={agent ? employeeTone(agent) : undefined}><span className="employee-ink">{quoted.body}</span></span>
   const showFooter = message.status !== 'running'
+  const time = <time dateTime={new Date(message.createdAt * 1000).toISOString()}>{messageTime(message.createdAt)}</time>
+  const showMenu = !!mobile && !!(branch || regenerate || (mine && quote))
   const desk = useContext(DeliveryContext)
   const display = showFooter && !mine && desk && desk.cid === message.conversationId && desk.agent === ownerAgent && desk.files
     ? displayDeliveryText(shown,desk.cwd,desk.files.filter(file => file.messageId === message.id).map(file => file.path)) : shown
@@ -226,28 +239,33 @@ function ChatMessageRow({ mobile, question, agent, locate, quote, branch, regene
           {parts.paths.map(path => ownerAgent
             ? <MessageFile key={path} agent={ownerAgent} conversation={message.conversationId} path={path} />
             : <span key={path}>{path.split('/').at(-1)}</span>)}
-          {parts.text && <Bubble variant="default" align="end" className={mobile ? "max-w-[94%]" : MESSAGE_WIDTH}><BubbleContent className="whitespace-pre-wrap">
+          {parts.text && <Bubble variant={mobile ? 'secondary' : 'default'} align="end" className={mobile ? 'w-full max-w-full' : MESSAGE_WIDTH}><BubbleContent className={cn('whitespace-pre-wrap', mobile && 'w-full')}>
             <QuotedMessage value={quoted} locate={locate} />
             {mobile ? <MobilePrompt {...mobile}>{body}</MobilePrompt> : body}
           </BubbleContent></Bubble>}
         </> : <>
           {answered.length > 0 && <AnsweredAsks asks={answered} />}
-          {message.status === 'complete' && elapsed !== undefined && <span className="employee-elapsed inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
+          {message.status === 'complete' && !mobile?.turnTime && elapsed !== undefined && <span className="employee-elapsed inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
             <Clock className="size-3" />用时 {elapsed}
           </span>}
           {!mobile?.conflict && <AssistantBody phone={!!mobile} question={question} message={{ ...message, text: display }} waiting={waiting} />}
           {showFooter && !message.desktop && ownerAgent && message.status === 'complete' && <MessageDeliveries
             agent={ownerAgent} cid={message.conversationId} mid={message.id} text={message.text} />}
         </>}
-        <MessageFooter aria-hidden={!showFooter} className={cn('gap-1', mobile && 'flex-wrap', !showFooter && (mobile ? 'hidden' : 'invisible'))}>
+        <MessageFooter aria-hidden={!showFooter} className={cn('gap-1', mobile && 'flex-wrap', mobile && mine && 'w-full', !showFooter && (mobile ? 'hidden' : 'invisible'))}>
+          {mine && mobile?.turnTime && <span className="employee-elapsed inline-flex flex-1 items-center whitespace-nowrap tabular-nums">
+            用时 {mobile.turnTime}
+          </span>}
           {mobile?.conflict && <Badge variant="destructive-light">本条未发送</Badge>}
           {message.desktop && <span>桌面同步</span>}
-          <time dateTime={new Date(message.createdAt * 1000).toISOString()}>{messageTime(message.createdAt)}</time>
+          {(!mobile || (mine && !showMenu)) && time}
           {!showFooter && <Button type="button" variant="ghost" size="icon-xs" disabled><Spinner /></Button>}
           {showFooter && message.text && <CopyButton text={message.text} mine={mine} size={iconSize} />}
-          {showFooter && quote && <Button type="button" size={iconSize} variant="ghost" title="引用消息" aria-label="引用消息" onClick={quote}><Quote /></Button>}
-          {showFooter && branch && <Button type="button" size={iconSize} variant="ghost" title="从此处分支" aria-label="从此处分支" onClick={branch}><GitBranch /></Button>}
-          {!mine && showFooter && regenerate && <Button type="button" size={iconSize} variant="ghost" title="重新生成" aria-label="重新生成" disabled={retryDisabled} onClick={regenerate}><RotateCcw /></Button>}
+          {showFooter && quote && !(mobile && mine) && <Button type="button" size={iconSize} variant="ghost" title="引用消息" aria-label="引用消息" onClick={quote}><Quote /></Button>}
+          {showFooter && showMenu && <MobileMessageMenu mine={mine} time={time} quote={quote} branch={branch} regenerate={regenerate} retryDisabled={retryDisabled} />}
+          {!mobile && showFooter && branch && <Button type="button" size={iconSize} variant="ghost" title="从此处分支" aria-label="从此处分支" onClick={branch}><GitBranch /></Button>}
+          {!mobile && !mine && showFooter && regenerate && <Button type="button" size={iconSize} variant="ghost" title="重新生成" aria-label="重新生成" disabled={retryDisabled} onClick={regenerate}><RotateCcw /></Button>}
+          {mobile && !mine && time}
           {!mobile?.conflict && !mine && message.status === 'failed' && <Badge variant="destructive-light">失败</Badge>}
           {!mobile?.conflict && !mine && message.status === 'failed' && onRetry && <RetryButton onRetry={onRetry} disabled={retryDisabled} />}
         </MessageFooter>
@@ -677,7 +695,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
       ? '请先回答上面的提问'
       : active
         ? '助手正在回复，你可以先写好下一条'
-        : `给 ${agent.name} 发送消息`)
+        : phone && messages.length ? '继续追问…' : `给 ${agent.name} 发送消息`)
 
   // Let the dropdown release its focus trap before a modal takes keyboard focus.
   const afterMenu = useRef<(() => void) | null>(null)
@@ -791,11 +809,11 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   const compactDisabled = !!notice || composerLocked || sending || !conversation || !liveMessages.length || active || !!queue.length
   const onCompact = () => { if (!compactDisabled) onSuggestion('/compact') }
   const attachments = agent && !agent.shared && agent.description !== 'OpenBot' && onAttach &&
-    <AttachFiles receive={receive} conversation={conversation?.id} onCompact={onCompact} compactDisabled={compactDisabled}
+    <AttachFiles phone={phone} receive={receive} conversation={conversation?.id} onCompact={onCompact} compactDisabled={compactDisabled}
       agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />
   const quickInputs = attachments && quickInputsFor &&
-    <EmployeeQuickInputs username={quickInputsFor} disabled={composerLocked} onInsert={insertQuickInput} />
-  const picker = model && <div className="min-w-0"><ModelPicker key={conversation?.id ?? agent?.id} {...model} /></div>
+    <EmployeeQuickInputs phone={phone} username={quickInputsFor} disabled={composerLocked} onInsert={insertQuickInput} />
+  const picker = model && <div className="min-w-0"><ModelPicker phone={phone} key={conversation?.id ?? agent?.id} {...model} /></div>
   const queueActions = active && hasInput && <>
     <Button type="button" variant="outline" size="icon-sm" disabled={!canQueue} aria-label="排队发送" title="排队发送" onClick={() => onQueue?.('tail')}><Send /></Button>
     <DropdownMenu>
@@ -849,14 +867,15 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
     )}>
       <div className={cn('flex min-w-0 flex-1 items-center gap-2', !compactMenu && !stacked && '@max-[480px]:flex-none', !compactMenu && stacked && '@max-[560px]:w-full @max-[560px]:flex-none')}>
         {!island && backButton}
-        {agent && !welcome && <EmployeeContactAvatar agent={agent} mood={waiting ? 'waiting' : active ? 'working' : conversation?.lastFailed ? 'failed' : 'idle'} size={phone ? 'sm' : 'default'} />}
+        {agent && !welcome && !phone && <EmployeeContactAvatar agent={agent} mood={waiting ? 'waiting' : active ? 'working' : conversation?.lastFailed ? 'failed' : 'idle'} />}
         <div className="flex min-w-0 flex-col gap-0.5">
           <div className="flex min-w-0 items-center gap-2">
-            <h2 ref={headingRef} tabIndex={-1} title={agent?.name} className="truncate text-sm font-semibold">{welcome ? conversation?.title || '新对话' : agent?.name ?? '数字员工'}</h2>
+            <h2 ref={headingRef} tabIndex={-1} title={phone ? conversation?.title : agent?.name} className={cn('min-w-0 truncate font-semibold', phone ? 'text-base' : 'text-sm')}>{welcome || phone ? conversation?.title || '新对话' : agent?.name ?? '数字员工'}</h2>
             {status && <Badge variant={conversationStatusVariant(status)}>{CONVERSATION_STATUS_LABELS[status]}</Badge>}
             {agent?.shared && <Badge variant="outline">共享</Badge>}
           </div>
-          {!welcome && <p title={conversation?.title} className="truncate text-sm text-muted-foreground">{conversation?.title || (agent ? '新对话' : '从名册选择一位助手')}</p>}
+          {phone && agent && <EmployeeContactAvatar agent={agent} compact />}
+          {!phone && !welcome && <p title={conversation?.title} className="truncate text-sm text-muted-foreground">{conversation?.title || (agent ? '新对话' : '从名册选择一位助手')}</p>}
         </div>
       </div>
       <div className={cn('flex max-w-full shrink-0 items-center gap-1', !compactMenu && !stacked && '@max-[480px]:self-end', !compactMenu && stacked && '@max-[560px]:self-end')}>
@@ -944,7 +963,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
                       className={cn(positioningVisibility, windowed.hit === message.id && 'bg-accent ring-1 ring-ring [content-visibility:visible]')}>
                       <ChatMessageRow mobile={phone ? {
                         readPrompt: replyScroll.readPrompt, target: windowed.hit === message.id ? jump : undefined,
-                        conflict: failedTurn?.id === message.id,
+                        conflict: failedTurn?.id === message.id, turnTime: mobileTurnTime(messages, index, anchorMessageId),
                       } : undefined} agent={agent} question={messages[index - 1]?.role === 'user' ? messages[index - 1]?.text : undefined}
                         locate={onLocate && message.quoteId ? () => onLocate(message.quoteId!) : undefined}
                         quote={!readOnly && !composerLocked && message.text && message.status === 'complete' ? () => quote(message) : undefined}
@@ -1063,7 +1082,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
       </div>}
       <QuotedMessage value={quoted} locate={onLocate && quoted.id ? () => onLocate(quoted.id!) : undefined} remove={() => onDraftChange(withAttachments(quoted.body, parts.paths))} />
       <span id="employee-message-hint" className={offlineHint && quoted.body ? 'text-xs text-muted-foreground' : 'sr-only'}>{composerHint}</span>
-      <InputGroup>
+      <InputGroup data-fold-tools={phone && !draft && !active && !welcome && !uploading}>
         <InputGroupTextarea
           ref={composerRef}
           id="employee-message"
@@ -1083,10 +1102,22 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
           }}
           onKeyDown={onComposerKeyDown}
         />
-        {/* 切换横竖屏只移动按钮，保留上传组件及其未完成的请求。 */}
-        {(!phone || attachments) && <InputGroupAddon align={phone ? 'inline-start' : 'block-end'} className={phone ? 'max-w-[45%] flex-wrap' : undefined}>
+        {/* 上传、菜单和输入框始终挂在同一位置，窄屏仅通过布局调整工具顺序。 */}
+        <InputGroupAddon align="block-end" className={phone ? 'flex-wrap gap-1' : undefined}>
           {attachments}
-          {!phone && <>
+          {phone ? <>
+            <div className="employee-edit-tools flex min-w-0 flex-1 items-center gap-1">
+              {quickInputs}
+              <span className="flex-1" />
+              {usage}
+              {picker}
+              {queueActions}
+            </div>
+            <div className="employee-submit flex shrink-0 items-center gap-1">
+              {jumpButton}
+              {sendButton}
+            </div>
+          </> : <>
             {quickInputs}
             {island && picker}
             <span className="flex-1" />
@@ -1094,19 +1125,8 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
             {usage}
             {sendButton}
           </>}
-        </InputGroupAddon>}
-        {phone && <InputGroupAddon align="inline-end">
-          {jumpButton}
-          {sendButton}
-        </InputGroupAddon>}
+        </InputGroupAddon>
       </InputGroup>
-      {phone && <div className="employee-edit-tools flex min-w-0 flex-wrap items-center gap-1" data-show={!!draft || active || welcome}>
-        {picker}
-        {quickInputs}
-        <span className="flex-1" />
-        {queueActions}
-        {usage}
-      </div>}
       {welcome && <div className="flex flex-wrap justify-center gap-2" aria-label="可以这样开始">
         <StarterButtons disabled={!!notice || !!required || composerLocked || sending} onSuggestion={onSuggestion} />
       </div>}

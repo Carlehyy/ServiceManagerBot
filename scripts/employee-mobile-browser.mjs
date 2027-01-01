@@ -17,17 +17,25 @@ export async function verifyMobileReading({ outbox, page, chat, button, click, d
   const viewport = chat.getByLabel('聊天消息')
   const nav = page.getByRole('navigation', { name: '手机快捷导航' })
   assert.equal(await nav.isVisible(), false)
-  for (const width of [390, 399, 400, 430]) {
+  for (const width of [320, 390, 399, 400, 430]) {
     await page.setViewportSize({ width, height: 844 })
     await page.waitForFunction(w => document.querySelector('[aria-label="聊天消息"]')?.clientWidth === w, width)
     const area = await reply.boundingBox()
+    const prompt = await chat.locator('[data-question] [data-slot="bubble-content"]').first().boundingBox()
     assert.equal(area.width, width - 32)
+    assert.equal(prompt.x, area.x)
+    assert.equal(prompt.width, area.width)
+    assert(await button('快捷内容', chat).isVisible())
     assert.equal(await viewport.evaluate(el => el.scrollWidth), width)
   }
 
   // Pause following, then expand without moving the start of the prompt.
   await page.setViewportSize({ width: 390, height: 560 })
+  await draft.focus()
+  assert(await button('快捷内容', chat).isVisible())
+  await viewport.click({ position: { x: 8, y: 16 } })
   await viewport.evaluate(el => { el.scrollTop = 0 })
+  await button('快捷内容', chat).waitFor({ state: 'hidden' })
   const toggle = button('展开原文', chat)
   await toggle.waitFor()
   const prompt = chat.locator('[data-question]').first()
@@ -38,6 +46,13 @@ export async function verifyMobileReading({ outbox, page, chat, button, click, d
   assert(expanded.height > collapsed.height + 250)
   assert(Math.abs(expanded.y - collapsed.y) <= 1)
   await click('收起原文', chat)
+  await click('提问操作', chat)
+  await page.getByRole('menuitem', { name: '从此处分支' }).waitFor()
+  await page.getByRole('menuitem', { name: '引用消息' }).click()
+  await button('取消引用', chat).waitFor()
+  await page.waitForFunction(() => document.activeElement?.id === 'employee-message')
+  assert(await button('快捷内容', chat).isVisible())
+  await click('取消引用', chat)
   await draft.focus()
   await click('回到最新消息', chat)
   await page.waitForFunction(() => {
@@ -74,7 +89,56 @@ export async function verifyMobileReading({ outbox, page, chat, button, click, d
   assert.equal(await button('展开原文', chat).count(), 0)
   await page.setViewportSize({ width: 390, height: 844 })
   await verifyOlderPage({ page, viewport, question, outbox })
+  await verifyMobileNotices({ page, chat, button, click, viewport })
   console.log('Mobile reading widths, prompt folding, return to latest, drafts, uploads on resize, desktop layout and paging PASS')
+}
+
+// Keep the real foreground polling and receipt logic. Only the synthetic notice feed is intercepted.
+async function verifyMobileNotices({ page, chat, button, click, viewport }) {
+  const pattern = '**/api/admin/smart-routing/notices**'
+  const receipts = []
+  const queue = [false, true].map((urgent, index) => ({
+    id: 'test-' + index, title: urgent ? '确认今天的交接安排' : '核对排期', urgent, at: 1, generation: 1, opened: false, decision: true,
+  }))
+  const serve = async route => {
+    const request = route.request()
+    if (request.method() !== 'GET') {
+      receipts.push(request.postDataJSON().action)
+      return route.fulfill({ json: {} })
+    }
+    const search = new URL(request.url()).searchParams
+    if (search.has('since')) {
+      await new Promise(resolve => setTimeout(resolve, 1000))
+      return route.fulfill({ json: {} }).catch(() => {})
+    }
+    await route.fulfill({ json: {
+      username: search.get('username'), memberId: 1, preference: { autoOpen: false, revision: 1 }, popup: null,
+      asOf: 100, version: '1', total: 2, queue, deliveries: [],
+      ready: queue.map(head => ({ ...head, item: { ...head, summary: '请核对交付清单。', options: [] } })),
+    } })
+  }
+  await page.route(pattern, serve)
+  try {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.reload()
+    const trigger = chat.getByRole('button', { name: /紧急 1.*确认今天的交接安排/ })
+    await trigger.waitFor()
+    await viewport.locator('[data-history-id]').nth(99).waitFor()
+    await page.waitForTimeout(400)
+    assert.deepEqual(receipts, [], '折叠入口不应产生已展示回执')
+    const before = await viewport.boundingBox()
+    await trigger.click()
+    const dialog = page.getByRole('dialog', { name: '工作提醒' })
+    await button('去决策', dialog).click({ trial: true })
+    await page.waitForTimeout(350)
+    await click('最小化提醒', dialog)
+    await dialog.waitFor({ state: 'hidden' })
+    await trigger.waitFor()
+    assert.deepEqual(await viewport.boundingBox(), before)
+    assert.deepEqual(receipts, ['shown'])
+  } finally {
+    await page.unroute(pattern, serve)
+  }
 }
 
 // Older prompts all require a fold button. Adding them after scroll restoration moves the visible text.

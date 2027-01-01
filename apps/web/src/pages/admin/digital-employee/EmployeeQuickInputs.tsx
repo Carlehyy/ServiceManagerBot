@@ -16,7 +16,8 @@ type QuickInputsState =
   | { status: 'error'; message: string }
   | { status: 'ready'; snapshot: EmployeeQuickInputsSnapshot }
 
-export function EmployeeQuickInputs({ username, disabled, onInsert }: {
+export function EmployeeQuickInputs({ username, disabled, onInsert, phone }: {
+  phone?: boolean
   username: string
   disabled: boolean
   onInsert: (content: string) => boolean
@@ -66,8 +67,10 @@ export function EmployeeQuickInputs({ username, disabled, onInsert }: {
           if (event.button === 0 && !event.ctrlKey) event.preventDefault()
         }}
         onClick={event => { if (!event.ctrlKey) changeMenu(!open) }}>
-        <Button ref={trigger} type="button" variant={island ? 'ghost' : 'outline'} size="icon-sm" disabled={disabled}
-          aria-label="快捷内容" title="快捷内容"><Zap aria-hidden /></Button>
+        <Button ref={trigger} type="button" variant={island || phone ? 'ghost' : 'outline'} size={phone ? 'sm' : 'icon-sm'} disabled={disabled}
+          className={phone ? 'text-primary' : undefined} aria-label="快捷内容" title="快捷内容">
+          <Zap aria-hidden />{phone && <span className="employee-quick-label">快捷输入</span>}
+        </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" className="w-72 max-w-[calc(100vw-2rem)]" onCloseAutoFocus={closeMenu}>
         {state.status === 'loading' && <div role="status" aria-label="正在加载快捷内容" className="flex flex-col gap-2 p-2">

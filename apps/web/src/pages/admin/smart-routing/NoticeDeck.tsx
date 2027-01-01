@@ -1,8 +1,10 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
-import { Bell, Check, ChevronDown, ChevronLeft, ChevronRight, List, Minus } from 'lucide-react'
+import { Bell, Check, ChevronDown, ChevronLeft, ChevronRight, List, Minus, TriangleAlert } from 'lucide-react'
 import { Badge } from '@/components/reui/badge'
+import { DialogContent } from '@/components/dialog-content'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader, CardContent } from '@/components/ui/card'
+import { Dialog, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 import { noticeSummary, waitLabel, type noticeOrder } from './noticeOrder'
 
@@ -12,6 +14,7 @@ type DeckProps = {
   current: string
   additions: Set<string>
   floating: boolean
+  mobileEmployee?: boolean
   compact: boolean
   listing: boolean
   saving: boolean
@@ -21,7 +24,7 @@ type DeckProps = {
   children: ReactNode
 }
 
-export function NoticeDeck({ rows, now, current, additions, floating, compact, listing, saving, minimize, expand, choose, children }: DeckProps) {
+export function NoticeDeck({ rows, now, current, additions, floating, mobileEmployee, compact, listing, saving, minimize, expand, choose, children }: DeckProps) {
   const position = rows.findIndex(row => row.key === current)
   const previous = rows[position - 1]
   const next = rows[position + 1]
@@ -53,7 +56,7 @@ export function NoticeDeck({ rows, now, current, additions, floating, compact, l
     minimize(value)
   }
 
-  return <aside aria-label="工作提醒" data-notice-deck="" className={cn('ms-auto flex w-full max-w-96 min-w-0 flex-col items-end',
+  const deck = <aside aria-label="工作提醒" data-notice-deck="" className={cn('ms-auto flex w-full max-w-96 min-w-0 flex-col items-end',
     floating && !compact && 'md:fixed md:end-6 md:bottom-6 md:z-40',
     !compact && (rows.length > 2 ? 'pt-4' : multi ? 'pt-2' : 'pt-1'))}>
     {compact ? <Button type="button" ref={minimized} aria-label={compactLabel} onMouseDown={event => event.preventDefault()} onClick={() => fold(false)}>
@@ -63,7 +66,7 @@ export function NoticeDeck({ rows, now, current, additions, floating, compact, l
       {rows.length > 2 && <div aria-hidden className="absolute inset-x-6 -top-3 -z-20 h-6 rounded-t-xl border bg-muted" />}
       {multi && <div aria-hidden className="absolute inset-x-3 -top-1.5 -z-10 h-6 rounded-t-xl border bg-card" />}
       <Card ref={card} size="sm" tabIndex={-1} aria-label={label}
-        className="max-h-[clamp(14rem,42dvh,25rem)] min-w-0 md:max-h-[clamp(14rem,65dvh,32rem)]"
+        className={cn('min-w-0', mobileEmployee ? 'max-h-[max(15rem,70dvh)]' : 'max-h-[clamp(14rem,42dvh,25rem)] md:max-h-[clamp(14rem,65dvh,32rem)]')}
         onKeyDown={event => {
           if (event.key !== 'Escape' || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return
           if (listing) { restore.current = true; expand(false) }
@@ -106,4 +109,32 @@ export function NoticeDeck({ rows, now, current, additions, floating, compact, l
       </Card>
     </div>}
   </aside>
+  if (!mobileEmployee) return deck
+
+  // 标题与点开后的首项保持一致，紧急事项优先。弹层不改变消息视口的高度。
+  const urgentRows = rows.filter(row => row.kind === '紧急')
+  const alert = urgentRows.find(row => row.unread) ?? urgentRows[0]
+  const preview = alert ?? rows[position] ?? rows[0]!
+  const summary = alert ? '紧急 ' + urgentRows.length + (multi ? ' · 共 ' + rows.length : '') : label
+  return <Dialog open={!compact} onOpenChange={open => {
+    if (open && (preview.key !== current || listing)) choose(preview.key)
+    fold(!open)
+  }}>
+    <aside aria-label="工作提醒" data-notice-deck="" className="flex min-w-0 justify-center">
+      <DialogTrigger asChild>
+        <Button ref={minimized} type="button" variant={alert ? 'destructive' : 'secondary'} className="min-w-0 max-w-full rounded-full"
+          onMouseDown={event => event.preventDefault()}>
+          {alert ? <TriangleAlert aria-hidden /> : <Bell aria-hidden />}
+          <span aria-live="polite">{summary}</span>
+          <span className="min-w-0 truncate border-s border-input ps-2 font-normal text-foreground" title={preview.title}>{preview.title}</span>
+          <ChevronRight aria-hidden />
+        </Button>
+      </DialogTrigger>
+    </aside>
+    <DialogContent showCloseButton={false} returnFocusTo={() => minimized.current}>
+      <DialogTitle className="sr-only">工作提醒</DialogTitle>
+      <DialogDescription className="sr-only">{breakdown}</DialogDescription>
+      {!compact && deck}
+    </DialogContent>
+  </Dialog>
 }

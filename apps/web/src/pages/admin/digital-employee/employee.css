@@ -202,18 +202,43 @@
   background: var(--card);
   padding-bottom: env(safe-area-inset-bottom);
 }
-.employee-desk [data-mobile-chat] header { border-bottom-color: var(--border); }
+.service-shell .employee-desk [data-mobile-chat] header { border-bottom-color: var(--border); }
+.employee-byline::before {
+  content: '';
+  width: .375rem;
+  height: .375rem;
+  flex: none;
+  border-radius: 50%;
+  background: var(--muted-foreground);
+}
+.employee-byline[data-presence="available"]::before { background: var(--success); }
 .employee-desk [data-mobile-chat] [data-slot="message-scroller-content"] { padding-inline: 1rem; }
 .employee-desk [data-mobile-chat] [data-slot="message-scroller-viewport"] { mask-image: none; }
-.employee-desk [data-mobile-chat] [data-slot="message"][data-align="end"] [data-slot="message-content"] { gap: .125rem; }
+.employee-desk [data-mobile-chat] [data-slot="message"][data-align="end"] [data-slot="message-content"] { gap: .5rem; }
+.employee-desk [data-mobile-chat] [data-question] + [data-history-id]:not([data-question]) { margin-block-start: -.375rem; }
 .employee-desk [data-mobile-chat] [data-slot="message-footer"] { padding-inline: 0; }
-.employee-desk [data-mobile-chat] [data-slot="bubble"][data-align="end"] > [data-slot="bubble-content"] {
+.employee-desk [data-mobile-chat] [data-slot="message-footer"] .employee-elapsed { font-size: .8125rem; font-weight: 400; }
+.employee-desk [data-mobile-chat] [data-slot="bubble"][data-variant="secondary"][data-align="end"] > [data-slot="bubble-content"] {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 8%, var(--card));
+  border: none;
+  border-radius: var(--radius-2xl);
+  padding: .75rem .9375rem;
   font-size: .9375rem;
   line-height: 1.5rem;
 }
+.employee-question { position: relative; font-size: .9375rem; }
 .employee-prompt[data-folded="true"] { max-height: 5lh; overflow: hidden; }
 .employee-question:not([data-overflow]) .employee-fold-action { display: none; }
 .employee-question[data-overflow] .employee-fold-action { display: flex; }
+.employee-prompt[data-folded="true"] + .employee-fold-action {
+  position: absolute;
+  inset-block-end: -.25rem;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+}
+.employee-fold-action [data-slot="button"] { background: var(--card); border-color: var(--input); }
+.employee-prompt[data-folded="false"] + .employee-fold-action { padding-block-start: .5rem; }
 .employee-question[data-overflow] .employee-prompt[data-folded="true"] {
   mask-image: linear-gradient(to bottom, currentColor 72%, transparent);
 }
@@ -221,25 +246,54 @@
   border: none;
   font-size: 1rem;
 }
-.employee-desk [data-mobile-chat] .ai-content { font-size: 1rem; line-height: 1.7; }
+.employee-desk [data-mobile-chat] .ai-content { font-size: 1rem; line-height: 1.62; }
 .employee-desk [data-mobile-chat] .ai-content :is(h1,h2,h3) { font-size: 1.125rem; }
 .employee-desk [data-mobile-chat] .ai-content li { text-wrap: pretty; }
 [data-mobile-chat] .employee-elapsed::after { content: ''; height: 1px; flex: 1; background: var(--border); margin-inline-start: .5rem; }
+.employee-desk [data-mobile-chat] [data-chat-notices]:has([data-notice-deck] > button:only-child) {
+  flex: none;
+  min-height: 0;
+  padding: .375rem .75rem;
+}
 .employee-desk [data-mobile-chat][data-welcome="false"] form[aria-label="发送消息"] {
-  padding-block: .625rem .75rem;
-  border-top: 1px solid var(--border);
+  padding: .25rem .625rem .75rem;
+  border-top: none;
 }
 .employee-desk [data-mobile-chat] form[aria-label="发送消息"] [data-slot="input-group"] {
   padding-block: 0;
+  background: color-mix(in srgb, var(--foreground) 8%, var(--card));
+  border-radius: var(--radius-2xl);
+  container-type: inline-size;
 }
 .service-shell .employee-desk [data-mobile-chat] form[aria-label="发送消息"] [data-slot="input-group"]:not(:focus-within) {
   box-shadow: none;
 }
-.service-shell .employee-desk [data-mobile-chat] #employee-message { font-size: 1rem; padding-inline: .375rem; }
+.service-shell .employee-desk [data-mobile-chat] #employee-message {
+  font-size: 1rem;
+  line-height: 1.5rem;
+  padding: .75rem .875rem .25rem;
+}
 .employee-desk [data-mobile-chat] #employee-message::placeholder { font-size: .9375rem; text-overflow: ellipsis; }
-/* 菜单内容通过 Portal 渲染，焦点离开表单后仍须保留工具按钮和它的位置。 */
-form:not(:has(#employee-message:focus)) > .employee-edit-tools[data-show="false"]:not(:focus-within, :active, :has([data-state="open"])) {
-  display: none;
+.employee-edit-tools { color: var(--foreground); flex-basis: 9rem; }
+.employee-edit-tools:has([aria-label="发送方式"]) .employee-quick-label { display: none; }
+.employee-submit { margin-inline-start: auto; }
+.employee-submit [aria-label="发送"][aria-disabled="true"] { background: var(--foreground); color: var(--card); opacity: .5; }
+@container (width < 22rem) {
+  .employee-quick-label { display: none; }
+}
+/* 矮屏阅读时只留一行。触屏按下、弹出菜单和排队期间不移走工具或卸载上传组件。 */
+@media (max-height: 699px) {
+  .employee-desk [data-mobile-chat] [data-fold-tools="true"]:not(:focus-within, :active, :has([data-state="open"], [data-size="xs"])) {
+    flex-direction: row;
+    padding-inline: .375rem;
+    & > [data-slot="input-group-addon"] { display: contents; }
+    & .employee-edit-tools { display: none; }
+    & #employee-message { order: 1; min-width: 0; padding: .5rem .375rem; }
+    & .employee-submit { order: 2; }
+  }
+}
+@media (max-height: 500px) {
+  .employee-question[data-overflow] .employee-prompt[data-folded="true"] { max-height: 3lh; }
 }
 /* 只有发送被阻止时，仍能继续编辑草稿。 */
 .employee-desk [data-mobile-chat] [data-slot="input-group"]:has(#employee-message:enabled) { opacity: 1; }

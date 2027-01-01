@@ -14,6 +14,7 @@ const errorText = (e: unknown) => e instanceof Error ? e.message : '操作失败
 
 type ModelProps = {
   agent: DigitalEmployeeAgent
+  phone?: boolean
   model?: string
   thought?: string
   forDefaults?: boolean
@@ -162,7 +163,7 @@ export function ModelItems({ agent, model, disabled, onChange, thought, forDefau
   </DropdownMenuGroup>
 }
 
-export function ModelPicker({ agent, model, disabled, onChange, thought, forDefaults, session }: ModelProps) {
+export function ModelPicker({ agent, model, disabled, onChange, thought, forDefaults, session, phone }: ModelProps) {
   const [saving, setSaving] = useState(false)
   const catalog = useContext(EmployeeCatalogContext)?.state
   const selected = model || (forDefaults || session ? undefined : agent.defaultModel || catalog?.defaultModel)
@@ -178,7 +179,7 @@ export function ModelPicker({ agent, model, disabled, onChange, thought, forDefa
   }
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <Button type="button" id={forDefaults ? 'assistant-model' : undefined} variant={forDefaults ? 'outline' : island ? 'ghost' : 'secondary'}
+      <Button type="button" id={forDefaults ? 'assistant-model' : undefined} variant={forDefaults ? 'outline' : island || phone ? 'ghost' : 'secondary'}
         size="sm" disabled={disabled || saving} aria-label={(forDefaults ? '默认模型，当前 ' : '切换模型，当前 ') + current}
         className={forDefaults ? 'w-full min-w-0 justify-between' : 'max-w-full'} title={current}>
         <span className={forDefaults || island ? 'truncate' : 'max-w-[min(11rem,32vw)] truncate @min-[640px]:max-w-56'}>{current}</span><ChevronDown />
@@ -228,7 +229,8 @@ function postFile(url: string, file: File, progress: (percent: number) => void, 
   })
 }
 
-export function AttachFiles({ agent, conversation, disabled, onBusy, onAttach, receive, onCompact, compactDisabled }: {
+export function AttachFiles({ agent, conversation, disabled, onBusy, onAttach, receive, onCompact, compactDisabled, phone }: {
+  phone?: boolean
   agent: DigitalEmployeeAgent; conversation?: string; disabled: boolean; onBusy: (busy: boolean) => void; onAttach: (path: string) => void
   receive: React.RefObject<((files: FileList) => void) | null>; onCompact: () => void; compactDisabled: boolean
 }) {
@@ -271,8 +273,8 @@ export function AttachFiles({ agent, conversation, disabled, onBusy, onAttach, r
     <Input ref={input} type="file" multiple className="hidden" aria-label="选择附件" onChange={event => void upload(event.target.files)} />
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant={island ? 'ghost' : 'outline'} size="icon-sm" disabled={disabled}
-          aria-label={menuLabel} title={menuLabel}><Plus /></Button>
+        <Button type="button" variant={island || phone ? 'ghost' : 'outline'} size={phone ? 'icon' : 'icon-sm'} disabled={disabled}
+          aria-label={menuLabel} title={menuLabel}><Plus className={phone ? 'size-5' : undefined} /></Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top">
         <DropdownMenuItem onSelect={() => input.current?.click()}><Paperclip />添加文件</DropdownMenuItem>

@@ -564,20 +564,36 @@ describe('对话区', () => {
   it('手机会话保留工作入口，正文不再挤在头像和刻度之间，附件以外的提问原文仍可复制', async () => {
     const text = '请核对并逐条列出遗漏事项。'.repeat(35)
     const html = await renderWithContent(createElement(ConversationView, {
-      ...phone, messages: [{ ...user, text }, { ...reply, elapsedMs: 385000 }],
+      ...phone, onBranch: noop, messages: [{ ...user, text }, { ...reply, elapsedMs: 385000 }],
     }))
     const header = html.slice(html.indexOf('<header'), html.indexOf('</header>'))
     for (const action of ['返回助手列表', '会话成果', '会话记录', '会话操作']) expect(header).toContain('aria-label="' + action + '"')
     expect(header).not.toContain('切换模型')
     expect(html).toContain('切换模型')
     expect(html).toContain('data-variant="ghost" data-align="start"')
-    expect(html).toContain('data-variant="default" data-align="end"')
+    expect(header).toMatch(/<h2[^>]*>本周总结<\/h2>.*写作助手/)
+    expect(html).toContain('data-variant="secondary" data-align="end"')
+    expect(html).toContain('aria-label="提问操作"')
+    expect(html).toContain('aria-label="回复操作"')
     expect(html).not.toContain('employee-outline')
     expect(html).toContain(text)
     expect(html).toContain('复制这条消息')
-    expect(html.replace(/<[^>]+>/g, '')).toContain('用时 6 分 25 秒')
+    const beforeCopy = html.slice(0, html.indexOf('复制这条消息'))
+    expect(beforeCopy.replace(/<[^>]+>/g, '')).toContain('用时 6 分 25 秒')
+    expect(html.match(/用时 /g)).toHaveLength(1)
     expect(html).toContain('<pre')
     expect(html).toContain('复制这条回复')
+  })
+
+  it('翻页后只剩回复时仍能看到用时，失败回复不会借用下一轮的时间', () => {
+    const renderPage = (messages: DigitalEmployeeMessage[]) => renderToStaticMarkup(createElement(ConversationView, { ...phone, messages }))
+    const last = { ...reply, elapsedMs: 8500 }
+    expect(renderPage([last])).toContain('用时 8 秒')
+    const failed = { ...reply, status: 'failed' as const, text: '发送失败', elapsedMs: 1200 }
+    const html = renderPage([user, failed, { ...user, id: 'u2' }, { ...last, id: 'a2' }])
+    expect(html).not.toContain('用时 1 秒')
+    expect(html.indexOf('用时 8 秒')).toBeGreaterThan(html.indexOf('发送失败'))
+    expect(html.split('用时 8 秒')).toHaveLength(2)
   })
 
   it.each([
