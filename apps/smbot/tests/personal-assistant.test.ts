@@ -98,11 +98,10 @@ afterAll(async () => {
   rmSync(baseDir, { recursive: true, force: true })
 })
 
-it("enrolls only listed members and keeps shared model and workspace data separate", async () => {
-  for (const raw of [undefined, "", "1,*", "0", "1,", "2.5", "9007199254740992"]) {
-    expect(assistantAccess("shared", raw)).toBeUndefined()
-  }
-  const access = assistantAccess("shared", String(ownerId))!
+it("enables all members while keeping shared models, briefs and workspaces separate", async () => {
+  const access = assistantAccess("shared")!
+  expect(assistantAccess(undefined)).toBeUndefined()
+  expect(access.allows(0)).toBe(false)
   const pilot = Fastify()
   const routing = createSmartRoutingRuntime(new SmartRoutingStore(), {
     registry: { catalog: () => ({ status: "ready", agents: new Map() }), open() { throw Error("unexpected_acp") } },
@@ -116,7 +115,7 @@ it("enrolls only listed members and keeps shared model and workspace data separa
   const report = (cookie: string, username: string, change?: object) => pilot.inject({
     method: "POST", url, headers: { cookie }, payload: { action: "briefs", username, change },
   })
-  expect((await report(other, "t00900012")).statusCode).toBe(403)
+  expect((await report(other, "t00900012")).statusCode).toBe(200)
   expect((await report(owner, "t00900012")).statusCode).toBe(403)
   const change = { action: "settings", mine: true, automatic: false, revision: 0 }
   expect((await report(owner, "t00900011", { ...change, member: ownerId })).statusCode).toBe(400)
@@ -128,7 +127,8 @@ it("enrolls only listed members and keeps shared model and workspace data separa
   expect(saved.headers["cache-control"]).toBe("no-store")
   const lead = personalLead(baseDir, auth, assistantPreviewFetch, access)
   expect(lead(ownerId)).toBeUndefined()
-  expect((await pilot.inject({ url, headers: { cookie: other } })).statusCode).toBe(403)
+  expect((await pilot.inject({ url, headers: { cookie: other } })).statusCode).toBe(200)
+  expect((await report(other, "t00900012")).json().revision).toBe(0)
   const models = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "shared"))
   models.write(ownerId, new ModelStorage(runtimeDataPath(baseDir, "modelConfig", "isolated")).read(ownerId))
   const opened = await pilot.inject({ method: "POST", url, headers: { cookie: owner },

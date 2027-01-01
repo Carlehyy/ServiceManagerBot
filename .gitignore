@@ -178,5 +178,7 @@ Desktop.ini
 
 apps/assistant-runtime/.runtime/
 data/personal-assistant/
+data/assistant-workspaces/
+eabot_config/assistant-workspace.*.json*
 
 data/smbot_topics.db*

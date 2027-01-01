@@ -193,7 +193,7 @@ export function registerAssistant(
   const activity = new AssistantActivity(directoryPath)
   const models = new ModelStorage(runtimeDataPath(baseDir, "modelConfig", access.mode))
   // Cache the name separately from daily counts. Avoid decrypting the entire space on every poll.
-  const names = new Map<number, string>()
+  const names = new Map<number, { owner?: string; name: string }>()
   const chatSince = new Map<number, { owner: string; since: number; replySince?: number }>()
   const attempts = new Map<number, number[]>()
   const scheduler = new Scheduler()
@@ -265,8 +265,9 @@ export function registerAssistant(
         return current?.id === id && access.allows(id) && current.role === "user" && !current.mustChangePassword
       }
       const owner = auth.pluginIdentity?.(id)?.owner
-      const pilot = access.folderPilot
-      const root = !pilot || (owner && pilot.allows(id, owner)) ? configuredRoot : undefined
+      const workspace = access.workspace
+      const needsFolders = endpoint === "/folders" || req.method === "POST" && !endpoint
+      const root = needsFolders && (!workspace || (owner && workspace.allows(id, owner))) ? configuredRoot : undefined
       const artifacts = new Artifacts(directoryPath, id)
       const inputs = new ReportInputs(directoryPath, id)
       const storage = new AttachmentStore(directoryPath, id)
@@ -279,15 +280,23 @@ export function registerAssistant(
         return pending
       }
       const currentSpace = () => {
-        if (!owner || !valid() || auth.pluginIdentity(id)?.owner !== owner) return
+        if (!owner || !valid() || auth.pluginIdentity(id)?.owner !== owner || (workspace && !workspace.allows(id, owner))) return
         const d = read(id)
         return d?.version === 2 && d.owner === owner ? d : undefined
+      }
+      const openFolder = () => {
+        if (!root || !owner || (workspace && !workspace.allows(id, owner))) throw new TurnError("个人目录不可用。")
+        const store = new FolderStore(root, id, owner)
+        try {
+          workspace?.bindIndex()
+          return store
+        } catch (error) { store.close(); throw error }
       }
       if (endpoint === "/folders") {
         if (!root || !owner) return deny(403, "个人目录未启用")
         return folderApi(req, reply, {
           username: user.username, current: currentSpace, busy: () => busy.has(id),
-          open: () => new FolderStore(root, id, owner), office, artifacts, attachments: storage,
+          open: openFolder, office, artifacts, attachments: storage,
         })
       }
       if ((endpoint === "/attachments") !== ((req.body as { action?: unknown } | undefined)?.action === "attach"))
@@ -345,11 +354,11 @@ export function registerAssistant(
           else if (query.preview !== "1") return deny(400, "请选择预览或下载")
           return reply.type("text/plain; charset=utf-8").send(resource.text)
         }
-        if (!names.has(id)) {
+        if (!names.has(id) || names.get(id)?.owner !== owner) {
           const doc = read(id)
-          if (doc?.owner && doc.owner !== owner) return deny(403, "账号归属已变化")
+          if (doc && (doc.owner || doc.version === 2) && doc.owner !== owner) return deny(403, "账号归属已变化")
           if (doc?.version === 2 && doc.owner && doc.chatSince !== undefined) chatSince.set(id, { owner: doc.owner, since: doc.chatSince, replySince: doc.replySince })
-          names.set(id, doc?.version === 2 ? (doc.assistantName ?? "") : "")
+          names.set(id, { owner, name: doc?.version === 2 ? (doc.assistantName ?? "") : "" })
         }
         const subscription = chatSince.get(id)
         let chatNotices
@@ -363,7 +372,7 @@ export function registerAssistant(
             .activity?.(id)
             .filter((e) => e.status === "running" || e.requestId === scheduler.status(id)?.id),
           username: user.username,
-          assistantName: names.get(id),
+          assistantName: names.get(id)?.name,
           routingCount,
           chatNotices,
           activity: activity.read(id),
@@ -421,18 +430,14 @@ export function registerAssistant(
       let store: FolderStore | undefined
       const personal = () => {
         if (!root || !owner || !currentSpace()) throw new TurnError("个人目录不可用，请重新打开助手。")
-        return store ??= new FolderStore(root, id, owner)
+        return store ??= openFolder()
       }
       const receipts = (request: string, plan?: Plan) => folderRecovery(personal, request, plan)
       let qrCode: string | undefined
       let snapshot: ReturnType<NonNullable<Extensions["forMember"]>> | undefined
       try {
         let doc = read(id)
-        if (doc?.owner && doc.owner !== owner) return deny(403, "账号归属已变化")
-        if (doc && !doc.owner && owner && doc.version === 2) {
-          doc.owner = owner
-          spaces.write(id, doc)
-        }
+        if (doc && (doc.owner || doc.version === 2) && doc.owner !== owner) return deny(403, "账号归属已变化")
         const selected = cmd.action === "send" ? cmd.installationId : undefined
         if (selected && (cmd.action !== "send" || cmd.file || !extensions.choices?.(id).some((i) => i.id === selected)))
           return deny(404, "所选插件不可用")
@@ -548,7 +553,7 @@ export function registerAssistant(
               }),
             ),
             folders: !!root && !!owner && d.owner === owner,
-            ...(root && pilot && owner === d.owner && { folderPilot: pilot.id }),
+            ...(root && workspace?.legacy && owner === d.owner && { folderPilot: workspace.id }),
             indexing: !!d.index?.enabled,
             indexStatus: hindsight.status(d.index),
             run: active && {
@@ -692,7 +697,7 @@ export function registerAssistant(
             throw new TurnError("空间已满，请先删除不用的文件或对话。")
           state.revision++
           spaces.write(id, state)
-          names.set(id, state.assistantName ?? "")
+          names.set(id, { owner, name: state.assistantName ?? "" })
           if (state.chatSince !== undefined && owner) chatSince.set(id, { owner, since: state.chatSince, replySince: state.replySince })
           else chatSince.delete(id)
         }

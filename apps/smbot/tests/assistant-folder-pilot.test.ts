@@ -5,8 +5,9 @@ import path from "node:path"
 import Fastify, { type FastifyInstance } from "fastify"
 import { expect, it, onTestFinished } from "vitest"
 import { ADMIN_PASSWORD_ENV, AuthService, SESSION_COOKIE, USERS_FILE } from "../src/admin/auth.js"
-import type { DataMode } from "../src/paths.js"
-import { assistantPolicy, createPilot, pilotFile, readPilotRuntime, recordPilotRuntime } from "../src/personal-assistant/folder-pilot.js"
+import { ModelStorage } from "../src/model-config/storage.js"
+import { runtimeDataPath, type DataMode } from "../src/paths.js"
+import { assistantPolicy, createPilot, pilotFile, prepareWorkspaceRoot, readWorkspaceRuntime, recordPilotRuntime } from "../src/personal-assistant/folder-pilot.js"
 import { registerAssistant } from "../src/personal-assistant/routes.js"
 import { assistantPreviewFetch } from "./fixtures/assistant-model.js"
 
@@ -24,7 +25,7 @@ function fixture(mode: DataMode) {
   const root = path.join(home, "originals")
   const dir = path.join(baseDir, "eabot_config")
   mkdirSync(dir, { recursive: true })
-  mkdirSync(root)
+  prepareWorkspaceRoot(root, true)
   const auth = new AuthService({ dir, env: { [ADMIN_PASSWORD_ENV]: randomUUID() } })
   function session({ id, username }: Pick<Member, "id" | "username">): Member {
     return { id, username, cookie: SESSION_COOKIE + "=" + auth.createSession(id).token }
@@ -78,7 +79,7 @@ function fixture(mode: DataMode) {
   return { a, b, other, admin, auth, baseDir, dir, root, file, pilot, start, member }
 }
 
-it.each(["isolated", "shared"] as const)("only the two enrolled members get files in %s and rollback keeps existing access", async mode => {
+it.each(["isolated", "shared"] as const)("upgrades a %s trial in place without inheriting its two-member limit", async mode => {
   const { a, b, other, admin, root, file, pilot, start } = fixture(mode)
   const env = { SMBOT_PERSONAL_ASSISTANT_MEMBER_IDS: String(other.id) }
   const app = await start(env)
@@ -98,42 +99,40 @@ it.each(["isolated", "shared"] as const)("only the two enrolled members get file
   expect((await app.download(a, version)).body).toBe("甲")
   expect((await app.download(b, second.json().entry.version)).body).toBe("乙")
   expect((await app.download(b, version)).statusCode).toBe(409)
-  await app.withoutFolders(other)
-  expect((await app.download(other, version)).statusCode).toBe(403)
+  expect((await app.open(other)).json().folders).toBe(true)
+  expect((await app.list(other)).json().entries).toEqual([])
+  expect((await app.download(other, version)).statusCode).toBe(409)
+  expect((await app.create(other, "丙")).statusCode).toBe(200)
   expect((await app.open(admin)).statusCode).toBe(403)
   expect((await app.list(admin)).statusCode).toBe(403)
-
-  renameSync(file, file + ".disabled")
-  const stale = await start({ ...env, SMBOT_ASSISTANT_WORKSPACE_ROOT: root })
-  await stale.withoutFolders(other)
-  const reverted = await start(env)
-  await reverted.withoutFolders(other)
-  for (const user of [a, b]) {
-    if (mode === "isolated") await reverted.withoutFolders(user)
-    else expect((await reverted.open(user)).statusCode).toBe(403)
-  }
-  expect((await reverted.download(a, version)).statusCode).toBe(403)
-  renameSync(file + ".disabled", file)
-  const resumed = await start(env)
+  const resumed = await start({ SMBOT_PERSONAL_ASSISTANT_MEMBER_IDS: other.id + ",*" })
   expect((await resumed.open(a)).json().folderPilot).toBe(pilot.id)
   expect((await resumed.download(a, version)).body).toBe("甲")
+  expect((await resumed.list(other)).json().entries).toHaveLength(1)
+  renameSync(file, file + ".disabled")
+  // Do not silently relocate a previously active installation.
+  await (await start(env)).withoutFolders(a)
 })
 
-it("allows the shared pilot without a baseline list and rejects malformed baseline grants", async () => {
-  const { baseDir, auth, a, b, other, pilot, file, start } = fixture("shared")
+it("leaves an already archived volume sealed and uses a separate default root", async () => {
+  const { baseDir, a, other, file, root, start } = fixture("shared")
+  renameSync(file, file + ".disabled")
+  await (await start({ SMBOT_ASSISTANT_WORKSPACE_ROOT: root })).withoutFolders(other)
   const app = await start()
-  for (const user of [a, b]) expect((await app.open(user)).json().folderPilot).toBe(pilot.id)
-  expect((await app.open(other)).statusCode).toBe(403)
-  expect((await app.list(other)).statusCode).toBe(403)
-  const invalid = { SMBOT_PERSONAL_ASSISTANT_MEMBER_IDS: other.id + ",*" }
-  expect(assistantPolicy(baseDir, "shared", invalid, auth).access).toBeUndefined()
-  rmSync(file)
-  expect(assistantPolicy(baseDir, "shared", {}, auth).access).toBeUndefined()
+  for (const user of [a, other]) {
+    expect((await app.open(user)).json().folders).toBe(true)
+    expect((await app.list(user)).json().entries).toEqual([])
+  }
+  expect(existsSync(path.join(root, "shared"))).toBe(false)
+  expect(existsSync(path.join(baseDir, "data", "assistant-workspaces", "shared", "index.sqlite"))).toBe(true)
 })
 
 it.each(["isolated", "shared"] as const)("does not transfer %s enrollment when a username and numeric ID are reused", async mode => {
-  const { start, b, dir, baseDir, auth, member } = fixture(mode)
+  const { start, b, dir, auth, member } = fixture(mode)
   const app = await start()
+  expect((await app.open(b)).json().folders).toBe(true)
+  const created = await app.create(b, "原账号私密")
+  expect(created.statusCode).toBe(200)
   const oldOwner = auth.pluginIdentity(b.id)!.owner
   // Remove the last synthetic row so the actual account allocator reuses its ID.
   const users = path.join(dir, USERS_FILE)
@@ -143,14 +142,44 @@ it.each(["isolated", "shared"] as const)("does not transfer %s enrollment when a
   const replacement = member(b.username)
   expect(replacement.id).toBe(b.id)
   expect(auth.pluginIdentity(b.id)!.owner).not.toBe(oldOwner)
-  if (mode === "isolated") await app.withoutFolders(replacement)
-  else {
-    expect((await app.open(replacement)).statusCode).toBe(403)
-    expect((await app.list(replacement)).statusCode).toBe(403)
+  expect(auth.userBySession(b.cookie.slice(SESSION_COOKIE.length + 1))).toBeNull()
+  for (const restart of [false, true]) {
+    const target = restart ? await start() : app
+    expect((await target.open(replacement)).statusCode).toBe(403)
+    expect((await target.list(replacement)).statusCode).toBe(403)
+    expect((await target.download(replacement, created.json().entry.version)).statusCode).toBe(403)
   }
-  const restarted = assistantPolicy(baseDir, mode, {}, auth)
-  expect(restarted.root).toBeUndefined()
-  expect(restarted.access?.allows(replacement.id)).toBe(mode === "isolated" ? true : undefined)
+})
+
+it("keeps serving other members when an original participant is disabled and rejects an unowned chat", async () => {
+  const { start, a, b, admin, auth, baseDir } = fixture("shared")
+  const app = await start()
+  await app.open(a)
+  await app.open(b)
+  const created = await app.create(b, "本人")
+  expect(auth.setPlatformUserEnabled(a.id, false, admin.id).ok).toBe(true)
+  const resumed = await start()
+  expect((await resumed.open(a)).statusCode).toBe(403)
+  expect((await resumed.download(b, created.json().entry.version)).body).toBe("本人")
+  const storage = new ModelStorage(runtimeDataPath(baseDir, "personalAssistant", "shared"))
+  const doc = storage.read(b.id) as { owner?: string }
+  delete doc.owner
+  storage.write(b.id, doc)
+  expect((await resumed.open(b)).statusCode).toBe(403)
+  expect((await resumed.list(b)).statusCode).toBe(403)
+  expect(storage.read(b.id)).not.toHaveProperty("owner")
+})
+
+it("rejects an ambiguous account even with a freshly issued session", async () => {
+  const { a, dir, auth, start } = fixture("shared")
+  const file = path.join(dir, USERS_FILE)
+  const data = JSON.parse(readFileSync(file, "utf8"))
+  data.users.find((row: { id: number }) => row.id === a.id).createdAt = ""
+  writeFileSync(file, JSON.stringify(data))
+  const fresh = { ...a, cookie: SESSION_COOKIE + "=" + auth.createSession(a.id).token }
+  const app = await start()
+  expect((await app.open(fresh)).statusCode).toBe(403)
+  expect((await app.list(fresh)).statusCode).toBe(403)
 })
 
 it("requires two distinct eligible members and a separate, existing root whose identity survives restart", () => {
@@ -163,12 +192,12 @@ it("requires two distinct eligible members and a separate, existing root whose i
   const pending = auth.createPlatformUser({ username: "t00900014", name: "待改密", email: "pending@example.com" })
   if (!pending.ok) throw Error(pending.code)
   expect(() => enroll([a.username, pending.user.username])).toThrow()
-  const running = assistantPolicy(baseDir, "shared", {}, auth).access!.folderPilot!
+  const running = assistantPolicy(baseDir, "shared", {}, auth).access!.workspace!
   expect(running.allows(a.id, auth.pluginIdentity(a.id)!.owner)).toBe(true)
   renameSync(root, root + "-original")
-  mkdirSync(root)
+  prepareWorkspaceRoot(root, true)
   expect(running.allows(a.id, auth.pluginIdentity(a.id)!.owner)).toBe(false)
-  expect(assistantPolicy(baseDir, "shared", {}, auth).access).toBeUndefined()
+  expect(assistantPolicy(baseDir, "shared", {}, auth).root).toBeUndefined()
   expect(auth.setPlatformUserEnabled(b.id, false, admin.id).ok).toBe(true)
   expect(() => enroll([a.username, b.username])).toThrow()
 })
@@ -185,61 +214,84 @@ it("fails closed for damaged, mismatched and conflicting pilots without removing
     writeFileSync(file, contents)
     const app = await start(env)
     await app.withoutFolders(other)
-    expect((await app.open(a)).statusCode).toBe(403)
+    await app.withoutFolders(a)
   }
 })
 
 const uiPort = 23111
 
-it("records the snapshot used to register routes even if the pilot changes under the same ID before listening", () => {
-  const { a, b, other, auth, baseDir, root, file, pilot } = fixture("shared")
+it("checks the physical root, mode and saved scope against the running snapshot", () => {
+  const { a, b, other, auth, baseDir, root, file, pilot, dir } = fixture("shared")
   const { access } = assistantPolicy(baseDir, "shared", {}, auth)
-  const changed = { ...createPilot(baseDir, "shared", root, [a.username, other.username]), id: pilot.id }
-  writeFileSync(file, JSON.stringify(changed))
   const close = recordPilotRuntime(baseDir, uiPort, access)
-  const receipt = readPilotRuntime(baseDir, pilot, uiPort)
-  expect(receipt).toMatchObject({ pid: process.pid, port: uiPort })
-  expect(() => readPilotRuntime(baseDir, changed, uiPort)).toThrow()
+  const receipt = readWorkspaceRuntime(baseDir, uiPort)
+  expect(receipt).toMatchObject({ pid: process.pid, port: uiPort, scope: { root, mode: "shared" } })
   const raw = readFileSync(file + ".runtime", "utf8")
   for (const privateValue of [a.username, b.username, other.username, root, ...pilot.members.map(m => m.owner)])
     expect(raw).not.toContain(JSON.stringify(privateValue).slice(1, -1))
+  const scopeFile = path.join(dir, "assistant-workspace.shared.json")
+  const saved = readFileSync(scopeFile, "utf8")
+  writeFileSync(scopeFile, saved.replace(pilot.id, randomUUID()))
+  expect(() => readWorkspaceRuntime(baseDir, uiPort)).toThrow()
+  writeFileSync(scopeFile, saved)
+  const modeDir = path.join(root, "shared")
+  renameSync(modeDir, modeDir + "-old")
+  mkdirSync(modeDir)
+  expect(access!.workspace!.allows(a.id, auth.pluginIdentity(a.id)!.owner)).toBe(false)
+  expect(() => readWorkspaceRuntime(baseDir, uiPort)).toThrow()
+  expect(assistantPolicy(baseDir, "shared", {}, auth).root).toBeUndefined()
   close!()
 })
 
-it("does not write a runtime receipt for the normal assistant or the global folder switch", () => {
-  const { baseDir, auth, file, root, pilot } = fixture("isolated")
+it("refuses to rebuild a previously used volume emptied in place, even after restart", async () => {
+  const { a, other, start, root } = fixture("shared")
+  const app = await start()
+  await app.open(a)
+  expect((await app.create(a, "原始数据")).statusCode).toBe(200)
+  const modeDir = path.join(root, "shared")
+  for (const name of ["originals", "versions", "staging", "trash", "index.sqlite"])
+    rmSync(path.join(modeDir, name), { recursive: true })
+  await app.withoutFolders(other)
+  const restarted = await start()
+  await restarted.withoutFolders(a)
+  expect(existsSync(path.join(modeDir, "index.sqlite"))).toBe(false)
+})
+
+it("keeps a custom volume and rejects conflicts, invalid paths and credential stores", () => {
+  const { baseDir, auth, file, root, dir } = fixture("isolated")
   rmSync(file)
-  const { access } = assistantPolicy(baseDir, "isolated", { SMBOT_ASSISTANT_WORKSPACE_ROOT: root }, auth)
-  expect(access).toBeDefined()
-  expect(recordPilotRuntime(baseDir, uiPort, access)).toBeUndefined()
+  const policy = (value: string) => assistantPolicy(baseDir, "isolated", { SMBOT_ASSISTANT_WORKSPACE_ROOT: value }, auth)
+  for (const path of ["relative", baseDir, dir, root + " "]) expect(policy(path).root).toBeUndefined()
+  expect(policy(root).root).toBe(root)
+  expect(assistantPolicy(baseDir, "isolated", {}, auth).root).toBeUndefined()
   expect(recordPilotRuntime(baseDir, uiPort)).toBeUndefined()
   expect(existsSync(file + ".runtime")).toBe(false)
-  expect(() => readPilotRuntime(baseDir, pilot, uiPort)).toThrow()
 })
 
 it("keeps a newer receipt when the previous instance closes with the same PID, port and policy", () => {
-  const { baseDir, auth, file, pilot } = fixture("shared")
+  const { baseDir, auth, file } = fixture("shared")
   const { access } = assistantPolicy(baseDir, "shared", {}, auth)
   const closePrevious = recordPilotRuntime(baseDir, uiPort, access)
-  const previous = readPilotRuntime(baseDir, pilot, uiPort)
+  const previous = readWorkspaceRuntime(baseDir, uiPort)
   const closeCurrent = recordPilotRuntime(baseDir, uiPort, access)
-  const current = readPilotRuntime(baseDir, pilot, uiPort)
+  const current = readWorkspaceRuntime(baseDir, uiPort)
   expect(current.run).not.toBe(previous.run)
   closePrevious!()
-  expect(readPilotRuntime(baseDir, pilot, uiPort)).toEqual(current)
+  expect(readWorkspaceRuntime(baseDir, uiPort)).toEqual(current)
   closeCurrent!()
   expect(existsSync(file + ".runtime")).toBe(false)
 })
 
 it("rejects a stale pilot, wrong port, corrupt receipt or impossible recording time", () => {
-  const { baseDir, auth, file, pilot } = fixture("isolated")
+  const { baseDir, auth, file } = fixture("isolated")
   const { access } = assistantPolicy(baseDir, "isolated", {}, auth)
   recordPilotRuntime(baseDir, uiPort, access)
-  const read = () => readPilotRuntime(baseDir, pilot, uiPort)
-  const receipt = read()
-  expect(() => readPilotRuntime(baseDir, pilot, uiPort + 1)).toThrow()
-  expect(() => readPilotRuntime(baseDir, { ...pilot, id: randomUUID() }, uiPort)).toThrow()
-  for (const contents of ["{", JSON.stringify({ ...receipt, recordedAt: 0 }),
+  const read = () => readWorkspaceRuntime(baseDir, uiPort)
+  const { scope, ...receipt } = read()
+  expect(scope.mode).toBe("isolated")
+  expect(() => readWorkspaceRuntime(baseDir, uiPort + 1)).toThrow()
+
+  for (const contents of ["{", JSON.stringify({ ...receipt, liveCheck: 1 }), JSON.stringify({ ...receipt, recordedAt: 0 }),
     JSON.stringify({ ...receipt, recordedAt: Number.MAX_SAFE_INTEGER }), JSON.stringify({ ...receipt, pid: -1 })]) {
     writeFileSync(file + ".runtime", contents)
     expect(read).toThrow()

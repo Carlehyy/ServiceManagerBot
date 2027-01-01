@@ -40,7 +40,7 @@ const fileQuery = z.strictObject({
 })
 const filename = (p: string) => p.split("/").at(-1)!
 
-// An operator opts in on a trusted host. Never infer a root from the login or a request.
+// Only the server selects the storage root. Never infer it from the login or a request.
 export function folderRoot(value: string | undefined, mode: "isolated" | "shared") {
   if (!value || !isAbsolute(value) || value.trim() !== value || /[\0-\x1f]/.test(value)) return
   const root = resolve(value)

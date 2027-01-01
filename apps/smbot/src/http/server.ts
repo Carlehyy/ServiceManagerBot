@@ -332,7 +332,7 @@ export async function startServers(opts: HttpOptions) {
     await registerAdminRoutes(instance, { ...adminWithIntegrations, messagePushMcpEnabled })
     await instance.register(child => registerOperations(child, admin.baseDir, operations, disabled, resourceStats))
     portrait = registerPortrait(instance, admin.baseDir, auth, admin.dataMode ?? dataMode(admin.env), digitalEmployee, access, opts.assistantPreviewFetch)
-    // A shared pilot has the member's own workspace and projects. Development plugins stay isolated.
+    // Members have personal workspaces in both modes. Development plugins stay isolated.
     if (access?.mode === "shared") await instance.register(async child => {
       registerAssistant(child, admin.baseDir, auth, opts.assistantPreviewFetch, digitalEmployee.delegates,
         {}, new Hindsight(undefined), smartRouting, access, operations?.assistant, acpDaemon,

@@ -154,6 +154,7 @@ export function checkDisplayName(raw: unknown): DisplayNameCheck {
 
 interface SessionRow {
   tokenHash: string
+  accountStamp?: string
   userId: number
   createdAt: string
   expiresAt: number
@@ -458,6 +459,13 @@ export class AuthService {
     return names
   }
 
+  /** 个人目录与离线核验都必须能区分同名重建的账号。 */
+  workspaceIdentity(id: number) {
+    const row = this.users().find(user => user.id === id)
+    return row?.enabled && row.role === "user" && !row.mustChangePassword && row.createdAt.trim()
+      ? memberOwner(row) : undefined
+  }
+
   /** 仅供个人插件的服务端归属和授权检查使用。 */
   pluginIdentity(id: number) {
     const row = this.users().find(user => user.id === id)
@@ -561,7 +569,8 @@ export class AuthService {
     const token = randomBytes(32).toString("base64url")
     const expiresAt = this.now() + SESSION_TTL_MS
     const sessions = this.loadSessions().filter((s) => s.expiresAt >= this.now())
-    sessions.push({ tokenHash: sha256(token), userId, createdAt: iso(this.now()), expiresAt, credentialsVersion: user.credentialsVersion })
+    sessions.push({ tokenHash: sha256(token), userId, createdAt: iso(this.now()), expiresAt,
+      accountStamp: sha256(memberOwner(user)), credentialsVersion: user.credentialsVersion })
     this.saveSessions(sessions)
     return { token, expiresAt }
   }
@@ -581,6 +590,9 @@ export class AuthService {
     const user = users.find((u) => u.id === s.userId)
     // 凭据版本是失效的最终依据，会话文件清理失败也不会恢复旧会话；停用的账号同样没有会话身份。
     if (!user || !user.enabled || (s.credentialsVersion ?? 0) !== user.credentialsVersion) return null
+    // Do not transfer a session to a recreated account, even with the same ID and credential version.
+    if (s.accountStamp !== undefined ? s.accountStamp !== sha256(memberOwner(user))
+      : user.createdAt && !(Date.parse(s.createdAt) >= Date.parse(user.createdAt))) return null
     return this.toUser(user)
   }
 

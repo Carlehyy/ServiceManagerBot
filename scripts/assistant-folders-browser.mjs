@@ -1,4 +1,5 @@
-// Run from the repository root after building the web client. Uses only the synthetic ACP preview.
+// Run after building the web client. The default uses ordinary accounts without any
+// folder configuration. Pass --pilot to exercise the original two-member pilot.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -13,7 +14,8 @@ const stop = join(work, 'STOP')
 const env = Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !k.startsWith('ACP_PREVIEW_') && !k.startsWith('SMBOT_')),
 )
-const child = spawn(process.execPath, ['--import', 'tsx', 'apps/smbot/tests/fixtures/acp-preview.ts', '--assistant', '--pilot'], {
+const pilot = process.argv.includes('--pilot')
+const child = spawn(process.execPath, ['--import', 'tsx', 'apps/smbot/tests/fixtures/acp-preview.ts', '--assistant', ...(pilot ? ['--pilot'] : [])], {
   env: {
     ...env,
     SMBOT_DATA_MODE: 'isolated',
@@ -37,18 +39,21 @@ try {
   const [, second, secondPassword] = log.match(/成员二：(\S+) \/ ([^（\s]+)/)
   const outbox = log.match(/出站回信：([^\r\n]+)/)[1].trim()
   const before = readFileSync(outbox, 'utf8')
-  const pilotId = log.match(/合成试用编号：([a-f0-9-]+)/)[1]
-  const result = await verifyPilotFixture([first, second], pilotId, {
-    origin: url,
-    async login(page, index) {
-      await page.locator('#username').fill([first, second][index])
-      await page.locator('#password').fill([firstPassword, secondPassword][index])
-      await page.locator('[form=login-form]').click()
-    },
-  })
-  assert.equal(result.downloads, 4)
-  assert.equal(result.denied, 2)
-  console.log('PASS pilot verification with two isolated browser sessions')
+  const pilotId = log.match(/合成试用编号：([a-f0-9-]+)/)?.[1]
+  assert.equal(!!pilotId, pilot)
+  if (pilot) {
+    const result = await verifyPilotFixture([first, second], pilotId, {
+      origin: url,
+      async login(page, index) {
+        await page.locator('#username').fill([first, second][index])
+        await page.locator('#password').fill([firstPassword, secondPassword][index])
+        await page.locator('[form=login-form]').click()
+      },
+    })
+    assert.equal(result.downloads, 4)
+    assert.equal(result.denied, 2)
+    console.log('PASS pilot verification with two isolated browser sessions')
+  }
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
   const errors = []
   async function member(user, password, amount, width, color) {
@@ -66,7 +71,14 @@ try {
     const download = log.getByRole('link', { name: '下载 月报.csv' }).last()
     async function open() {
       if (page.viewportSize().width < 768) await click('更多')
-      await click('超级助理')
+      const [response] = await Promise.all([
+        page.waitForResponse(r => r.url() === url + '/api/personal-assistant' &&
+          r.request().method() === 'POST' && r.request().postDataJSON()?.action === 'open'),
+        click('超级助理'),
+      ])
+      const view = await response.json()
+      assert.equal(view.folders, true)
+      assert.equal(view.folderPilot, pilotId)
       await prompt.waitFor()
       if (await button('全屏').isVisible()) await click('全屏')
     }

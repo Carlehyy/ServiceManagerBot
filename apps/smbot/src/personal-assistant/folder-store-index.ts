@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto"
-import { lstatSync, mkdirSync, readdirSync } from "node:fs"
+import { lstatSync, mkdirSync, readdirSync, rmdirSync } from "node:fs"
 import { extname, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { pathToFileURL } from "node:url"
@@ -10,6 +10,8 @@ import { winFiles } from "./folder-store-win.js"
 import { TurnError } from "./registry.js"
 
 type Receipt = { binding: string; result: string | null }
+const areas = ["originals", "staging", "trash"]
+const slotId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const activity = `
   CREATE TABLE keycheck (member INTEGER PRIMARY KEY, marker TEXT NOT NULL) STRICT;
   CREATE TABLE requests (member INTEGER NOT NULL, request TEXT NOT NULL, binding TEXT NOT NULL, result TEXT,
@@ -29,6 +31,36 @@ const schema = `
   ${activity}
   PRAGMA user_version=1;`
 
+// Version 1 stores predate this physical file binding. Do not write it from
+// the read-only probe. An existing binding must match even on a new connection.
+export function boundIndex(db: DatabaseSync, id: string) {
+  const table = db.prepare("SELECT type FROM main.sqlite_schema WHERE name='folder_identity'").get()
+  if (!table) return false
+  if (table.type !== "table" || db.prepare("SELECT file FROM main.folder_identity WHERE singleton=1").get()?.file !== id)
+    denied()
+  return true
+}
+
+// Only during initial upgrade or enrollment. Never take over a detached slot
+// after a partial restore, even if its member had no snapshots or receipts.
+function checkLayout(db: DatabaseSync, root: string, upgrading: boolean) {
+  const rows = db.prepare("SELECT slot,roots FROM main.members").all()
+  if (!rows.length) denied()
+  const versions = ":" + directoryId(join(root, "versions"))
+  const slots = new Set<string>()
+  for (const row of rows) {
+    const slot = String(row.slot)
+    if (!slotId.test(slot) || slots.has(slot) || !String(row.roots).endsWith(versions) ||
+        upgrading && row.roots !== folderFingerprint(root, slot)) denied()
+    slots.add(slot)
+  }
+  for (const area of areas) {
+    const dir = join(root, area)
+    const names = directory(dir, () => readdirSync(dir))
+    if (names.length !== slots.size || names.some(name => !slots.has(name))) denied()
+  }
+}
+
 // Keep the real members table and the exact per-member directories. Shadow
 // activity tables on this connection only. No receipts, keys or versions are
 // persisted. Hold the lock only around the synchronous filesystem checks.
@@ -45,6 +77,7 @@ export function withPilotIndex(root: string, run: (db: DatabaseSync) => void) {
         db.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY")
         if (db.prepare("PRAGMA user_version").get()?.user_version !== 1 ||
             identity(st) !== identity(lstatSync(file, { bigint: true }))) denied()
+        boundIndex(db, identity(st))
         db.exec(activity.replaceAll("CREATE TABLE ", "CREATE TEMP TABLE "))
         run(db)
       } finally { db.close() }
@@ -54,24 +87,45 @@ export function withPilotIndex(root: string, run: (db: DatabaseSync) => void) {
 
 function open(root: string) {
   const file = join(root, "index.sqlite")
-  const info = lstatSync(file, { throwIfNoEntry: false })
+  const info = lstatSync(file, { bigint: true, throwIfNoEntry: false })
   // Do not adopt a detached originals tree if its index was lost.
-  if (info ? !info.isFile() || info.nlink !== 1 || !info.size : readdirSync(root).length) denied()
+  if (info ? !info.isFile() || info.nlink !== 1n || !info.size : readdirSync(root).length) denied()
   // Existing SQLite connections share writes. Check this entry for reparse
   // points while allowing the database to remain open in other requests.
-  if (info) winFiles()?.pin(file, false, false, true).release()
-  const db = new DatabaseSync(file, { allowExtension: false })
+  const pin = info && winFiles()?.pin(file, false, false, true)
   try {
-    db.exec("PRAGMA synchronous=FULL")
-    if (!info) db.exec("BEGIN;" + schema + "COMMIT;")
-    if (db.prepare("PRAGMA user_version").get()?.user_version !== 1) denied()
-    return db
-  } catch (error) { db.close(); throw error }
+    if (pin && pin.inode !== info?.ino) denied()
+    const db = new DatabaseSync(info ? pathToFileURL(file).href + "?mode=rw" : file, { allowExtension: false })
+    try {
+      db.exec("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL")
+      if (!info) db.exec("BEGIN IMMEDIATE;" + schema)
+      if (db.prepare("PRAGMA user_version").get()?.user_version !== 1 ||
+          info && identity(info) !== identity(lstatSync(file, { bigint: true }))) denied()
+      return { db, fresh: !info }
+    } catch (error) { db.close(); throw error }
+  } finally { pin?.release() }
+}
+
+function directoryId(dir: string) {
+  return directory(dir, () => identity(lstatSync(dir, { bigint: true })))
+}
+
+// Only after a confirmed rollback. Never recurse into a slot or remove an
+// existing, replaced or nonempty directory, even if registration failed.
+function rollbackSlots(db: DatabaseSync, created: [string, string][]) {
+  try { db.exec("ROLLBACK") } catch { return }
+  for (const [dir, id] of created) {
+    try {
+      directory(join(dir, ".."), () => {
+        if (directoryId(dir) === id) rmdirSync(dir)
+      })
+    } catch { /* Keep uncertain slots for operator review. */ }
+  }
 }
 
 export function folderFingerprint(root: string, slot: string) {
   return [join(root, "originals", slot), join(root, "staging", slot), join(root, "trash", slot), join(root, "versions")]
-    .map(dir => directory(dir, () => identity(lstatSync(dir, { bigint: true })))).join(":")
+    .map(directoryId).join(":")
 }
 
 export class FolderIndex {
@@ -85,28 +139,58 @@ export class FolderIndex {
   private readonly indexId: string
 
   constructor(private root: string, readonly member: number, private owner: string, probe?: DatabaseSync) {
-    this.db = probe ?? open(root)
+    const { db, fresh } = probe ? { db: probe, fresh: false } : open(root)
+    const created: [string, string][] = []
+    this.db = db
     try {
       this.indexId = identity(lstatSync(join(root, "index.sqlite"), { bigint: true }))
-      const row = this.account()
+      const bound = boundIndex(db, this.indexId)
+      let row = this.account()
+      const register = !probe && (!bound || !row)
+      // Serialize the absence check and INSERT. Closing on failure rolls back
+      // the whole enrollment, including any pending initial schema creation.
+      if (register && !fresh) {
+        db.exec("BEGIN IMMEDIATE")
+        row = this.account()
+      }
       if (row ? row.owner !== this.owner : probe) denied()
+      if (register && !fresh) checkLayout(db, root, !bound)
       this.slot = row ? String(row.slot) : randomUUID()
-      if (!/^[a-f0-9-]{36}$/.test(this.slot)) denied()
+      if (!slotId.test(this.slot)) denied()
       this.originals = join(root, "originals", this.slot)
       this.staging = join(root, "staging", this.slot)
       this.bin = join(root, "trash", this.slot)
       const keyDir = join(root, "versions")
       this.cipher = new AccountCipher(probe ? null : keyDir, "assistant-attachment")
       if (!row) {
-        for (const part of ["originals", "staging", "trash", "versions"]) directory(join(root, part), () => {}, true)
+        // These records use the numeric ID. Not one of them may be inherited
+        // by an account whose owner/slot binding is absent.
+        if (!register) denied()
+        for (const table of ["keycheck", "requests", "refs", "snapshots", "bin"])
+          if (db.prepare(`SELECT 1 FROM main.${table} WHERE member=? LIMIT 1`).get(member)) denied()
+        if (fresh) for (const part of [...areas, "versions"]) directory(join(root, part), () => {}, true)
         for (const dir of [this.originals, this.staging, this.bin])
-          directory(join(dir, ".."), () => mkdirSync(dir, { mode: 0o700 }))
+          directory(join(dir, ".."), () => {
+            mkdirSync(dir, { mode: 0o700 })
+            created.push([dir, directoryId(dir)])
+          })
       }
       this.roots = folderFingerprint(root, this.slot)
       if (!row)
         this.db.prepare("INSERT INTO members VALUES(?,?,?,?)").run(member, owner, this.slot, this.roots)
       else if (row.roots !== this.roots) denied()
-    } catch (error) { if (!probe) this.db.close(); throw error }
+      if (register) {
+        if (!bound) {
+          db.exec("CREATE TABLE folder_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), file TEXT NOT NULL) STRICT")
+          db.prepare("INSERT INTO folder_identity VALUES(1,?)").run(this.indexId)
+        }
+        db.exec("COMMIT")
+      }
+    } catch (error) {
+      if (created.length) rollbackSlots(db, created)
+      if (!probe) db.close()
+      throw error
+    }
   }
 
   private account() { return this.db.prepare("SELECT * FROM members WHERE member=?").get(this.member) }
@@ -196,17 +280,23 @@ export class FolderIndex {
     }))
   }
 
+  private hasSnapshotKey() {
+    const marker = this.db.prepare("SELECT marker FROM keycheck WHERE member=?").get(this.member)
+    if (!marker) return false
+    if (this.cipher.open(this.member, String(marker.marker)) !== this.slot) denied()
+    return true
+  }
+
   reserve(size: number) {
     const row = this.db.prepare("SELECT sum(size) AS bytes, count(*) AS n FROM snapshots WHERE member=?").get(this.member)!
     if (Number(row.bytes) + size > 256 * MiB || Number(row.n) >= 16384)
       throw new TurnError("个人目录版本空间不足，未修改原件。")
     // Before publishing a file, prove the original snapshot key is present
     // and usable. An empty key directory beside existing history is not new.
-    const marker = this.db.prepare("SELECT marker FROM keycheck WHERE member=?").get(this.member)
-    if (marker) {
-      if (this.cipher.open(this.member, String(marker.marker)) !== this.slot) denied()
-    } else {
-      const fresh = !this.db.prepare("SELECT 1 FROM keycheck LIMIT 1").get() && !row.n
+    if (!this.hasSnapshotKey()) {
+      if (row.n) denied()
+      const fresh = !this.db.prepare("SELECT 1 FROM keycheck LIMIT 1").get() &&
+        !this.db.prepare("SELECT 1 FROM snapshots LIMIT 1").get()
       const sealed = this.cipher.seal(this.member, this.slot, fresh)
       this.db.prepare("INSERT INTO keycheck VALUES(?,?)").run(this.member, sealed)
     }
@@ -240,6 +330,7 @@ export class FolderIndex {
       row = select.get(this.member, version, alias.row.path!)
     }
     if (!row) return
+    if (!this.hasSnapshotKey()) denied()
     const bytes = Buffer.concat(JSON.parse(String(row.body)).map((part: string, n: number) => {
       const payload = this.cipher.open(this.member, part) as { version: string; i: number; part: string }
       if (payload.version !== version || payload.i !== n * MiB) denied()

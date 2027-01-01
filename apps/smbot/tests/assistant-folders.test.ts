@@ -290,7 +290,7 @@ it("does not publish a staged result after revocation during inference", async (
   }
 })
 
-it("keeps shared and isolated folders separate, honors the pilot allowlist and closes all paths when disabled", async () => {
+it("keeps shared and isolated folders separate, gives each member an independent directory and closes all paths on storage failure", async () => {
   const original = { op: "create", path: "模式.md", requestId: randomUUID(), text: "隔离" }
   const { entry } = await ok(a, original)
   for (const enabled of [true, false]) {
@@ -301,18 +301,20 @@ it("keeps shared and isolated folders separate, honors the pilot allowlist and c
         req.authUser = auth.userBySession(req.sessionToken)
       })
       registerAssistant(pilot, baseDir, auth, transport, undefined, {}, undefined, undefined,
-        assistantAccess("shared", String(a.id)), undefined, undefined, enabled ? root : undefined)
+        assistantAccess("shared"), undefined, undefined, enabled ? root : undefined)
       const request = (member: Member, payload: object, endpoint = folders) =>
         pilot.inject({ url: endpoint, method: "POST", headers: { cookie: member.cookie }, payload: { username: member.username, ...payload } })
       const view = (await request(a, { action: "open" }, url)).json()
       expect(view.folders).toBe(enabled)
       const list = { op: "list", path: "", readOnly: false }
-      expect((await request(b, list)).statusCode).toBe(403)
+      expect((await request(b, { action: "open" }, url)).json().folders).toBe(enabled)
+      expect((await request(b, list)).statusCode).toBe(enabled ? 200 : 403)
       const query = new URLSearchParams({ path: entry.path, version: entry.version, download: "1" })
       expect((await pilot.inject({ url: folders + "?" + query, headers: { cookie: a.cookie } })).statusCode).toBe(enabled ? 409 : 403)
       if (enabled) {
         expect((await request(a, list)).json().entries).toEqual([])
         expect((await request(a, { ...original, readOnly: false, text: "共享" })).statusCode).toBe(200)
+        expect((await request(b, list)).json().entries).toEqual([])
       } else {
         expect((await request(a, list)).statusCode).toBe(403)
         expect((await request(a, { action: "send", text: "查看个人目录", model: "", modelRevision: 0,

@@ -20,17 +20,19 @@ import { storedSpace } from "./workspace.js"
 export interface AssistantAccess {
   mode: DataMode
   allows: (id: number) => boolean
-  folderPilot?: { id: string; fingerprint: string; allows: (id: number, owner: string) => boolean }
+  workspace?: {
+    id: string
+    legacy: boolean
+    fingerprint: string
+    allows: (id: number, owner: string) => boolean
+    bindIndex: () => void
+  }
 }
 
-// Shared mode has no implicit enrollment. A malformed rollout list grants nothing.
-export function assistantAccess(mode: DataMode | undefined, raw?: string): AssistantAccess | undefined {
-  if (mode === "isolated") return { mode, allows: () => true }
-  if (mode !== "shared" || !raw || !/^[1-9]\d*(?:,[1-9]\d*)*$/.test(raw)) return
-  const ids = raw.split(",").map(Number)
-  if (!ids.every(Number.isSafeInteger)) return
-  const members = new Set(ids)
-  return { mode, allows: id => members.has(id) }
+// An account's eligibility is resolved on each request, including after startup.
+export function assistantAccess(mode: DataMode | undefined): AssistantAccess | undefined {
+  if (mode !== "shared" && mode !== "isolated") return
+  return { mode, allows: id => Number.isSafeInteger(id) && id > 0 }
 }
 
 // Copy only provider-reported counters. Missing usage (including truncated streams) stays unknown.
