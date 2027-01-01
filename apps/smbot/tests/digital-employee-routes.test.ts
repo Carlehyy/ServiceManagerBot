@@ -2572,6 +2572,36 @@ it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投
   }
 }, 20000)
 
+it("新会话连续查询 Codex 状态后，首条普通消息不恢复临时编号也不重放状态", async () => {
+  const host = { id: "mac", name: "Mac", ownerId: OWNER.id, kind: "daemon", os: "macos" } as const
+  const agent = makeAgent(OWNER.id, { id: "check", host,
+    profile: { id: "check", name: "测试助手", ownerId: OWNER.id, hostId: host.id, cwd: "/tmp", preset: "codex" } })
+  type Start = import("../src/agent/acp/turn-protocol.js").TurnStart
+  type State = import("../src/agent/acp/turn-protocol.js").TurnState
+  const starts: Start[] = []
+  const hub = {
+    onTurn: undefined as ((node: string, state: State) => void) | undefined,
+    nodeStatus: () => ({ online: true, hello: { turns: true, employeeTurns: true, employeeChecks: true, ownerTurns: true } }),
+    sendTurn: (_: string, cmd: Start) => { if (cmd.t === "turn.start") starts.push(cmd); return true },
+  }
+  const daemon = { hub, generation: () => 1, nodes: { byHost: () => ({ nodeId: "mac", generation: 1, ownerId: OWNER.id }) } }
+  const f = await start({ agent, acpDaemon: daemon as never })
+  try {
+    const id = await f.createConversation(agent.id)
+    for (const [i, text] of ["/status", "/STATUS", "开始"].entries()) {
+      const result = await f.post(CONVERSATIONS + "/" + id + "/messages", { text, clientMessageId: "status-" + i })
+      expect(result.statusCode).toBe(200)
+      const turn = starts[i]!
+      expect(turn).toMatchObject({ text, required: false, history: "" })
+      hub.onTurn!("mac", { t: "turn.state", id: turn.id, scope: turn.scope, seq: 2, bound: i === 2,
+        status: "complete", text: i === 2 ? "正常" : "Codex 会话状态" })
+      await f.waitForRun(id)
+    }
+    expect(f.store.messages(id)).toHaveLength(6)
+    expect(f.store.binding(id)).toBe(starts[2]!.scope)
+  } finally { await f.close() }
+})
+
 it("共享者不能通过请求体冒充 Codex 助手所有者，持续占用提示不丢历史", async () => {
   const host = { id: "mac", name: "Mac", ownerId: OWNER.id, kind: "daemon", os: "macos" } as const
   const agent = makeAgent(OWNER.id, {

@@ -1,3 +1,8 @@
+// CodexCommands.parseCommand inspects the first text block only.
+export function codexCommand(text: string) {
+  return /^\/\s*(compact|status)(?:\s|$)/i.exec(text.trim())?.[1]?.toLowerCase()
+}
+
 // Codex v1 async questions discard the synthetic choice and empty notes.
 // A partial response is valid if at least one question survives that filter.
 export const OTHER_ANSWER = "None of the above"
