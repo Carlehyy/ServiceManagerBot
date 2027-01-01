@@ -70,7 +70,7 @@ function paragraph(block: Paragraph, lists: ReturnType<typeof numbering>) {
 function table(rows: string[][]) {
   const count = rows.reduce((n, row) => Math.max(row.length, n), 0)
   const width = Math.floor(9600 / count)
-  const grid = '<w:gridCol w:w="' + width + '"/>'.repeat(count)
+  const grid = `<w:gridCol w:w="${width}"/>`.repeat(count)
   const borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(side =>
     '<w:' + side + ' w:val="single" w:sz="4" w:color="CFDFE3"/>').join('')
   return '<w:tbl><w:tblPr><w:tblW w:w="9600" w:type="dxa"/><w:tblBorders>' + borders +

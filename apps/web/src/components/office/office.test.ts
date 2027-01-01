@@ -32,6 +32,19 @@ describe('editable Office files', () => {
     expect(parts('word/_rels/document.xml.rels')).not.toContain('External')
   })
 
+  it('declares a grid column for every cell so readers can display the last column of two-column tables', async () => {
+    const parts = await files(await reportOffice('docx', '报告', sample, evidence))
+    const tables = Array.from(parts('word/document.xml').matchAll(/<w:tbl>(.*?)<\/w:tbl>/gs), m => m[1])
+    expect(tables).toHaveLength(2)
+    for (const table of tables) {
+      const grid = table.match(/<w:tblGrid>(.*?)<\/w:tblGrid>/s)?.[1]
+      const widths = Array.from(grid!.matchAll(/<w:gridCol w:w="(\d+)"\/>/g), m => m[1])
+      for (const row of table.matchAll(/<w:tr>(.*?)<\/w:tr>/gs)) {
+        expect(Array.from(row[1].matchAll(/<w:tcW w:w="(\d+)"/g), m => m[1])).toEqual(widths)
+      }
+    }
+  })
+
   it('preserves wide tables including the key column, without treating chat text as package paths', async () => {
     const row = (prefix: string) => Array.from({ length: 15 }, (_, i) => prefix + i).join('|')
     const parts = await files(await transcriptOffice('docx', '会话', [{ text:'# 职员' },
