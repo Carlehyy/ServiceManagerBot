@@ -56,7 +56,7 @@ describe("createRpcDispatch", () => {
 
   it("Codex 安装只能使用固定适配包，POSIX 禁止自动安装", async () => {
     const dispatch = createRpcDispatch({ runner, log: silentLogger })
-    expect(INSTALLABLE_PRESETS.codex).toEqual(["@agentclientprotocol/codex-acp"])
+    expect(INSTALLABLE_PRESETS.codex).toEqual(["@agentclientprotocol/codex-acp@2.18.0"])
     await expect(dispatch.run("install", { preset: "codex" })).rejects.toThrow("测试不该执行 PowerShell")
     const posix = createRpcDispatch({ runner, log: silentLogger, posix: true })
     await expect(posix.run("install", { preset: "codex" })).rejects.toMatchObject({ code: DAEMON_RPC_ERROR.NOT_SUPPORTED })

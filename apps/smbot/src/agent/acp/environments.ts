@@ -73,7 +73,7 @@ const INSTALL_SPECS: Record<AcpPresetId, { instructions: string; command: string
   },
   codex: {
     command: "codex-acp",
-    posixSetup: "Node.js 22+，执行 npm install -g @agentclientprotocol/codex-acp，再用 codex-acp cli login 登录",
+    posixSetup: `Node.js 22+，执行 npm install -g ${ACP_PRESETS.codex.packages[0]}，再用 codex-acp cli login 登录`,
     instructions: "请先安装 Node.js 22+。安装适配器后，用运行 Daemon 的账号在目标电脑执行 codex-acp cli login 完成登录。",
   },
 }

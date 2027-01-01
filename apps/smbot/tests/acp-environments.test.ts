@@ -216,7 +216,7 @@ describe("createAcpEnvironments.inspect", () => {
       const entry = (await service.inspect("h1", os)).environments.find(e => e.id === "codex")!
       expect(entry.command).toBe("codex-acp")
       expect(entry.instructions).toContain("codex-acp cli login")
-      expect(entry.installPackages).toEqual(os === "windows" ? ["@agentclientprotocol/codex-acp"] : [])
+      expect(entry.installPackages).toEqual(os === "windows" ? ["@agentclientprotocol/codex-acp@2.18.0"] : [])
     }
     expect(toEnvironment(acpPreset("codex")!, false, "node").installPackages).toEqual([])
     const legacy = createAcpEnvironments(fakeChannel({ inspect: { home: null, installed: ["zcode"], missing: [] } }).channel)

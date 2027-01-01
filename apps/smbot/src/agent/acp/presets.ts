@@ -3,7 +3,7 @@ export const ACP_PRESETS = {
   zcode: { name: "ZCode", posix: "zcode-acp-server", packages: [], localConfig: true },
   codeagent: { name: "CodeAgent 3.x", compactName: "CodeAgent3.x", posix: "codeagent", packages: [], localConfig: true },
   deepseek: { name: "DeepSeek", posix: "dsh-acp", packages: ["@openma/deepseek-harness-acp"], localConfig: true },
-  codex: { name: "Codex", posix: "codex-acp", packages: ["@agentclientprotocol/codex-acp"], localConfig: false },
+  codex: { name: "Codex", posix: "codex-acp", packages: ["@agentclientprotocol/codex-acp@2.18.0"], localConfig: false },
 } as const
 
 export type AcpPresetId = keyof typeof ACP_PRESETS
