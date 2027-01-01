@@ -7,6 +7,7 @@ import { employeeAgentBlock } from './employeeRoster'
 import { hasUnread } from './employeeInbox'
 import { island, islandActivity } from '@/lib/island'
 import './employee.css'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { Frame } from '@/components/reui/frame'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useEmployeeSettings } from './useEmployeeSettings'
@@ -86,6 +87,7 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
   }
   useEffect(() => { setJump(old => old?.conversationId === selectedConversationId ? old : undefined) }, [selectedConversationId])
   const [fileRevision, refreshFiles] = useState(0)
+  const mobile = useIsMobile()
   const [historyOpen, setHistoryOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [wide, setWide] = useState(() => typeof window !== 'undefined' && window.matchMedia('(min-width: 72rem)').matches)
@@ -377,6 +379,7 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
           unreadMessageId={stream.unreadMessageId}
           focusOnOpen={focusOnOpen}
           mobileChatOpen={mobileChatOpen}
+          mobileLayout={mobile && !island}
           managing={dialogBusy}
           onBack={() => { setMobileChatOpen(false); setFocusOnOpen(false) }}
           onHistory={() => {

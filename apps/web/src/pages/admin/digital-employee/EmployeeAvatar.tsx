@@ -44,7 +44,7 @@ const presenceLabels = {
 }
 
 export function EmployeeContactAvatar({ agent, mood, size }: {
-  agent: DigitalEmployeeAgent; mood?: Mood; size?: 'default' | 'lg'
+  agent: DigitalEmployeeAgent; mood?: Mood; size?: 'sm' | 'default' | 'lg'
 }) {
   const refresh = useContext(PresenceContext)
   const block = employeeAgentBlock(agent)

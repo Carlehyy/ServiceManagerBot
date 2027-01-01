@@ -26,9 +26,6 @@ export function ThemeToggle({ className, labeled = false, modeOnly = false }: {
   labeled?: boolean
   modeOnly?: boolean
 }) {
-  const { skin, setSkin } = useSkin()
-  const { theme, setTheme } = useTheme()
-
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -49,37 +46,37 @@ export function ThemeToggle({ className, labeled = false, modeOnly = false }: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="bottom" className="min-w-44">
-        <DropdownMenuLabel>选模式</DropdownMenuLabel>
-        <DropdownMenuRadioGroup
-          aria-label="选模式"
-          value={theme}
-          onValueChange={(value) => setTheme(value as ThemePreference)}
-        >
-          <DropdownMenuGroup>
-            {THEME_OPTIONS.map((option) => {
-              const Icon = THEME_ICONS[option.value]
-              return (
-                <DropdownMenuRadioItem key={option.value} value={option.value}>
-                  <Icon />
-                  {option.label}
-                </DropdownMenuRadioItem>
-              )
-            })}
-          </DropdownMenuGroup>
-        </DropdownMenuRadioGroup>
-        {!modeOnly && <>
-          <DropdownMenuSeparator />
-          <DropdownMenuLabel>选配色</DropdownMenuLabel>
-          <DropdownMenuRadioGroup aria-label="选配色" value={skin} onValueChange={setSkin}>
-            {SKIN_OPTIONS.map(option => (
-              <DropdownMenuRadioItem key={option.value} value={option.value}>
-                <CircleIcon aria-hidden data-swatch={option.value} className="size-5 fill-current" />
-                {option.label}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </>}
+        <ThemeMenuItems modeOnly={modeOnly} />
       </DropdownMenuContent>
     </DropdownMenu>
   )
+}
+
+export function ThemeMenuItems({ modeOnly = false }: { modeOnly?: boolean }) {
+  const { skin, setSkin } = useSkin()
+  const { theme, setTheme } = useTheme()
+
+  return <>
+    <DropdownMenuLabel>选模式</DropdownMenuLabel>
+    <DropdownMenuRadioGroup aria-label="选模式" value={theme} onValueChange={value => setTheme(value as ThemePreference)}>
+      <DropdownMenuGroup>
+        {THEME_OPTIONS.map(option => {
+          const Icon = THEME_ICONS[option.value]
+          return <DropdownMenuRadioItem key={option.value} value={option.value}>
+            <Icon />{option.label}
+          </DropdownMenuRadioItem>
+        })}
+      </DropdownMenuGroup>
+    </DropdownMenuRadioGroup>
+    {!modeOnly && <>
+      <DropdownMenuSeparator />
+      <DropdownMenuLabel>选配色</DropdownMenuLabel>
+      <DropdownMenuRadioGroup aria-label="选配色" value={skin} onValueChange={setSkin}>
+        {SKIN_OPTIONS.map(option => <DropdownMenuRadioItem key={option.value} value={option.value}>
+          <CircleIcon aria-hidden data-swatch={option.value} className="size-5 fill-current" />
+          {option.label}
+        </DropdownMenuRadioItem>)}
+      </DropdownMenuRadioGroup>
+    </>}
+  </>
 }

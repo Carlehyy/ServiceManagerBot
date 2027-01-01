@@ -1,6 +1,7 @@
 // Run from the repository root after building the web client. Uses only the synthetic ACP preview.
 import { exported, reportFile } from './office-browser.mjs'
 import { verifyResults } from './results-browser.mjs'
+import { verifyMobileReading } from './employee-mobile-browser.mjs'
 import { verifyAnalysis } from './table-analysis-browser.mjs'
 import { replyExample } from '../apps/smbot/tests/fixtures/reply-examples.mjs'
 import { DatabaseSync } from "node:sqlite"
@@ -60,7 +61,10 @@ try {
   const draft = chat.getByRole('textbox', { name: '发送消息' })
   const verifyWidth = async area => assert(await area.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
   const openAssistant = async () => {
-    if (page.viewportSize().width < 768) await click('更多')
+    if (page.viewportSize().width < 768) {
+      await click('会话操作', chat)
+      await page.getByRole('menuitem', { name: '打开导航' }).click()
+    }
     await click('超级助理')
     await prompt.waitFor()
   }
@@ -538,7 +542,7 @@ try {
       await click('关闭超级助理')
       await verifyCharts(chat)
       await verifyMulti(chat)
-      if (width === 390) await click('展开会话侧栏',chat)
+      if (width === 390) await click('会话记录',chat)
       else await verifySummary(roster,'交付对照 bar')
       await verifySummary(employeeHistory,'交付对照 bar')
       if (width === 390) await page.keyboard.press('Escape')
@@ -577,6 +581,7 @@ try {
     await page.reload()
     await verifyAnalysis({ page, chat, assistant, draft, prompt, button, click, openAssistant, verifyWidth })
     await verifyResults({ outbox, page, chat, assistant, prompt, panel, button, click, openAssistant, verifyWidth })
+    await verifyMobileReading({ outbox, page, chat, button, click, draft, agent })
     assert.equal(readFileSync(outbox,'utf8'),startup)
     assert.deepEqual(errors,[])
     console.log('TSV upload, preview, deletion, no page errors or gateway frames PASS')

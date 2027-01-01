@@ -4,12 +4,13 @@ import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
 import { useReplyScroll } from './useReplyScroll'
 import { useMessageWindow } from './useMessageWindow'
 import { QuestionRail } from './QuestionRail'
+import { MobileChatMenu, MobilePrompt, MobileSession, type MobileMessage } from './MobileConversation'
 import { island } from '@/lib/island'
 import { ChatNoticeSlot, transcriptSpace, type NoticeTarget } from '../smart-routing/ChatNoticeSlot'
 import { type QueueItem, type QueueMode } from './digitalEmployeeApi'
 import { exportConversation, formats } from './employeeExport'
 import { Fragment, lazy, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type RefObject } from 'react'
-import { Library, Quote, GitBranch, Search, ArrowUp, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, Square, Trash2 } from 'lucide-react'
+import { History, RefreshCw, Library, Quote, GitBranch, Search, ArrowUp, ArrowDown, ArrowLeft, Clock, Copy, ChevronDown, Download, Lock, MessagesSquare, MoreHorizontal, PanelRightClose, PanelRightOpen, Paperclip, X, Pencil, Plus, RotateCcw, Send, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/reui/alert'
 import { daemonProgressText } from '../daemonProgress'
@@ -113,7 +114,7 @@ function AnsweredAsks({ asks }: { asks: DigitalEmployeeAsk[] }) {
 }
 
 /** 等待助手输出时的状态行：显示已等待时长；等得较久时说明可能需要几分钟，并提醒可以停止。 */
-function ThinkingStatus({ waiting, startedAt }: { waiting: boolean; startedAt: number }) {
+function ThinkingStatus({ waiting, startedAt, phone }: { waiting: boolean; startedAt: number; phone: boolean }) {
   const [seconds, setSeconds] = useState(0)
   useEffect(() => {
     // 等待时长必须按真实时钟计算；后台标签页的定时器被节流后也不会虚报等待时间。
@@ -124,7 +125,7 @@ function ThinkingStatus({ waiting, startedAt }: { waiting: boolean; startedAt: n
   }, [startedAt])
   const waited = [Math.floor(seconds / 60),seconds % 60].map(n => String(n).padStart(2,'0')).join(':')
   return <span role="status" className="flex flex-wrap items-center gap-2 leading-6 text-muted-foreground">
-    <Spinner />{waiting ? '需要你补充信息' : '正在思考…'}
+    <Spinner />{waiting ? '需要你补充信息' : phone ? '执行中' : '正在思考…'}
     {waited && !waiting && <span className="text-xs">{waited}</span>}
   </span>
 }
@@ -133,29 +134,29 @@ function ThinkingStatus({ waiting, startedAt }: { waiting: boolean; startedAt: n
 const AIContent = replyContentChunk.Component
 
 /** 助手的一条回复：正文到达前显示等待状态，失败显示原因，被停止时保留停止前已生成的内容。 */
-function AssistantBody({ message, waiting, question }: { question?: string; message: DigitalEmployeeMessage; waiting: boolean }) {
+function AssistantBody({ message, waiting, question, phone }: { phone: boolean; question?: string; message: DigitalEmployeeMessage; waiting: boolean }) {
   const shown = message.text
   if (message.status === 'failed') {
     return <Bubble variant="destructive" className={MESSAGE_WIDTH}><BubbleContent className="whitespace-pre-wrap">{message.text || '助手运行失败，请稍后重试'}</BubbleContent></Bubble>
   }
   // 中断且没有任何正文时，原因显示在下面的一行提示里，这里不再排一段正文。
   if (message.status === 'interrupted' && EMPLOYEE_INTERRUPT_NOTICES.includes(message.text)) return null
-  if (message.status === 'running') return <Bubble variant="muted" className={MESSAGE_WIDTH}><BubbleContent><ThinkingStatus startedAt={message.createdAt} waiting={waiting} /></BubbleContent></Bubble>
-  return <Bubble variant="muted" className={MESSAGE_WIDTH}>
-    <BubbleContent>
-      <Suspense fallback={<span className="whitespace-pre-wrap wrap-anywhere">{shown}</span>}>
+  return <Bubble variant={phone ? 'ghost' : 'muted'} className={phone ? 'w-full' : MESSAGE_WIDTH}>
+    <BubbleContent className={phone ? 'w-full' : undefined}>
+      {message.status === 'running' ? <ThinkingStatus phone={phone} startedAt={message.createdAt} waiting={waiting} /> : <Suspense fallback={<span className="whitespace-pre-wrap wrap-anywhere">{shown}</span>}>
         <AIContent text={shown} question={question} />
-      </Suspense>
+      </Suspense>}
     </BubbleContent>
   </Bubble>
 }
 
-function replyDuration(ms?: number) {
+function replyDuration(ms?: number, precise = false) {
   if (ms === undefined || !Number.isFinite(ms) || ms < 0) return
   if (ms < 1000) return '不到 1 秒'
   if (ms < 60_000) return Math.floor(ms / 1000) + ' 秒'
   const minutes = Math.floor(ms / 60_000)
-  if (minutes < 60) return minutes + ' 分'
+  const seconds = Math.floor(ms / 1000) % 60
+  if (minutes < 60) return minutes + ' 分' + (precise && seconds ? ' ' + seconds + ' 秒' : '')
   const hours = Math.floor(minutes / 60) + ' 小时'
   return minutes % 60 ? hours + ' ' + (minutes % 60) + ' 分' : hours
 }
@@ -165,12 +166,12 @@ function messageTime(seconds: number) {
   return (date.getMonth() + 1) + '月' + date.getDate() + '日 ' + String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0')
 }
 
-function CopyButton({ text, mine }: { text: string; mine: boolean }) {
+function CopyButton({ text, mine, size }: { text: string; mine: boolean; size: 'icon-xs' | 'icon' }) {
   const label = mine ? '复制这条消息' : '复制这条回复'
   return <Button
     type="button"
     variant="ghost"
-    size="icon-xs"
+    size={size}
     aria-label={label}
     title={label}
     // 同事多用局域网 IP 打开后台，页面不是安全上下文、navigator.clipboard 不存在；copyText 自带回退。
@@ -200,7 +201,7 @@ function QuotedMessage({ value, remove, locate }: { locate?: () => void; value: 
   </div>
 }
 
-function ChatMessageRow({ question, agent, locate, quote, branch, regenerate, ownerAgent, message, waiting, answered, latest, runtimeError, onRetry, retryDisabled }: { question?: string; agent: DigitalEmployeeAgent | null; locate?: () => void; quote?: () => void; branch?: () => void; regenerate?: () => void; ownerAgent?: string; message: DigitalEmployeeMessage; waiting: boolean; answered: DigitalEmployeeAsk[]; latest: boolean; runtimeError?: string | null; onRetry?: () => void; retryDisabled?: boolean }) {
+function ChatMessageRow({ mobile, question, agent, locate, quote, branch, regenerate, ownerAgent, message, waiting, answered, latest, runtimeError, onRetry, retryDisabled }: { mobile?: MobileMessage; question?: string; agent: DigitalEmployeeAgent | null; locate?: () => void; quote?: () => void; branch?: () => void; regenerate?: () => void; ownerAgent?: string; message: DigitalEmployeeMessage; waiting: boolean; answered: DigitalEmployeeAsk[]; latest: boolean; runtimeError?: string | null; onRetry?: () => void; retryDisabled?: boolean }) {
   const mine = message.role === 'user'
   const parts = message.desktop ? { paths: [], text: message.text } : splitAttachments(message.text)
   const quoted = splitQuote(parts.text)
@@ -209,43 +210,46 @@ function ChatMessageRow({ question, agent, locate, quote, branch, regenerate, ow
   const stopped = message.status === 'interrupted'
   const stoppedText = runtimeError || (EMPLOYEE_INTERRUPT_NOTICES.includes(message.text) ? message.text : '已停止生成，以上是停止前已经生成的内容')
   const shown = message.status === 'running' ? '' : message.text
-  const elapsed = replyDuration(message.elapsedMs)
+  const elapsed = replyDuration(message.elapsedMs, !!mobile)
+  const iconSize = mobile ? 'icon' : 'icon-xs'
+  const body = <span className={agent ? employeeTone(agent) : undefined}><span className="employee-ink">{quoted.body}</span></span>
   const showFooter = message.status !== 'running'
   const desk = useContext(DeliveryContext)
   const display = showFooter && !mine && desk && desk.cid === message.conversationId && desk.agent === ownerAgent && desk.files
     ? displayDeliveryText(shown,desk.cwd,desk.files.filter(file => file.messageId === message.id).map(file => file.path)) : shown
   return <>
     <Message align={mine ? 'end' : 'start'}>
-      {!mine && agent && <EmployeeAvatar agent={agent} size="sm" mood={message.status === 'running' ? waiting ? 'waiting' : 'working'
+      {!mobile && !mine && agent && <EmployeeAvatar agent={agent} size="sm" mood={message.status === 'running' ? waiting ? 'waiting' : 'working'
         : message.status === 'failed' ? 'failed' : latest && message.status === 'complete' ? 'happy' : 'idle'} />}
       <MessageContent>
         {mine ? <>
           {parts.paths.map(path => ownerAgent
             ? <MessageFile key={path} agent={ownerAgent} conversation={message.conversationId} path={path} />
             : <span key={path}>{path.split('/').at(-1)}</span>)}
-          {parts.text && <Bubble variant="default" align="end" className={MESSAGE_WIDTH}><BubbleContent className="whitespace-pre-wrap">
+          {parts.text && <Bubble variant="default" align="end" className={mobile ? "max-w-[94%]" : MESSAGE_WIDTH}><BubbleContent className="whitespace-pre-wrap">
             <QuotedMessage value={quoted} locate={locate} />
-            <span className={agent ? employeeTone(agent) : undefined}><span className="employee-ink">{quoted.body}</span></span>
+            {mobile ? <MobilePrompt {...mobile}>{body}</MobilePrompt> : body}
           </BubbleContent></Bubble>}
         </> : <>
           {answered.length > 0 && <AnsweredAsks asks={answered} />}
-          {message.status === 'complete' && elapsed !== undefined && <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
+          {message.status === 'complete' && elapsed !== undefined && <span className="employee-elapsed inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
             <Clock className="size-3" />用时 {elapsed}
           </span>}
-          <AssistantBody question={question} message={{ ...message, text: display }} waiting={waiting} />
+          {!mobile?.conflict && <AssistantBody phone={!!mobile} question={question} message={{ ...message, text: display }} waiting={waiting} />}
           {showFooter && !message.desktop && ownerAgent && message.status === 'complete' && <MessageDeliveries
             agent={ownerAgent} cid={message.conversationId} mid={message.id} text={message.text} />}
         </>}
-        <MessageFooter aria-hidden={!showFooter} className={cn('gap-1', !showFooter && 'invisible')}>
+        <MessageFooter aria-hidden={!showFooter} className={cn('gap-1', mobile && 'flex-wrap', !showFooter && (mobile ? 'hidden' : 'invisible'))}>
+          {mobile?.conflict && <Badge variant="destructive-light">本条未发送</Badge>}
           {message.desktop && <span>桌面同步</span>}
           <time dateTime={new Date(message.createdAt * 1000).toISOString()}>{messageTime(message.createdAt)}</time>
           {!showFooter && <Button type="button" variant="ghost" size="icon-xs" disabled><Spinner /></Button>}
-          {showFooter && message.text && <CopyButton text={message.text} mine={mine} />}
-          {showFooter && quote && <Button type="button" size="icon-xs" variant="ghost" title="引用消息" aria-label="引用消息" onClick={quote}><Quote /></Button>}
-          {showFooter && branch && <Button type="button" size="icon-xs" variant="ghost" title="从此处分支" aria-label="从此处分支" onClick={branch}><GitBranch /></Button>}
-          {!mine && showFooter && regenerate && <Button type="button" size="icon-xs" variant="ghost" title="重新生成" aria-label="重新生成" disabled={retryDisabled} onClick={regenerate}><RotateCcw /></Button>}
-          {!mine && message.status === 'failed' && <Badge variant="destructive-light">失败</Badge>}
-          {!mine && message.status === 'failed' && onRetry && <RetryButton onRetry={onRetry} disabled={retryDisabled} />}
+          {showFooter && message.text && <CopyButton text={message.text} mine={mine} size={iconSize} />}
+          {showFooter && quote && <Button type="button" size={iconSize} variant="ghost" title="引用消息" aria-label="引用消息" onClick={quote}><Quote /></Button>}
+          {showFooter && branch && <Button type="button" size={iconSize} variant="ghost" title="从此处分支" aria-label="从此处分支" onClick={branch}><GitBranch /></Button>}
+          {!mine && showFooter && regenerate && <Button type="button" size={iconSize} variant="ghost" title="重新生成" aria-label="重新生成" disabled={retryDisabled} onClick={regenerate}><RotateCcw /></Button>}
+          {!mobile?.conflict && !mine && message.status === 'failed' && <Badge variant="destructive-light">失败</Badge>}
+          {!mobile?.conflict && !mine && message.status === 'failed' && onRetry && <RetryButton onRetry={onRetry} disabled={retryDisabled} />}
         </MessageFooter>
       </MessageContent>
     </Message>
@@ -503,6 +507,7 @@ interface ConversationViewProps {
   onRead?: (messageId: string) => void
   focusOnOpen?: boolean
   mobileChatOpen?: boolean
+  mobileLayout?: boolean
   runtimeError?: string | null
   /** 聊天区右键菜单与灵动岛下拉菜单共用会话操作。 */
   onCopyConversation?: () => void
@@ -531,7 +536,8 @@ const stopNotices = new Map([
   ['employee_stop_waiting', '尚未确认停止，正在核对目标电脑'],
 ])
 
-export function ConversationView({ collaboration, onSync, control, notice: commandNotice, noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, quickInputsFor, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
+export function ConversationView({ collaboration, onSync, control, notice: commandNotice, noticeSlot, jump, onBranch, onBranches, onLocate, onSearch, conversation, agent, messages: liveMessages, hasOlder = false, asks, askHistory: liveAnswers, loading, error, pollingError, sendError, draft, sending, cancelling, answeringAskId, askError, onRetry, onRetryPolling, onDraftChange, onSend, onCancel, onAnswerAsk, onSuggestion, positions, onCreate, creating = false, onHistory, collapsed, onAttach, quickInputsFor, onModel, onRestore, onBack, unreadMessageId, onRead, focusOnOpen = false, mobileChatOpen = false, mobileLayout: phone = false, runtimeError, onCopyConversation, onRetryReply, onRename, onDelete, managing = false, queue = [], onQueue, onEditQueued, onRemoveQueued, onResumeQueue }: ConversationViewProps) {
+  const [sessionOpen, setSessionOpen] = useState(false)
   const [results, showResults] = useState(false)
   const desk = useContext(DeliveryContext)
   const composerRef = useRef<HTMLTextAreaElement>(null)
@@ -573,8 +579,17 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   const desktopQueue = !active && mirror && collaboration?.available && (control === 'desktop' || syncing || control === 'checking')
   const canConfigure = collaboration && onSync && (mirror || (collaboration.available && !active && !agentBlock &&
     (control === 'ready' || control === 'changed' || control === 'desktop')))
+  // 仅合并当前确认为桌面历史冲突的重复提示。已提交、结果待确认或历史失败必须展示原文。
+  const conflict = phone && !!notice && control === 'changed' && !syncing
+  const failedTurn = conflict && lastMessage?.role === 'assistant' && lastMessage.status === 'failed' &&
+    lastMessage.text.startsWith('原会话已有其他消息，本次未发送。') ? lastMessage : undefined
+  const refused = conflict && sendError?.startsWith('原会话已有其他消息，') ? sendError : undefined
+  const confirmed = conflict && onLocate && [...liveMessages].reverse().find(message => message.role === 'assistant' && message.status === 'complete')
   const visible = collaboration?.reason === 'visible'
   const reason = notice && (control === 'desktop' || control === 'changed') && desktopReasons.get(collaboration?.reason ?? '')
+  const conflictReason = conflict ? [
+    reason, visible && '请在桌面端切换到其他会话。', refused || failedTurn?.text || notice[1],
+  ].filter(Boolean).join(' ') : undefined
   const canSend = !notice && !required && !composerLocked && !sending && !active && hasInput
   const canQueue = (!!desktopQueue || (!notice && active)) && !required && !composerLocked && !sending && hasInput
   const readPositionId = conversation ? positions?.[conversation.id] ?? '' : ''
@@ -592,7 +607,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
     field.style.height = 'auto'
     field.style.height = `${field.scrollHeight}px`
     field.style.overflowY = 'auto'
-  }, [agent?.id, draft, conversation?.id])
+  }, [agent?.id, draft, conversation?.id, phone, mobileChatOpen])
 
   useEffect(() => {
     if (focusHandledRef.current) return
@@ -652,6 +667,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   const composerHint = required ? '请先升级 Daemon 后再发送' : offlineHint ?? (canQueue ? 'Enter 排到本轮结束后发送，Shift + Enter 换行' : active ? '回复完成后才能发送下一条' : 'Enter 发送，Shift + Enter 换行')
   const placeholder = !agent
     ? '先选择一位助手'
+    : conflict ? '可以继续写草稿'
     : offlineHint ?? (waiting
       ? '请先回答上面的提问'
       : active
@@ -709,25 +725,30 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   const modelDisabled = !!notice || composerLocked || sending || active || creating || !!conversation?.archived
   const createDisabled = !agent || agentBlock !== null || creating || uploading
   const actions = conversation && (onCopyConversation || onSearch || onBranches || onRename || onDelete)
-  const contextEnabled = !island && !!actions && !managing
-  const MenuItem = island ? DropdownMenuItem : ContextMenuItem
-  const MenuSeparator = island ? DropdownMenuSeparator : ContextMenuSeparator
-  const MenuSub = island ? DropdownMenuSub : ContextMenuSub
-  const MenuSubTrigger = island ? DropdownMenuSubTrigger : ContextMenuSubTrigger
-  const MenuSubContent = island ? DropdownMenuSubContent : ContextMenuSubContent
+  const compactMenu = island || phone
+  const contextEnabled = !compactMenu && !!actions && !managing
+  const model = canPick ? { session, thought: conversation ? conversation.thought : agent.defaultThought,
+    agent, model: conversation?.model, disabled: modelDisabled, onChange: onModel } : undefined
+  const MenuItem = compactMenu ? DropdownMenuItem : ContextMenuItem
+  const MenuSeparator = compactMenu ? DropdownMenuSeparator : ContextMenuSeparator
+  const MenuSub = compactMenu ? DropdownMenuSub : ContextMenuSub
+  const MenuSubTrigger = compactMenu ? DropdownMenuSubTrigger : ContextMenuSubTrigger
+  const MenuSubContent = compactMenu ? DropdownMenuSubContent : ContextMenuSubContent
+  const exportItems = actions && formats.map(([key, title]) =>
+    <MenuItem key={key} onSelect={() => void exportConversation(conversation.id, key)}>{title}</MenuItem>)
   const menuItems = actions && <>
     {onCopyConversation && <MenuItem disabled={loading} onSelect={onCopyConversation}><Copy />复制对话</MenuItem>}
     {onSearch && <MenuItem onSelect={() => openDialog(onSearch)}><Search />搜索当前会话</MenuItem>}
     {onBranches && <MenuItem onSelect={() => openDialog(onBranches)}><GitBranch />会话分支</MenuItem>}
-    <MenuSub>
+    {!phone && <MenuSub>
       <MenuSubTrigger><Download />导出会话</MenuSubTrigger>
-      <MenuSubContent>
-        {formats.map(([key, title]) => <MenuItem key={key} onSelect={() => void exportConversation(conversation.id, key)}>{title}</MenuItem>)}
-      </MenuSubContent>
-    </MenuSub>
+      <MenuSubContent>{exportItems}</MenuSubContent>
+    </MenuSub>}
     {onRename && <MenuItem disabled={managing} onSelect={() => openDialog(onRename)}><Pencil />重命名会话</MenuItem>}
-    {onDelete && <MenuSeparator />}
-    {onDelete && <MenuItem variant="destructive" disabled={managing} onSelect={() => openDialog(onDelete)}><Trash2 />删除会话</MenuItem>}
+  </>
+  const deleteItem = actions && onDelete && <>
+    <MenuSeparator />
+    <MenuItem variant="destructive" disabled={managing} onSelect={() => openDialog(onDelete)}><Trash2 />删除会话</MenuItem>
   </>
   const withMenu = (area: ReactElement, enabled: boolean) => (
     <ContextMenu>
@@ -749,6 +770,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
       </ContextMenuTrigger>
       {enabled && <ContextMenuContent aria-label="会话操作" collisionPadding={8} onCloseAutoFocus={releaseMenu}>
         {menuItems}
+        {deleteItem}
       </ContextMenuContent>}
     </ContextMenu>
   )
@@ -758,13 +780,50 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   )
   const welcome = !island && showStarters && !conversation?.archived && !pollingError && !sendError && !queue.length
 
-
   const previousPrompt = [...liveMessages].reverse().find(m => m.role === 'user')?.text
   const compacting = active && previousPrompt === '/compact'
   const compact = useContext(EmployeeCatalogContext)?.state?.compact
   const compactDisabled = !!notice || composerLocked || sending || !conversation || !liveMessages.length || active || !!queue.length
   const onCompact = () => { if (!compactDisabled) onSuggestion('/compact') }
-  return <section data-welcome={welcome}
+  const attachments = agent && !agent.shared && agent.description !== 'OpenBot' && onAttach &&
+    <AttachFiles receive={receive} conversation={conversation?.id} onCompact={onCompact} compactDisabled={compactDisabled}
+      agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />
+  const quickInputs = attachments && quickInputsFor &&
+    <EmployeeQuickInputs username={quickInputsFor} disabled={composerLocked} onInsert={insertQuickInput} />
+  const picker = model && <div className="min-w-0"><ModelPicker key={conversation?.id ?? agent?.id} {...model} /></div>
+  const queueActions = active && hasInput && <>
+    <Button type="button" variant="outline" size="icon-sm" disabled={!canQueue} aria-label="排队发送" title="排队发送" onClick={() => onQueue?.('tail')}><Send /></Button>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild><Button type="button" size="icon-sm" variant="outline" disabled={!canQueue} aria-label="发送方式" title="发送方式"><ChevronDown /></Button></DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={() => onQueue?.('first')}>插到队首</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onQueue?.('now')}>立即插入（停止当前回复）</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  </>
+  const usage = <ContextRing key={conversation?.id ?? agent?.id} usage={conversation?.usage} empty={!liveMessages.length && !loading && !error}
+    unsupported={agent?.description === 'OpenBot'} compacting={compacting} compactDisabled={compactDisabled}
+    onCompact={compact && agent?.shared === false && agent.description !== 'OpenBot' ? onCompact : undefined} />
+  const syncOptions = canConfigure && <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
+    <span>{mirror ? '本会话已开启桌面问答同步' : '开启后，上次对齐以来的桌面问答将保存到本会话。'}</span>
+    <Button type="button" variant="ghost" size={phone ? 'sm' : 'xs'} disabled={sending} onClick={() => {
+      if (phone) setSessionOpen(false)
+      onSync?.(!mirror)
+    }}>{mirror ? '停止同步' : '同步桌面消息'}</Button>
+  </div>
+  // 轻点时保留输入焦点，避免工具行先收起，抬手时按钮已移走。
+  const jumpButton = phone && (windowed.browsing || replyScroll.showJump) && !welcome &&
+    <Button type="button" variant="outline" size="icon-sm" aria-label="回到最新消息"
+      onMouseDown={event => event.preventDefault()} onClick={windowed.latest}><ArrowDown /></Button>
+  const sendButton = desktopQueue ? <Button type="button" size="sm" disabled={!canQueue} onClick={() => onQueue?.('tail')}>
+      <Send aria-hidden />排队发送
+    </Button> : active ? <Button className="rounded-full" type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling || !!stopping} onClick={onCancel}>
+      {cancelling ? <Spinner /> : <Square aria-hidden />}
+    </Button> : <Button className="rounded-full" type="submit" size="icon" aria-label="发送" title="发送"
+      variant={canSend ? 'default' : 'secondary'} aria-disabled={!canSend} disabled={!!notice || !!required || composerLocked || sending}>
+      {sending ? <Spinner /> : <ArrowUp aria-hidden />}
+    </Button>
+  return <section data-welcome={welcome} data-mobile-chat={phone ? mobileChatOpen : undefined}
     onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault() }}
     onDrop={event => {
       if (!event.dataTransfer.files.length) return
@@ -778,13 +837,14 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
     }} className={cn('flex min-h-0 min-w-0 flex-1 flex-col bg-background', noticeSlot && 'overflow-y-auto')} aria-label="当前聊天">
     <div className="@container shrink-0">
     <header className={cn(
-      'flex h-14 min-w-0 shrink-0 items-center gap-2 border-b border-border px-3 sm:px-4',
-      !island && !stacked && '@max-[480px]:h-auto @max-[480px]:flex-col @max-[480px]:items-stretch @max-[480px]:gap-1 @max-[480px]:py-1',
-      !island && stacked && '@max-[560px]:h-auto @max-[560px]:flex-col @max-[560px]:items-stretch @max-[560px]:gap-1 @max-[560px]:py-1',
+      'flex min-w-0 shrink-0 items-center border-b border-border',
+      phone ? 'min-h-15 gap-1 p-2' : 'h-14 gap-2 px-3 sm:px-4',
+      !compactMenu && !stacked && '@max-[480px]:h-auto @max-[480px]:flex-col @max-[480px]:items-stretch @max-[480px]:gap-1 @max-[480px]:py-1',
+      !compactMenu && stacked && '@max-[560px]:h-auto @max-[560px]:flex-col @max-[560px]:items-stretch @max-[560px]:gap-1 @max-[560px]:py-1',
     )}>
-      <div className={cn('flex min-w-0 flex-1 items-center gap-2', !island && !stacked && '@max-[480px]:flex-none', !island && stacked && '@max-[560px]:w-full @max-[560px]:flex-none')}>
+      <div className={cn('flex min-w-0 flex-1 items-center gap-2', !compactMenu && !stacked && '@max-[480px]:flex-none', !compactMenu && stacked && '@max-[560px]:w-full @max-[560px]:flex-none')}>
         {!island && backButton}
-        {agent && !welcome && <EmployeeContactAvatar agent={agent} mood={waiting ? 'waiting' : active ? 'working' : conversation?.lastFailed ? 'failed' : 'idle'} size="default" />}
+        {agent && !welcome && <EmployeeContactAvatar agent={agent} mood={waiting ? 'waiting' : active ? 'working' : conversation?.lastFailed ? 'failed' : 'idle'} size={phone ? 'sm' : 'default'} />}
         <div className="flex min-w-0 flex-col gap-0.5">
           <div className="flex min-w-0 items-center gap-2">
             <h2 ref={headingRef} tabIndex={-1} title={agent?.name} className="truncate text-sm font-semibold">{welcome ? conversation?.title || '新对话' : agent?.name ?? '数字员工'}</h2>
@@ -794,7 +854,8 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
           {!welcome && <p title={conversation?.title} className="truncate text-sm text-muted-foreground">{conversation?.title || (agent ? '新对话' : '从名册选择一位助手')}</p>}
         </div>
       </div>
-      <div className={cn('flex max-w-full shrink-0 items-center gap-1', !island && !stacked && '@max-[480px]:self-end', !island && stacked && '@max-[560px]:self-end')}>
+      <div className={cn('flex max-w-full shrink-0 items-center gap-1', !compactMenu && !stacked && '@max-[480px]:self-end', !compactMenu && stacked && '@max-[560px]:self-end')}>
+        {phone && readOnly && jumpButton}
         {island && backButton}
         {island && <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -807,20 +868,32 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
             {onHistory && <DropdownMenuItem onSelect={() => openDialog(onHistory)}><Clock />会话记录</DropdownMenuItem>}
             {actions && <DropdownMenuSeparator />}
             {menuItems}
+            {deleteItem}
           </DropdownMenuContent>
         </DropdownMenu>}
         {!island && <>
-          {canPick && <div className="min-w-0 overflow-hidden">
-            <ModelPicker session={session} key={conversation?.id ?? agent.id} thought={conversation ? conversation.thought : agent.defaultThought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
+          {!phone && model && <div className="min-w-0 overflow-hidden">
+            <ModelPicker key={conversation?.id ?? agent?.id} {...model} />
           </div>}
-          {conversation && <Button type="button" variant="ghost" size="icon-sm" aria-label="会话成果" title="会话成果"
+          {conversation && <Button type="button" variant="ghost" size={phone ? 'icon-lg' : 'icon-sm'} aria-label="会话成果" title="会话成果"
             disabled={loading || !!error} onClick={() => { desk?.show(); showResults(true) }}><Library /></Button>}
-          {onCreate && <Button type="button" variant="secondary" size="sm" aria-label="新建会话" title="新建会话" disabled={createDisabled} onClick={onCreate}>
+          {!phone && onCreate && <Button type="button" variant="secondary" size="sm" aria-label="新建会话" title="新建会话" disabled={createDisabled} onClick={onCreate}>
             {creating ? <Spinner data-icon="inline-start" /> : <Plus data-icon="inline-start" aria-hidden />}
             <span className="hidden @min-[400px]:inline @min-[560px]:hidden">新建</span>
             <span className="hidden @min-[560px]:inline">新建会话</span>
           </Button>}
-          {onHistory && <Button type="button" variant="outline" size="icon-sm" aria-label={collapsed ? '展开会话侧栏' : '收起会话侧栏'}
+          {phone && onHistory && <Button type="button" variant="ghost" size="icon-lg" aria-label="会话记录" onClick={onHistory}>
+            <History className="size-5" />
+          </Button>}
+          {phone && <MobileChatMenu disabled={managing} model={model} formats={exportItems} deleteItem={deleteItem} defer={openDialog} onClose={releaseMenu}>
+            {onCreate && <DropdownMenuItem disabled={createDisabled} onSelect={onCreate}><Plus />新建会话</DropdownMenuItem>}
+            {canConfigure && <DropdownMenuItem onSelect={() => openDialog(() => setSessionOpen(true))}>
+              <RefreshCw />桌面消息同步{mirror && ' · 已开启'}
+            </DropdownMenuItem>}
+            {actions && <DropdownMenuSeparator />}
+            {menuItems}
+          </MobileChatMenu>}
+          {!phone && onHistory && <Button type="button" variant="outline" size="icon-sm" aria-label={collapsed ? '展开会话侧栏' : '收起会话侧栏'}
             title={collapsed ? '展开会话侧栏' : '收起会话侧栏'} onClick={onHistory}>
             {collapsed ? <PanelRightOpen aria-hidden /> : <PanelRightClose aria-hidden />}
           </Button>}
@@ -844,7 +917,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
       noticeSlot && !welcome ? transcriptSpace : 'min-h-0 flex-1')}>
       {loading || (!error && !initialScrollAreaMeasurable) ? <MessageSkeleton /> : error ? <div className="p-3 sm:p-4"><RetryAlert title="消息加载失败" error={error} onRetry={onRetry} /></div>
         : <MessageScrollerProvider autoScroll={false} defaultScrollPosition={initialScrollPositionRef.current ?? 'end'}>
-          {!island && messages.some(m => m.role === 'user') &&
+          {!compactMenu && messages.some(m => m.role === 'user') &&
             <QuestionRail key={conversation?.id} messages={messages} viewportRef={viewportRef} />}
           <UnreadObserver conversationId={conversation?.id ?? agent?.id ?? ''} messages={messages} readPositionId={readPositionId} unreadMessageId={windowed.browsing ? undefined : unreadMessageId} onRead={windowed.hasNewer ? undefined : onRead} onAnchorConsumed={setConsumedAnchorId} viewportRef={viewportRef} />
           <MessageScroller>
@@ -852,7 +925,8 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
               <Spinner /><span className="sr-only">正在加载聊天记录</span>
             </div>}
             <MessageScrollerViewport ref={viewportRef} {...windowed.events} preserveScrollOnPrepend={false} aria-label="聊天消息" data-browsing={windowed.browsing}>
-              <MessageScrollerContent className="w-full gap-4 px-3 py-4 sm:px-5 sm:py-5">
+              {/* 手机定位第一条未读时允许停在底部，避免为了顶对齐而把短提问挤出视口。 */}
+              <MessageScrollerContent spacerClassName={phone ? 'hidden' : undefined} className="w-full gap-4 px-3 py-4 sm:px-5 sm:py-5">
                 {pollingError && <MessageScrollerItem messageId={`polling-error-${conversation?.id ?? agent?.id ?? ''}`} className={positioningVisibility}><RetryAlert title="实时更新中断" error={pollingError} onRetry={onRetryPolling} /></MessageScrollerItem>}
                 {!welcome && messages.length === 0 && asks.length === 0 && <MessageScrollerItem messageId="conversation-empty" className={cn('flex flex-1 items-stretch', positioningVisibility)}>
                   <ConversationIntro agent={agent} block={agentBlock} showStarters={showStarters} disabled={!!notice || !!required || composerLocked || sending || active} onSuggestion={onSuggestion} />
@@ -863,7 +937,10 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
                     {message.id === anchorMessageId && <MessageScrollerItem messageId={`unread-${message.id}`} className={positioningVisibility}><Marker variant="separator"><MarkerContent>新消息</MarkerContent></Marker></MessageScrollerItem>}
                     <MessageScrollerItem messageId={message.id} data-question={message.role === 'user' ? '' : undefined} data-history-id={message.id}
                       className={cn(positioningVisibility, windowed.hit === message.id && 'bg-accent ring-1 ring-ring [content-visibility:visible]')}>
-                      <ChatMessageRow agent={agent} question={messages[index - 1]?.role === 'user' ? messages[index - 1]?.text : undefined}
+                      <ChatMessageRow mobile={phone ? {
+                        readPrompt: replyScroll.readPrompt, target: windowed.hit === message.id ? jump : undefined,
+                        conflict: failedTurn?.id === message.id,
+                      } : undefined} agent={agent} question={messages[index - 1]?.role === 'user' ? messages[index - 1]?.text : undefined}
                         locate={onLocate && message.quoteId ? () => onLocate(message.quoteId!) : undefined}
                         quote={!readOnly && !composerLocked && message.text && message.status === 'complete' ? () => quote(message) : undefined}
                         branch={onBranch && agentBlock === null && message.status === 'complete' && !sending && !creating && !uploading ? () => onBranch(message.id) : undefined}
@@ -886,12 +963,12 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
                 </MessageScrollerItem>)}
               </MessageScrollerContent>
             </MessageScrollerViewport>
-            {windowed.browsing ? <Button variant="secondary" size="icon-sm" aria-label="回到最新消息" title="回到最新消息" className="absolute bottom-4 left-1/2 -translate-x-1/2" onClick={windowed.latest}>
+            {!phone && (windowed.browsing ? <Button variant="secondary" size="icon-sm" aria-label="回到最新消息" title="回到最新消息" className="absolute bottom-4 left-1/2 -translate-x-1/2" onClick={windowed.latest}>
               <ArrowDown />
             </Button> : <MessageScrollerButton hidden={!replyScroll.showJump} onClick={replyScroll.resume}>
               <ArrowDown aria-hidden />
               <span className="sr-only">回到最新消息</span>
-            </MessageScrollerButton>}
+            </MessageScrollerButton>)}
           </MessageScroller>
         </MessageScrollerProvider>}
     </div>, contextEnabled && !welcome)}
@@ -930,19 +1007,16 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
           <AlertTitle>命令仍在执行</AlertTitle>
           <AlertDescription>已连续 1 小时没有新输出。可以继续等待，或点「中断生成」停止本轮。</AlertDescription>
         </Alert>}
-      {notice && <Alert variant={desktopQueue ? "info" : "warning"} role="status">
+      {notice && !conflict && <Alert variant={desktopQueue ? "info" : "warning"} role="status">
         <Lock aria-hidden />
         <AlertTitle>{reason || notice[0]}{control === 'desktop' && collaboration?.since
           ? ' · ' + new Date(collaboration.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' 起' : ''}</AlertTitle>
         <AlertDescription>{visible && '请在桌面端切换到其他会话。'}{desktopQueue
           ? '可以排队，原会话空闲且同步完成后按顺序发送。' : notice[1]}</AlertDescription>
       </Alert>}
-      {canConfigure && <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
-        <span>{mirror ? '本会话已开启桌面问答同步' : '开启后，上次对齐以来的桌面问答将保存到本会话。'}</span>
-        <Button type="button" variant="ghost" size="xs" disabled={sending} onClick={() => onSync?.(!mirror)}>
-          {mirror ? '停止同步' : '同步桌面消息'}
-        </Button>
-      </div>}
+      {phone ? (conflict || canConfigure) && <MobileSession open={sessionOpen} onOpenChange={setSessionOpen}
+        conflict={conflict} sync={syncOptions} reason={conflictReason}
+        onLocate={confirmed && onLocate ? () => onLocate(confirmed.id) : undefined} /> : syncOptions}
       {sending && <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
         <Spinner />{active ? '正在提交消息…' : '正在发送…'}
       </span>}
@@ -955,7 +1029,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
           <a href={agent.hostId ? '/assistants#computers/' + encodeURIComponent(agent.hostId) : '/assistants#computers'}>查看电脑升级</a>
         </Button></AlertAction>}
       </Alert>}
-      {sendError && !required && <Alert variant="destructive">
+      {sendError && !refused && !required && <Alert variant="destructive">
         <AlertTitle>消息发送失败</AlertTitle><AlertDescription>{sendError}</AlertDescription>
         <AlertAction><Button type="button" variant="outline" size="sm" disabled={!canSend} onClick={() => { composerRef.current?.focus(); onSend() }}>重试</Button></AlertAction>
       </Alert>}
@@ -1004,39 +1078,30 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
           }}
           onKeyDown={onComposerKeyDown}
         />
-        <InputGroupAddon align="block-end">
-          {agent && !agent.shared && agent.description !== 'OpenBot' && onAttach && <>
-            <AttachFiles receive={receive} conversation={conversation?.id} onCompact={onCompact}
-              compactDisabled={compactDisabled} agent={agent} disabled={composerLocked || sending || creating} onBusy={setUploading} onAttach={onAttach} />
-            {quickInputsFor && <EmployeeQuickInputs username={quickInputsFor} disabled={composerLocked} onInsert={insertQuickInput} />}
+        {/* 切换横竖屏只移动按钮，保留上传组件及其未完成的请求。 */}
+        {(!phone || attachments) && <InputGroupAddon align={phone ? 'inline-start' : 'block-end'} className={phone ? 'max-w-[45%] flex-wrap' : undefined}>
+          {attachments}
+          {!phone && <>
+            {quickInputs}
+            {island && picker}
+            <span className="flex-1" />
+            {queueActions}
+            {usage}
+            {sendButton}
           </>}
-          {island && canPick && <div className="min-w-0">
-            <ModelPicker session={session} key={conversation?.id ?? agent.id} thought={conversation ? conversation.thought : agent.defaultThought} agent={agent} model={conversation?.model} disabled={modelDisabled} onChange={onModel} />
-          </div>}
-          <span className="flex-1" />
-          {active && hasInput && <>
-            <Button type="button" variant="outline" size="icon-sm" disabled={!canQueue} aria-label="排队发送" title="排队发送" onClick={() => onQueue?.('tail')}><Send /></Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild><Button type="button" size="icon-sm" variant="outline" disabled={!canQueue} aria-label="发送方式" title="发送方式"><ChevronDown /></Button></DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => onQueue?.('first')}>插到队首</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onQueue?.('now')}>立即插入（停止当前回复）</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </>}
-          <ContextRing key={conversation?.id ?? agent?.id} usage={conversation?.usage} empty={!liveMessages.length && !loading && !error}
-            unsupported={agent?.description === 'OpenBot'} compacting={compacting} compactDisabled={compactDisabled}
-            onCompact={compact && agent?.shared === false && agent.description !== 'OpenBot' ? onCompact : undefined} />
-          {desktopQueue ? <Button type="button" size="sm" disabled={!canQueue} onClick={() => onQueue?.('tail')}>
-            <Send aria-hidden />排队发送
-          </Button> : active ? <Button className="rounded-full" type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling || !!stopping} onClick={onCancel}>
-            {cancelling ? <Spinner /> : <Square aria-hidden />}
-          </Button> : <Button className="rounded-full" type="submit" size="icon" aria-label="发送" title="发送"
-            variant={canSend ? 'default' : 'secondary'} aria-disabled={!canSend} disabled={!!notice || !!required || composerLocked || sending}>
-            {sending ? <Spinner /> : <ArrowUp aria-hidden />}
-          </Button>}
-        </InputGroupAddon>
+        </InputGroupAddon>}
+        {phone && <InputGroupAddon align="inline-end">
+          {jumpButton}
+          {sendButton}
+        </InputGroupAddon>}
       </InputGroup>
+      {phone && <div className="employee-edit-tools flex min-w-0 flex-wrap items-center gap-1" data-show={!!draft || active || welcome}>
+        {picker}
+        {quickInputs}
+        <span className="flex-1" />
+        {queueActions}
+        {usage}
+      </div>}
       {welcome && <div className="flex flex-wrap justify-center gap-2" aria-label="可以这样开始">
         <StarterButtons disabled={!!notice || !!required || composerLocked || sending} onSuggestion={onSuggestion} />
       </div>}

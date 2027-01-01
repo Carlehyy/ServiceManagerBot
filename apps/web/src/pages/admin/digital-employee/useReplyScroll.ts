@@ -10,6 +10,7 @@ export function replyScrollStep(distance: number, elapsed: number) {
 /** 首次定位和主动跳转由 MessageScroller 负责，流式追加只由这里跟随。 */
 export function useReplyScroll(ref: RefObject<HTMLDivElement | null>, enabled: boolean, firstId?: string, lastId?: string) {
   const [showJump, setShowJump] = useState(false)
+  const reading = useRef<(() => void) | null>(null)
   const returning = useRef<(() => void) | null>(null)
   const sync = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
@@ -70,6 +71,13 @@ export function useReplyScroll(ref: RefObject<HTMLDivElement | null>, enabled: b
       else if (viewport.scrollTop < top - 0.5) pause()
       top = viewport.scrollTop
     }
+    // 手动展开时即使本来贴底，也要保留正在看的提问。
+    let readingFrame = 0
+    reading.current = () => {
+      pause()
+      cancelAnimationFrame(readingFrame)
+      readingFrame = requestAnimationFrame(onScroll)
+    }
     const wheel = (event: WheelEvent) => { if (event.deltaY < 0) pause() }
     const key = (event: KeyboardEvent) => {
       if (['PageUp', 'Home', 'ArrowUp'].includes(event.key)) pause()
@@ -101,6 +109,8 @@ export function useReplyScroll(ref: RefObject<HTMLDivElement | null>, enabled: b
     viewport.addEventListener('touchmove', pause, { passive: true })
     viewport.addEventListener('touchend', onScroll)
     return () => {
+      reading.current = null
+      cancelAnimationFrame(readingFrame)
       sync.current = null
       returning.current = null
       clearTimeout(returnTimer)
@@ -114,5 +124,13 @@ export function useReplyScroll(ref: RefObject<HTMLDivElement | null>, enabled: b
     }
   }, [enabled, ref])
   useLayoutEffect(() => { sync.current?.() }, [enabled, firstId, lastId])
-  return { showJump, resume: () => returning.current?.() }
+  const readPrompt = (prompt: HTMLElement) => {
+    reading.current?.()
+    // 历史页不跟随实时回复，收起跨屏原文时同样需要把开头留在视口内。
+    const viewport = ref.current
+    if (!viewport) return
+    const offset = prompt.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+    if (offset < 0) viewport.scrollTop += offset - 16
+  }
+  return { showJump, readPrompt, resume: () => returning.current?.() }
 }

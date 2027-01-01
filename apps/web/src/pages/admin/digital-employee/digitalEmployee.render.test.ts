@@ -556,6 +556,48 @@ describe('对话区', () => {
   const user = { id: 'u1', conversationId: 'c1', role: 'user' as const, text: '帮我写个脚本', status: 'complete' as const, createdAt: 100 }
   const reply = { id: 'a1', conversationId: 'c1', role: 'assistant' as const, text: '好的，**这是一个脚本**：\n\n```bash\necho hi\n```', status: 'complete' as const, createdAt: 101 }
 
+  const phone = {
+    ...base, conversation: conversations[0], mobileChatOpen: true, mobileLayout: true, messages: [user, reply],
+    asks: [], notice: null, askHistory: [], draft: '', onBack: noop, onHistory: noop, onModel: async () => {},
+  }
+
+  it('手机会话保留工作入口，正文不再挤在头像和刻度之间，附件以外的提问原文仍可复制', async () => {
+    const text = '请核对并逐条列出遗漏事项。'.repeat(35)
+    const html = await renderWithContent(createElement(ConversationView, {
+      ...phone, messages: [{ ...user, text }, { ...reply, elapsedMs: 385000 }],
+    }))
+    const header = html.slice(html.indexOf('<header'), html.indexOf('</header>'))
+    for (const action of ['返回助手列表', '会话成果', '会话记录', '会话操作']) expect(header).toContain('aria-label="' + action + '"')
+    expect(header).not.toContain('切换模型')
+    expect(html).toContain('切换模型')
+    expect(html).toContain('data-variant="ghost" data-align="start"')
+    expect(html).toContain('data-variant="default" data-align="end"')
+    expect(html).not.toContain('employee-outline')
+    expect(html).toContain(text)
+    expect(html).toContain('复制这条消息')
+    expect(html.replace(/<[^>]+>/g, '')).toContain('用时 6 分 25 秒')
+    expect(html).toContain('<pre')
+    expect(html).toContain('复制这条回复')
+  })
+
+  it('手机只合并明确未发送的桌面冲突，草稿可编辑且不解开禁发，其他失败和结果未确认仍有原文', () => {
+    const failed = { ...reply, status: 'failed' as const, text: '原会话已有其他消息，本次未发送。请核对桌面记录，或从平台上次回复创建分支继续。' }
+    const show = (last: typeof failed, control: string) => renderToStaticMarkup(createElement(ConversationView, {
+      ...phone, control, messages: [user, last], draft: '保留这段草稿', onRetryReply: noop,
+    }))
+    const html = show(failed, 'changed')
+    expect(html).toContain('本条未发送')
+    expect(html).toContain('桌面记录有变化，发送已暂停')
+    expect(html).toContain('处理')
+    expect(html).not.toContain(failed.text)
+    expect(html).toContain('保留这段草稿')
+    expect(html.match(/<textarea[^>]+>/)?.[0]).not.toContain('disabled=""')
+    expect(html.match(/<button[^>]*aria-label="发送"[^>]*>/)?.[0]).toContain('disabled')
+    expect(show({ ...failed, text: '电脑离线' }, 'changed')).toContain('电脑离线')
+    expect(show({ ...failed, text: '本轮已提交，请核对原会话' }, 'uncertain')).toContain('本轮已提交，请核对原会话')
+    expect(show(failed, 'ready')).toContain(failed.text)
+  })
+
   it('用户右侧使用 outgoing 主题气泡，助手左侧灰底气泡保留 Markdown 与复制按钮', async () => {
     const html = await renderWithContent(createElement(ConversationView, { ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [], draft: '' }))
     expect(html).toContain('data-slot="bubble" data-variant="default" data-align="end"')

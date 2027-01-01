@@ -75,6 +75,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | `employeeSetup.ts` | 空名册「开始使用」清单纯函数：只由工作区视图推导三步状态与直达动作，不触发环境检测或任何目标机 RPC |
 | `EmployeeContacts.tsx` | 名册和历史分栏：搜索、助手行、右侧当前助手的独立会话列表（隐藏滚动条，摘要旁显示状态）；助手全部停用时显示「去助手管理」，没有任何助手时显示「开始使用」清单（链接 `/assistants#computers`、`/assistants#new`），取不到工作区视图时回退原空态。文件名沿用约定守卫白名单，不改名 |
 | `DigitalEmployeeView.tsx` | 对话区：会话头（状态、模型和新建会话）、聊天区右键或长按菜单（灵动岛沿用顶栏菜单）、消息流、引用、从消息创建分支、最后一条失败 / 停止回复下的重试、单条复制（`copyText`）、只读横幅、排队卡、发送框及各数据区三态 |
+| `MobileConversation.tsx` | 手机网页的长提问折叠与定位展开、顶栏会话菜单、桌面记录冲突和同步设置。消息原文、发送限制和同步操作仍由 `DigitalEmployeeView.tsx` 提供 |
 | `ConversationDialogs.tsx` | 重命名会话的 `Dialog` 与删除会话的 `AlertDialog` |
 | `AskForm.tsx` | 多问题 ASK：文本、单行字符串、数字、布尔、单选与多选；必填和有限数值校验，统一提交 `answers: string[][]` |
 | `digitalEmployeeApi.ts` | 全部接口路径、请求体与响应类型；路径 ID 编码和中文错误归一 |
