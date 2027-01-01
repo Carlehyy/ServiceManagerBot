@@ -1,3 +1,5 @@
+import { sharedCodexClient } from "./codex-shared.js"
+import { CodexLive } from "./codex-live.js"
 import { agentKey } from "./turn-health.js"
 import { TurnHosts, staleHost, type HostInput } from "./turn-host.js"
 import { TurnJournal, recoveryUntil, type Evidence } from "./turn-journal.js"
@@ -19,7 +21,7 @@ import { EMPLOYEE_IDLE_MS, TURN_RECOVERY_MS, TURN_LEASE_MS, nativeTurnScope, tur
 import type { Logger } from "./log.js"
 import { employeeMode, isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
 import { desktopMode, recoverAgentInputs, sessionRoot, type DesktopMode } from "./background.js"
-import { recoverDesktopResult, codexDesktopConnected, desktopTurn, desktopHistory, readIdleDesktop, threadInfo, queue, openSharedDesktop, withEmployeeWriter, inspectWriter, verifyCodexReplay, type DesktopClient } from "./codex-desktop.js"
+import { platformInputs, recoverDesktopResult, codexDesktopConnected, desktopTurn, desktopHistory, readIdleDesktop, threadInfo, queue, openSharedDesktop, withEmployeeWriter, inspectWriter, verifyCodexReplay, type DesktopClient } from "./codex-desktop.js"
 import { verifyQuestionHistory } from "./codex-questions.js"
 import { DesktopSettings } from "./desktop-settings.js"
 import { CodexSettings } from "./codex-settings.js"
@@ -54,6 +56,7 @@ interface RunnerOptions {
 }
 
 interface Job {
+  liveHead?: SessionHead
   pid?: number
   state: TurnState
   controller: AbortController
@@ -118,14 +121,19 @@ export class TurnRunner {
       ? this.writerConnected()
       : !!this.live?.connected(preset)
   }
+  readonly codexLive: CodexLive
   private readonly inspecting = new Set<string>()
-  async inspectSession(q: SessionCheck, detail: Pick<SessionState,"reason"|"pair"> = {}): Promise<SessionState["state"] | undefined> {
+  async inspectSession(q: SessionCheck, detail: Pick<SessionState,"reason"|"pair"|"live"|"settled"> = {}): Promise<SessionState["state"] | undefined> {
     const { scope, ownerId, agentId, hostId, conversationId, preset, cwd } = q
     const generation = this.options.pairingGeneration?.()
     if (this.closed || !generation || nativeTurnScope(conversationId, ownerId, ownerId, agentId, hostId,
         generation, preset, cwd) !== scope) return
     if (this.background(scope)) return "background"
-    if ([...this.jobs.values()].some(job => job.state.scope === scope)) return "platform"
+    const live = !!(q.live && q.mirror && preset === "codex")
+    const job = [...this.jobs.values()].find(job => job.state.scope === scope)
+    if (!live) this.codexLive.drop(scope)
+    if (job && (!live || !job.liveHead || job.stopping || job.cancelled)) return "platform"
+    const epoch = this.connectionEpoch
     const native = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
     if (this.mode(preset) === "off") return native ? "offline" : "background"
     if (this.inspecting.has(scope) || this.inspecting.size >= 4) return "checking"
@@ -135,7 +143,7 @@ export class TurnRunner {
       if (!await this.connected(preset)) return "offline"
       if (typeof native !== "string") return q.mirror ? "changed" : "ready"
       const frozen = preset === "codex" ? this.control.frozenCodexHead(scope, native) : undefined
-      const head = q.mirror ? this.control.resume(scope,native,q.mirror) : frozen ?? this.control.read(scope)
+      const head = job ? undefined : q.mirror ? this.control.resume(scope,native,q.mirror) : frozen ?? this.control.read(scope)
       const busy = (reason: SessionState["reason"]) => { detail.reason = reason; return "desktop" as const }
       let delta
       let verified: SessionHead | undefined
@@ -150,9 +158,74 @@ export class TurnRunner {
         const writer = await (this.options.inspectWriter ?? inspectWriter)(native)
         if (writer === "free" && !q.mirror && !frozen) return "ready"
         if (writer === "other") return busy("writer")
-        client = await (this.options.desktop ?? (writer === "free" ? readIdleDesktop : openSharedDesktop))(native)
+        client = this.options.desktop ? await this.options.desktop(native)
+          : writer === "free" ? await readIdleDesktop(native) : await sharedCodexClient(writer.socket)
         const { thread } = threadInfo.parse(await client.call("thread/read", { threadId: native }))
         if (thread.id !== native || thread.cwd !== cwd || thread.path?.includes("/archived_sessions/")) { detail.reason = "directory"; return "changed" }
+        const active = thread.status?.type === "active"
+        const flags = thread.status?.activeFlags
+        const reason = flags?.includes("waitingOnApproval")
+          ? "approval"
+          : flags?.includes("waitingOnUserInput")
+            ? "input"
+            : "running"
+        if (
+          live &&
+          (active || thread.status?.type === "idle" || (writer === "free" && thread.status?.type === "notLoaded"))
+        ) {
+          const signal = AbortSignal.timeout(3500)
+          const valid = () =>
+            !signal.aborted &&
+            !this.closed &&
+            epoch === this.connectionEpoch &&
+            generation === this.options.pairingGeneration?.() &&
+            [...this.jobs.values()].find((j) => j.state.scope === scope) === job
+          if (job?.liveHead) {
+            if (!active || typeof writer !== "object") return "platform"
+            const current = await platformInputs(client, native, job.liveHead, signal)
+            if (!current || !valid()) return "platform"
+            const snapshot = await this.codexLive.observe(q, native, current, reason === "running")
+            if (!valid()) return "checking"
+            detail.live = snapshot
+            detail.reason = reason
+            return "platform"
+          }
+          if (!head) throw changed()
+          const platform =
+            !!head.client &&
+            !!this.db.prepare("SELECT 1 FROM codex_platform_heads WHERE scope=? AND reply=?").get(scope, head.client)
+          const history = await desktopHistory(client, native, head, signal, undefined, true, true, platform)
+          if (!valid()) return "checking"
+          this.codexLive.record(scope, history.proofs ?? [])
+          delta = history.delta
+          if (history.settled && platform) detail.settled = history.settled
+          if (delta) {
+            this.codexLive.drop(scope)
+            detail.pair = this.control.offer(scope, native, head, delta)
+            detail.reason = "syncing"
+            return "changed"
+          }
+          if (history.live && active && typeof writer === "object") {
+            const snapshot = await this.codexLive.observe(q, native, history.live, reason === "running")
+            if (!valid()) return "checking"
+            detail.live = snapshot
+            return busy(reason)
+          }
+          this.codexLive.drop(scope)
+          if (active || history.live) return busy(reason)
+          if (!queue.safeParse(await client.call("thread/queue/list", { threadId: native, limit: 1 })).success)
+            return busy("queued")
+          if (frozen) {
+            await verifyQuestionHistory(client, native, history.summaries, signal).catch(() => {
+              throw changed()
+            })
+            if (!valid()) return "checking"
+            this.control.restoreCodexHead(scope, native, head)
+          }
+          if (!valid()) return "checking"
+          this.control.read(scope)
+          return "ready"
+        }
         if (thread.status?.type !== "idle" && !(writer === "free" && thread.status?.type === "notLoaded")) {
           const flags = thread.status?.activeFlags
           return busy(flags?.includes("waitingOnApproval") ? "approval" : flags?.includes("waitingOnUserInput")
@@ -267,6 +340,7 @@ export class TurnRunner {
       CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, scope TEXT NOT NULL, expires INTEGER NOT NULL, snapshot TEXT, bytes INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS pending ON tasks(id) WHERE snapshot IS NOT NULL;
       CREATE INDEX IF NOT EXISTS expiry ON tasks(expires);
+      CREATE TABLE IF NOT EXISTS codex_platform_heads(scope TEXT PRIMARY KEY REFERENCES bindings(scope),reply TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS turn_recovery(
         id TEXT PRIMARY KEY, cwd_hash TEXT NOT NULL, digest TEXT NOT NULL, chain TEXT NOT NULL
       );
@@ -275,6 +349,7 @@ export class TurnRunner {
     this.journal = new TurnJournal(this.db)
     this.receipts = new CommandReceipts(this.db, !options.worker)
     this.control = new SessionControl(this.db)
+    this.codexLive = new CodexLive(this.db,options)
     this.settings = new CodexSettings(this.db, {
       ...options, background: scope => this.background(scope),
       beforeUpdate: async (scope, client, thread) => {
@@ -436,6 +511,7 @@ export class TurnRunner {
   }
 
   disconnected() {
+    this.codexLive.clear()
     this.connectionEpoch++
     try { this.hosts.offline() }
     catch { this.storageBlocked = true; this.offlinePending=true }
@@ -765,7 +841,8 @@ export class TurnRunner {
     // Reserve room for each live task to grow to a full frame. Avoid scanning stored reply bodies.
     const bytes = this.db.prepare("SELECT sum(bytes) AS bytes,count(*) AS n FROM tasks WHERE snapshot IS NOT NULL").get()!
     if (
-      this.syncing.has(scope) || remaining <= 0 ||
+      (this.syncing.has(scope) && !(frame.codexLive && frame.employee && frame.preset === "codex" && this.isOwner(frame))) ||
+      remaining <= 0 ||
       this.storageBlocked || !!this.db.prepare("SELECT 1 FROM tasks JOIN turn_hosts USING(id) WHERE tasks.scope=? AND isolated=1").get(scope) ||
       !!this.db.prepare("SELECT 1 FROM turn_execution WHERE scope=? AND phase!='ended' AND id<>?").get(scope,id) ||
       remaining > 11 * 60_000 ||
@@ -961,6 +1038,8 @@ export class TurnRunner {
       state.text = await desktopTurn(open, thread, frame, signal, authorize, (model, thought, prefix) => {
         next = nextHead(frame.text, prefix, id)
         submit()
+        job.liveHead = next
+        this.db.prepare("INSERT OR REPLACE INTO codex_platform_heads VALUES(?,?)").run(scope,id)
         if (frame.employee) state.selection = turnSelection.safeParse({ model, thought: thought ?? undefined }).data
         state.desktop = true
         if (state.generation && state.selection && personal() && next.chain) {
@@ -974,6 +1053,16 @@ export class TurnRunner {
       state.status = "complete"
     }
     try {
+      // Reserve the scope first so another settings refresh cannot overtake
+      // a live handoff. Wait only for the existing refresh, before any write.
+      if (frame.codexLive) {
+        const until = Math.min(frame.deadline, Date.now() + 10000)
+        while (this.syncing.has(scope)) {
+          if (Date.now() >= until) throw new AcpError(ACP_ERROR.HOST_BUSY)
+          await delay(40, undefined, { signal })
+        }
+        signal.throwIfAborted()
+      }
       if (queueable && !job.connection) {
         job.confirmedAt = performance.now()
         await this.waitForSlot(job, signal, frame.deadline)
@@ -1040,7 +1129,36 @@ export class TurnRunner {
         open => runDesktop(thread, !pinned, open), this.options.inspectWriter,
         this.options.desktop ? () => this.options.desktop!(thread) : undefined)
       // Avoid launching a second ACP process against a known loaded thread.
-      if (resumeEmployee && await tryWriter(String(native))) return
+      if (resumeEmployee) {
+        if (await tryWriter(String(native))) return
+        // Only an explicit new submission may load the verified owner binding.
+        // Keep a synchronized thread on the same service when its lock expired.
+        if (frame.codexLive && mode !== "off") {
+          const open = this.options.desktop ?? readIdleDesktop
+          await runDesktop(String(native), !pinned, async (threadId) => {
+            const client = await open(threadId)
+            try {
+              const { thread } = threadInfo.parse(await client.call("thread/read", { threadId }))
+              if (
+                !client.shared ||
+                thread.id !== threadId ||
+                thread.cwd !== frame.cwd ||
+                thread.path?.includes("/archived_sessions/")
+              )
+                throw changed()
+              if (thread.status?.type === "notLoaded") {
+                signal.throwIfAborted()
+                await client.call("thread/resume", { threadId, excludeTurns: true })
+              }
+              return client
+            } catch (error) {
+              client.close()
+              throw error
+            }
+          })
+          return
+        }
+      }
       signal.throwIfAborted()
       if (linked && connector.desktop === "writer" && !(await this.writerConnected()))
         throw new AcpError("desktop_offline")
@@ -1110,7 +1228,8 @@ export class TurnRunner {
             try {
               await verifyCodexReplay(this.options.desktop ?? readIdleDesktop, bound, frame.cwd, previous, {
                 digest: connection.replayedPromptDigest, chain: connection.replayedHistory,
-              }, AbortSignal.any([signal, AbortSignal.timeout(5000)]))
+              }, AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+                (turn,digest) => this.codexLive.known(scope,turn,digest))
             } catch {
               // Stopping a read-only preflight is not a change in the native history.
               signal.throwIfAborted()
@@ -1221,7 +1340,7 @@ export class TurnRunner {
       const code = error instanceof AcpError ? error.code : "failed"
       if (this.options.worker && !submitted && code === ACP_ERROR.ABORTED && !job.stopping)
         job.stopping = this.hosts.row(id)?.stop ? "turn_cancelled" : "lease_expired"
-      state.status = signal.aborted || code === ACP_ERROR.ABORTED ? "interrupted" : "failed"
+      state.status = signal.aborted || code === ACP_ERROR.ABORTED || code === "codex_live_interrupted" ? "interrupted" : "failed"
       if (code === "desktop_history_changed" && bound && !this.closed) this.control.invalidate(scope)
       state.error = collision ?? (code.startsWith("desktop_") ? code : state.queued && (signal.aborted || code === ACP_ERROR.TIMEOUT)
         ? "queue_timeout"
@@ -1283,12 +1402,13 @@ export class TurnRunner {
       this.jobs.delete(id)
       state.ask = undefined
       if (this.closed || job.cancelled) return
-      if (linked && !transientStatus && submitted && state.status === "complete") {
+      const nativeEnd = frame.codexLive && state.desktop && (state.error === "codex_live_interrupted" || state.error === "codex_live_failed")
+      if (linked && !transientStatus && submitted && (state.status === "complete" || nativeEnd)) {
         try {
           if (signal.aborted || next === undefined) throw new AcpError("desktop_unconfirmed")
           this.control.confirm(scope, bound, id, next, () => {
             this.save(state, false)
-            return state.status === "complete"
+            return state.status === "complete" || !!nativeEnd
           })
         } catch {
           Object.assign(state, { text: "", outputs: undefined, status: "interrupted", error: collision ?? "desktop_unconfirmed" })
@@ -1405,6 +1525,7 @@ export class TurnRunner {
     for (const lease of this.idle.values()) lease.connection.close()
     this.streams.closeAll("stop")
     this.live?.close()
+    this.codexLive.clear()
     this.settings.close()
     this.db.close()
   }

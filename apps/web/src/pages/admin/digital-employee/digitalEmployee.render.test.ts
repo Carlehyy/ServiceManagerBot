@@ -660,6 +660,21 @@ describe('对话区', () => {
     expect(blocked).toContain('本轮未发送')
   })
 
+  it('双端协同投影终端问题、同轮补充和公开答复，切换到已落库的回复后忽略迟到预览', () => {
+    const live = { inputs: [{key:'one',text:'终端提问'}, {key:'two',text:'同轮补充'}], turn:'turn', steer:true, preview:'公开答复' }
+    const view = { ...base, agent:agents[0], messages:[user, reply], asks:[], askHistory:[], notice:null, conversation:conversations[0], draft:'继续', onQueue:noop,
+      collaboration:{ enabled:true, available:true, revision:'rev', realtime:true, live, eventId:0, automatic:false } }
+    const html = renderToStaticMarkup(createElement(ConversationView, { ...view, control:'desktop' }))
+    expect(html).toContain('终端提问')
+    expect(html).toContain('同轮补充')
+    expect(html).toContain('公开答复')
+    expect(html).toContain('补充到当前任务')
+    expect(html).toContain('发送方式')
+    const done = renderToStaticMarkup(createElement(ConversationView, { ...view,
+      collaboration:{...view.collaboration, live:{...live,replyId:reply.id}} }))
+    expect(done).not.toContain('公开答复')
+  })
+
   it('生成中只显示计时，不渲染分段正文和执行详情', () => {
     const html = renderToStaticMarkup(createElement(ConversationView, { ...base, conversation: { ...conversations[0], status: 'running' }, messages: [user, { ...reply, text: '第一段正文', status: 'running', steps: [{ kind:'execute', status:'in_progress', files:[] }] }], asks: [], notice: null, askHistory: [], draft: '' }))
     expect(html).not.toContain('第一段正文')

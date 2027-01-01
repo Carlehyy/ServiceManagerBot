@@ -689,3 +689,42 @@ it("rolls back both desktop messages, their events and the ack on an interrupted
     expect(s.messages(id)).toHaveLength(2)
   } finally {s.close()}
 })
+
+it("keeps same-turn additions before the reply on restart, and rejects stale or conflicting replay", () => {
+  const file = tempDbFile()
+  let store = new DigitalEmployeeStore(file)
+  const { id } = store.create(42, "agent")
+  store.bind(id, "scope")
+  const revision = store.configureSync(id, "scope", true, null)!
+  const turn = store.startTurn(id, "main", "main-request")
+  if (turn.kind !== "started") throw Error()
+  const replyId = turn.replyMessage.id
+  const inputs = ["a", "b"].map((key) => ({ key: key.repeat(64), text: "also" }))
+  const settled = { replyId, inputs }
+  const apply = () => store.importCodexInputs(id, "scope", { revision }, settled)
+  expect(apply()).toBe(false)
+  store.finishRun(id, replyId, "answer", "complete")
+  expect(store.importCodexInputs(id, "scope", { revision: crypto.randomUUID() }, settled)).toBe(false)
+  expect(apply()).toBe(true)
+  store.close()
+  store = new DigitalEmployeeStore(file)
+  expect(apply()).toBe(true)
+  expect(store.importCodexInputs(id, "scope", { revision }, { replyId, inputs: inputs.slice(1) })).toBe(false)
+  expect(store.messages(id).map((m) => m.content)).toEqual(["main", "also", "also", "answer"])
+  expect(
+    store.importDesktop(
+      id,
+      "scope",
+      { revision },
+      { id: crypto.randomUUID(), question: "next", additions: inputs, outcome: "interrupted", answer: "stopped" },
+    ),
+  ).toBe(true)
+  expect(
+    store
+      .messages(id)
+      .slice(-4)
+      .map((m) => m.content),
+  ).toEqual(["next", "also", "also", "stopped"])
+  expect(store.messages(id).at(-1)?.status).toBe("interrupted")
+  store.close()
+})

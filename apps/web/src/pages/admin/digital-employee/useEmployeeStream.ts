@@ -11,7 +11,7 @@ import {
   listDigitalEmployeeMessages, MESSAGE_PAGE_SIZE,
   loadDigitalEmployeeConversationSnapshot,
   renameDigitalEmployeeConversation,
-  resolveDigitalEmployeeMessageRequest,
+  resolveDigitalEmployeeMessageRequest, newClientMessageId,
   sendDigitalEmployeeMessage, takeQueuedMessage, type QueueItem, type QueueMode,
   type DigitalEmployeeAsk,
   type DigitalEmployeeConversation,
@@ -546,7 +546,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     message.conversationId === id && message.role === 'assistant' && message.status === 'running')?.id
 
   /** 没有会话时先创建并迁移草稿；每份失败草稿独立保留幂等键。 */
-  const sendMessage = useCallback(async (suggestion?: string, mode: QueueMode = 'tail', resume?: QueueItem) => {
+  const sendMessage = useCallback(async (suggestion?: string, mode: QueueMode = 'tail', resume?: QueueItem, turn?: string) => {
     const origin = selectionRef.current
     const restoreComposerFocus = shouldFocusComposerOnOpen() || document.activeElement?.id === 'employee-message'
     const sourceKey = employeeDraftKey(origin.agentId, origin.conversationId)
@@ -603,7 +603,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       const version = conversationVersionsRef.current.get(id)
       try {
         const result = await sendDigitalEmployeeMessage(id, {
-          clientMessageId: request.clientMessageId, text: request.text, mode, resume: resume?.clientMessageId,
+          clientMessageId: request.clientMessageId, text: request.text, mode, turn, resume: resume?.clientMessageId,
           replyId: mode === 'now' ? runningReply(id) ?? '' : undefined,
         })
         if (!resume) {
@@ -621,7 +621,11 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
         if (!stale && result.conversation) saveConversation(result.conversation)
         if (stale) refreshWorkspace.current?.()
       } catch (reason: unknown) {
-        if (selectionRef.current.conversationId === id) setSendError(digitalEmployeeErrorMessage(reason, '消息发送失败，请检查网络后重试'))
+        if (selectionRef.current.conversationId === id) {
+          // A generic retry could start a new turn after the target expired.
+          if (turn) setOperationError(digitalEmployeeErrorMessage(reason, '结果待确认，请核对原会话。草稿已保留。'))
+          else setSendError(digitalEmployeeErrorMessage(reason, '消息发送失败，请检查网络后重试'))
+        }
       }
     } finally {
       sendingRef.current = false
@@ -629,7 +633,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     }
   }, [acceptCreatedConversation, applyMessages, saveConversation, updateDrafts])
 
-  const queueMessage = (mode: QueueMode = 'tail') => { void sendMessage(undefined, mode) }
+  const queueMessage = (mode: QueueMode = 'tail', turn?: string) => { void sendMessage(undefined, mode, undefined, turn) }
   const resumeQueue = () => { if (queued[0]) void sendMessage(undefined, 'tail', queued[0]) }
 
   /** 把当前会话整段复制成可粘贴的文本。没有可带的正文时不写剪贴板；结果交给页面提示。 */
@@ -659,8 +663,10 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     sendingRef.current = true
     try {
       if (item.clientMessageId) {
-        const result = await takeQueuedMessage(id, item.clientMessageId)
-        if (selectionRef.current.conversationId === id) setPending({ id, items: result.queue })
+        const result = item.turn
+          ? await sendDigitalEmployeeMessage(id, { clientMessageId: newClientMessageId(), text: item.text, turn: item.turn, item: item.clientMessageId, mode: 'remove' })
+          : await takeQueuedMessage(id, item.clientMessageId)
+        if (selectionRef.current.conversationId === id) setPending({ id, items: result.queue ?? [] })
       } else updateDrafts(current => clearEmployeeDrafts(current, [employeeQueueKey(id)]))
       if (edit) updateDrafts(current => ({ ...current, [key]: [current[key], item.text].filter(Boolean).join('\n') }))
       setSendError(null)
@@ -698,16 +704,16 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
     }
   }, [selectedConversationId, updateConversationStatus])
 
-  const cancelConversation = useCallback(async () => {
+  const cancelConversation = useCallback(async (turn?: string) => {
     const id = selectedConversationId
     if (!id || cancellingRef.current) return
     const replyId = runningReply(id)
-    if (!replyId) { requestSnapshot('silent'); setOperationError('正在同步最新回复，请稍后重试'); return }
+    if (!replyId && !turn) { requestSnapshot('silent'); setOperationError('正在同步最新回复，请稍后重试'); return }
     cancellingRef.current = true
     setCancelling(true)
     setOperationError(null)
     try {
-      const result = await cancelDigitalEmployeeConversation(id, replyId)
+      const result = await cancelDigitalEmployeeConversation(id, replyId, turn)
       if (!result?.stopping && runningReply(id) === replyId) updateConversationStatus(id, 'idle')
       if (selectionRef.current.conversationId === id) {
         setAsks([])

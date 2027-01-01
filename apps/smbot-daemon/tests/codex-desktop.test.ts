@@ -440,3 +440,27 @@ it("重启后只读核对原写入端，拒绝人工插入、错目录、缺少�
   await expect(recover()).rejects.toThrow()
   expect(call.mock.calls.every(([m])=>["thread/read","thread/turns/list","thread/queue/list"].includes(m))).toBe(true)
 })
+
+it("中断后用原线程开始新任务，仅提交一次，避免 Codex 暂停消费队列", async () => {
+  const s = fixture()
+  const previous = { id: "paused", status: "interrupted", completedAt: 100,
+    items: [{ type:"userMessage", id:"old", content:[{type:"text",text:"prior"}] }] }
+  s.frame.codexLive = true
+  s.frame.employee = { ownerId:1, agentOwnerId:1, agentId:"a", hostId:"h", conversationId:randomUUID() }
+  let submitted = false
+  const call = vi.fn<DesktopClient["call"]>(async (method, params) => {
+    if (method === "thread/resume") return { ...s.thread, thread:s.thread, approvalPolicy:"never",
+      sandbox:{ type:"dangerFullAccess" }, collaborationMode:{mode:"default",settings:{model:"m",reasoning_effort:"max"}} }
+    if (method === "thread/turns/list") return {data:submitted ? [s.turn,previous] : [previous]}
+    if (method === "turn/start") {
+      submitted = true
+      return { turn:s.turn }
+    }
+    return s.call(method,params)
+  })
+  const reply = await desktopTurn(async () => ({call,close:s.close,shared:true}), s.threadId, s.frame,
+    s.controller.signal, s.authorize, undefined, undefined, nextHead("prior",""))
+  expect(reply).toBe(s.frame.id)
+  expect(call.mock.calls.filter(([m]) => m === "turn/start" || m === "thread/queue/add"))
+    .toEqual([["turn/start", expect.objectContaining({threadId:s.threadId,clientUserMessageId:s.frame.id})]])
+})

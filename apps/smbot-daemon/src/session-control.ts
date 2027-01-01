@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
-import { desktopPair, type SessionCheck } from "../../smbot/src/agent/acp/turn-protocol.js"
+import { desktopPair, type CodexInputs, type SessionCheck } from "../../smbot/src/agent/acp/turn-protocol.js"
 import { createHash, randomUUID } from "node:crypto"
 import type { DatabaseSync } from "node:sqlite"
 import { AcpError, appendUserDigest } from "../../smbot/src/agent/acp/stdio.js"
@@ -15,7 +15,7 @@ export const digestText = (text: string) => createHash("sha256").update(text).di
 const hash = /^[a-f0-9]{64}$/
 export const changed = () => new AcpError("desktop_history_changed")
 
-export type DesktopDelta = { question: string; answer: string; next: SessionHead }
+export type DesktopDelta = { question: string; answer: string; additions?: CodexInputs; outcome?: "failed" | "interrupted"; next: SessionHead }
 type Cursor = NonNullable<SessionCheck["mirror"]>
 
 // Accept only the first complete pair after a verified prefix. Always re-read
@@ -144,8 +144,9 @@ export class SessionControl {
 
   offer(scope: string, native: string, prior: SessionHead, delta: DesktopDelta) {
     const { question, answer, next } = delta
-    const payload = digestText(JSON.stringify([question, answer, next]))
-    let pair = desktopPair.parse({ id: randomUUID(), question, answer })
+    const { additions, outcome } = delta
+    const payload = digestText(JSON.stringify(additions || outcome ? [question,answer,next,additions,outcome] : [question,answer,next]))
+    let pair = desktopPair.parse({ id: randomUUID(), question, answer, ...(additions ? { additions } : {}), ...(outcome ? { outcome } : {}) })
     this.transaction(() => {
       const row = this.db.prepare("SELECT * FROM desktop_sync WHERE scope=?").get(scope)
       if (

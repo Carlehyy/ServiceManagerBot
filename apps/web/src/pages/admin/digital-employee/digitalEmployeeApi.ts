@@ -63,6 +63,7 @@ export interface DigitalEmployeeConversation {
 
 export interface DigitalEmployeeMessage {
   desktop?: true
+  livePreview?: true
   quoteId?: string
   steps?: { kind: string; status?: string; files: string[]; changes?: { name: string; patch: string; truncated: boolean }[] }[]
   id: string
@@ -119,8 +120,8 @@ export type DigitalEmployeeEvent =
   | { id: EmployeeEventId; type: 'status'; status: EmployeeConversationStatus; notice?: string }
   | { id: EmployeeEventId; type: 'error'; error: string }
 
-export type QueueItem = { clientMessageId: string; text: string }
-export type QueueMode = 'tail' | 'first' | 'now'
+export type QueueItem = { clientMessageId: string; text: string; turn?: string }
+export type QueueMode = 'tail' | 'first' | 'now' | 'steer' | 'queue' | 'remove'
 export interface DigitalEmployeeEventsResult {
   queue?: QueueItem[]
   events: DigitalEmployeeEvent[]
@@ -171,11 +172,11 @@ export function acknowledgeReply(id: string, readReplyId: string): Promise<{ rea
   return api('PATCH', conversationPath(id), { readReplyId })
 }
 
-export function sendDigitalEmployeeMessage(id: string, input: QueueItem & { mode?: QueueMode; resume?: string; replyId?: string }): Promise<{ queue?: QueueItem[]; message?: DigitalEmployeeMessage; conversation?: DigitalEmployeeConversation }> {
+export function sendDigitalEmployeeMessage(id: string, input: QueueItem & { mode?: QueueMode; resume?: string; replyId?: string; turn?: string; item?: string }): Promise<{ queue?: QueueItem[]; message?: DigitalEmployeeMessage; conversation?: DigitalEmployeeConversation }> {
   return api('POST', `${conversationPath(id)}/messages`, input)
 }
 
-function newClientMessageId(): string {
+export function newClientMessageId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16))
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
 }
@@ -230,9 +231,9 @@ export function answerDigitalEmployeeAsk(id: string, askId: string, answers: str
   return api('POST', `${conversationPath(id)}/asks/${encodeURIComponent(askId)}/answer`, { answers, action })
 }
 
-export function cancelDigitalEmployeeConversation(id: string, replyId?: string): Promise<{ ok: true; stopping?: true }> {
+export function cancelDigitalEmployeeConversation(id: string, replyId?: string, turn?: string): Promise<{ ok: true; stopping?: true }> {
   const url = `${conversationPath(id)}/cancel`
-  return replyId ? api('POST', url, { replyId }) : api('POST', url)
+  return replyId || turn ? api('POST', url, { replyId, turn }) : api('POST', url)
 }
 
 /** 重命名：只改标题，不动更新时间与列表排序。空白或超过 120 个字符由服务端拒绝。 */

@@ -115,7 +115,8 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
   }
   const { conversationsRef, saveConversation } = workspace
   useEffect(() => {
-    setSession(undefined)
+    setSession(previous => previous?.id === watchId && previous?.collaboration?.realtime
+      ? { ...previous, collaboration: { ...previous.collaboration, live: undefined } } : undefined)
     if (!watchId) return
     const controller = new AbortController()
     let timer: number | undefined
@@ -136,10 +137,10 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
         if (current && (result.settingsAt ?? 0) > (current.settingsAt ?? 0)) {
           saveConversation({ ...current, settingsAt: result.settingsAt, model: result.model, thought: result.thought, usage: undefined })
         }
-        delay = result.watching ? 850 : 8000
+        delay = result.collaboration?.realtime ? result.control === 'ready' ? 850 : 450 : result.watching ? 850 : 8000
       } catch {
         if (!controller.signal.aborted) setSession(old => old?.state && old.state !== 'background'
-          ? { ...old, state: 'checking' } : old)
+          ? { id: old.id, state: 'checking' } : old)
       }
       finally {
         running = false
@@ -415,7 +416,7 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
           onQueue={stream.queueMessage}
           onEditQueued={item => void stream.removeQueued(item, true)}
           onRemoveQueued={item => void stream.removeQueued(item)}
-          onCancel={() => { void stream.cancelConversation() }}
+          onCancel={turn => { void stream.cancelConversation(turn) }}
           onAnswerAsk={(ask, answers, action) => { void stream.answerAsk(ask, answers, action) }}
           onSuggestion={(text: string) => { void stream.sendMessage(text) }}
         />

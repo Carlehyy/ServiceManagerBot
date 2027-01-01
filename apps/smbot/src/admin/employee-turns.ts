@@ -70,6 +70,18 @@ export class EmployeeTurns {
       if (c && sync?.enabled && sync.revision === cursor.revision && sync.ack === cursor.ack &&
           this.settingsTarget(c,node)?.personal) this.dispatchQueue?.(c.id, requested)
     }
+    hub.onCodexInputs = (node, scope, cursor, settled) => {
+      const c = this.store.boundConversation(scope)
+      const target = c && this.settingsTarget(c, node)
+      return !!(
+        c &&
+        target?.personal &&
+        target.preset === "codex" &&
+        target.scope === scope &&
+        this.hub.nodeStatus(node).hello?.codexLive &&
+        this.store.importCodexInputs(c.id, scope, cursor, settled)
+      )
+    }
     hub.onDesktopPair = (node, scope, cursor, pair) => {
       const c = this.store.boundConversation(scope)
       const target = c && this.settingsTarget(c, node)
@@ -155,9 +167,68 @@ export class EmployeeTurns {
     const available = !!(target?.personal && hello?.sessionSync && hello.turnControl && hello.turnRecovery)
     if (!available && !stored?.enabled) return
     return { enabled: !!stored?.enabled, available, revision: stored?.revision ?? null,
+      realtime: !!(stored?.enabled && target?.preset==="codex" && hello?.codexLive && stored.scope===target.scope && available),
       eventId: this.store.latestEventId(c.id),
       automatic: !!stored?.enabled && this.store.handoffs(c.id).some(row => row.expires > Date.now()),
-      ...(target && available ? this.hub.sessionDetail(target.nodeId, target.scope) : {}) }
+      ...(target && available ? this.hub.sessionDetail(target.nodeId, target.scope,stored?.enabled && stored.scope===target.scope ? stored : undefined) : {}) }
+  }
+
+  async steer(
+    c: EmployeeConversation,
+    turn: string,
+    request: string,
+    text: string,
+    action: "steer" | "queue" | "remove" | "interrupt",
+    item?: string,
+  ) {
+    // Only a pre-dispatch busy response can be retried. Every attempt must
+    // still target the same owner, consent revision, queue entry and turn.
+    const revision = this.store.collaboration(c.id)?.revision
+    for (let attempt = 0; ; attempt++) {
+      const target = this.settingsTarget(c)
+      const detail = this.collaboration(c)
+      if (
+        !target?.personal ||
+        !target.generation ||
+        !target.policy ||
+        !detail?.realtime ||
+        !detail.revision ||
+        detail.revision !== revision ||
+        !detail.live?.steer ||
+        detail.live.turn !== turn ||
+        (action === "remove" && !detail.live.pending?.some((v) => v.key === item && v.text === text))
+      )
+        return "unavailable"
+      try {
+        const result = await this.hub.rpc(
+          target.nodeId,
+          "codexSteer",
+          {
+            scope: target.scope,
+            generation: target.generation,
+            revision: detail.revision,
+            agentName: target.agentName,
+            turn,
+            request,
+            text,
+            action,
+            item,
+          },
+          9000,
+        )
+        return result.state === "accepted" || result.state === "unavailable" ? result.state : "unknown"
+      } catch (e) {
+        if (
+          !(
+            e instanceof DaemonHubError &&
+            (e.code === DAEMON_RPC_ERROR.BUSY || e.code === DAEMON_RPC_ERROR.HOST_BUSY)
+          )
+        )
+          return "unknown"
+        if (attempt >= 4) return "unavailable"
+        await delay(100 * (attempt + 1))
+      }
+    }
   }
 
   sessionOwnership(c: EmployeeConversation) {
@@ -342,7 +413,10 @@ export class EmployeeTurns {
       start.personal = { ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id }
     }
     if (current && current.agent.profile.preset === "codex" && current.c.ownerId === current.agent.ownerId) {
-      if (this.settingsTarget(current.c)) start.syncedSettings = true
+      if (this.settingsTarget(current.c)) {
+        start.syncedSettings = true
+        if (start.required && start.employee && this.collaboration(current.c)?.realtime) start.codexLive = true
+      }
       if (this.hub.nodeStatus(row.nodeId).hello?.personalSettings || (start.required && start.employee && start.ownerSession))
         start.personal = { ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id }
       start.platformControls = true
@@ -612,6 +686,10 @@ export class EmployeeTurns {
         return "桌面端正在使用这条会话，本次提问未发送。请稍后再试。"
       case "codex_session_busy":
         return "Codex 的这条会话正在使用中或无法确认空闲，本次提问未发送。请稍后重试。"
+      case "codex_live_interrupted":
+        return "原生任务已中断"
+      case "codex_live_failed":
+        return "原生任务失败"
       case "codex_desktop_sync_only":
         return "本次未发送。目标电脑的旧版 Daemon 暂不支持自动接续这条 Codex 会话。"
       case "codex_writer_timeout":
@@ -726,6 +804,7 @@ export class EmployeeTurns {
   close() {
     clearInterval(this.timer)
     this.closed = true
+    this.hub.onCodexInputs = undefined
     this.hub.onDesktopPair = undefined
     this.hub.onSessionReady = undefined
     this.hub.onCodexChange = undefined

@@ -32,7 +32,9 @@ export function mergeEmployeeMessage(items: DigitalEmployeeMessage[], incoming: 
   const index = items.findIndex(item => item.id === incoming.id || (incoming.clientMessageId && item.clientMessageId === incoming.clientMessageId))
   if (index < 0) {
     // A local send response may arrive before older remote events from the same conversation.
-    const at = items.findIndex(item => item.createdAt > incoming.createdAt)
+    // A supplemental input can be committed after the original final event.
+    const at = items.findIndex(item => item.createdAt > incoming.createdAt ||
+      (incoming.desktop && incoming.role === 'user' && item.createdAt === incoming.createdAt && item.role === 'assistant' && !item.desktop))
     return at < 0 ? [...items, incoming] : [...items.slice(0, at), incoming, ...items.slice(at)]
   }
   const current = items[index]

@@ -44,15 +44,15 @@ function renderReply(text: string, pending: Map<string, string[]>) {
   } catch { return }
 }
 
-// There must be exactly one original input. Only a later, linked receipt
-// for a preceding async question in this same turn may follow it.
-export function codexInput(items: Item[]) {
+// Only a verified shared turn may include plain text after the original.
+// Async replies always require a preceding linked question in this turn.
+export function codexInput(items: Item[], acceptSteers = false) {
   const first = items.findIndex(item => item.type === "userMessage")
   const original = items[first]
   if (!original) return
   const text = input.safeParse(original.content).data?.[0].text
   if (!text) return
-  const result = { text, client: original.clientId, id: original.id, rendered: [text] }
+  const result = { text, client: original.clientId, id: original.id, rendered: [text], additions: [] as { id: string; text: string }[] }
   if (items.findIndex((item, i) => i > first && item.type === "userMessage") === -1) return result
   if (!original.id) return
   const pending = new Map<string, string[]>()
@@ -67,12 +67,21 @@ export function codexInput(items: Item[]) {
       if (form.success) pending.set(item.id, form.data.map(q => Array.from(q.title).slice(0, 512).join("").replace(/[\r\n]/g, " ")))
       continue
     }
-    if (!clientId.safeParse(item.clientId).success || clients.has(item.clientId)) return
-    clients.add(item.clientId)
     const body = input.safeParse(item.content).data?.[0].text
-    const reply = body && renderReply(body, pending)
-    if (!reply) return
-    result.rendered.push(reply)
+    if (!body) return
+    const receipt = body.trimStart().startsWith("<send_user_message_question_reply>")
+    if (item.clientId != null || receipt || !acceptSteers) {
+      if (!clientId.safeParse(item.clientId).success || clients.has(item.clientId)) return
+      clients.add(item.clientId)
+    }
+    if (acceptSteers && !receipt) {
+      result.additions.push({ id: item.id, text: body })
+      result.rendered.push(body)
+    } else {
+      const reply = renderReply(body, pending)
+      if (!reply) return
+      result.rendered.push(reply)
+    }
   }
   return result
 }
@@ -89,6 +98,7 @@ const itemPage = z.object({
 export async function verifyQuestionHistory(
   client: DesktopClient, threadId: string, summaries: CodexSummary[], signal: AbortSignal,
   replay?: { digest?: string, chain: string }, compactions?: ReadonlySet<string>,
+  knownInputs?: (turn: string, digest: string) => boolean,
 ) {
   let cursor: string | undefined, index = 0, chain = "", digest = "", receipts = 0, bytes = 0
   const seen = new Set<string>()
@@ -96,9 +106,15 @@ export async function verifyQuestionHistory(
   const items: Item[] = []
   function finishTurn() {
     const expected = summaries[index++]
-    const user = codexInput(items)
+    const user = codexInput(items, !!knownInputs)
     if (!expected || !user || !expected.id || user.id !== expected.id || (user.client ?? null) !== (expected.client ?? null) ||
         digestText(user.text) !== expected.digest) throw changed()
+    if (knownInputs) {
+      const additions = user.additions.map(({id,text}) => ({
+        key: digestText(JSON.stringify([threadId,expected.turn,id])), text,
+      }))
+      if (!knownInputs(expected.turn, digestText(JSON.stringify(additions)))) throw changed()
+    }
     for (const text of user.rendered) {
       digest = digestText(text)
       chain = appendUserDigest(chain, digest)

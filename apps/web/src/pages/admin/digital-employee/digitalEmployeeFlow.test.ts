@@ -36,6 +36,12 @@ const conversation = (overrides: Partial<DigitalEmployeeConversation> = {}): Dig
 })
 
 describe('数字员工会话归并', () => {
+  it('晚到的同轮补充按原生顺序放在网页答复前', () => {
+    const reply = message({ id: 'assistant', role: 'assistant' })
+    const inserted = ['one','two'].map(id => message({ id, desktop:true }))
+    expect(mergeEmployeeMessages([message(),reply], inserted).map(m => m.id)).toEqual(['m1','one','two','assistant'])
+  })
+
   it('同一消息 ID 的流式事件更新原文，不追加重复项', () => {
     const running = message({ id: 'a1', role: 'assistant', text: '正在', status: 'running' })
     const next = mergeEmployeeMessage([message(), running], { ...running, text: '完整回答', status: 'complete' })

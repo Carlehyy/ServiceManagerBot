@@ -1,6 +1,6 @@
 import { type FormNote } from "../agent/acp/codex-input.js"
 import { employeeReply } from "./employee-reply.js"
-import type { DesktopPair, SessionCheck } from "../agent/acp/turn-protocol.js"
+import type { DesktopPair, SessionCheck, SessionState } from "../agent/acp/turn-protocol.js"
 import { deliverySchema, indexOutputs } from "./employee-deliveries.js"
 import { deliveryRefs, type Output } from "../agent/acp/deliveries.js"
 import { DatabaseSync } from "node:sqlite"
@@ -456,7 +456,7 @@ export class DigitalEmployeeStore {
       WITH messages AS (
         SELECT c.agent_id AS agentId, c.id AS cid, m.role, m.status, m.elapsed_ms, m.created_at,
           date(m.created_at, 'unixepoch', '+8 hours') AS date,
-          lag(m.client_message_id) OVER (PARTITION BY c.id, m.created_at ORDER BY m.rowid) AS request
+          lag(m.client_message_id) OVER (PARTITION BY c.id, round(m.created_at,3) ORDER BY m.rowid) AS request
         FROM digital_employee_conversations c JOIN digital_employee_messages m ON m.conversation_id=c.id
         WHERE c.owner_id=? AND c.agent_id IN (SELECT value FROM json_each(?))
           AND m.created_at >= ? AND m.created_at < ? AND m.created_at <= ?
@@ -707,6 +707,59 @@ export class DigitalEmployeeStore {
     })
   }
 
+  // The web request and reply share a millisecond. Reserve the last fraction
+  // for the reply so all history, export and branch readers see native order.
+  importCodexInputs(
+    id: string,
+    scope: string,
+    cursor: NonNullable<SessionCheck["mirror"]>,
+    settled: NonNullable<SessionState["settled"]>,
+  ) {
+    return this.transaction(() => {
+      const old = this.collaboration(id)
+      if (
+        !old?.enabled ||
+        old.scope !== scope ||
+        this.binding(id) !== scope ||
+        old.revision !== cursor.revision ||
+        old.ack !== cursor.ack ||
+        this.held(id)
+      )
+        return false
+      const reply = this.messageById(settled.replyId)
+      if (
+        !reply ||
+        reply.conversationId !== id ||
+        reply.role !== "assistant" ||
+        reply.desktop ||
+        reply.status === "running"
+      )
+        return false
+      const prefix = "desktop:insert:" + reply.id + ":"
+      const existing = this.db
+        .prepare(
+          "SELECT client_message_id,content FROM digital_employee_messages WHERE conversation_id=? AND client_message_id LIKE ? ORDER BY rowid",
+        )
+        .all(id, prefix + "%")
+      if (existing.length)
+        return (
+          existing.length === settled.inputs.length &&
+          existing.every(
+            (m, i) =>
+              m.client_message_id === prefix + settled.inputs[i]!.key && m.content === settled.inputs[i]!.text,
+          )
+        )
+      if (!settled.inputs.length) return true
+      for (const input of settled.inputs) {
+        const message = this.insertMessage(id, "user", input.text, "complete", prefix + input.key, reply.createdAt)
+        this.insertEvent(id, "message", { ...message, desktop: true }, this.now())
+      }
+      this.db.prepare("UPDATE digital_employee_messages SET created_at=created_at+0.0001 WHERE id=?").run(reply.id)
+      this.changed(id)
+      return true
+    })
+  }
+
   // No prompt dispatch, delivery processing or command parsing for imported text.
   importDesktop(id: string, scope: string, cursor: NonNullable<SessionCheck["mirror"]>, pair: DesktopPair) {
     return this.transaction(() => {
@@ -719,7 +772,11 @@ export class DigitalEmployeeStore {
         const user = role === "user"
         // The HTTP client ID grammar excludes colons. Preserve this origin
         // across snapshots and branches without exposing the receipt.
-        const message = this.insertMessage(id, role, user ? pair.question : pair.answer, "complete", user ? key : key + ":reply", at)
+        if (!user) for (const input of pair.additions ?? []) {
+          const addition=this.insertMessage(id,"user",input.text,"complete",key+":"+input.key,at)
+          this.insertEvent(id,"message",{...addition,desktop:true},at)
+        }
+        const message = this.insertMessage(id, role, user ? pair.question : pair.answer, user ? "complete" : pair.outcome ?? "complete", user ? key : key + ":reply", at)
         this.insertEvent(id, "message", { ...message, desktop: true }, at)
       }
       this.db.prepare("UPDATE digital_employee_sync SET ack=? WHERE conversation_id=?").run(pair.id, id)

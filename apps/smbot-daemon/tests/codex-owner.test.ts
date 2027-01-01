@@ -473,7 +473,10 @@ it("resumes only a bound owner employee through its original writer without enab
     expect(events.filter(x=>x==="thread/queue/add")).toHaveLength(1)
     expect(events).not.toContain("thread/settings/update")
     mode = "collaborate"
-    expect(await t.run(next)).toMatchObject({status:"complete",desktop:true,selection:{model:"m",thought:"low"}})
+    const sync = t.runner.syncSettings({scope:mine.scope,cwd:t.home,preset:"codex",codexOwner:mine.codexOwner,personal,at:0})
+    const resumed = t.run({...next, codexLive:true})
+    await sync
+    expect(await resumed).toMatchObject({status:"complete",desktop:true,selection:{model:"m",thought:"low"}})
     expect(events.filter(x=>x==="thread/queue/add")).toHaveLength(2)
     expect(t.calls().filter(c=>c.method==="session/new")).toHaveLength(1)
   } finally {await t.done()}

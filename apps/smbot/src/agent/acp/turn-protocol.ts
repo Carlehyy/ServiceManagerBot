@@ -25,12 +25,52 @@ export const personalIdentity = z.strictObject({
 })
 const key = { id: z.uuid(), scope: z.string().regex(/^[a-f0-9]{64}$/) }
 const visibleText = z.string().min(1).max(65536).refine(s => !!s.trim() && !s.includes("\0"))
-export const desktopPair = z.strictObject({ id: z.uuid(), question: visibleText, answer: visibleText })
-  .refine(p => Buffer.byteLength(JSON.stringify(p)) <= 192 * 1024)
+const opaque = z.string().regex(/^[a-f0-9]{64}$/)
+const inputs = z
+  .array(z.strictObject({ key: opaque, text: visibleText }))
+  .max(128)
+  .refine(
+    (items) =>
+      new Set(items.map((item) => item.key)).size === items.length &&
+      Buffer.byteLength(JSON.stringify(items)) <= 256 * 1024,
+  )
+export type CodexInputs = z.infer<typeof inputs>
+export const liveTurn = z
+  .strictObject({
+    turn: opaque,
+    replyId: z.uuid().optional(),
+    inputs,
+    pending: inputs.optional(),
+    preview: visibleText.optional(),
+    steer: z.boolean(),
+  })
+  .refine((v) => !!v.replyId || !!v.inputs.length)
+export type LiveTurn = z.infer<typeof liveTurn>
+export const codexSteer = z.strictObject({
+  scope: opaque,
+  turn: opaque,
+  revision: z.uuid(),
+  request: z.string().regex(/^[\w-]{8,100}$/),
+  action: z.enum(["steer", "queue", "remove", "interrupt"]).optional(),
+  item: opaque.optional(),
+  text: visibleText.max(13000).refine((s) => !s.trimStart().startsWith("<send_user_message_question_reply>")),
+  generation: z.int().positive(),
+  agentName: z.string().min(1).max(512),
+})
+export type CodexSteer = z.infer<typeof codexSteer>
+export const desktopPair = z
+  .strictObject({
+    id: z.uuid(),
+    question: visibleText,
+    answer: visibleText,
+    additions: inputs.optional(),
+    outcome: z.enum(["failed", "interrupted"]).optional(),
+  })
+  .refine((p) => Buffer.byteLength(JSON.stringify(p)) <= 192 * 1024)
 export type DesktopPair = z.infer<typeof desktopPair>
 export const sessionCheck = z.strictObject({
   t: z.literal("session.check"), ...key, ...personalIdentity.shape,
-  detail: z.literal(true).optional(),
+  detail: z.literal(true).optional(), live: z.literal(true).optional(),
   mirror: z.strictObject({ revision: z.uuid(), ack: z.uuid().optional() }).optional(),
   preset: z.enum(["codex", "deepseek", "zcode"]), conversationId: z.uuid(), cwd: z.string().min(1).max(4096),
 })
@@ -40,7 +80,14 @@ export const sessionState = z.strictObject({
   state: z.enum(["background", "ready", "desktop", "offline", "changed", "uncertain", "platform", "checking"]),
   reason: z.enum(["running", "approval", "input", "queued", "visible", "writer", "directory", "syncing", "history"]).optional(),
   pair: desktopPair.optional(),
+  live: liveTurn.optional(),
+  settled: z.strictObject({ replyId: z.uuid(), inputs }).optional(),
+
 }).refine(s => {
+  if (s.live && (!(s.state === "desktop" || s.state === "platform") || !["running","input","approval"].includes(s.reason ?? "") ||
+    s.live.steer && s.reason !== "running" || (s.state === "platform") !== !!s.live.replyId)) return false
+  if (s.settled && !s.pair && s.state !== "ready" && s.state !== "desktop") return false
+  if (s.live) return !s.pair
   if (s.reason === "syncing") return s.state === "changed" && !!s.pair
   if (s.pair) return false
   if (s.reason === "directory" || s.reason === "history") return s.state === "changed"
@@ -95,6 +142,7 @@ export const turnCommand = z.discriminatedUnion("t", [
     reportSteps: z.literal(true).optional(),
     // Preserve platform control across turns even before the owner selects a non-default effort.
     syncedSettings: z.literal(true).optional(),
+    codexLive: z.literal(true).optional(),
     platformControls: z.literal(true).optional(),
     thought: z.string().regex(/^[a-zA-Z0-9_.:-]{1,100}$/).optional(),
     model: z.string().max(200).optional(),

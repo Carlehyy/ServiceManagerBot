@@ -278,10 +278,11 @@ export interface DesktopSettingsRequest {
   thought?: string
 }
 
-export type DaemonRpcMethod = "computer" | "refreshTelemetry" | "desktopSettings" | "codexSettings" | "openbot" | "workspace" | "inspect" | "install" | "listDirs" | "agentConfig"
+export type DaemonRpcMethod = "codexSteer" | "computer" | "refreshTelemetry" | "desktopSettings" | "codexSettings" | "openbot" | "workspace" | "inspect" | "install" | "listDirs" | "agentConfig"
 export type DaemonRpcParams = {
   refreshTelemetry: Record<string, never>
   desktopSettings: DesktopSettingsRequest
+  codexSteer: import("./turn-protocol.js").CodexSteer
   codexSettings: CodexSettingsRequest
   openbot: OpenBotRequest
   inspect: Record<string, never>
@@ -294,6 +295,7 @@ export type DaemonRpcParams = {
 export type DaemonRpcResults = {
   refreshTelemetry: Telemetry
   desktopSettings: CodexSettingsResult
+  codexSteer: { state: "accepted" | "unavailable" | "unknown" }
   codexSettings: CodexSettingsResult
   openbot: OpenBotResult
   inspect: DaemonInspectResult
@@ -344,6 +346,7 @@ export interface DaemonHelloFrame {
   sessionControls?: true
   sessionOwnership?: true
   sessionSync?: true
+  codexLive?: true
   desktopSettings?: true
   codexSettings?: true
   turns?: true
@@ -419,6 +422,7 @@ export interface DaemonWelcomeFrame {
   modelChanges?: true
   sessionOwnership?: true
   sessionSync?: true
+  codexLive?: true
   desktopSettings?: true
   codexSettings?: true
   turns?: true

@@ -121,6 +121,7 @@ export class DaemonClient {
   private clockOffset = 0
   private controlEnabled = false
   private sessionSync = false
+  private liveEnabled = false
   private desktopEnabled = false
   private checkModels?: ReturnType<typeof observeModelChanges>
   private settingsEnabled = false
@@ -203,6 +204,8 @@ export class DaemonClient {
       connected: async preset => this.turns?.connected(preset) ?? false,
       desktopSettings: async params => this.desktopEnabled && this.online && this.turns
         ? this.turns.syncDesktop(params) : { state: "unavailable" },
+      codexSteer: async params => this.liveEnabled && this.settingsEnabled && this.online && this.turns
+        ? this.turns.codexLive.steer(params) : {state:"unavailable"},
       codexSettings: async params => this.settingsEnabled && this.online && this.turns
         ? this.turns.syncSettings(params) : { state: "unavailable" },
       pairingIdentity: options.authorization, posix: (options.platform ?? process.platform) !== "win32", runner: options.runner, log: options.log })
@@ -372,7 +375,7 @@ export class DaemonClient {
           ...(this.turns ? { isolatedZcodeProbe: true } : {}),
           ...(this.turns ? { sessionOwnership: true, sessionSync: true } : {}),
           ...(this.turns?.desktopAvailable ? { desktopSettings: true } : {}),
-          ...(this.turns && desktopMode("codex") !== "off" ? { codexSettings: true, personalSettings: true } : {}),
+          ...(this.turns && desktopMode("codex") !== "off" ? { codexSettings: true, personalSettings: true, codexLive:true } : {}),
           ...(this.posixUpdate ? { posixUpdate: true } : {}),
           t: "hello", modelChanges: true,
           ...(this.turns ? {
@@ -551,7 +554,8 @@ export class DaemonClient {
       if (check.success && this.controlEnabled && this.turns && socket) {
         const { id, scope } = check.data
         if ((check.data.detail || check.data.mirror) && !this.sessionSync || check.data.mirror && !check.data.detail) return
-        const detail: Pick<SessionState, "pair" | "reason"> = {}
+        if (check.data.live && (!this.liveEnabled || !check.data.mirror || check.data.preset!=="codex")) return
+        const detail: Pick<SessionState, "pair" | "reason" | "live" | "settled"> = {}
         void this.turns.inspectSession(check.data, detail).then(state => {
           if (state && this.online && this.socket === socket && socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES)
             this.send({ t: "session.state", id, scope, state, ...(check.data.detail ? detail : {}) })
@@ -667,6 +671,7 @@ export class DaemonClient {
     this.checkModels = frame.modelChanges === true ? observeModelChanges() : undefined
     this.controlEnabled = frame.turns === true && frame.sessionOwnership === true
     this.sessionSync = this.controlEnabled && frame.sessionSync === true
+    this.liveEnabled = this.sessionSync && frame.codexLive === true
     this.desktopEnabled = frame.turns === true && frame.desktopSettings === true
     this.settingsEnabled = desktopMode("codex") !== "off" &&
       frame.turns === true && frame.codexSettings === true

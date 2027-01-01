@@ -944,6 +944,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       return reply.code(409).send({error:"请等待原会话连接并完成检查"})
     if (!store.configureSync(c.id,binding,enabled,revision))
       return reply.code(409).send({error:"同步设置已变化，请刷新后重试"})
+    runtime.turns?.refreshOwnership(c)
     return {ok:true}
   })
 
@@ -962,16 +963,20 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
   app.post<{ Params: { id: string } }>("/api/admin/digital-employee/conversations/:id/messages", async (req, reply) => {
     const scope = conversationScope(req, reply, req.params.id)
     if (!scope) return
-    const body = (req.body ?? {}) as { clientMessageId?: unknown; text?: unknown; mode?: unknown; resume?: unknown; replyId?: unknown }
+    const body = (req.body ?? {}) as { clientMessageId?: unknown; text?: unknown; mode?: unknown; resume?: unknown; replyId?: unknown; turn?:unknown; item?:unknown }
     const id = scope.conversation.id
     const mode = body.mode ?? "tail"
-    if (mode !== "tail" && mode !== "first" && mode !== "now") return reply.code(400).send({ error: "发送方式无效" })
+    const native = mode === "steer" || mode === "queue" || mode === "remove"
+    if (mode !== "tail" && mode !== "first" && mode !== "now" && !native) return reply.code(400).send({ error: "发送方式无效" })
+    if (native && ((mode === "remove" ? typeof body.item !== "string" || !/^[a-f0-9]{64}$/.test(body.item) : body.item !== undefined) ||
+        typeof body.turn!=="string" || !/^[a-f0-9]{64}$/.test(body.turn) ||
+        body.resume!==undefined || body.replyId!==undefined)) return reply.code(400).send({error:"补充消息无效"})
     const head = store.queue(id)[0]
     if (body.resume !== undefined && (!head || head.clientMessageId !== body.resume || activeRuns.has(id)))
       return reply.code(409).send({ error: "队列已变化，请刷新查看" })
     if (head && body.resume === head.clientMessageId) Object.assign(body, head)
     const clientMessageId = typeof body.clientMessageId === "string" ? body.clientMessageId : ""
-    const text = typeof body.text === "string" ? body.text.trim() : ""
+    const text = typeof body.text === "string" ? mode === "remove" ? body.text : body.text.trim() : ""
     if (!/^[\w-]{8,100}$/.test(clientMessageId) || !text || text.length > MAX_TEXT || /\u0000/.test(text)) {
       return reply.code(400).send({ ok: false, error: `消息内容无效，文本须为 1 至 ${MAX_TEXT} 字符并提供有效请求 ID` })
     }
@@ -998,6 +1003,30 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     if (scope.conversation.cwd && (scope.agent.ownerId !== scope.who.userId || !store.sameHost(id, scope.agent.host.id)))
       return reply.code(409).send({ error: "助手电脑已更换，请新建会话" })
     const active = activeRuns.get(id)
+    if (native) {
+      if (scope.agent.ownerId !== scope.who.userId || !runtime.turns || scope.agent.profile?.preset !== "codex")
+        return reply.code(404).send({ error: NO_CONVERSATION })
+      const result = await runtime.turns.steer(
+        scope.conversation,
+        body.turn as string,
+        clientMessageId,
+        text,
+        mode,
+        body.item as string | undefined,
+      )
+      if (result !== "accepted")
+        return reply
+          .code(409)
+          .send({
+            error:
+              result === "unknown"
+                ? "提交结果待确认，请先核对原会话，避免重复发送"
+                : "当前任务或队列已变化，请核对原会话后重试",
+          })
+      const latest = conversationScope(req, reply, id)
+      if (!latest) return
+      return { queue: store.queue(id), conversation: latest.conversation }
+    }
     if (mode === "now" && body.replyId !== undefined && body.replyId !== active?.replyId)
       return reply.code(409).send({ error: "该轮回复已结束，请确认当前会话后重试" })
     if (active) {
@@ -1229,6 +1258,26 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
     const replyId = (req.body as { replyId?: unknown } | null)?.replyId
     if (replyId !== undefined && activeRuns.get(scope.conversation.id)?.replyId !== replyId)
       return reply.code(409).send({ error: "该轮回复已结束，当前任务未被中断" })
+    const turn = (req.body as { turn?: unknown } | null)?.turn
+    if (turn !== undefined) {
+      if (
+        typeof turn !== "string" ||
+        !/^[a-f0-9]{64}$/.test(turn) ||
+        !scope.usable ||
+        scope.agent.ownerId !== scope.who.userId ||
+        scope.agent.profile?.preset !== "codex" ||
+        !runtime.turns ||
+        scope.conversation.archived ||
+        hostOffline(scope.agent)
+      )
+        return reply.code(409).send({ error: "当前任务无法中断，请核对原会话" })
+      const outcome = await runtime.turns.steer(scope.conversation, turn, randomUUID(), "interrupt", "interrupt")
+      if (outcome !== "accepted")
+        return reply
+          .code(409)
+          .send({ error: outcome === "unknown" ? "停止结果待确认，请核对原会话" : "该轮回复已结束或暂时无法中断" })
+      return reply.code(202).send({ ok: true, stopping: true })
+    }
     if (await stopRun(scope.conversation.id))
       return reply.code(202).send({ ok: true, stopping: true })
     if (activeRuns.has(scope.conversation.id)) return { ok: true }

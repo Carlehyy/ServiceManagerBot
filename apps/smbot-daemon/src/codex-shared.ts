@@ -11,6 +11,7 @@ export async function sharedCodexClient(socket: string): Promise<DesktopClient> 
     createConnection: () => createConnection(socket),
     handshakeTimeout: 3000, maxPayload: 4 * ACP_MAX_FRAME_BYTES, perMessageDeflate: false,
   })
+  let notify: Parameters<NonNullable<DesktopClient["listen"]>>[0] | undefined
   let id = 0
   let pending: { resolve: (value: unknown) => void; reject: () => void } | undefined
   function disconnected() {
@@ -29,7 +30,11 @@ export async function sharedCodexClient(socket: string): Promise<DesktopClient> 
   ws.on("message", data => {
     try {
       const msg = JSON.parse(data.toString())
-      if (msg.method || !pending || msg.id !== id) return
+      if (msg.method) {
+        if (typeof msg.method === "string" && msg.id === undefined) notify?.(msg.method,msg.params)
+        return
+      }
+      if (!pending || msg.id !== id) return
       if (msg.error || !("result" in msg)) pending.reject()
       else pending.resolve(msg.result)
       pending = undefined
@@ -50,6 +55,6 @@ export async function sharedCodexClient(socket: string): Promise<DesktopClient> 
     })
     await call("initialize", { clientInfo: { name: "smbot", version: "1" }, capabilities: { experimentalApi: true } })
     ws.send(JSON.stringify({ method: "initialized" }))
-    return { shared: true, call, close }
+    return { shared: true, call, close, listen(handler) { notify = handler } }
   } catch (error) { close(); throw error }
 }

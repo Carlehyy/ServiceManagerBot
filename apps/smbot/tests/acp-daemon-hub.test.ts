@@ -1545,3 +1545,49 @@ it("正文必须匹配当前连接的单次授权请求，历史回执与空闲�
     c.close()
   } finally {await h.close()}
 })
+
+it("Codex 实时正文只能由匹配的机主同步游标读取，审批状态禁止追加", async () => {
+  const h = await startHub()
+  try {
+    const { daemon, nodeId, token } = await pairDaemon(h)
+    const c = raw(h.url, `Bearer ${token}`)
+    await c.opened
+    send(c.ws, {
+      ...fakeHello(),
+      turns: true,
+      sessionOwnership: true,
+      sessionSync: true,
+      codexLive: true,
+      codexSettings: true,
+      personalSettings: true,
+    })
+    expect(await waitFrame(c, (f) => f.t === "welcome")).toMatchObject({ codexLive: true })
+    await daemon.waitClosed()
+    const mirror = { revision: randomUUID() }
+    const q = {
+      conversationId: randomUUID(),
+      ownerId: 101,
+      agentId: "agent",
+      hostId: "host",
+      preset: "codex" as const,
+      cwd: "/workspace",
+      scope: "a".repeat(64),
+    }
+    h.hub.sessionOwnership(nodeId, { ...q, mirror })
+    const req = await waitFrame(c, (f) => f.t === "session.check")
+    expect(req.live).toBe(true)
+    const live = { turn: "e".repeat(64), steer: true, inputs: [{ key: "d".repeat(64), text: "private" }] }
+    const response = { t: "session.state", scope: q.scope, id: req.id, state: "desktop", live }
+    send(c.ws, { ...response, reason: "approval" })
+    send(c.ws, { ...response, reason: "running" })
+    await waitUntil(() => h.hub.sessionDetail(nodeId, q.scope, mirror)?.reason === "running")
+    expect(h.hub.sessionDetail(nodeId, q.scope, mirror)?.live).toEqual(live)
+    expect(h.hub.sessionDetail(nodeId, q.scope)?.live).toBeUndefined()
+    expect(h.hub.sessionDetail(nodeId, q.scope, { ...mirror, ack: randomUUID() })?.live).toBeUndefined()
+    h.hub.sessionOwnership(nodeId, q)
+    expect(h.hub.sessionDetail(nodeId, q.scope, mirror)).toBeUndefined()
+    c.close()
+  } finally {
+    await h.close()
+  }
+})

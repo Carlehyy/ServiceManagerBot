@@ -43,6 +43,7 @@ export interface RpcDispatchOptions {
   refreshTelemetry?: () => DaemonRpcResults["refreshTelemetry"]
   connected?: (preset: string) => Promise<boolean>
   desktopSettings?: DaemonRpcEntry<"desktopSettings">["handle"]
+  codexSteer?: DaemonRpcEntry<"codexSteer">["handle"]
   codexSettings?: DaemonRpcEntry<"codexSettings">["handle"]
   pairingIdentity?: string
   posix?: boolean
@@ -110,6 +111,10 @@ export function createRpcDispatch(options: RpcDispatchOptions): DaemonRpcDispatc
     desktopSettings: {
       timeoutMs: 5000,
       handle: options.desktopSettings ?? (async () => ({ state: "unavailable" })),
+    },
+    codexSteer: {
+      timeoutMs: 8000,
+      handle: options.codexSteer ?? (async () => ({ state: "unavailable" })),
     },
     codexSettings: {
       timeoutMs: 10000,

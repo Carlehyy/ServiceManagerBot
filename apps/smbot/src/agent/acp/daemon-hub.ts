@@ -140,7 +140,7 @@ interface Session {
   device?: DeviceSession
   generation: number
   controls?: Map<string, { id?: string; requested: number; received?: number; state?: SessionState["state"]
-    mirror?: SessionCheck["mirror"]; reason?: SessionState["reason"]; since?: number }>
+    watch?: boolean; live?: SessionState["live"]; mirror?: SessionCheck["mirror"]; reason?: SessionState["reason"]; since?: number }>
   modelChanges?: Record<string, number>
   connectedAt: number
   lastSeenAt: number
@@ -197,6 +197,8 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
       ...(frame.modelChanges === true ? { modelChanges: true } : {}),
       ...(frame.taskPriority === true ? { taskPriority: true } : {}),
       ...(frame.turns === true && frame.sessionOwnership === true ? { sessionOwnership: true, ...(frame.sessionSync === true ? {sessionSync: true} : {}) } : {}),
+      ...(frame.codexLive === true && frame.sessionSync === true && frame.sessionOwnership === true &&
+        frame.turns === true && frame.codexSettings === true && frame.personalSettings === true ? {codexLive:true} : {}),
       ...(frame.turns === true && frame.codexSettings === true && frame.personalSettings === true ? { personalSettings: true } : {}),
       ...(frame.turns === true && frame.codexSettings === true ? { codexSettings: true } : {}),
       ...(frame.sessionGuards === true && frame.isolatedZcodeProbe === true ? { isolatedZcodeProbe: true } : {}),
@@ -415,13 +417,15 @@ export class DaemonHub {
   }
 
   onSessionReady?: (nodeId: string, scope: string, cursor: NonNullable<SessionCheck["mirror"]>, requested: number) => void
+  onCodexInputs?: (nodeId:string,scope:string,cursor:NonNullable<SessionCheck["mirror"]>,settled:NonNullable<SessionState["settled"]>)=>boolean
   onDesktopPair?: (nodeId: string, scope: string, cursor: NonNullable<SessionCheck["mirror"]>, pair: NonNullable<SessionState["pair"]>) => void
   forgetOwnership(nodeId: string, scope: string) {
     this.sessions.get(nodeId)?.controls?.delete(scope)
   }
-  sessionDetail(nodeId: string, scope: string) {
+  sessionDetail(nodeId: string, scope: string, cursor?:SessionCheck["mirror"]) {
     const item = this.sessions.get(nodeId)?.controls?.get(scope)
-    if (item?.received !== undefined && this.now() - item.received < 6000) return { reason: item.reason, since: item.since }
+    if (item?.received !== undefined && this.now() - item.received < 6000) return { reason: item.reason, since: item.since,
+      ...(item.watch && cursor && item.mirror?.revision===cursor.revision && item.mirror.ack===cursor.ack && item.live ? {live:item.live} : {}) }
   }
   onCodexChange?: (nodeId: string, scope: string) => void
   onTurn?: (nodeId: string, frame: TurnState) => void
@@ -450,16 +454,17 @@ export class DaemonHub {
     const now = this.now()
     for (const [scope, item] of controls) if (now - item.requested > 12000) controls.delete(scope)
     if (!session.hello.sessionSync && query.mirror) return
+    const watch = !!(query.mirror && query.preset==="codex" && session.hello.codexLive)
     let old = controls.get(query.scope)
     if (old && (old.mirror?.revision !== query.mirror?.revision || old.mirror?.ack !== query.mirror?.ack)) {
       controls.delete(query.scope)
       old = undefined
     }
-    if ((!old || now - old.requested >= (old.id ? 5000 : 1500)) && (old || controls.size < 64) &&
+    if ((!old || now - old.requested >= (old.id ? 5000 : watch ? old.state === "ready" ? 750 : 350 : 1500)) && (old || controls.size < 64) &&
         session.ws.bufferedAmount < DAEMON_MAX_FRAME_BYTES) {
       const id = randomUUID()
-      controls.set(query.scope, { ...old, id, requested: now, mirror: query.mirror })
-      sendFrame(session, { ...query, ...(session.hello.sessionSync ? {detail:true} : {}), id, t: "session.check" })
+      controls.set(query.scope, { ...old, id, requested: now, mirror: query.mirror, watch })
+      sendFrame(session, { ...query, live: watch ? true : undefined, ...(session.hello.sessionSync ? {detail:true} : {}), id, t: "session.check" })
     }
     return old?.received !== undefined && now - old.received < 6000 ? old.state : "checking"
   }
@@ -989,7 +994,7 @@ export class DaemonHub {
     this.sessions.set(nodeId, session)
     if (!sendFrame(session, {
       t: "welcome",
-      ...(parsed.hello.sessionOwnership ? { sessionOwnership: true, sessionSync: parsed.hello.sessionSync } : {}),
+      ...(parsed.hello.sessionOwnership ? { sessionOwnership: true, sessionSync: parsed.hello.sessionSync, codexLive:parsed.hello.codexLive } : {}),
       ...(parsed.hello.desktopSettings ? { desktopSettings: true } : {}),
       ...(parsed.hello.codexSettings ? { codexSettings: true } : {}),
       ...(parsed.hello.turns ? { turns: true } : {}),
@@ -1154,9 +1159,17 @@ export class DaemonHub {
       const item = session.controls?.get(result.data.scope)
       const now = this.now()
       if (item && item.id === result.data.id && now - item.requested < 5000) {
-        const { scope, state, reason, pair } = result.data
+        const { scope, state, reason, pair, live, settled } = result.data
         if ((reason || pair) && !session.hello.sessionSync || pair && !item.mirror) return
+        if ((live || settled || pair?.additions || pair?.outcome) && (!item.watch || !item.mirror)) return
         item.id = undefined
+        item.live = live
+        if (settled && item.mirror) {
+          // Do not dispatch the next turn until the preceding additions commit.
+          item.state="checking"
+          try { if (!this.onCodexInputs?.(session.nodeId,scope,item.mirror,settled)) return }
+          catch { return }
+        }
         if (item.state !== state || item.reason !== reason || item.received === undefined || now - item.received >= 6000)
           item.since = now
         item.state = state

@@ -3418,10 +3418,12 @@ it.each(["codex","zcode","deepseek"] as const)("%s 只允许机主有条件地�
   const hub = {
     onSessionReady:undefined as import("../src/agent/acp/daemon-hub.js").DaemonHub["onSessionReady"],
     onDesktopPair:undefined as import("../src/agent/acp/daemon-hub.js").DaemonHub["onDesktopPair"],
-    sessionOwnership:vi.fn(()=>"desktop"),sessionDetail:()=>({reason:"running"}),forgetOwnership:vi.fn(),
+    rpc:vi.fn(async()=>({state:"accepted"})),
+    sessionOwnership:vi.fn(()=>"desktop"),sessionDetail:()=>({reason:"running",
+      ...(preset==="codex" ? {live:{turn:"a".repeat(64),steer:true,inputs:[{text:"hello",key:"b".repeat(64)}]}} : {})}),forgetOwnership:vi.fn(),
     nodeStatus:()=>({online:true,hello:{turns:true,ownerTurns:true,employeeTurns:true,employeeChecks:true,
       activityTurns:true,commandMonitoring:true,turnControl:true,turnRecovery:true,sessionOwnership:true,
-      sessionSync:true,personalSettings:true,codexSettings:true,desktopSettings:true,sessionGuards:true,
+      codexLive:preset==="codex",sessionSync:true,personalSettings:true,codexSettings:true,desktopSettings:true,sessionGuards:true,
       isolatedSelection:true,sessionControls:true}}),
     sendTurn:(_:string,cmd:unknown)=>{ sent.push(cmd);return true },
   }
@@ -3443,6 +3445,13 @@ it.each(["codex","zcode","deepseek"] as const)("%s 只允许机主有条件地�
     hub.onDesktopPair!("other",scope,cursor,pair)
     hub.onDesktopPair!(hostId,scope,{revision:crypto.randomUUID()},pair)
     expect(s.store.messages(c.id)).toHaveLength(0)
+    const supplement={mode:"steer",turn:"a".repeat(64),text:"continue",clientMessageId:"live-more"}
+    expect((await s.post(url+"/messages",{...supplement,turn:"b".repeat(64)})).statusCode).not.toBe(200)
+    expect(hub.rpc).not.toHaveBeenCalled()
+    expect((await s.post(url+"/messages",supplement)).statusCode).toBe(preset==="codex" ? 200 : 404)
+    if (preset==="codex") expect(hub.rpc).toHaveBeenCalledWith(hostId,"codexSteer",
+      expect.objectContaining({...cursor,scope,turn:supplement.turn,request:supplement.clientMessageId}),expect.any(Number))
+    expect(s.store.messages(c.id)).toHaveLength(0)
     const ask={text:"wait",clientMessageId:"queued-sync"}
     expect((await s.post(url+"/messages",{...ask,mode:"now"})).statusCode).toBe(409)
     for (const r of await Promise.all([s.post(url+"/messages",ask),s.post(url+"/messages",ask)]))
@@ -3458,6 +3467,8 @@ it.each(["codex","zcode","deepseek"] as const)("%s 只允许机主有条件地�
     expect(s.store.messages(c.id).map(m=>m.content)).toEqual(["/compact","text only"])
     expect((await s.post(configure,{...cursor,enabled:false})).statusCode).toBe(200)
     expect(s.store.handoffs()).toHaveLength(0)
+    expect((await s.post(url+"/messages",supplement)).statusCode).not.toBe(200)
+    expect(hub.rpc).toHaveBeenCalledTimes(preset==="codex" ? 1 : 0)
     expect(s.store.queue(c.id)).toEqual([ask])
     expect(sent).toEqual([])
   } finally {await s.close()}
