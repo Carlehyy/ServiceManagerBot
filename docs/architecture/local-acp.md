@@ -145,7 +145,7 @@ Claude、OpenCode、CodeAgent 2.x、Pi、oh-my-pi、Hermes 以及其他自定义
 - ZCode 需要 Node.js 22+ 和 `npm install -g zcode-acp-server`；桌面端只补充 `ZCODE_BIN`，不是 npm 适配包的替代。
 - CodeAgent 3.x 必须经安装程序安装；直接运行时自动补 `CLI_INSTALL_DIR` 及存在的 `custom\cert.pem` 证书变量，不运行 `codeagent.bat`。
 - DeepSeek 需要桌面端和 `@openma/deepseek-harness-acp`；适配包可单独 `npm install -g @openma/deepseek-harness-acp`，也可由 `zcode-acp-server` 的嵌套依赖提供。
-- Codex 需要 Node.js 22+。Windows 可一键安装 [Codex ACP](https://github.com/agentclientprotocol/codex-acp)，macOS 和 Linux 执行 `npm install -g @agentclientprotocol/codex-acp`，通过 PATH 或 `SMBOT_ACP_CODEX` 指定适配器。用运行 Daemon 的系统账号执行 `codex-acp cli login`。平台不读取 Codex 认证文件。
+- Codex 需要 Node.js 22+。Windows 可一键安装 [Codex ACP](https://github.com/agentclientprotocol/codex-acp)，macOS 和 Linux 执行 `npm install -g @agentclientprotocol/codex-acp@2.18.0`，通过 PATH 或 `SMBOT_ACP_CODEX` 指定适配器。用运行 Daemon 的系统账号执行 `codex-acp cli login`。平台不读取 Codex 认证文件。
 
 Mac 版 Daemon 0.17.0 起，ZCode 和 DeepSeek Harness 可以直接使用桌面端。构建时按 `apps/smbot-daemon/mac-adapters/package-lock.json` 锁定两个适配器及其依赖，包含 Mac 的 arm64 和 x64 原生模块，禁用安装脚本。检测和启动共用定位逻辑，优先保留显式适配器和 PATH。没有外部入口及自定义后端路径时，依次查找 `/Applications`、`~/Applications`。ZCode 检查桌面可执行程序和 `Resources/glm/zcode.cjs`，DeepSeek Harness 检查桌面可执行程序和 `Resources/app.asar`。首次启动时展开到进程私有临时目录，退出时清理。用各自桌面端的 Electron 执行适配器，分别指定 `ZCODE_BIN` 或 `--dsh-path`。检测不启动桌面端，不检查模型认证。
 
@@ -540,6 +540,14 @@ Daemon 0.31.0 在 hello 声明 `turns`、`ownerTurns`、`employeeTurns` 和 `emp
 本人手动保存外部交付文件时，平台只对 macOS 主机的绝对路径 `/tmp/` 前缀使用 `/private/tmp/` 发起分块读取。原卡片和数据库保留原始路径，旧记录可以重试。Daemon 仍从卷根逐级检查路径，拒绝中间目录和文件上的符号链接。Linux、Windows 以及工作目录内的相对路径沿用原规则。
 
 其他调用仍按原规则执行。机器人在握手时不声明文件和终端能力，不替 Agent 放行文件、终端或权限请求。但 Agent 仍是目标机账号下的操作系统进程，其实际文件、命令和网络权限由该账号及 Agent 自身决定。应使用专用低权限 Windows 账号、专用工作目录，不能把协议拒绝当作系统隔离。
+
+#### Codex ACP 2.18.0 与 Daemon 0.43.0
+
+macOS 包内置固定版本的适配器，Windows 一键安装使用同一版本。已经设置的 `SMBOT_ACP_CODEX` 和 PATH 中的可执行文件优先级不变。外置适配器需要在原安装位置单独升级并用 `codex-acp --version` 核实。更换适配器不迁移用户会话，也不自动解除历史不明的提交保护。
+
+通过 ACP 执行 `/compact` 时，必须在同一会话和本轮收到原生压缩工具的启动与同编号完成事件，且轮次正常结束。没有正文时补充完成提示。压缩和正常返回正文的 `/status` 不增加原生用户输入摘要，下一轮仍要核对历史。桌面端若返回空的轮次摘要，只有在完整记录中核实同一轮仅含成功的压缩操作，才能跳过该轮的输入核对。断线、真实编辑和无法确认的结果仍走原保护流程。
+
+Codex 异步表单支持一次展示一张、最多等候七张。每张最多十道题，自定义回答与对应单选合计一道。题干限 2,000 个字符，原生异步单选的选项限 512 个字符，整张 schema 仍限 16 KiB。保密字段不进入普通表单。用户可以只回答部分问题，至少要有一项有效内容，也可以拒答或取消该表单。更早收到终稿或撤回时保留未答题干，用户可手动发新消息补充。仅在请求编号匹配后确认提交，适配器没有提供模型已读回执。已明确投递失败的回答不会自动重发，多份回答无法定位具体失败项时提示核实。
 
 ### 8.5 环境与凭据不透传，也不采集 Cookie
 

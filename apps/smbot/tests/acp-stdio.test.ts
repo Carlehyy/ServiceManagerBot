@@ -279,6 +279,95 @@ describe("ACP stdio：elicitation 表单往返", () => {
     return { conn, written, deliver: (message) => sendFrame(message) }
   }
 
+  it("Codex 异步问题逐张显示，按编号撤回，拒绝过期答复与空答", async () => {
+    const { conn, written, deliver } = memoryAgent("codex")
+    conn.enableFormElicitation()
+    await conn.initialize(NEVER)
+    const sessionId = await conn.newSession(NEVER)
+    expect(written[0]).toMatchObject({ params: { clientCapabilities: { session: { notices: {} } } } })
+    const seen: Array<number | string> = [], closed = vi.fn(), dropped = vi.fn()
+    const done = conn.prompt(sessionId, "问", NEVER, {
+      onElicitation: q => seen.push(q.id), onFormClosed: closed, onDroppedAnswer: dropped,
+    })
+    const prompt = written.at(-1)!.id
+    const ask = (id: number) => deliver({ id, method: "elicitation/create", params: {
+      mode: "form", sessionId, message: "请选择", _meta: { codex: { delivery: "async" } },
+      requestedSchema: { properties: { question_0: { type: "string", title: "问题" + id } } },
+    } })
+    const cancel = (requestId: number) => deliver({ method: "$/cancel_request", params: { requestId } })
+    ask(0); ask(1); ask(2); ask(3)
+    expect(seen).toEqual([0])
+    expect(conn.answerElicitation(0, { action: "accept", content: {} })).toBe("invalid")
+    cancel(4); cancel(1); cancel(0)
+    await Promise.resolve()
+    expect(seen).toEqual([0, 2])
+    expect(conn.answerElicitation(0, { action: "cancel" })).toBe("unknown")
+    expect(conn.answerElicitation(2, { action: "decline" })).toBe("ok")
+    await Promise.resolve()
+    expect(seen).toEqual([0, 2, 3])
+    expect(conn.answerElicitation(3, { action: "cancel" })).toBe("ok")
+    expect(written.slice(-2)).toMatchObject([{ id: 2, result: { action: "decline" } }, { id: 3, result: { action: "cancel" } }])
+    for (const sid of ["other", sessionId]) deliver({ method: "session/update", params: {
+      sessionId: sid, update: { sessionUpdate: "notice", title: "Answer not sent", severity: "warning" },
+    } })
+    expect(dropped).toHaveBeenCalledTimes(1)
+    for (let i = 5; i <= 13; i++) ask(i)
+    expect(closed).toHaveBeenCalledWith({ kind: "capacity", id: 13 })
+    deliver({ id: prompt, result: { stopReason: "end_turn" } })
+    await done
+    expect(closed).toHaveBeenCalledWith({ kind: "expired", id: 12, questions: ["问题12"] })
+    expect(conn.answerElicitation(5, { action: "cancel" })).toBe("unknown")
+  })
+
+  it("按逻辑题数校验成对字段，独立处理提示、选项、超限和保密标记", async () => {
+    const { conn, written, deliver } = memoryAgent("codex")
+    conn.enableFormElicitation()
+    await conn.initialize(NEVER)
+    const sessionId = await conn.newSession(NEVER)
+    const forms: AcpElicitationRequest[] = [], closed = vi.fn()
+    const done = conn.prompt(sessionId, "问", NEVER, { onElicitation: q => forms.push(q), onFormClosed: closed })
+    const prompt = written.at(-1)!.id
+    const choices = (count: number, size: number, secret = false) => Object.fromEntries(Array.from({ length: count }, (_, i) => {
+      const name = "question_" + i
+      const option = "选".repeat(size)
+      return [
+        [name, { type: "string", title: i ? "问题" : "问".repeat(1996), oneOf: [{ const: option, title: option }],
+          _meta: { codex: { isSecret: secret } } }],
+        [name + "_note", { type: "string", _meta: { codex: { questionId: name, role: "user_note" } } }],
+      ]
+    }).flat())
+    const ask = (id: number, properties: unknown) => deliver({ id, method: "elicitation/create", params: {
+      mode: "form", sessionId, message: "问".repeat(1996) + " (+5 more)", _meta: { codex: { delivery: "async" } },
+      requestedSchema: { properties },
+    } })
+    ask(10, choices(1, 4, true))
+    ask(11, choices(11, 4))
+    ask(12, choices(1, 513))
+    ask(13, choices(6, 201))
+    expect(closed.mock.calls.map(([note]) => note)).toEqual([
+      { id: 10, kind: "secret" }, { id: 11, kind: "limits" }, { id: 12, kind: "limits" },
+    ])
+    expect(forms).toHaveLength(1)
+    expect(forms[0]?.fields).toHaveLength(12)
+    expect(forms[0]?.message).toHaveLength(1996)
+    expect(conn.answerElicitation(13, { action: "accept", content: { question_5_note: "周三" } })).toBe("ok")
+    deliver({ id: prompt, result: { stopReason: "end_turn" } })
+    await done
+  })
+
+  it.each([
+    [-32003, "unknown", "acp_codex_quota"], [-32603, "contextWindowExceeded", "acp_codex_context"],
+    [-32603, "serverOverloaded", "acp_codex_busy"], [-32603, "rateLimitExceeded", "acp_codex_rate"],
+    [-32603, "unknown", "acp_agent_error"],
+  ] as const)("Codex 错误仅识别已知码 %i 和已知字段 %s", async (code, codexErrorInfo, expected) => {
+    const { conn, written, deliver } = memoryAgent("codex")
+    await conn.initialize(NEVER)
+    const sessionId = await conn.newSession(NEVER)
+    const done = conn.prompt(sessionId, "问", NEVER)
+    deliver({ id: written.at(-1)!.id, error: { code, data: { codexErrorInfo }, message: "private details" } })
+    await expect(done).rejects.toMatchObject({ code: expected })
+  })
+
   it.each([
     ["codex", 206, 4, true],
     ["codex", 2000, 4, true],

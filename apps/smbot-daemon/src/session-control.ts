@@ -208,7 +208,7 @@ export class SessionControl {
     })
   }
 
-  confirm(scope: string, native: string, id: string, head: SessionHead, save: () => boolean) {
+  confirm(scope: string, native: string, id: string, head: SessionHead | null, save: () => boolean) {
     this.transaction(() => {
       const current = this.db
         .prepare(
@@ -217,8 +217,10 @@ export class SessionControl {
         )
         .get(scope, native, id)
       if (!current) throw changed()
+      if (head === null && this.db.prepare("SELECT 1 FROM desktop_proofs WHERE scope=?").get(scope)) throw changed()
       if (!save()) return
-      this.writeHead(scope, native, head)
+      if (head === null) this.db.prepare("DELETE FROM desktop_heads WHERE scope=?").run(scope)
+      else this.writeHead(scope, native, head)
     })
   }
 

@@ -154,6 +154,7 @@ const page = z.object({ nextCursor: z.string().nullish(), data: z.array(z.object
 export async function desktopHistory(client: DesktopClient, threadId: string, previous: SessionHead, signal?: AbortSignal, requestId?: string, mirror = false) {
   const seen = new Set<string>()
   const summaries: CodexSummary[] = []
+  const compactions = new Set<string>()
   const history: Parameters<typeof following>[1] = []
   let bytes = 0
   let cursor: string | undefined
@@ -164,12 +165,25 @@ export async function desktopHistory(client: DesktopClient, threadId: string, pr
       threadId, limit: 64, itemsView: "summary", deferImages: true, ...(cursor ? { cursor } : {}),
     }))
     if (!data.length || data.length > 64) throw changed()
-    for (const turn of data) {
+    // Summary pages hide contextCompaction. Only skip an empty turn if the
+    // same native turn consists solely of a successfully completed compact.
+    const full = data.some(t => !t.items.length) ? page.parse(await client.call("thread/turns/list", {
+      threadId, limit: 64, itemsView: "full", deferImages: true, ...(cursor ? { cursor } : {}),
+    })).data : undefined
+    for (const [offset, turn] of data.entries()) {
       if (!turn.id || seen.has(turn.id)) throw changed()
       seen.add(turn.id)
       if (requestId && turn.items.some(i => i.type === "userMessage" && i.clientId === requestId)) throw uncertain()
+      if (turn.status !== "completed" || turn.error != null) throw changed()
+      latest ??= turn.id
+      const detail = turn.items.length ? turn : full?.[offset]
+      if (detail?.id === turn.id && detail.status === "completed" && detail.error == null &&
+          detail.items.length === 1 && detail.items[0]?.type === "contextCompaction") {
+        compactions.add(turn.id)
+        continue
+      }
       const user = codexInput(turn.items)
-      if (!user || turn.status !== "completed" || turn.error != null) throw changed()
+      if (!user) throw changed()
       const { text } = user
       const digest = digestText(text)
       if (mirror) {
@@ -179,15 +193,15 @@ export async function desktopHistory(client: DesktopClient, threadId: string, pr
         if (bytes > 8*1024*1024) throw changed()
         history.push({question:text,answer,client:user.client})
       }
-      if (!mirror && !latest && (previous.digest !== digest || previous.client && user.client !== previous.client)) throw changed()
-      latest ??= turn.id
+      if (!mirror && !summaries.length && (previous.digest !== digest || previous.client && user.client !== previous.client)) throw changed()
       summaries.push({ turn: turn.id, id: user.id, client: user.client, digest })
     }
     if (!nextCursor) {
+      if (!summaries.length) throw changed()
       const chain = summaries.reverse().reduce((prefix, item) => appendUserDigest(prefix, item.digest), "")
       if (mirror) return { latest, chain, summaries, delta: following(previous,history.reverse()) }
       if (previous.event || previous.chain && chain !== previous.chain) throw changed()
-      return { latest, chain, summaries }
+      return { latest, chain, summaries, compactions }
     }
     cursor = nextCursor
   }
@@ -207,8 +221,8 @@ export async function verifyCodexReplay(
     if (thread.id !== threadId || thread.cwd !== cwd || thread.path?.includes("/archived_sessions/") ||
         (thread.status?.type !== "idle" && thread.status?.type !== "notLoaded")) throw changed()
     queue.parse(await client.call("thread/queue/list", { threadId, limit: 1 }))
-    const { summaries } = await desktopHistory(client, threadId, previous, signal)
-    await verifyQuestionHistory(client, threadId, summaries, signal, replay)
+    const { summaries, compactions } = await desktopHistory(client, threadId, previous, signal)
+    await verifyQuestionHistory(client, threadId, summaries, signal, replay, compactions)
   } finally { client.close() }
 }
 

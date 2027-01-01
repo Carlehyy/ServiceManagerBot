@@ -38,7 +38,7 @@ type PromptScript = (context: {
   sessionId: string
   text: string
   signal: AbortSignal
-  ask: (request: { id: number | string; message: string; fields: AcpElicitationField[] }) => void
+  ask: (request: { id: number | string; message: string; fields: AcpElicitationField[]; codexAsync?: true }) => void
   /** 模拟 agent 陆续输出正文：参数是到目前为止的完整正文。 */
   emitText: (text: string) => void
 }) => Promise<{ text: string; stopReason: string }>
@@ -62,7 +62,7 @@ class FakeConnection {
     return this.script({
       sessionId, text, signal,
       emitText: partial => options?.onText?.(partial),
-      ask: request => options?.onElicitation?.({ id: request.id, sessionId, message: request.message, fields: request.fields }),
+      ask: request => options?.onElicitation?.({ ...request, sessionId }),
     })
   }
   answerElicitation(id: number | string, answer: AcpElicitationAnswer, sessionId?: string): "ok" | "unknown" | "invalid" {
@@ -869,6 +869,37 @@ describe("数字员工路由：发送与事件", () => {
 })
 
 describe("数字员工路由：ASK 回答", () => {
+  it("Codex 异步表拒绝空答和占位，允许部分补答，投递失败可复核", async () => {
+    const connection = new FakeConnection()
+    let release!: () => void
+    connection.script = async ({ ask }) => {
+      ask({ id: 42, codexAsync: true, message: "请选择", fields: [
+        { name: "question_0", type: "string", required: false,
+          options: ["周六", "None of the above"].map(value => ({ value, title: value })) },
+        { name: "question_0_note", type: "string", required: false },
+        { name: "question_1", type: "string", required: false },
+      ] })
+      await new Promise<void>(resolve => { release = resolve })
+      return { text: "结束", stopReason: "end_turn" }
+    }
+    const f = await start({ connection })
+    try {
+      const id = await f.createConversation()
+      const url = CONVERSATIONS + "/" + id
+      await f.post(url + "/messages", { clientMessageId: "async-qa-date", text: "日期" })
+      await vi.waitFor(() => expect(f.store.pendingAsks(id)).toHaveLength(1))
+      const ask = f.store.pendingAsks(id)[0]!
+      const post = (answers: string[][]) => f.post(url + "/asks/" + ask.id + "/answer", { answers })
+      for (const empty of [[[], [], []], [["None of the above"], ["  "], []], [[], [], ["user_note: "]]])
+        expect((await post(empty)).statusCode).toBe(400)
+      expect(connection.answers).toHaveLength(0)
+      expect((await post([[], ["周三"], []])).statusCode).toBe(200)
+      expect(f.store.getAsk(ask.id, id)?.status).toBe("submitted")
+      f.store.droppedAnswer(id, ask.messageId)
+      expect(f.store.getAsk(ask.id, id)).toMatchObject({ status: "failed", answers: [[], ["周三"], []] })
+    } finally { release?.(); await f.close() }
+  })
+
   /** 开一轮运行并让助手提出两个数值问题，返回提交回答的函数。 */
   async function askNumbers(connection: FakeConnection) {
     let asked!: () => void
@@ -2498,6 +2529,31 @@ it("100 台电脑同时恢复，只接收原节点与会话的结果，重复投
       200,
     )
     expect(sent.get("host-1")?.t).toBe("turn.answer")
+    const asyncForm = (id: number) => ({ id, codexAsync: true as const, message: "提问",
+      fields: [{ name: "question_0", type: "string" as const, required: false }] })
+    for (const i of [5, 6, 7, 8, 9]) {
+      push(i, { seq: 1, status: "running", text: "", ask: asyncForm(0) })
+      const cid = ids[i]!
+      const pending = server.store.pendingAsks(cid)[0]!
+      const url = CONVERSATIONS + "/" + cid + "/asks/" + pending.id + "/answer"
+      if (i === 5) {
+        push(i, { seq: 2, status: "running", text: "", ask: asyncForm(1),
+          formNotes: [{ id: 0, kind: "expired" }] })
+        expect((await server.post(url, { answers: [["late"]] })).statusCode).toBe(409)
+        expect(server.store.pendingAsks(cid).map(a => a.requestId)).toEqual([1])
+        push(i)
+        expect(server.store.asks(cid).map(a => a.status).sort()).toEqual(["cancelled", "expired"])
+        continue
+      }
+      const action = i === 6 ? "decline" : i === 7 ? "cancel" : undefined
+      expect((await server.post(url, { action, answers: [["ok"]] })).statusCode).toBe(200)
+      expect(server.store.getAsk(pending.id, cid)?.status).toBe("sending")
+      expect(sent.get("host-" + i)).toMatchObject({ t: "turn.answer", requestId: 0, content: action ? {} : { question_0: "ok" } })
+      if (i !== 9) push(i, { seq: 2, status: "running", text: "", answeredRequestId: 0 })
+      push(i, { droppedAnswer: i === 8 ? true : undefined })
+      expect(server.store.getAsk(pending.id, cid)?.status).toBe(
+        i === 6 ? "declined" : i === 7 ? "dismissed" : i === 8 ? "failed" : "unconfirmed")
+    }
     push(0, states[1])
     push(0, { scope: states[2]!.scope, text: "wrong scope" })
     for (let i = 99; i >= 0; i--) {

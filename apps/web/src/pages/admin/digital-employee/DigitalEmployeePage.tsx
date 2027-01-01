@@ -416,7 +416,7 @@ export function DigitalEmployeePage({ username, noticeSlot }: { username: string
           onEditQueued={item => void stream.removeQueued(item, true)}
           onRemoveQueued={item => void stream.removeQueued(item)}
           onCancel={() => { void stream.cancelConversation() }}
-          onAnswerAsk={(ask, answers) => { void stream.answerAsk(ask, answers) }}
+          onAnswerAsk={(ask, answers, action) => { void stream.answerAsk(ask, answers, action) }}
           onSuggestion={(text: string) => { void stream.sendMessage(text) }}
         />
       </div>

@@ -88,7 +88,7 @@ const itemPage = z.object({
 // summaries and the exact replay seen during session/load. Keep no body on disk.
 export async function verifyQuestionHistory(
   client: DesktopClient, threadId: string, summaries: CodexSummary[], signal: AbortSignal,
-  replay?: { digest?: string, chain: string },
+  replay?: { digest?: string, chain: string }, compactions?: ReadonlySet<string>,
 ) {
   let cursor: string | undefined, index = 0, chain = "", digest = "", receipts = 0, bytes = 0
   const seen = new Set<string>()
@@ -114,6 +114,7 @@ export async function verifyQuestionHistory(
     }))
     signal.throwIfAborted()
     for (const { turnId, item } of page.data) {
+      if (compactions?.has(turnId) && item.type === "contextCompaction") continue
       if (summaries[index]?.turn !== turnId) finishTurn()
       if (summaries[index]?.turn !== turnId || !item.id || seen.has(item.id)) throw changed()
       seen.add(item.id)

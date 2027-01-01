@@ -421,3 +421,11 @@ describe('其它会话的进展提醒', () => {
     expect(employeeNoticeText({ ...item, title: '', kind: 'replied' })).toBe('「新会话」已回复')
   })
 })
+
+it('Codex 可选题至少提供一项有效回答，保留其他助手的空表语义', () => {
+  const questions = [{ id: 'question_0', label: '日期' }, { id: 'question_1', label: '地点' }]
+  expect(employeeAskFieldErrors(questions, [[], []])).toEqual({})
+  expect(employeeAskFieldErrors(questions, [[], []], true)[0]).toBeTruthy()
+  expect(employeeAskFieldErrors(questions, [['None of the above'], []], true)[0]).toBeTruthy()
+  expect(employeeAskFieldErrors(questions, [[], ['杭州']], true)).toEqual({})
+})

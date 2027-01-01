@@ -136,7 +136,7 @@ export class TurnJournal {
       throw Error("missing submission fence")
   }
 
-  result(s: TurnState, next?: SessionHead) {
+  result(s: TurnState, next?: SessionHead | null) {
     if (
       !this.db
         .prepare(

@@ -1,3 +1,4 @@
+import { emptyCodexAnswer, formNotes, hasCodexAnswer } from '../../../../../smbot/src/agent/acp/codex-input'
 import type { DigitalEmployeeAsk, DigitalEmployeeAskOption, DigitalEmployeeAskQuestion, DigitalEmployeeConversation, DigitalEmployeeMessage, EmployeeConversationStatus } from './digitalEmployeeApi'
 
 export const CONVERSATION_STATUS_LABELS: Record<EmployeeConversationStatus, string> = {
@@ -96,7 +97,7 @@ export function invalidEmployeeNumberAnswers(questions: DigitalEmployeeAskQuesti
 }
 
 /** 按实际提交的答案校验；可选题不回答时跳过格式、范围、长度与数量约束。 */
-export function employeeAskFieldErrors(questions: DigitalEmployeeAskQuestion[], drafts: string[][]): Record<number, string> {
+export function employeeAskFieldErrors(questions: DigitalEmployeeAskQuestion[], drafts: string[][], codexAsync = false): Record<number, string> {
   const errors: Record<number, string> = {}
   questions.forEach((question, index) => {
     const raw = drafts[index] ?? []
@@ -134,6 +135,11 @@ export function employeeAskFieldErrors(questions: DigitalEmployeeAskQuestion[], 
     if (value.length < (question.minLength ?? 0)) errors[index] = `至少输入 ${question.minLength} 个字符`
     else if (value.length > (question.maxLength ?? DEFAULT_MAX_LENGTH)) errors[index] = `最多输入 ${question.maxLength ?? DEFAULT_MAX_LENGTH} 个字符`
   })
+  if (codexAsync && questions.length && !Object.keys(errors).length) {
+    const answers = employeeAskAnswers(questions, drafts)
+    const content = Object.fromEntries(questions.map((question, i) => [question.id, answers[i]?.[0]]))
+    if (!hasCodexAnswer(content)) errors[0] = emptyCodexAnswer
+  }
   return errors
 }
 
@@ -251,7 +257,22 @@ export function employeeCompanionOf(questions: DigitalEmployeeAskQuestion[], ind
   return null
 }
 
-/** 聊天记录里已经回答过的提问，整理成一题一行；「自定义回答」输入框的内容并入所属的选择题。页面与「复制对话」共用这一份口径。 */
+export function employeeAskStatus(ask: DigitalEmployeeAsk): string {
+  switch (ask.status) {
+    case 'unavailable': return formNotes[ask.issue ?? 'limits']
+    case 'declined': return '已拒绝回答'
+    case 'dismissed': return '已取消表单'
+    case 'sending': return '等待电脑提交'
+    case 'submitted': return '已提交回答'
+    case 'failed': return '回答未送达，请用新消息补充'
+    case 'unconfirmed': return '回答是否送达待核实，请先查看助手回复'
+    case 'expired':
+    case 'cancelled': return formNotes.expired
+    default: return '已回答助手的提问'
+  }
+}
+
+/** 聊天记录和复制对话共用。将自定义回答并入所属选择题。 */
 export function employeeAnsweredEntries(asks: readonly DigitalEmployeeAsk[]): Array<{ askId: string; index: number; label: string; answer: string }> {
   const entries: Array<{ askId: string; index: number; label: string; answer: string }> = []
   for (const ask of asks) {
@@ -359,7 +380,7 @@ export function transcriptEntries(
     if (message.role !== 'assistant' || message.status === 'running' || message.status === 'failed') continue
     // 被停止且只留下提示语的回复没有正文；留下了正文的照带，并注明不是完整回复。
     if (message.status === 'interrupted' && EMPLOYEE_INTERRUPT_NOTICES.includes(text)) continue
-    const answered = askHistory.filter(ask => ask.messageId === message.id)
+    const answered = askHistory.filter(ask => ask.messageId === message.id && (!ask.status || ask.status === 'answered' || ask.status === 'submitted'))
     const asks = employeeAnsweredEntries(answered)
     const lines = [
       `${stamp(message.createdAt)}${agent?.name ?? '助手'}：`,

@@ -111,7 +111,7 @@ export const turnCommand = z.discriminatedUnion("t", [
   z.object({ ...execution, t: z.literal("turn.ack"), seq }),
   z.object({ ...execution, t: z.literal("turn.sync"), ...grant, seq }),
   z.object({ ...execution, t: z.literal("turn.cancel") }),
-  z.object({ ...execution, t: z.literal("turn.answer"), requestId, content: z.record(z.string(), scalar) }),
+  z.object({ ...execution, t: z.literal("turn.answer"), requestId, action: z.enum(["decline", "cancel"]).optional(), content: z.record(z.string(), scalar) }),
 ])
 // The execution receipt is taken after session/load, model, effort and mode
 // selection. A catalog probe is never evidence about a resumed session.
@@ -140,8 +140,18 @@ export const turnState = z.object({
   selection: turnSelection.optional(),
   desktop: z.literal(true).optional(),
   denials: seq.optional(),
+  formNotes: z.array(z.object({
+    kind: z.enum(["expired", "limits", "secret", "capacity"]), id: requestId,
+    questions: z.array(z.string().max(2000)).max(10).optional(),
+  })).max(12).optional(),
+  answeredRequestId: requestId.optional(),
+  droppedAnswer: z.literal(true).optional(),
   ask: z
-    .object({ id: requestId, message: z.string().max(2000), fields: z.array(field).max(ACP_ELICITATION_MAX_FIELDS) })
+    .object({ id: requestId, codexAsync: z.literal(true).optional(), message: z.string().max(2000),
+      fields: z.array(field).max(ACP_ELICITATION_MAX_FIELDS * 2) })
+    .refine(ask => ask.fields.length <= ACP_ELICITATION_MAX_FIELDS || (ask.codexAsync &&
+      ask.fields.filter(f => !/^question_[0-9]+_note$/.test(f.name) ||
+        !ask.fields.some(main => main.name + "_note" === f.name && main.options?.length)).length <= ACP_ELICITATION_MAX_FIELDS))
     .optional(),
 }).refine(state => !state.recovery || (!!state.generation && state.status === "running" && !state.stop && !state.ask &&
   (state.recovery === "ready" ? !!state.queued && !state.text : !state.queued)))

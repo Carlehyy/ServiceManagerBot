@@ -1,3 +1,4 @@
+import { type FormNote } from "../agent/acp/codex-input.js"
 import { employeeReply } from "./employee-reply.js"
 import type { DesktopPair, SessionCheck } from "../agent/acp/turn-protocol.js"
 import { deliverySchema, indexOutputs } from "./employee-deliveries.js"
@@ -68,7 +69,7 @@ export interface EmployeeAsk {
    */
   requestId: number | string | null
   payload: unknown
-  status: "pending" | "answered" | "cancelled"
+  status: "pending" | "answered" | "cancelled" | "sending" | "submitted" | "failed" | "unconfirmed" | "declined" | "dismissed" | "expired" | "unavailable"
   /** 用户提交的回答，与问题列表逐题对应；未回答或已取消时为空数组。 */
   answers: string[][]
   createdAt: number
@@ -306,7 +307,7 @@ export class DigitalEmployeeStore {
         if (recover) {
           this.db.prepare("UPDATE digital_employee_conversations SET status='interrupted' WHERE status IN ('running','waiting_input') AND id NOT IN (SELECT conversation_id FROM digital_employee_turns)").run()
           this.db.prepare("UPDATE digital_employee_messages SET status='interrupted' WHERE status='running' AND id NOT IN (SELECT message_id FROM digital_employee_turns)").run()
-          this.db.prepare("UPDATE digital_employee_asks SET status='cancelled' WHERE status='pending' AND message_id NOT IN (SELECT message_id FROM digital_employee_turns)").run()
+          this.db.prepare("UPDATE digital_employee_asks SET status=CASE status WHEN 'sending' THEN 'unconfirmed' ELSE 'cancelled' END WHERE status IN ('pending','sending') AND message_id NOT IN (SELECT message_id FROM digital_employee_turns)").run()
         }
         this.db.exec("COMMIT")
       } catch (error) {
@@ -560,7 +561,7 @@ export class DigitalEmployeeStore {
       const copyAnswers = this.db.prepare(`INSERT INTO digital_employee_asks
         (id,conversation_id,message_id,request_id_json,payload_json,status,answers_json,created_at)
         SELECT lower(hex(randomblob(16))),?,?,request_id_json,payload_json,status,answers_json,created_at
-        FROM digital_employee_asks WHERE conversation_id=? AND message_id=? AND status='answered'`)
+        FROM digital_employee_asks WHERE conversation_id=? AND message_id=? AND status IN ('answered','submitted')`)
       const copied = new Map<string, string>()
       let read: string | null = null
       for (const row of rows) {
@@ -1006,11 +1007,11 @@ export class DigitalEmployeeStore {
   }
 
   /** 回答落库：回答与「已回答」状态、会话回到运行中、状态事件和带回答的 ask 事件在同一事务里写入。 */
-  answerAsk(conversationId: string, askId: string, answers: string[][], command?: string): void {
+  answerAsk(conversationId: string, askId: string, answers: string[][], command?: string, status: EmployeeAsk["status"] = "answered"): void {
     const createdAt = this.now()
     this.transaction(() => {
       if (command) this.db.prepare("UPDATE digital_employee_turns SET answer=? WHERE conversation_id=?").run(command,conversationId)
-      this.finishAsk(askId, "answered")
+      this.finishAsk(askId, status)
       this.db.prepare("UPDATE digital_employee_asks SET answers_json=? WHERE id=?").run(JSON.stringify(answers), askId)
       const answered = this.getAsk(askId, conversationId)
       // 带回答的 ask 事件让已打开的页面把这张表单归入聊天记录，不必刷新。
@@ -1059,7 +1060,54 @@ export class DigitalEmployeeStore {
       .all(conversationId, ...(messageIds ?? [])) as Array<Record<string, unknown>>).map(askRow)
   }
 
-  finishAsk(id: string, status: "answered" | "cancelled"): void {
+  // Persist only public labels and a fixed reason for a withdrawn form.
+  // A replayed daemon snapshot must not reopen it or emit duplicate events.
+  closeForm(conversationId: string, messageId: string, note: FormNote) {
+    this.transaction(() => {
+      const existing = this.db.prepare(`SELECT id,status FROM digital_employee_asks
+        WHERE conversation_id=? AND message_id=? AND request_id_json=? ORDER BY rowid DESC LIMIT 1`)
+        .get(conversationId, messageId, JSON.stringify(note.id))
+      if (existing && existing.status !== "pending") return
+      const id = existing ? String(existing.id) : this.insertAsk(conversationId, messageId, note.id, {
+        issue: note.kind, fields: note.questions?.map((title, i) => ({ name: "question_" + i, title, type: "string" })) ?? [],
+      }, this.now()).id
+      this.setAskStatus(conversationId, id, note.kind === "expired" ? "expired" : "unavailable")
+      if (existing) {
+        this.setConversationStatus(conversationId, "running")
+        this.insertEvent(conversationId, "status", { status: "running" }, this.now())
+      }
+    })
+  }
+
+  // Keep the outgoing command durable until the owning daemon publishes
+  // a matching request receipt. A terminal snapshot alone is not a receipt.
+  settleAnswer(conversationId: string, messageId: string, requestId: string | number, acknowledged: boolean, action?: "decline" | "cancel") {
+    this.transaction(() => {
+      this.db.prepare("UPDATE digital_employee_turns SET answer=NULL WHERE conversation_id=? AND message_id=?").run(conversationId, messageId)
+      const row = this.db.prepare(`SELECT id FROM digital_employee_asks WHERE conversation_id=? AND message_id=?
+        AND request_id_json=? AND status='sending'`).get(conversationId, messageId, JSON.stringify(requestId))
+      if (row) this.setAskStatus(conversationId, String(row.id), !acknowledged ? "unconfirmed" : action === "decline" ? "declined" : action === "cancel" ? "dismissed" : "submitted")
+    })
+  }
+
+  // ACP v1 sends a turn-scoped warning without a request ID. Never attribute
+  // it to an arbitrary individual response if several were submitted.
+  droppedAnswer(conversationId: string, messageId: string) {
+    this.transaction(() => {
+      const rows = this.db.prepare(`SELECT id FROM digital_employee_asks WHERE conversation_id=? AND message_id=?
+        AND status IN ('submitted','declined','dismissed')`).all(conversationId, messageId)
+      for (const row of rows) this.setAskStatus(conversationId, String(row.id), rows.length === 1 ? "failed" : "unconfirmed")
+    })
+  }
+
+  private setAskStatus(conversationId: string, id: string, status: EmployeeAsk["status"]) {
+    this.db.prepare("UPDATE digital_employee_asks SET status=? WHERE conversation_id=? AND id=?").run(status, conversationId, id)
+    const ask = this.getAsk(id, conversationId)
+    if (ask && (status !== "cancelled" || (ask.payload as { codexAsync?: boolean } | null)?.codexAsync))
+      this.insertEvent(conversationId, "ask", ask, this.now())
+  }
+
+  finishAsk(id: string, status: EmployeeAsk["status"]): void {
     this.db.prepare("UPDATE digital_employee_asks SET status=? WHERE id=? AND status='pending'").run(status, id)
   }
 
@@ -1096,7 +1144,8 @@ export class DigitalEmployeeStore {
   }
 
   private cancelPendingAsks(conversationId: string): void {
-    this.db.prepare("UPDATE digital_employee_asks SET status='cancelled' WHERE conversation_id=? AND status='pending'").run(conversationId)
+    const rows = this.db.prepare("SELECT id,status FROM digital_employee_asks WHERE conversation_id=? AND status IN ('pending','sending')").all(conversationId)
+    for (const row of rows) this.setAskStatus(conversationId, String(row.id), row.status === "sending" ? "unconfirmed" : "cancelled")
   }
 
   close(): void {

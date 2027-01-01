@@ -403,13 +403,13 @@ export class EmployeeTurns {
     }
   }
 
-  answer(id: string, askId: string, requestId: number | string, content: Answer["content"], answers: string[][]) {
+  answer(id: string, askId: string, requestId: number | string, content: Answer["content"], answers: string[][], codexAsync = false, action?: Answer["action"]) {
     const ticket = this.pending.get(id)
     if (!ticket || ticket.stopAt || ticket.active.controller.signal.aborted || !this.current(ticket)) return false
-    const command: Answer = { t: "turn.answer", id, generation: ticket.generation, scope: ticket.scope, requestId, content }
+    const command: Answer = { t: "turn.answer", id, generation: ticket.generation, scope: ticket.scope, requestId, content, action }
     const data = JSON.stringify(command)
     if (Buffer.byteLength(data) > 65536) return false
-    this.store.answerAsk(ticket.conversationId, askId, answers, data)
+    this.store.answerAsk(ticket.conversationId, askId, answers, data, codexAsync ? "sending" : "answered")
     ticket.answer = data
     this.hub.sendTurn(ticket.nodeId, command)
     return true
@@ -479,11 +479,15 @@ export class EmployeeTurns {
     }
     if (!ticket.stopAt && Date.now() > ticket.deadline + TURN_RECOVERY_MS) return this.cancel(ticket, "等待补发超时，本轮已结束")
     if (status === "missing") return this.cancel(ticket, "电脑未保留该任务，本轮已中断，未自动重试")
-    if (ask && ticket.answer) {
+    if (ticket.answer) {
       const command = turnCommand.parse(JSON.parse(ticket.answer))
-      if (command.t === "turn.answer" && command.requestId === ask.id && command.scope === scope && command.id === id) {
+      if (command.t === "turn.answer" && command.requestId === ask?.id && command.scope === scope && command.id === id) {
         this.hub.sendTurn(nodeId, command)
         return
+      }
+      if (seq > ticket.seq && command.t === "turn.answer") {
+        this.store.settleAnswer(conversationId, id, command.requestId, state.answeredRequestId === command.requestId, command.action)
+        ticket.answer = undefined
       }
     }
     if (seq <= ticket.seq) return
@@ -503,8 +507,20 @@ export class EmployeeTurns {
         ticket.deadline = deadline
       }
     }
+    for (const note of state.formNotes ?? []) {
+      this.store.closeForm(conversationId, id, note)
+      for (const [key, pending] of active.asks)
+        if (pending.requestId === note.id) active.asks.delete(key)
+    }
+    if (current.agent.profile.preset === "codex" && status === "running") {
+      for (const [key, pending] of active.asks) if (pending.requestId !== ask?.id) {
+        this.store.closeForm(conversationId, id, { kind: "expired", id: pending.requestId })
+        active.asks.delete(key)
+      }
+    }
     if (state.bound && !this.store.binding(conversationId)) this.store.bind(conversationId, scope)
     if (status !== "running") {
+      if (state.droppedAnswer) this.store.droppedAnswer(conversationId, id)
       const complete = status === "complete" && !!text.trim()
       const { c, agent } = current
       const pair = state.selection
@@ -537,7 +553,7 @@ export class EmployeeTurns {
       return
     }
     if (ask && ![...active.asks.values()].some((a) => a.requestId === ask.id)) {
-      const record = this.store.recordAsk(conversationId, id, ask.id, { message: ask.message, fields: ask.fields })
+      const record = this.store.recordAsk(conversationId, id, ask.id, { message: ask.message, fields: ask.fields, codexAsync: ask.codexAsync })
       active.asks.set(record.id, { requestId: ask.id, sessionId: "" })
     }
     if (state.queued) {

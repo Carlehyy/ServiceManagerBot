@@ -31,7 +31,7 @@ export function AskForm({ ask, busy, error, onSubmit }: {
   ask: DigitalEmployeeAsk
   busy: boolean
   error?: string | null
-  onSubmit: (answers: string[][]) => void
+  onSubmit: (answers: string[][], action?: 'decline' | 'cancel') => void
 }) {
   const id = useId()
   const [drafts, setDrafts] = useState<string[][]>(() => ask.questions.map(() => []))
@@ -40,7 +40,7 @@ export function AskForm({ ask, busy, error, onSubmit }: {
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (busy) return
-    const nextErrors = employeeAskFieldErrors(ask.questions, drafts)
+    const nextErrors = employeeAskFieldErrors(ask.questions, drafts, ask.codexAsync)
     setFieldErrors(nextErrors)
     const invalidTarget = resolveAskInvalidFocusTarget(ask.questions, nextErrors, id)
     if (invalidTarget) {
@@ -56,8 +56,10 @@ export function AskForm({ ask, busy, error, onSubmit }: {
     <div className="flex flex-col gap-0.5">
       <h3 className="text-sm font-medium">需要补充信息</h3>
       {/* 助手随提问附带的说明原样保留，但作为次要文字：不少助手在这里写的是一句固定的英文提示。 */}
-      {ask.message && <p className="text-sm whitespace-pre-wrap break-words text-muted-foreground">{ask.message}</p>}
-      <p className="text-sm text-muted-foreground">回答以下 {ask.questions.filter((_, index) => employeeCompanionOf(ask.questions, index) === null).length} 个问题后，助手会继续当前任务</p>
+      {ask.message && !ask.codexAsync && <p className="text-sm whitespace-pre-wrap break-words text-muted-foreground">{ask.message}</p>}
+      <p className="text-sm text-muted-foreground">{ask.codexAsync
+        ? '助手仍在工作。可只回答部分问题，请在本轮结束前提交。'
+        : `回答以下 ${ask.questions.filter((_, index) => employeeCompanionOf(ask.questions, index) === null).length} 个问题后，助手会继续当前任务`}</p>
     </div>
     {ask.questions.length === 0 ? <Alert variant="warning">
       <AlertTitle>问题内容为空</AlertTitle>
@@ -104,7 +106,7 @@ export function AskForm({ ask, busy, error, onSubmit }: {
         return <Field key={question.id} data-invalid={fieldError ? true : undefined}>
           {multiple
             ? <FieldTitle id={`${inputId}-label`}>{label}{question.required && <RequiredMark />}</FieldTitle>
-            : <FieldLabel htmlFor={inputId}>{label}{question.required && <RequiredMark />}</FieldLabel>}
+            : <FieldLabel className="min-w-0 break-words [overflow-wrap:anywhere]" htmlFor={inputId}>{label}{question.required && <RequiredMark />}</FieldLabel>}
           {multiple ? <div
             id={inputId}
             role="group"
@@ -183,7 +185,11 @@ export function AskForm({ ask, busy, error, onSubmit }: {
       })}
     </FieldGroup>}
     {error && <Alert variant="destructive"><AlertTitle>回答提交失败</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>}
-    {ask.questions.length > 0 && <div className="flex justify-end">
+    {ask.questions.length > 0 && <div className="flex flex-wrap justify-end gap-2">
+      {ask.codexAsync && <>
+        <Button type="button" variant="ghost" disabled={busy} onClick={() => onSubmit([], 'cancel')}>取消表单</Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={() => onSubmit([], 'decline')}>拒绝回答</Button>
+      </>}
       <Button type="submit" disabled={busy}>
         {busy ? <Spinner data-icon="inline-start" /> : <Send data-icon="inline-start" aria-hidden />}
         提交回答

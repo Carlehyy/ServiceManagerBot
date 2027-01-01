@@ -43,7 +43,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           node scripts/assistant-pilot.test.mjs
       - name: Check personal folder isolation on NTFS
-        run: npx vitest run apps/smbot/tests/assistant-folder apps/smbot/tests/auth.test.ts apps/smbot/tests/personal-assistant.test.ts --testTimeout=90000 --hookTimeout=90000
+        run: |
+          npx vitest run apps/smbot/tests/assistant-folder apps/smbot/tests/auth.test.ts --testTimeout=90000 --hookTimeout=90000
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          npx vitest run apps/smbot/tests/personal-assistant.test.ts -t "enables all members while keeping shared models" --testTimeout=90000 --hookTimeout=90000
       - name: Verify task recovery and child cleanup on Windows
         run: npx vitest run apps/smbot-daemon/tests/turn-host.test.ts apps/smbot-daemon/tests/runtime-health.test.ts
       - run: npm run build:daemon

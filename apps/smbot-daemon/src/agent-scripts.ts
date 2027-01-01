@@ -10,7 +10,7 @@
  * 为什么不复用 `windowsLaunchCommand`：那条路径写 .cmd 再用 cmd.exe 启动，而 Daemon 要求
  * `shell:false` 直接拉起原生可执行文件。环境变量语义仍按原 `CMD_WRITER` 逐条对应。
  */
-import { ACP_PRESET_IDS, isAcpPresetId, type AcpPresetId } from "../../smbot/src/agent/acp/presets.js"
+import { ACP_PRESETS, ACP_PRESET_IDS, isAcpPresetId, type AcpPresetId } from "../../smbot/src/agent/acp/presets.js"
 import { gzipSync } from "node:zlib"
 
 export const WINDOWS_INSPECT_MARKER = "__SMBOT_ACP_ENV__"
@@ -392,12 +392,12 @@ if ($null -eq $Runtime) {
 `
 }
 
-/** 包名来自固定清单，仍然只接受 npm 作用域包名的字符集，避免脚本拼接被利用。 */
+/** 只允许预设指定的 Codex 精确版本，其他包仍然只接受普通 npm 包名。 */
 const PACKAGE_NAME_RE = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i
 
 export function windowsNpmInstallCommand(packages: readonly string[]): string {
   const escaped = packages.map((name) => {
-    if (!PACKAGE_NAME_RE.test(name)) throw new Error(`非法的 npm 包名: ${name}`)
+    if (name !== ACP_PRESETS.codex.packages[0] && !PACKAGE_NAME_RE.test(name)) throw new Error(`非法的 npm 包名: ${name}`)
     return `'${name.replace(/'/g, "''")}'`
   })
   return `${RUNTIME_COMMON}
