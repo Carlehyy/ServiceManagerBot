@@ -1,9 +1,11 @@
 import { toast } from 'sonner'
+import { downloadBlob } from '@/components/ai-content/actions'
+import { ExportError } from '@/components/office/exportError'
 import { api } from '@/lib/api'
 import { DIGITAL_EMPLOYEE_PATH, type DigitalEmployeeAsk, type DigitalEmployeeMessage } from './digitalEmployeeApi'
 import { transcriptEntries } from './digitalEmployeeFlow'
 
-const exportFormats = { md: 'Markdown', pdf: 'PDF', json: 'JSON' } as const
+const exportFormats = { md: 'Markdown', pdf: 'PDF', docx: 'Word', xlsx: 'Excel', json: 'JSON' } as const
 type Format = keyof typeof exportFormats
 export const formats = Object.entries(exportFormats) as [Format, string][]
 type Snapshot = {
@@ -24,15 +26,12 @@ export async function exportConversation(id: string, format: Format = 'json') {
       const blocks = transcriptEntries(conversation, { name: conversation.agentName }, messages,
         asks.filter(ask => ask.status === 'answered'))
       if (!blocks.length) blocks.push({ text: '# ' + title })
-      blob = format === 'pdf' ? await (await import('./employeePdf')).transcriptPdf(title, blocks)
-        : new Blob([blocks.map(entry => entry.text).join('\n\n')], { type: 'text/markdown;charset=utf-8' })
+      if (format === 'docx' || format === 'xlsx')
+        blob = await (await import('@/components/office/documents')).transcriptOffice(format, title, blocks)
+      else if (format === 'pdf') blob = await (await import('./employeePdf')).transcriptPdf(title, blocks)
+      else blob = new Blob([blocks.map(entry => entry.text).join('\n\n')], { type: 'text/markdown;charset=utf-8' })
     }
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 48) + '-' + id + '.' + format
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 30000)
-  } catch { toast.error('会话导出失败，请刷新后重试') }
+    downloadBlob(blob, title.slice(0, 48) + '-' + id + '.' + format)
+  } catch (error) { toast.error(error instanceof ExportError ? error.message : '会话导出失败，请刷新后重试') }
   finally { toast.dismiss(note) }
 }

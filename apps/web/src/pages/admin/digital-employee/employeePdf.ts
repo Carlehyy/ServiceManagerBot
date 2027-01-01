@@ -1,10 +1,11 @@
 import { PDFDocument, PageSizes, type PDFPage } from 'pdf-lib'
 import { chartTable, unitOf } from '@/components/ai-content/chartData'
-import { printBlocks, type Paragraph, type PrintBlock } from './employeePdfBlocks'
+import { printBlocks, transcriptBlocks, type Paragraph, type PrintBlock } from './employeePdfBlocks'
 import { plots } from './employeePdfChart'
 import { figures } from './employeePdfFigures'
 import { tableSections, type Section } from './employeePdfTable'
-import { accent, hairline, ink, pale, secondary, typesetter, type Typesetter } from './employeePdfText'
+import { accent, hairline, ink, pale, secondary } from './employeePrintColors'
+import { typesetter, type Typesetter } from './employeePdfText'
 
 type PdfEntry = { text: string; question?: string }
 type Evidence = { version?: number; question?: string; summary: string }
@@ -100,12 +101,7 @@ async function createPdf(title: string, blocks: PdfEntry[], report: boolean, evi
     for (const block of printBlocks(blocks[0].text, blocks[0].question)) await render(block)
     if (evidence?.summary) await paragraph({ kind: 'quote', text: '报告来源 · ' + evidence.summary })
   } else {
-    await paragraph({ kind: 'title', text: blocks[0]?.text.replace(/^# /, '') || title })
-    for (const { text, question } of blocks.slice(1)) {
-      const split = text.indexOf('\n')
-      if (split >= 0) await paragraph({ kind: 'speaker', text: text.slice(0, split) })
-      for (const block of printBlocks(text.slice(split + 1), question)) await render(block)
-    }
+    for (const block of transcriptBlocks(title, blocks)) await render(block)
   }
   if (charts.length) {
     const long = charts.length > 1 || sections.reduce((n, s) => n + s.height, 0) > top - bottom

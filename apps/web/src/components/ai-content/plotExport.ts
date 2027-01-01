@@ -6,7 +6,7 @@ export const short = (s: string) => s.length > 6 ? s.slice(0, 5) + '…' : s
 
 // Serialize only the installed chart's SVG. Resolve theme variables locally
 // so that the exported plot does not depend on the application's stylesheet.
-export function savePlot(root: HTMLDivElement | null, title: string, source: string, rows?: string[][], labels = rows?.[0].slice(1)) {
+export function plotSvg(root: HTMLDivElement | null, title: string, source: string, rows?: string[][], labels = rows?.[0].slice(1), caption = false) {
   const svg = root?.querySelector('svg.recharts-surface')
   if (!root || !svg) return
   const copy = svg.cloneNode(true) as SVGSVGElement
@@ -21,9 +21,10 @@ export function savePlot(root: HTMLDivElement | null, title: string, source: str
     copy.querySelectorAll('.invisible').forEach(el => el.classList.remove('invisible'))
     copy.querySelectorAll('.recharts-tooltip-cursor,.recharts-active-dot').forEach(el => el.remove())
     const width = Math.max(svg.clientWidth, 540)
-    const height = svg.clientHeight + 24 * (labels.length + 1)
+    const top = caption ? -62 : 0
+    const height = svg.clientHeight + 24 * (labels.length + 1) - top
     const left = (svg.clientWidth - width) / 2
-    copy.setAttribute('viewBox', [left, 0, width, height].join(' '))
+    copy.setAttribute('viewBox', [left, top, width, height].join(' '))
     copy.setAttribute('width', String(width))
     copy.setAttribute('height', String(height))
     const add = (tag: string, attrs: Record<string, string | number>, text = '') => {
@@ -34,9 +35,16 @@ export function savePlot(root: HTMLDivElement | null, title: string, source: str
       return node
     }
     const style = getComputedStyle(svg)
-    copy.prepend(add('rect', { x: left, y: 0, width, height, fill: style.getPropertyValue('--card') }))
+    copy.prepend(add('rect', { x: left, y: top, width, height, fill: style.getPropertyValue('--card') }))
     copy.prepend(add('desc', {}, source + '\n' + rows.map(row => row.join('\t')).join('\n')))
     copy.prepend(add('title', {}, title))
+    if (caption) {
+      const limit = Math.floor((width - 40) / 18)
+      const line = Array.from(title)
+      const titleText = line.length > limit ? line.slice(0, limit - 1).join('') + '…' : title
+      add('text', { x: left + 20, y: -33, fill: style.color, 'font-size': 18, 'font-weight': 600 }, titleText)
+      add('text', { x: left + 20, y: -12, fill: style.color, 'font-size': 13 }, source)
+    }
     const legends = root.querySelectorAll('[data-series-marker]')
     labels.forEach((name, i) => {
       const y = svg.clientHeight + 20 + i * 24
@@ -44,5 +52,10 @@ export function savePlot(root: HTMLDivElement | null, title: string, source: str
       add('text', { x: left + 34, y, fill: style.color, 'font-size': 13 }, name)
     })
   }
-  downloadContent(new XMLSerializer().serializeToString(copy), 'chart.svg', 'image/svg+xml')
+  return new XMLSerializer().serializeToString(copy)
+}
+
+export function savePlot(...args: Parameters<typeof plotSvg>) {
+  const svg = plotSvg(...args)
+  if (svg) downloadContent(svg, 'chart.svg', 'image/svg+xml')
 }

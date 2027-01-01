@@ -4,7 +4,7 @@ export type Picture = { image: PDFImage; width: number; height: number }
 
 // Only the existing diagram worker or the local KaTeX renderer can supply an
 // image. Never interpret a URL, SVG, or image supplied in a message as a source.
-function diagram(source: string) {
+export function diagram(source: string) {
   return new Promise<string | undefined>(resolve => {
     const worker = new Worker(new URL('../../../components/diagram/flowchart.worker.ts', import.meta.url), { type: 'module' })
     const finish = (src?: string) => {

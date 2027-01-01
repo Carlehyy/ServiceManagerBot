@@ -1,4 +1,5 @@
 // Runs inside the isolated preview started by artifacts-browser.mjs.
+import { exported } from './office-browser.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -27,6 +28,9 @@ export async function verifyAnalysis({ page, chat, assistant, draft, prompt, but
   await chat.getByText('待核',{exact:true}).last().waitFor()
   await button('放大表格',chat).last().click()
   await detail.getByText('4 / 4 行').waitFor()
+  await click('导出',detail)
+  const all = await exported(page,'original.xlsx',() => page.getByRole('menuitem',{name:/全部数据 Excel/}).click())
+  assert.match(all.text('xl/worksheets/sheet1.xml'),/日期.*<v>90E-2<.*<v>1200.1<.*待核/)
   await choose('统计列','实际（件）')
   await detail.getByText('已排除 1 行缺失或无效值').waitFor()
   await click('生成图表',detail)
@@ -56,6 +60,10 @@ export async function verifyAnalysis({ page, chat, assistant, draft, prompt, but
   await detail.getByRole('row').nth(1).getByText('三月').waitFor()
   await snapshot('analysis')
   await click('导出',detail)
+  const selected = await exported(page,'filtered.xlsx',() => page.getByRole('menuitem',{name:/当前结果 Excel/}).click())
+  assert.match(selected.text('xl/worksheets/sheet1.xml'),/三月.*<v>820.3<.*一月/)
+  assert.doesNotMatch(selected.text('xl/worksheets/sheet1.xml'),/日期|待核|二月/)
+  await click('导出',detail)
   const csv = await download(page.getByRole('menuitem',{name:/当前结果 CSV/}))
   assert.match(csv,/"三月".*820\.30"\r\n"一月".*1,200\.10"/)
   assert.doesNotMatch(csv,/日期|待核|二月/)
@@ -82,6 +90,9 @@ export async function verifyAnalysis({ page, chat, assistant, draft, prompt, but
   await detail.locator('.recharts-reference-line line').nth(1).waitFor({state:'attached'})
   await detail.getByText(/右轴.*%/).waitFor()
   await snapshot('dual')
+  await exported(page,'dual.png',() => click('下载图表 PNG',detail))
+  const plot = await exported(page,'dual.xlsx',() => click('下载图表 Excel',detail))
+  assert.match(plot.text('xl/worksheets/sheet1.xml'),/三月.*<v>150<.*<v>153<.*<v>102E-2</)
   assert.match(await download(button('下载图表数据',detail)),/"三月","150","153","102"/)
   assert.match(await download(button('下载图表 SVG',detail)),/三月\t150\t153\t102/)
   await page.keyboard.press('Escape')

@@ -1,6 +1,7 @@
-import { rgb, type PDFPage } from 'pdf-lib'
+import { rgb, type PDFPage, type RGB } from 'pdf-lib'
 import { unitOf, type ChartSpec } from '@/components/ai-content/chartData'
-import { accent, hairline, ink, pale, secondary, type Typesetter } from './employeePdfText'
+import { accent, hairline, ink, pale, secondary } from './employeePrintColors'
+import type { Typesetter } from './employeePdfText'
 
 // The first five print inks keep the series order of the interactive legend.
 // They are stable on white paper regardless of the current screen theme.
@@ -21,12 +22,23 @@ export function axis(values: number[]) {
   return { ticks, ratio: (value: number) => (value / step - first) / (last - first) }
 }
 
-type Plot = { height: number; draw: (page: PDFPage, top: number) => Promise<void> }
-export function plots(spec: ChartSpec, left: number, width: number, type: Pick<Typesetter, 'put' | 'measure' | 'shorten'>): Plot[] {
+// Shared vector geometry for PDF and the browser canvas used in Word and PNG.
+type Point = { x: number; y: number }
+export type PlotSurface = {
+  drawRectangle(options: Point & { width: number; height: number; color: RGB }): void
+  drawLine(options: { start: Point; end: Point; thickness: number; color: RGB }): void
+  drawCircle(options: Point & { size: number; color: RGB; borderColor?: RGB; borderWidth?: number }): void
+  drawSvgPath(path: string, options: Point & { color: RGB; opacity?: number }): void
+}
+type Plot<Page> = { height: number; draw: (page: Page, top: number) => Promise<void> }
+type Labels<Page> = Pick<Typesetter, 'measure' | 'shorten'> & {
+  put(page: Page, value: string, x: number, y: number, size: number, color?: RGB): Promise<void>
+}
+export function plots<Page extends PlotSurface = PDFPage>(spec: ChartSpec, left: number, width: number, type: Labels<Page>): Plot<Page>[] {
   const { put, measure, shorten } = type
   const unit = unitOf(spec)
   const total = spec.points.length
-  const panels: Plot[] = []
+  const panels: Plot<Page>[] = []
   if (spec.type === 'metric' || spec.type === 'progress') {
     const points = spec.points
     for (let from = 0; from < total; from += 12) {

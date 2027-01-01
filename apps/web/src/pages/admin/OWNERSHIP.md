@@ -58,7 +58,7 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 | `EmployeeAvatar.tsx`、`EmployeeMenu.tsx` | 动态头像与上传、助手增改、个人偏好、移动到分组和行菜单 |
 | `EmployeeSearch.tsx`、`useMessageWindow.ts` | 全局和会话内搜索、结果翻页、历史窗口定位与高亮 |
 | `EmployeeBranches.tsx` | 构建当前会话的分支树，切换分支或跳回分叉点 |
-| `employeeExport.ts`、`employeePdf*.ts` | 获取会话快照，生成 Markdown、PDF 或 JSON 下载。两端的报告与会话导出共用 PDF 分页、字体、图表、流程图、公式和表格排版 |
+| `employeeExport.ts`、`employeePdf*.ts` | 获取会话快照，生成 Markdown、PDF、Word、Excel 或 JSON 下载。两端的报告与会话导出共用 PDF 分页、字体、图表、流程图、公式和表格排版 |
 | `components/ai-content/AIContent.tsx`、`MessageFile.tsx` | 共用回复正文，附件预览和下载仍由数字员工管理 |
 | `../daemonProgress.ts` | 数字员工会话和「我的电脑」共用的 Daemon 升级阶段与传输百分比。预览遇到升级切换时由 `workspaceRead.ts` 等待并重试只读请求。 |
 | `Deliveries.tsx` | 本人会话回复下的交付文件卡片，读取云端状态、触发保存、定位到工作空间。宽屏右栏查看已存云端的同路径交付版本，目录编辑保留在数字员工模块。 |
@@ -206,6 +206,8 @@ Web 登录页右上角的「平台主页」指向 `/home`，由 `main.tsx` 独�
 `components/assistant-chat/AssistantWorkspace.tsx` 管理「＋ → 工作文件」和全屏文件栏。服务端开启个人目录后，`FolderPanel.tsx` 在原附件旁提供个人目录、历史版本和回收站，`FolderDialog.tsx` 负责新建、上传、整理、编辑、移入回收站与还原。旧加密文件只在成员明确另存时生成独立副本。`folder.ts` 向 `/api/personal-assistant/folders` 提交相对路径和版本，聊天可选一个文件或目录，文档复用 `DocumentIntake.tsx` 选页。`AssistantTurn.tsx` 显示执行过程和单次变更确认，`FolderOutputs.tsx` 按版本预览、下载和定位成果。开启临时只读时设置页一并取消个人目录待确认计划。
 
 `components/personal-assistant.tsx` 展示团队私聊的纯文本确认预览，通过助理状态接收本人未读摘要并跳转原会话。`personal-assistant/team-chat.ts` 负责按本人点名查私聊及准备发送，`chat-digests.ts` 按收件人设置和新消息编号分批概括，摘要不写入助理对话。另行开启「自动拟回复」后，同一次模型调用可参考该会话近期文字。`personal-assistant/chat-style.ts` 按会话筛选本人输入和已发送的改稿，统计个人表达习惯。`components/assistant-chat-replies.tsx` 展示摘要与可编辑草稿，核对原发件人后确认或丢弃。新消息使双方的旧稿失效，已读只清理摘要。
+
+`components/office/` 负责本地导出。`documents.ts` 从当前报告或数字员工可导出会话提取内容，`word.ts` 与 `workbook.ts` 生成可编辑文档和原生类型工作表。`images.ts` 复用 `employeePdfChart.ts` 的绘图布局和 `employeePrintColors.ts` 的打印配色。流程图仅接收本地绘制结果，分析图复用 `plotExport.ts` 的 SVG。
 
 `components/ai-content/TableView.tsx` 的 `TableDialog` 负责两端聊天、报告、图表数据和分隔文本预览的分析入口。`ExpandedTable`、`TableControls` 和 `AnalysisChart` 共用 `tableAnalysis.ts` 计算结果。分析状态仅在当前窗口内有效，不写回消息和报告。`plotExport.ts` 共用图形导出。
 

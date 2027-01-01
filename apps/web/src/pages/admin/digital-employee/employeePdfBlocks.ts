@@ -15,6 +15,7 @@ export type Cell = string | Run[]
 export type Paragraph = {
   kind: 'text' | 'quote' | 'code' | 'heading' | 'speaker' | 'title'
   text: string; runs?: Run[]; depth?: number; level?: number
+  list?: { ordered: boolean; start: number }
 }
 export type PrintBlock = Paragraph
   | { kind: 'table'; rows: Cell[][] }
@@ -51,9 +52,9 @@ export function printBlocks(body: string, question = ''): PrintBlock[] {
   const result: PrintBlock[] = []
   const value = normalizeFormulas(body)
   const tree = parser.runSync(parser.parse(value), { value })
-  const paragraph = (kind: Paragraph['kind'], runs: Run[], depth: number, level?: number) => {
+  const paragraph = (kind: Paragraph['kind'], runs: Run[], depth: number, level?: number, list?: Paragraph['list']) => {
     const text = asText(runs).trim()
-    if (text) result.push({ kind, text, depth, level, runs: runs.some(r => typeof r !== 'string') ? runs : undefined })
+    if (text) result.push({ kind, text, depth, level, list, runs: runs.some(r => typeof r !== 'string') ? runs : undefined })
   }
   const walk = (node: RootContent, depth: number, quote = false) => {
     if (node.type !== 'element') {
@@ -67,11 +68,12 @@ export function printBlocks(body: string, question = ''): PrintBlock[] {
       if (rows.length) result.push({ kind: 'table', rows })
     } else if (tag === 'ol' || tag === 'ul') {
       let index = Number(node.properties.start ?? 1)
+      const list = { ordered: tag === 'ol', start: index }
       for (const li of elements(node)) {
         const nested = (child: RootContent) => child.type === 'element' && ['ol', 'ul', 'table', 'pre', 'blockquote'].includes(child.tagName)
         const marker = tag === 'ol' ? index++ + '. ' : '• '
         const content = li.children.filter(child => !nested(child)).flatMap(inline)
-        if (asText(content).trim()) paragraph('text', [marker, ...content], depth + 1)
+        if (asText(content).trim()) paragraph('text', [marker, ...content], depth + 1, undefined, list)
         li.children.filter(nested).forEach(child => walk(child, depth + 1))
       }
     } else if (tag === 'div' || tag === 'blockquote') {
@@ -90,4 +92,18 @@ export function printBlocks(body: string, question = ''): PrintBlock[] {
   }
   tree.children.forEach(child => walk(child, 0))
   return result
+}
+
+export function* transcriptBlocks(title: string, entries: { text: string; question?: string }[]): Generator<PrintBlock> {
+  yield { kind: 'title', text: entries[0]?.text.replace(/^# /, '') || title }
+  for (const { text, question } of entries.slice(1)) {
+    const split = text.indexOf('\n')
+    if (split >= 0) yield { kind: 'speaker', text: text.slice(0, split) }
+    yield* printBlocks(text.slice(split + 1), question)
+  }
+}
+
+export function plainRows(rows: Cell[][]) {
+  return rows.map(row => row.map(cell => typeof cell === 'string' ? cell :
+    cell.map(part => typeof part === 'string' ? part : '$' + part.math + '$').join('').trim()))
 }

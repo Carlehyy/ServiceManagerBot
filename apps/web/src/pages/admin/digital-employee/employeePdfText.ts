@@ -1,4 +1,5 @@
-import { rgb, type Color, type PDFDocument, type PDFImage, type PDFPage } from 'pdf-lib'
+import { ink } from './employeePrintColors'
+import type { Color, PDFDocument, PDFImage, PDFPage } from 'pdf-lib'
 import { unzlibSync } from 'fflate'
 import fontkit from '@pdf-lib/fontkit'
 import fontUrl from '@fontsource/noto-sans-sc/files/noto-sans-sc-chinese-simplified-400-normal.woff?url'
@@ -35,12 +36,6 @@ function unpackFont(bytes: Uint8Array) {
   }
   return result
 }
-
-export const ink = rgb(0.09, 0.16, 0.24)
-export const secondary = rgb(0.31, 0.38, 0.46)
-export const accent = rgb(0.02, 0.36, 0.42)
-export const hairline = rgb(0.82, 0.86, 0.89)
-export const pale = rgb(0.95, 0.97, 0.98)
 
 type Fragment = { text: string; width: number } | Picture
 type Line = { parts: Fragment[]; height: number }

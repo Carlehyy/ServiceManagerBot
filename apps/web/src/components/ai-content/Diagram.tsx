@@ -1,6 +1,7 @@
 import { createElement, useState } from 'react'
 import { useTheme } from 'next-themes'
 import { Copy, Download, Maximize2, ZoomIn, ZoomOut } from 'lucide-react'
+import { useDownload } from '@/components/office/useDownload'
 import { useDiagram } from '@/components/diagram/useDiagram'
 import { DialogContent } from '@/components/dialog-content'
 import { Dialog, DialogTrigger, DialogTitle } from '@/components/ui/dialog'
@@ -15,6 +16,7 @@ export function Diagram({ source }: { source: string }) {
 }
 
 function DiagramView({ source }: { source: string }) {
+  const { busy, png } = useDownload()
   const { holder, chart, fail } = useDiagram(source, false, true)
   const [showSource, setShowSource] = useState(false)
   const [zoom, setZoom] = useState(100)
@@ -28,7 +30,7 @@ function DiagramView({ source }: { source: string }) {
     style: expanded ? { width: zoom + '%' } : undefined,
   })
   return <div className="flex min-w-0 flex-col gap-2">
-    <div className="flex items-center gap-1">
+    <div className="flex flex-wrap items-center gap-1">
       <span className="mr-auto text-xs text-muted-foreground">Mermaid</span>
       <Button type="button" variant="ghost" size="xs" onClick={() => setShowSource(!showSource)}>
         {showSource ? '查看图表' : '查看源码'}
@@ -37,6 +39,8 @@ function DiagramView({ source }: { source: string }) {
         onClick={() => copyContent(source, '源码')}><Copy /></Button>}
       <Button type="button" variant="ghost" size="icon-xs" title="下载 SVG" aria-label="下载 SVG"
         onClick={() => downloadContent(decodeURIComponent(chart.src.slice(chart.src.indexOf(',') + 1)), 'diagram.svg', 'image/svg+xml')}><Download /></Button>
+      <Button type="button" variant="ghost" size="xs" aria-label="下载流程图 PNG" disabled={busy}
+        onClick={() => png('diagram', chart.src)}>PNG</Button>
       <Dialog onOpenChange={() => setZoom(100)}>
         <DialogTrigger asChild><Button type="button" variant="ghost" size="icon-xs" title="放大图表" aria-label="放大图表"><Maximize2 /></Button></DialogTrigger>
         <DialogContent aria-describedby={undefined} className="flex flex-col overflow-hidden sm:max-w-[94vw]">

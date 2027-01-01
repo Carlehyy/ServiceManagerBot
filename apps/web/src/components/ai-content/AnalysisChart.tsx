@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { Area, Bar, CartesianGrid, ComposedChart, LabelList, Line, ReferenceLine, XAxis, YAxis } from 'recharts'
 import { ChevronDown, Download } from 'lucide-react'
+import { useDownload } from '@/components/office/useDownload'
 import { Button } from '@/components/ui/button'
 import { ChartContainer, ChartTooltip } from '@/components/ui/chart'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -9,7 +10,7 @@ import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Choice, columnOptions } from './TableControls'
 import { downloadContent } from './actions'
-import { palette, savePlot, short } from './plotExport'
+import { palette, plotSvg, savePlot, short } from './plotExport'
 import { serializeTable } from './table'
 import { buildPlot, chartTypes, decimal, filterValue, missingUnitLabel, orderRows, statistics, type ChartType, type Field as Column, type Plot, type RecordRow } from './tableAnalysis'
 
@@ -93,6 +94,7 @@ function Figure({ plot, rows, series, type, scope }: {
   plot: Plot; rows: RecordRow[]; series: Column[]; type: ChartType; scope: string
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  const { busy, excel, png } = useDownload()
   const [labels, setLabels] = useState(false)
   const [mean, setMean] = useState(false)
   const [target, setTarget] = useState('')
@@ -126,10 +128,16 @@ function Figure({ plot, rows, series, type, scope }: {
         </div>
         {!!target && value === undefined && <span role="status" className="text-xs text-muted-foreground">请输入有效目标值</span>}
       </>}
-      <div className="ml-auto flex gap-2">
+      <div className="ml-auto flex max-w-full flex-wrap gap-2">
         <Button type="button" variant="outline" aria-label="下载图表数据" onClick={() => downloadContent(serializeTable(plot.matrix, 'csv'), 'chart.csv', 'text/csv')}>
           <Download data-icon="inline-start" />CSV
         </Button>
+        <Button type="button" variant="outline" disabled={busy} aria-label="下载图表 Excel"
+          onClick={() => excel('chart', { name: title, rows: plot.matrix })}>Excel</Button>
+        <Button type="button" variant="outline" disabled={busy} aria-label="下载图表 PNG" onClick={() => {
+          const svg = plotSvg(ref.current, title, scope, plot.matrix, legend, true)
+          void png('chart', 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg ?? ''))
+        }}>PNG</Button>
         <Button type="button" variant="outline" aria-label="下载图表 SVG" onClick={() => savePlot(ref.current, title, scope, plot.matrix, legend)}>
           <Download data-icon="inline-start" />SVG
         </Button>

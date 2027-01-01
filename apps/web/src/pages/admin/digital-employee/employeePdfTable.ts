@@ -1,6 +1,7 @@
 import type { PDFPage } from 'pdf-lib'
 import type { Cell } from './employeePdfBlocks'
-import { accent, hairline, ink, pale, type Typesetter } from './employeePdfText'
+import { accent, hairline, ink, pale } from './employeePrintColors'
+import type { Typesetter } from './employeePdfText'
 
 export type Band = { height: number; draw: (page: PDFPage, top: number) => Promise<void> }
 export type Section = Band & { repeat?: Band; keepNext?: boolean; heading?: string; newPage?: boolean }

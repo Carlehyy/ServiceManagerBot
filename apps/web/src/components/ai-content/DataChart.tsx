@@ -3,6 +3,7 @@ import { Area, AreaChart, Bar, BarChart, CartesianGrid, Line, LineChart, Pie, Pi
 import { ChartNoAxesColumn, Download, Maximize2, Table2 } from 'lucide-react'
 import { ChartContainer, ChartTooltip } from '@/components/ui/chart'
 import { Card, CardContent, CardTitle } from '@/components/ui/card'
+import { useDownload } from '@/components/office/useDownload'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -81,6 +82,7 @@ function Plot({ spec, large, hidden }: { spec: ChartSpec; large: boolean; hidden
 
 type Props = { spec: ChartSpec; source: string }
 function View({ spec, source, hidden, onToggle, large = false }: Props & Selection & { large?: boolean }) {
+  const { save, busy, excel } = useDownload()
   const [table, toggle] = useState(false)
   const plot = useRef<HTMLDivElement>(null)
   const unit = unitOf(spec)
@@ -97,6 +99,13 @@ function View({ spec, source, hidden, onToggle, large = false }: Props & Selecti
         <Button type="button" size="icon-xs" variant="ghost" aria-label="下载图表数据" title="下载图表数据 CSV" onClick={csv}><Download /></Button>
         {!table && !['metric', 'progress'].includes(spec.type) &&
           <Button type="button" size="xs" variant="ghost" aria-label="下载图表 SVG" onClick={() => savePlot(plot.current, spec.title, source, spec.version === 2 ? [head, ...rows] : undefined)}>SVG</Button>}
+        {table ? <Button type="button" size="xs" variant="ghost" aria-label="下载图表 Excel" disabled={busy}
+          onClick={() => excel('chart', { name: spec.title, rows: [head, ...rows], chartUnit: unit })}>Excel</Button>
+          : <Button type="button" size="xs" variant="ghost" aria-label="下载图表 PNG" disabled={busy}
+            onClick={() => save('chart.png', async () => {
+              const { chartImage } = await import('@/components/office/images')
+              return (await chartImage(spec, source)).blob
+            })}>PNG</Button>}
         {!large && <Dialog>
           <DialogTrigger asChild><Button type="button" size="icon-xs" variant="ghost" aria-label="放大图表" title="放大图表"><Maximize2 /></Button></DialogTrigger>
           <DialogContent className="min-w-0 sm:max-w-4xl" aria-describedby={undefined}>

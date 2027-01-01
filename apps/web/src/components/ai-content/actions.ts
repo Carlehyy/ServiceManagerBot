@@ -6,10 +6,14 @@ export function copyContent(text: string, name: string) {
 }
 
 export function downloadContent(content: string, name: string, type = 'text/plain') {
-  const url = URL.createObjectURL(new Blob([content], { type: type + ';charset=utf-8' }))
+  downloadBlob(new Blob([content], { type: type + ';charset=utf-8' }), name)
+}
+
+export function downloadBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = name
+  link.download = name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
   link.click()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  window.setTimeout(() => URL.revokeObjectURL(url), 30000)
 }

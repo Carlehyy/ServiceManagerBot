@@ -1,10 +1,11 @@
 import { Badge } from '@/components/reui/badge'
-import { toast } from 'sonner'
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { ChevronLeft, ChevronRight, Download, Maximize2, Minimize2, Minus, Plus, X } from 'lucide-react'
 import { FileType, getFileType } from '@/components/reui/file-type'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { useDownload } from '@/components/office/useDownload'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Button } from '@/components/ui/button'
 import { DialogContent } from '@/components/dialog-content'
 import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -20,27 +21,29 @@ const DocumentText = lazy(() => import('./DocumentText').then(m => ({ default: m
 function ReportExport({ name, text, source, loading, version }: {
   name: string; text: string; source?: Evidence; loading: boolean; version?: number
 }) {
-  const [busy, setBusy] = useState(false)
-  const live = useRef(true)
-  useEffect(() => { live.current = true; return () => { live.current = false } }, [])
-  async function save() {
-    setBusy(true)
-    try {
-      const { reportPdf } = await import('@/pages/admin/digital-employee/employeePdf')
-      const title = name.replace(/\.(md|markdown)$/i, '')
-      const pdf = await reportPdf(title, text, { version, question: source?.question, summary: sourceSummary(source ?? {}) })
-      if (!live.current) return
-      const link = document.createElement('a')
-      link.href = URL.createObjectURL(pdf)
-      link.download = title + '.pdf'
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
-    } catch { if (live.current) toast.error('PDF 导出失败，请重试或下载 Markdown') }
-    finally { if (live.current) setBusy(false) }
-  }
-  return <Button type="button" size="sm" variant="outline" disabled={busy || loading} onClick={save}>
-    {busy ? '正在导出…' : '导出 PDF'}
-  </Button>
+  const { busy, save } = useDownload()
+  const title = name.replace(/\.(md|markdown)$/i, '')
+  const evidence = { version, question: source?.question, summary: sourceSummary(source ?? {}) }
+  const office = (format: 'docx' | 'xlsx') => save(title + (version ? '-第' + version + '版' : '') + '.' + format, async () =>
+    (await import('@/components/office/documents')).reportOffice(format, title, text, evidence))
+  return <>
+    <Button type="button" size="sm" variant="outline" disabled={busy || loading}
+      onClick={() => save(title + '.pdf', async () =>
+        (await import('@/pages/admin/digital-employee/employeePdf')).reportPdf(title, text, evidence))}>
+      导出 PDF
+    </Button>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" size="sm" variant="outline" disabled={busy || loading}>
+          <Download data-icon="inline-start" />导出 Office
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-44">
+        <DropdownMenuItem onSelect={() => void office('docx')}>Word 文档</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => void office('xlsx')}>Excel 数据表</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  </>
 }
 
 type Content = { image: string; width: number; height: number } | { text: string } | { pdf: PDFDocumentProxy }

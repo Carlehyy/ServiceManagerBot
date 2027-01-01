@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Columns3, Download, ListFilter, X } from 'lucide-react'
+import { useDownload } from '@/components/office/useDownload'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
@@ -130,12 +131,16 @@ export function Columns({ fields, hidden, change }: {
 }
 
 export function Results({ rows, current, visible, limited }: { limited?: boolean; rows: string[][]; current: RecordRow[]; visible: Column[] }) {
+  const { busy, excel } = useDownload()
   const selection = () => projectRows(current, visible, rows[0])
   return <DropdownMenu>
-    <DropdownMenuTrigger asChild><Button type="button" variant="outline"><Download data-icon="inline-start" />导出</Button></DropdownMenuTrigger>
+    <DropdownMenuTrigger asChild><Button type="button" variant="outline" disabled={busy}><Download data-icon="inline-start" />导出</Button></DropdownMenuTrigger>
     <DropdownMenuContent align="end" className="w-60">
       <DropdownMenuItem disabled={!current.length} onSelect={() => downloadContent(serializeTable(selection(), 'csv'), 'results.csv', 'text/csv')}>
         当前结果 CSV · {current.length} 行 {visible.length} 列
+      </DropdownMenuItem>
+      <DropdownMenuItem disabled={!current.length} onSelect={() => void excel('results', { name: '当前结果', rows: selection() })}>
+        当前结果 Excel · {current.length} 行 {visible.length} 列
       </DropdownMenuItem>
       <DropdownMenuItem disabled={!current.length} onSelect={() => copyContent(serializeTable(selection(), 'tsv'), '当前结果，可粘贴到 Excel')}>
         复制当前结果到 Excel
@@ -143,6 +148,9 @@ export function Results({ rows, current, visible, limited }: { limited?: boolean
       <DropdownMenuSeparator />
       <DropdownMenuItem onSelect={() => downloadContent(serializeTable(rows, 'csv'), 'table.csv', 'text/csv')}>
         {limited ? '全部预览行' : '全部数据'} CSV · {rows.length - 1} 行
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => void excel('table', { name: limited ? '预览数据' : '全部数据', rows })}>
+        {limited ? '全部预览行' : '全部数据'} Excel · {rows.length - 1} 行
       </DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>

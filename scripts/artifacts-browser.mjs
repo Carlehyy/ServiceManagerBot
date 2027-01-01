@@ -1,4 +1,5 @@
 // Run from the repository root after building the web client. Uses only the synthetic ACP preview.
+import { exported, reportFile } from './office-browser.mjs'
 import { verifyAnalysis } from './table-analysis-browser.mjs'
 import { replyExample } from '../apps/smbot/tests/fixtures/reply-examples.mjs'
 import { DatabaseSync } from "node:sqlite"
@@ -92,6 +93,7 @@ try {
         '汇报.md': Buffer.from([
           '# 交付质量汇报', '', '## 通过率与流程', '', replyExample('展示图表'), '',
           'V52 执行结果 ✅  ·  预算 $5 到 $10  ·  进度 ≥ 75%  ·  🧑‍💻', '',
+          '1. 跟踪验收', '   - 抽样复核', '2. 确认交付', '',
           '## 明细记录', '', '| 工单序号 | 交付结果 | 复核人 |', '| --- | --- | --- |',
           ...Array.from({ length: 65 }, (_, i) => '| 编号' + (i + 101) + ' | 已完成 | 甲 |'),
           '| 备注 | ' + '合成数据'.repeat(350) + '末行标记 | 乙 |', '',
@@ -198,6 +200,15 @@ try {
       assert.match(p.text,/工单序号交付结果复核人/)
     }
     console.log('Employee A4 report, contents, diagram, equations, long rows, repeated headers and fallback PASS')
+    const document = await reportFile(page,panel,'employee.docx')
+    assert(document.images >= 2)
+    assert.equal(document.text('word/document.xml').match(/<w:numPr>/g).length,3)
+    assert.match(document.text('word/document.xml'),/编号101.*末行标记.*not-a-diagram.*结束标记.*云端交付副本/s)
+    const data = await reportFile(page,panel,'employee.xlsx')
+    assert.match(data.text('xl/worksheets/sheet1.xml'),/编号101.*编号165.*末行标记/s)
+    await panel.getByText('验收路径',{exact:true}).first().scrollIntoViewIfNeeded()
+    await exported(page,'diagram.png',() => click('下载流程图 PNG',panel))
+    console.log('Employee editable report, long workbook and flowchart PNG PASS')
     await click('关闭预览',panel)
     await click('预览 记录.csv')
     await panel.getByRole('cell',{name:'测试,一'}).waitFor()
@@ -248,6 +259,7 @@ try {
           await click(name,dialog)
           return readFileSync(await (await ready).path(),'utf8')
         }
+        await exported(page,'monthly.png',() => click('下载图表 PNG',dialog))
         const svg = await saved('下载图表 SVG')
         assert.match(svg,/计划（件）/)
         assert.match(svg,/实际（件）/)
@@ -263,6 +275,8 @@ try {
       await dialog.getByRole('row',{name:'一月 12 10'}).waitFor()
       await dialog.getByRole('row',{name:'二月 18 19'}).waitFor()
       if (scope === chat && page.viewportSize().width > 1000) {
+        const matrix = await exported(page,'monthly.xlsx',() => click('下载图表 Excel',dialog))
+        assert.match(matrix.text('xl/worksheets/sheet1.xml'),/计划（件）.*实际（件）.*<v>12<.*<v>10<.*<v>18<.*<v>19</)
         await click('分析数据',dialog)
         await sheetDialog.getByRole('row',{name:'二月 18 19'}).waitFor()
         await page.keyboard.press('Escape')
@@ -334,6 +348,16 @@ try {
     assert(transcript.text.includes('{"version":2,"type":"unknown"}'))
     assert.equal((transcript.text.match(/图\d\d交付对照/g) ?? []).length,9)
     console.log('Employee transcript with seven chart types and multi-series appendix PASS')
+    for (const [label,extension] of [['Word','docx'],['Excel','xlsx']]) {
+      const output = await exported(page,'transcript.'+extension,async () => {
+        await employeeHistory.getByRole('button').filter({hasText:'展示成果样例'}).first().click({button:'right'})
+        await page.getByRole('menuitem',{name:'导出会话'}).hover()
+        await page.getByRole('menuitem',{name:label,exact:true}).click()
+      })
+      if (extension==='docx') assert.equal(output.images,10)
+      else assert.equal(output.sheets,10)
+    }
+    console.log('All ten conversation figures and sheets PASS')
     await draft.fill('保留草稿')
     await click('预览 示意图.png')
     await panel.getByRole('img',{name:'示意图.png'}).waitFor()
@@ -355,6 +379,11 @@ try {
     await click('发送',assistant)
     await click(preview,assistant)
     await file.getByText('待复核').waitFor()
+    await click('导出 Office',file)
+    await page.getByRole('menuitem',{name:'Excel 数据表'}).click()
+    await page.getByText('没有可导出的表格或图表数据').first().waitFor()
+    const floating = await reportFile(page,file,'floating.docx')
+    assert.match(floating.text('word/document.xml'),/待复核/)
     await click('关闭预览',file)
     await click('全屏')
     await click(preview,assistant)
@@ -422,14 +451,23 @@ try {
     assert.equal(await sources.getByText('修订这份报告，增加合计').count(),0)
     await page.keyboard.press('Escape')
     await sources.waitFor({state:'hidden'})
+    const v1 = await reportFile(page,report,'edition-one.docx')
+    assert.match(v1.text('word/document.xml'),/第 1 版/)
+    assert.doesNotMatch(v1.text('word/document.xml'),/合计 100 件|生成一份数据分析报告/)
     await report.getByRole('combobox',{name:'成果版本'}).click()
     await page.getByRole('option',{name:'第 2 版'}).click()
     await report.getByText(/合计 100 件/).waitFor()
     await click('退出全屏预览',report)
     await panel.getByText(/合计 100 件/).waitFor()
-    const exported = await downloadPdf('assistant', () => click('导出 PDF',panel))
-    const { text } = exported
-    assert.equal(exported.title,'交付统计')
+    const v2 = await reportFile(page,panel,'edition-two.docx')
+    assert.equal(v2.images,1)
+    assert.match(v2.text('word/document.xml'),/第 2 版.*合计 100 件/s)
+    assert.doesNotMatch(v2.text('word/document.xml'),/修订这份报告|smbot-chart/)
+    const workbook = await reportFile(page,panel,'edition-two.xlsx')
+    assert(workbook.sheets >= 1)
+    const assistantPdf = await downloadPdf('assistant', () => click('导出 PDF',panel))
+    const { text } = assistantPdf
+    assert.equal(assistantPdf.title,'交付统计')
     assert(text.includes('交付统计') && text.includes('核对范围') && text.includes('合计100件'))
     assert(text.includes('计划') && text.includes('实际') && text.includes('一月1210') && text.includes('二月1819'))
     assert(!text.includes('#') && !text.includes('smbot-chart'))
@@ -491,6 +529,7 @@ try {
       if (process.env.ARTIFACT_SCREENSHOTS) await page.screenshot({path:join(process.env.ARTIFACT_SCREENSHOTS, "file-"+width+"-"+theme+".png")})
       if (width === 390) assert((await area.boundingBox()).height >= 838)
       if (width === 390 && theme === 'dark') {
+        await reportFile(page,area,'mobile.docx')
         const mobile = await downloadPdf('mobile', () => click('导出 PDF', area))
         assert(mobile.text.includes('复核通过') && mobile.text.includes('第2版'))
       }
