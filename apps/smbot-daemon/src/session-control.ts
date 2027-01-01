@@ -80,6 +80,30 @@ export class SessionControl {
     this.db.prepare("UPDATE desktop_heads SET digest='external',client=NULL WHERE scope=?").run(scope)
   }
 
+  // Only a frozen, previously confirmed ACP head is eligible. Never consume
+  // a pending desktop import, an unresolved send, or a legacy digest alone.
+  frozenCodexHead(scope: string, native: string): SessionHead | undefined {
+    const row = this.db.prepare(`
+      SELECT s.frozen,p.digest,p.chain FROM bindings b
+      JOIN desktop_heads h USING(scope) JOIN desktop_sync s USING(scope) JOIN desktop_proofs p USING(scope)
+      WHERE b.scope=? AND b.native=? AND p.native=b.native AND s.native=b.native
+        AND h.digest='external' AND h.client IS NULL AND p.event IS NULL
+        AND s.frozen IS NOT NULL AND s.pending IS NULL AND s.target IS NULL AND s.payload IS NULL
+    `).get(scope, native)
+    if (!row || typeof row.digest !== "string" || !hash.test(row.digest) ||
+        typeof row.chain !== "string" || !hash.test(row.chain)) return
+    const head = { digest: row.digest, client: null, chain: row.chain }
+    if (row.frozen === JSON.stringify(head)) return head
+  }
+
+  restoreCodexHead(scope: string, native: string, expected: SessionHead) {
+    this.transaction(() => {
+      if (!isDeepStrictEqual(this.frozenCodexHead(scope, native), expected)) throw changed()
+      this.writeHead(scope, native, expected)
+      this.db.prepare("UPDATE desktop_sync SET frozen=NULL WHERE scope=?").run(scope)
+    })
+  }
+
   // The platform commits both messages and its ack together. Store only
   // digests locally. After a restart reproduce the offer from native history.
   resume(scope: string, native: string, cursor: Cursor) {

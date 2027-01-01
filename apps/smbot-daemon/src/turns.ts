@@ -18,7 +18,8 @@ import { EMPLOYEE_IDLE_MS, TURN_RECOVERY_MS, TURN_LEASE_MS, nativeTurnScope, tur
 import type { Logger } from "./log.js"
 import { employeeMode, isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
 import { desktopMode, recoverAgentInputs, sessionRoot, type DesktopMode } from "./background.js"
-import { recoverDesktopResult, codexDesktopConnected, desktopTurn, desktopHistory, readIdleDesktop, threadInfo, queue, openSharedDesktop, withEmployeeWriter, inspectWriter, type DesktopClient } from "./codex-desktop.js"
+import { recoverDesktopResult, codexDesktopConnected, desktopTurn, desktopHistory, readIdleDesktop, threadInfo, queue, openSharedDesktop, withEmployeeWriter, inspectWriter, verifyCodexReplay, type DesktopClient } from "./codex-desktop.js"
+import { verifyQuestionHistory } from "./codex-questions.js"
 import { DesktopSettings } from "./desktop-settings.js"
 import { CodexSettings } from "./codex-settings.js"
 import { hasCodexGrant, checkCodexOwner, loadCodexSession, personalBinding } from "./codex-session.js"
@@ -132,9 +133,11 @@ export class TurnRunner {
     try {
       if (!await this.connected(preset)) return "offline"
       if (typeof native !== "string") return q.mirror ? "changed" : "ready"
-      const head = q.mirror ? this.control.resume(scope,native,q.mirror) : this.control.read(scope)
+      const frozen = preset === "codex" ? this.control.frozenCodexHead(scope, native) : undefined
+      const head = q.mirror ? this.control.resume(scope,native,q.mirror) : frozen ?? this.control.read(scope)
       const busy = (reason: SessionState["reason"]) => { detail.reason = reason; return "desktop" as const }
       let delta
+      let verified: SessionHead | undefined
       if (preset !== "codex") {
         if (q.mirror && head) {
           const read = connectors[preset].readObserver
@@ -144,11 +147,11 @@ export class TurnRunner {
         if (!delta && this.live?.inUse(scope)) return busy("visible")
       } else {
         const writer = await (this.options.inspectWriter ?? inspectWriter)(native)
-        if (writer === "free" && !q.mirror) return "ready"
+        if (writer === "free" && !q.mirror && !frozen) return "ready"
         if (writer === "other") return busy("writer")
         client = await (this.options.desktop ?? (writer === "free" ? readIdleDesktop : openSharedDesktop))(native)
         const { thread } = threadInfo.parse(await client.call("thread/read", { threadId: native }))
-        if (thread.id !== native || thread.cwd !== cwd) { detail.reason = "directory"; return "changed" }
+        if (thread.id !== native || thread.cwd !== cwd || thread.path?.includes("/archived_sessions/")) { detail.reason = "directory"; return "changed" }
         if (thread.status?.type !== "idle" && !(writer === "free" && thread.status?.type === "notLoaded")) {
           const flags = thread.status?.activeFlags
           return busy(flags?.includes("waitingOnApproval") ? "approval" : flags?.includes("waitingOnUserInput")
@@ -156,7 +159,15 @@ export class TurnRunner {
         }
         if (!queue.safeParse(await client.call("thread/queue/list", { threadId: native, limit: 1 })).success)
           return busy("queued")
-        if (head) delta = (await desktopHistory(client,native,head,AbortSignal.timeout(3000),undefined,!!q.mirror)).delta
+        if (head) {
+          const signal = AbortSignal.timeout(3000)
+          const history = await desktopHistory(client, native, head, signal, undefined, !!q.mirror)
+          delta = history.delta
+          if (frozen && !delta) {
+            await verifyQuestionHistory(client, native, history.summaries, signal).catch(() => { throw changed() })
+            verified = head
+          }
+        }
       }
       if (this.closed || generation !== this.options.pairingGeneration?.() || [...this.jobs.values()].some(job => job.state.scope === scope))
         return "checking"
@@ -165,6 +176,7 @@ export class TurnRunner {
         detail.reason = "syncing"
         return "changed"
       }
+      if (verified) this.control.restoreCodexHead(scope, native, verified)
       this.control.read(scope)
       return "ready"
     } catch (error) {
@@ -1078,7 +1090,18 @@ export class TurnRunner {
           if (event !== undefined) {
             if (native && previous?.event !== event) throw changed()
           } else if (previous?.event || previous?.digest !== connection.replayedPromptDigest ||
-              previous?.chain && previous.chain !== connection.replayedHistory) throw changed()
+              previous?.chain && previous.chain !== connection.replayedHistory) {
+            if (!resumeEmployee || !previous || !bound) throw changed()
+            try {
+              await verifyCodexReplay(this.options.desktop ?? readIdleDesktop, bound, frame.cwd, previous, {
+                digest: connection.replayedPromptDigest, chain: connection.replayedHistory,
+              }, AbortSignal.any([signal, AbortSignal.timeout(5000)]))
+            } catch {
+              // Stopping a read-only preflight is not a change in the native history.
+              signal.throwIfAborted()
+              throw changed()
+            }
+          }
         }
         if (!native) history = frame.history
         restoring = false
@@ -1158,7 +1181,7 @@ export class TurnRunner {
         const after = nativeMode?.cursor?.(job.session)
         if (event !== undefined && (!after || event === after)) throw new AcpError("desktop_unconfirmed")
         next = after ? { digest: digestText(history + frame.text), client: null, event: after }
-          : nextHead(history + frame.text, connection.replayedHistory)
+          : nextHead(history + frame.text, previous?.chain ?? connection.replayedHistory)
       }
       state.text = result.text + (result.stopReason === "max_tokens" ? "\n\n（已达到回复长度上限，可发送“继续”）" : "")
       state.status = "complete"

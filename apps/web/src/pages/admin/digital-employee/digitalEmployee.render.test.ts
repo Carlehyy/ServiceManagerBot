@@ -580,16 +580,21 @@ describe('对话区', () => {
     expect(html).toContain('复制这条回复')
   })
 
-  it('手机只合并明确未发送的桌面冲突，草稿可编辑且不解开禁发，其他失败和结果未确认仍有原文', () => {
-    const failed = { ...reply, status: 'failed' as const, text: '原会话已有其他消息，本次未发送。请核对桌面记录，或从平台上次回复创建分支继续。' }
-    const show = (last: typeof failed, control: string) => renderToStaticMarkup(createElement(ConversationView, {
-      ...phone, control, messages: [user, last], draft: '保留这段草稿', onRetryReply: noop,
+  it.each([
+    ['旧版', '原会话已有其他消息，本次未发送。请核对桌面记录，或从平台上次回复创建分支继续。', '原会话已有其他消息，请核对桌面记录，或从已确认的回复创建分支。'],
+    ['新版', '无法确认桌面与平台的会话记录一致，本次未发送。请核对桌面记录，或从已确认的回复创建分支继续。', '无法确认桌面与平台的会话记录一致。请核对桌面记录，或从已确认的回复创建分支。'],
+  ])('手机只合并明确未发送的%s桌面冲突，保留草稿和其他错误', (_, text, rejection) => {
+    const failed = { ...reply, status: 'failed' as const, text }
+    const show = (last: typeof failed, control: string, sendError: string | null = null) => renderToStaticMarkup(createElement(ConversationView, {
+      ...phone, control, messages: [user, last], draft: '保留这段草稿', onRetryReply: noop, sendError,
     }))
     const html = show(failed, 'changed')
     expect(html).toContain('本条未发送')
-    expect(html).toContain('桌面记录有变化，发送已暂停')
+    expect(html).toContain('记录待核对，发送已暂停')
     expect(html).toContain('处理')
     expect(html).not.toContain(failed.text)
+    expect(show(failed, 'changed', rejection)).not.toContain(rejection)
+    expect(show(failed, 'changed', '其他错误')).toContain('其他错误')
     expect(html).toContain('保留这段草稿')
     expect(html.match(/<textarea[^>]+>/)?.[0]).not.toContain('disabled=""')
     expect(html.match(/<button[^>]*aria-label="发送"[^>]*>/)?.[0]).toContain('disabled')

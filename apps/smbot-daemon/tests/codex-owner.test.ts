@@ -547,6 +547,99 @@ it.each(["repeat", "silent"])("rejects %s replay permanently even after reconnec
   } finally { await t.done() }
 })
 
+// Codex returns only the question and the final answer in a turn summary.
+// The adapter replays the additional user item in the full, paginated history.
+it.each(["answer", "cancel", "decline", "old lock", "mirror lock", "wrong replay", "unrelated message", "truncated", "changed id", "stop during check"])(
+  "Codex 追问回执只在原生记录与 ACP 回放均匹配时允许续聊：%s", async scenario => {
+    const title = "问".repeat(206)
+    const locked = scenario.endsWith("lock")
+    const answer = scenario === "cancel" || locked ? "The user cancelled the question form without answering."
+      : scenario === "decline" ? "The user declined to answer this question." : "选择二"
+    const question = { type: "agentMessage", id: "call_test", delivery: "async", questions: [{ title }] }
+    const body = [{ answer, question: title, questionItemId: JSON.stringify(["request_user_input_async", question.id, 0]) }]
+    const reply = "<send_user_message_question_reply>\n" + JSON.stringify(body) + "\n</send_user_message_question_reply>"
+    const user = (text: string) => ({ type: "userMessage", id: randomUUID(), content: [{ type: "text", text }] })
+    const original = user("hi"), receipt = { ...user(reply), clientId: randomUUID() }
+    const final = { type: "agentMessage", id: "final", text: "ok", phase: "final_answer" }
+    const summary = scenario === "changed id" ? user("hi") : original
+    const turns = [{ id: "one", status: "completed", items: [summary, final] }]
+    const entries = [original, question, receipt, final].map(item => ({ turnId: "one", item }))
+    if (scenario === "unrelated message") entries.push({ turnId: "one", item: user("manual") })
+    let readable = !locked
+    let checking = false
+    let interrupt: (() => void) | undefined
+    const t = setup(async id => ({
+      shared: true, close() {},
+      async call(method, params) {
+        expect(params.threadId).toBe(id)
+        if (!readable) throw Error("unavailable")
+        if (method === "thread/read")
+          return { thread: { id, cwd: t.home, status: { type: "notLoaded" }, model: "m", reasoningEffort: "high" } }
+        if (method === "thread/queue/list") return { data: [], nextCursor: null }
+        if (method === "thread/turns/list") return { data: [...turns].reverse(), nextCursor: null }
+        if (method === "thread/items/list") {
+          if (!params.cursor) return { data: entries.slice(0, 2), nextCursor: "more" }
+          interrupt?.()
+          if (scenario === "truncated" || checking) return { data: [], nextCursor: null }
+          return { data: entries.slice(2), nextCursor: null }
+        }
+        throw Error("unexpected write")
+      },
+    }), () => "sync", true)
+    try {
+      rmSync(t.file)
+      const mine = t.start()
+      const personal = { ownerId: 41, agentId: "pm", hostId: "mac" }
+      const ownerSession = { ...personal, conversationId: mine.codexOwner!.conversationId }
+      const start = { ...mine, personal, platformControls: true as const, ownerSession, employee: { ...ownerSession, agentOwnerId: 41 } }
+      expect((await t.run(start)).status).toBe("complete")
+      const native = t.calls().find(c => c.method === "session/prompt").s
+      const rendered = "> " + title + "\n\n" + answer
+      writeFileSync(join(t.home, native), JSON.stringify(["hi", scenario === "wrong replay" ? "manual" : rendered]))
+      const next = { ...start, required: true, text: "follow up" }
+      const sends = () => t.calls().filter(c => c.method === "session/prompt").length
+      if (scenario === "stop during check") {
+        const id = randomUUID()
+        interrupt = () => {
+          interrupt = undefined
+          t.runner.handle({ t: "turn.cancel", id, scope: next.scope })
+        }
+        t.runner.handle({ ...next, id })
+        await vi.waitFor(() => expect(t.runner.running).toBe(0))
+        expect(interrupt).toBeUndefined()
+        expect(sends()).toBe(1)
+        t.restart()
+      }
+      if (!readable) {
+        expect((await t.run(next)).error).toBe("desktop_history_changed")
+        readable = true
+        t.restart()
+        const check = { ...ownerSession, t: "session.check" as const, id: randomUUID(), scope: mine.scope,
+          preset: "codex" as const, cwd: t.home, mirror: scenario === "mirror lock" ? { revision: randomUUID() } : undefined }
+        checking = true
+        expect(await t.runner.inspectSession(check)).toBe("changed")
+        checking = false
+        expect(await t.runner.inspectSession(check)).toBe("ready")
+        expect(sends()).toBe(1)
+      }
+      const state = await t.run(next)
+      if (["wrong replay", "unrelated message", "truncated", "changed id"].includes(scenario)) {
+        expect(state.error).toBe("desktop_history_changed")
+        expect(sends()).toBe(1)
+        return
+      }
+      expect(state.status).toBe("complete")
+      expect(sends()).toBe(2)
+      const followUp = user(next.text)
+      turns.push({ id: "two", status: "completed", items: [followUp, { ...final, id: "final2" }] })
+      entries.push({ turnId: "two", item: followUp }, { turnId: "two", item: { ...final, id: "final2" } })
+      t.restart()
+      expect((await t.run({ ...next, text: "third" })).status).toBe("complete")
+      expect(sends()).toBe(3)
+    } finally { await t.done() }
+  },
+)
+
 it("persists the send barrier across a lost reply and daemon restart", async () => {
   const t = setup(undefined, () => "sync")
   try {

@@ -10,6 +10,7 @@ import { AcpError, ACP_MAX_REPLY_CHARS, appendUserDigest } from "../../smbot/src
 import type { TurnStart } from "../../smbot/src/agent/acp/turn-protocol.js"
 import { bundledCli as cli } from "./codex-bridge.js"
 import { sharedCodexClient } from "./codex-shared.js"
+import { codexInput, codexItem, verifyQuestionHistory, type CodexSummary } from "./codex-questions.js"
 import { desktopMode } from "./background.js"
 
 const exec = promisify(execFile)
@@ -145,20 +146,14 @@ export const queue = z.object({ data: z.array(z.unknown()).max(0), nextCursor: z
 const added = z.object({ queuedSubmission: z.object({ id: z.uuid(), clientUserMessageId: z.string() }) })
 const page = z.object({ nextCursor: z.string().nullish(), data: z.array(z.object({
   id: z.string(), status: z.string(), error: z.unknown().optional(), completedAt: z.number().nullish(),
-  items: z.array(z.object({
-    type: z.string(), clientId: z.string().nullish(), phase: z.string().nullish(),
-    status: z.unknown().optional(),
-    completedAtMs: z.number().nullish(), delivery: z.string().nullish(),
-    content: z.unknown().optional(), text: z.string().optional(),
-  })),
+  items: z.array(codexItem),
 })) })
-const input = z.tuple([z.object({ type: z.literal("text"), text: z.string() })])
 
 // The app-server pages newest first. Never infer ownership from the text of
 // the last message alone, and never accept a truncated or looping cursor.
 export async function desktopHistory(client: DesktopClient, threadId: string, previous: SessionHead, signal?: AbortSignal, requestId?: string, mirror = false) {
   const seen = new Set<string>()
-  const digests: string[] = []
+  const summaries: CodexSummary[] = []
   const history: Parameters<typeof following>[1] = []
   let bytes = 0
   let cursor: string | undefined
@@ -172,31 +167,49 @@ export async function desktopHistory(client: DesktopClient, threadId: string, pr
     for (const turn of data) {
       if (!turn.id || seen.has(turn.id)) throw changed()
       seen.add(turn.id)
-      const users = turn.items.filter(item => item.type === "userMessage")
-      if (requestId && users.some(user => user.clientId === requestId)) throw uncertain()
-      const text = input.safeParse(users[0]?.content).data?.[0].text
-      if (users.length !== 1 || !text || turn.status !== "completed" || turn.error != null) throw changed()
+      if (requestId && turn.items.some(i => i.type === "userMessage" && i.clientId === requestId)) throw uncertain()
+      const user = codexInput(turn.items)
+      if (!user || turn.status !== "completed" || turn.error != null) throw changed()
+      const { text } = user
       const digest = digestText(text)
       if (mirror) {
         const finals = turn.items.filter(i => i.type === "agentMessage" && i.phase === "final_answer" && !i.delivery)
         const answer = finals.length === 1 ? finals[0]?.text : undefined
         bytes += text.length + (answer?.length ?? 0)
         if (bytes > 8*1024*1024) throw changed()
-        history.push({question:text,answer,client:users[0]?.clientId})
+        history.push({question:text,answer,client:user.client})
       }
-      if (!mirror && !latest && (previous.digest !== digest || previous.client && users[0]?.clientId !== previous.client)) throw changed()
+      if (!mirror && !latest && (previous.digest !== digest || previous.client && user.client !== previous.client)) throw changed()
       latest ??= turn.id
-      digests.push(digest)
+      summaries.push({ turn: turn.id, id: user.id, client: user.client, digest })
     }
     if (!nextCursor) {
-      const chain = digests.reverse().reduce(appendUserDigest, "")
-      if (mirror) return { latest, chain, delta: following(previous,history.reverse()) }
+      const chain = summaries.reverse().reduce((prefix, item) => appendUserDigest(prefix, item.digest), "")
+      if (mirror) return { latest, chain, summaries, delta: following(previous,history.reverse()) }
       if (previous.event || previous.chain && chain !== previous.chain) throw changed()
-      return { latest, chain }
+      return { latest, chain, summaries }
     }
     cursor = nextCursor
   }
   throw changed()
+}
+
+// Called only after ACP has loaded the exact bound session. The existing
+// Mac service is a read-only witness here, never a second writer.
+export async function verifyCodexReplay(
+  open: (id: string) => Promise<DesktopClient>, threadId: string, cwd: string, previous: SessionHead,
+  replay: { digest?: string, chain: string }, signal: AbortSignal,
+) {
+  if (!previous.chain || previous.event) throw changed()
+  const client = await open(threadId)
+  try {
+    const { thread } = threadInfo.parse(await client.call("thread/read", { threadId }))
+    if (thread.id !== threadId || thread.cwd !== cwd || thread.path?.includes("/archived_sessions/") ||
+        (thread.status?.type !== "idle" && thread.status?.type !== "notLoaded")) throw changed()
+    queue.parse(await client.call("thread/queue/list", { threadId, limit: 1 }))
+    const { summaries } = await desktopHistory(client, threadId, previous, signal)
+    await verifyQuestionHistory(client, threadId, summaries, signal, replay)
+  } finally { client.close() }
 }
 
 // Recovery is read-only. Never spawn a writer, change settings or infer success
@@ -220,9 +233,8 @@ export async function recoverDesktopResult(
   }))
   const turn = data[0]
   if (!turn || data.length !== 1 || turn.error != null) throw uncertain()
-  const users = turn.items.filter(item => item.type === "userMessage")
-  if (users.length !== 1 || users[0]?.clientId !== expected.client ||
-      digestText(input.parse(users[0].content)[0].text) !== expected.digest) throw uncertain()
+  const user = codexInput(turn.items)
+  if (!user || user.client !== expected.client || digestText(user.text) !== expected.digest) throw uncertain()
   if (turn.status === "inProgress" && turn.completedAt == null) return
   if (turn.status !== "completed") throw uncertain()
   const finals = turn.items.filter(i => i.type === "agentMessage" && i.phase === "final_answer" && i.delivery == null)
@@ -398,8 +410,8 @@ export async function desktopTurn(
       const turn = matches[0]
       if (turn) {
         queuedId = undefined
-        const users = turn.items.filter(i => i.type === "userMessage")
-        if ((turnId && turn.id !== turnId) || users.length !== 1 || input.parse(users[0]!.content)[0].text !== frame.text)
+        const user = codexInput(turn.items)
+        if ((turnId && turn.id !== turnId) || user?.client !== frame.id || user.text !== frame.text)
           throw uncertain()
         turnId = turn.id
         if (turn.error != null || turn.status === "failed" || (turn.status === "interrupted" && turn.completedAt != null))

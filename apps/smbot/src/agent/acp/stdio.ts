@@ -575,12 +575,12 @@ function parseTitledOptions(raw: unknown): AcpElicitationOption[] | null {
  * string（自由文本 / enum / oneOf 单选）、number、integer、boolean、array（string 多选）。
  * 其他 type（object、_custom 等）一律判为无效表单，避免把无法渲染的结构交给上层。
  */
-function parseElicitationField(name: string, raw: unknown, required: boolean): AcpElicitationField | null {
+function parseElicitationField(name: string, raw: unknown, required: boolean, titleLimit: number): AcpElicitationField | null {
   if (!name || name.length > MAX_FIELD_NAME_CHARS || /[\x00-\x1f\x7f]/.test(name) || RESERVED_FIELD_NAMES.has(name)) return null
   if (!isRecord(raw)) return null
   const type = raw.type
   if (type !== "string" && type !== "number" && type !== "integer" && type !== "boolean" && type !== "array") return null
-  const title = optionalText(raw.title, ACP_ELICITATION_MAX_LABEL_CHARS)
+  const title = optionalText(raw.title, titleLimit)
   if (title === null) return null
   const description = optionalText(raw.description, ACP_ELICITATION_MAX_LABEL_CHARS)
   if (description === null) return null
@@ -678,7 +678,7 @@ function parseElicitationField(name: string, raw: unknown, required: boolean): A
 }
 
 /** 校验整张表单：object、properties 数量不超限、required 只能引用已有字段。 */
-function parseElicitationSchema(raw: unknown): AcpElicitationField[] | null {
+function parseElicitationSchema(raw: unknown, titleLimit = ACP_ELICITATION_MAX_LABEL_CHARS): AcpElicitationField[] | null {
   if (!isRecord(raw)) return null
   if (raw.type !== undefined && raw.type !== null && raw.type !== "object") return null
   const properties = raw.properties === undefined || raw.properties === null ? {} : raw.properties
@@ -696,7 +696,7 @@ function parseElicitationSchema(raw: unknown): AcpElicitationField[] | null {
   const requiredNames = new Set(required)
   const fields: AcpElicitationField[] = []
   for (const [name, value] of entries) {
-    const field = parseElicitationField(name, value, requiredNames.has(name))
+    const field = parseElicitationField(name, value, requiredNames.has(name), titleLimit)
     if (!field) return null
     fields.push(field)
   }
@@ -1660,7 +1660,9 @@ export class AcpConnection {
     } catch {
       return reject()
     }
-    const fields = parseElicitationSchema(schema)
+    // Codex puts a whole question in the field title. Options, descriptions
+    // and the aggregate form still have their original limits.
+    const fields = parseElicitationSchema(schema, this.preset === "codex" ? ACP_ELICITATION_MAX_MESSAGE_CHARS : undefined)
     if (!fields) return reject()
     const request: AcpElicitationRequest = { id: requestId, sessionId: active.sessionId, message, fields }
     if (toolCallId !== undefined) request.toolCallId = toolCallId

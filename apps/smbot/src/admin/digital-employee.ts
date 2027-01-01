@@ -1026,7 +1026,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       const messages = {
         desktop: "桌面端正在使用此会话，请稍后再试。",
         offline: "桌面助手未连接，请在目标电脑打开客户端。",
-        changed: "原会话已有其他消息，请核对桌面记录，或从已确认的回复创建分支。",
+        changed: "无法确认桌面与平台的会话记录一致。请核对桌面记录，或从已确认的回复创建分支。",
         uncertain: "上次提交结果尚未确认，请核对桌面记录，避免重复发送。",
       }
       return reply.code(409).send({ error: messages[control] })

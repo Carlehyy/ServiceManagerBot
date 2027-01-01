@@ -279,6 +279,36 @@ describe("ACP stdio：elicitation 表单往返", () => {
     return { conn, written, deliver: (message) => sendFrame(message) }
   }
 
+  it.each([
+    ["codex", 206, 4, true],
+    ["codex", 2000, 4, true],
+    ["codex", 2001, 4, false],
+    ["codex", 206, 201, false],
+    ["zcode", 206, 4, false],
+  ] as const)("%s 表单问题长 %i、选项长 %i 时只放宽 Codex 问题标题", async (preset, size, optionSize, visible) => {
+    const { conn, written, deliver } = memoryAgent(preset)
+    conn.enableFormElicitation()
+    await conn.initialize(NEVER)
+    const sessionId = await conn.newSession(NEVER)
+    const asks: AcpElicitationRequest[] = []
+    const result = conn.prompt(sessionId, "提问", NEVER, { onElicitation: ask => asks.push(ask) })
+    const prompt = written.at(-1)!.id
+    const title = "问".repeat(size)
+    deliver({ jsonrpc: "2.0", id: 89, method: "elicitation/create", params: {
+      sessionId, mode: "form", message: "请补充", _meta: { codex: { delivery: "async" } },
+      requestedSchema: { type: "object", properties: {
+        first: { type: "string", title, oneOf: [{ const: "yes", title: "选".repeat(optionSize) }] },
+        second: { type: "string", title: "第二个问题" },
+      } },
+    } })
+    if (asks.length) conn.answerElicitation(89, { action: "accept", content: { first: "yes" } })
+    deliver({ jsonrpc: "2.0", id: prompt, result: { stopReason: "end_turn" } })
+    await result
+    expect(asks.length).toBe(visible ? 1 : 0)
+    if (visible) expect(asks[0]!.fields.map(f => f.title)).toEqual([title, "第二个问题"])
+    expect(written.at(-1)).toMatchObject({ id: 89, result: { action: visible ? "accept" : "cancel" } })
+  })
+
   it("自主执行保留业务追问，丢弃追问前的说明，明确的终稿优先于迟到的事件", async () => {
     const value = "agent-full-access"
     const mode = { id:"mode", category:"mode", type:"select", options:[{ value }] }

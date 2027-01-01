@@ -111,14 +111,14 @@ export function MobileSession({ open, onOpenChange, conflict, reason, onLocate, 
     {conflict && <Alert variant="warning" role="status" className="employee-conflict">
       <TriangleAlert />
       <AlertTitle className="flex items-center justify-between gap-1">
-        <span>桌面记录有变化，发送已暂停</span>
+        <span>记录待核对，发送已暂停</span>
         <Button type="button" variant="link" size="sm" onClick={() => onOpenChange(true)}>处理<ChevronRight /></Button>
       </AlertTitle>
     </Alert>}
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{conflict ? '桌面记录与平台不一致' : '桌面消息同步'}</DialogTitle>
+          <DialogTitle>{conflict ? '无法确认会话记录一致' : '桌面消息同步'}</DialogTitle>
           <DialogDescription>{conflict
             ? reason || '请核对桌面记录，或从已确认的回复创建分支。草稿会保留。'
             : '仅设置当前会话。停止同步后，已有的消息仍会保留。'}</DialogDescription>

@@ -430,10 +430,13 @@ function UnreadObserver({ conversationId, messages, readPositionId, unreadMessag
   return null
 }
 
+// Historical failures keep their original text. Only coalesce an explicit
+// pre-send rejection while the same history warning is still active.
+const historyWarnings = ['原会话已有其他消息', '无法确认桌面与平台的会话记录一致']
 const sessionNotices = new Map([
   ['desktop', ['桌面端正在使用此会话', '释放会话后将自动检查，草稿会保留。']],
   ['offline', ['桌面助手未连接', '请在目标电脑打开客户端，连接后可继续发送。']],
-  ['changed', ['桌面记录与平台不一致', '已暂停发送。请核对桌面记录，或从已确认的回复创建分支。']],
+  ['changed', ['无法确认会话记录一致', '已暂停发送。请核对桌面记录，或从已确认的回复创建分支。']],
   ['uncertain', ['上次提交结果待确认', '请先核对桌面记录，避免重复执行。可从已确认的回复创建分支。']],
   ['checking', ['正在检查会话', '确认会话可用后即可发送，草稿会保留。']],
   ['platform', ['平台正在处理此会话', '等待本轮结果同步后即可继续。']],
@@ -582,13 +585,15 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   // 仅合并当前确认为桌面历史冲突的重复提示。已提交、结果待确认或历史失败必须展示原文。
   const conflict = phone && !!notice && control === 'changed' && !syncing
   const failedTurn = conflict && lastMessage?.role === 'assistant' && lastMessage.status === 'failed' &&
-    lastMessage.text.startsWith('原会话已有其他消息，本次未发送。') ? lastMessage : undefined
-  const refused = conflict && sendError?.startsWith('原会话已有其他消息，') ? sendError : undefined
+    historyWarnings.some(prefix => lastMessage.text.startsWith(prefix + '，本次未发送。')) ? lastMessage : undefined
+  const refused = conflict && historyWarnings.some(prefix => sendError?.startsWith(prefix + '，请核对桌面记录') ||
+    sendError?.startsWith(prefix + '。请核对桌面记录'))
   const confirmed = conflict && onLocate && [...liveMessages].reverse().find(message => message.role === 'assistant' && message.status === 'complete')
   const visible = collaboration?.reason === 'visible'
   const reason = notice && (control === 'desktop' || control === 'changed') && desktopReasons.get(collaboration?.reason ?? '')
   const conflictReason = conflict ? [
-    reason, visible && '请在桌面端切换到其他会话。', refused || failedTurn?.text || notice[1],
+    reason, visible && '请在桌面端切换到其他会话。',
+    refused || failedTurn ? '本次未发送。请核对桌面记录，或从已确认的回复创建分支。' : notice[1],
   ].filter(Boolean).join(' ') : undefined
   const canSend = !notice && !required && !composerLocked && !sending && !active && hasInput
   const canQueue = (!!desktopQueue || (!notice && active)) && !required && !composerLocked && !sending && hasInput

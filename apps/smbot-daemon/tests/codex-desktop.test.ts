@@ -1,7 +1,36 @@
 import { randomUUID } from "node:crypto"
 import { expect, it, vi } from "vitest"
-import { desktopTurn, withEmployeeWriter, type DesktopClient } from "../src/codex-desktop.js"
+import { desktopHistory, desktopTurn, withEmployeeWriter, type DesktopClient } from "../src/codex-desktop.js"
+import { nextHead } from "../src/session-control.js"
 import type { TurnStart } from "../../smbot/src/agent/acp/turn-protocol.js"
+
+it("只同步原始文字和终稿，核对同轮多题、可选答案与回执来源", async () => {
+  const ask = { type: "agentMessage", id: "call", delivery: "async",
+    questions: [{ title: "甲" }, { title: "乙" }, { title: "丙\n" + "𠮷".repeat(520) }] }
+  const user = (text: string) => ({ type: "userMessage", id: randomUUID(), clientId: randomUUID(), content: [{ type: "text", text }] })
+  const part = (index: number, question: string) => ({
+    answer: "已确认", question, questionItemId: JSON.stringify(["request_user_input_async", ask.id, index]),
+  })
+  const receipt = (...parts: ReturnType<typeof part>[]) =>
+    user("<send_user_message_question_reply>\n" + JSON.stringify(parts) + "\n</send_user_message_question_reply>")
+  const first = part(0, "甲"), last = part(2, "丙 " + "𠮷".repeat(510))
+  const original = user("桌面输入"), reply = receipt(first, last)
+  const final = { type: "agentMessage", phase: "final_answer", text: "终稿" }
+  const check = (...items: unknown[]) => desktopHistory({
+    close() {},
+    async call() { return { data: [
+      { id: "two", status: "completed", items: [original, ...items, final] },
+      { id: "one", status: "completed", items: [user("已知问题")] },
+    ] } },
+  }, "thread", nextHead("已知问题", ""), undefined, undefined, true)
+  expect((await check(ask, reply)).delta).toMatchObject({ question: "桌面输入", answer: "终稿" })
+  for (const items of [
+    [reply], [reply, ask], [{ ...ask, id: "other" }, reply], [{ ...ask, delivery: "sync" }, reply],
+    [ask, user("> 甲\n\n已确认")], [ask, { ...reply, clientId: original.clientId }],
+    [ask, receipt(part(0, "伪造"))], [ask, receipt(last, first)], [ask, receipt(first, first)],
+    [ask, receipt(part(3, "额外问题"))], [ask, reply, receipt(first)], [ask, reply, user("另外输入")],
+  ]) await expect(check(...items)).rejects.toThrow()
+})
 
 function fixture() {
   const threadId = randomUUID(), id = randomUUID(), queuedId = randomUUID()

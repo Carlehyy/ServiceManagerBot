@@ -587,7 +587,7 @@ export class EmployeeTurns {
       case "desktop_unconfirmed":
         return "上次提交的结果尚未确认，已暂停续聊。请先核对桌面记录，再从已确认的回复创建分支。"
       case "desktop_history_changed":
-        return "原会话已有其他消息，本次未发送。请核对桌面记录，或从平台上次回复创建分支继续。"
+        return "无法确认桌面与平台的会话记录一致，本次未发送。请核对桌面记录，或从已确认的回复创建分支继续。"
       case "desktop_interrupted":
         return "本轮提交后桌面连接中断或会话被接管。请先核对原会话的执行结果，避免重复提交。"
       case "desktop_disabled":
