@@ -88,12 +88,14 @@ describe('超级助理常驻入口', () => {
       expect(paw.childNodes.some(node => 'attrs' in node && node.attrs.some(a => a.name === 'fill' && a.value === 'none'))).toBe(true)
     }
   })
-  it.each(['stretch', 'stalk', 'hunt'] as const)('%s 的前爪贴地，抬起后胯时不把前爪带起来', pose => {
+  it.each(['stretch', 'stalk', 'hunt'] as const)('%s 的两只前爪贴地，不随后胯抬起，也不被铃铛挡住', pose => {
     const full = parseFragment(renderToStaticMarkup(createElement(AssistantCat, { pose })))
     const [hips] = parts(full, 'cat-hips')
-    expect(parts(full, 'cat-forelegs')).toHaveLength(1)
+    const [legs] = parts(full, 'cat-forelegs')
+    expect(parts(legs, 'cat-mitten')).toHaveLength(2)
     expect(parts(hips, 'cat-forelegs')).toHaveLength(0)
-    expect(parts(full, 'cat-paws')).toHaveLength(0)
+    expect(parts(full, 'cat-mitten')).toHaveLength(2)
+    expect(parts(full, 'cat-collar')).toHaveLength(0)
   })
   it.each(['gift', 'carry'] as const)('%s 四爪分两组交替迈步，鱼跟着头动，收起侧栏只保留头像', pose => {
     const full = parseFragment(renderToStaticMarkup(createElement(AssistantCat, { pose })))

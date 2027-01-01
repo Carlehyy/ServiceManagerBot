@@ -12,9 +12,9 @@ function Tail({ pose }: { pose: CatPose }) {
     <path fill={shade} stroke="none" d="M99 62Q103 67 100 72L94 70L93 59ZM110 74Q111 77 108 81L100 78Q103 76 102 72ZM96 78Q100 82 99 87L92 89Q94 83 90 79ZM80 79Q84 84 81 89H74Q78 84 73 79Z" />
     <path fill={cream} stroke="none" d="M58 78Q54 83 58 88H51C42 88 43 78 51 78Z" />
   </g>
-  if (pose === 'stalk') return <g className="cat-tail-low">
-    <path d="M82 68Q101 77 107 62C110 53 122 56 121 65Q118 88 86 82Z" />
-    <path fill={shade} stroke="none" d="M107 65C111 52 123 58 119 68Q114 64 107 65M103 70Q111 69 115 75L110 79Q108 74 100 73Z" />
+  if (pose === 'stalk' || pose === 'hunt') return <g className="cat-tail-low">
+    <path d="M87 70Q105 78 109 61C111 50 124 52 121 66Q117 88 87 82Z" />
+    <path fill={shade} stroke="none" d="M109 64C111 50 123 53 120 65Q115 61 109 64M106 70Q111 66 119 69L116 74Q111 71 103 73ZM97 74Q104 74 108 80L103 82Q100 77 94 77Z" />
   </g>
   if (pose === 'gift' || pose === 'greet' || pose === 'stretch') return <g className="cat-tail-up">
     <path d="M84 67C105 61 87 32 101 19C114 7 125 24 116 29Q113 31 108 28C103 41 118 74 90 81Z" />
@@ -26,15 +26,15 @@ function Tail({ pose }: { pose: CatPose }) {
   </g>
 }
 
-/** The toe lines move with the pad. The chest behind them has no second pair of front feet. */
+/** Short, rounded paws rest just in front of the chin. */
 function Paws({ kneading }: { kneading: boolean }) {
   return <>
-    <g className={kneading ? 'cat-knead' : undefined} fill={cream}>
-      <path d="M41 78Q34 74 24 74C12 74 9 86 18 86H35Q43 86 41 78" />
-      <path d="M20 86q-1-2 1-4m5 4v-3" strokeWidth="1.4" fill="none" />
+    <g className={kneading ? 'cat-mitten cat-knead' : 'cat-mitten'} fill={cream}>
+      <path d="M36 80C34 73 22 71 16 76Q9 86 20 86H30Q37 86 36 80Z" />
+      <path d="M19 86q-1-2 1-4m5 4v-3" strokeWidth="1.4" fill="none" />
     </g>
-    <g className={kneading ? 'cat-knead cat-near' : undefined} fill={cream}>
-      <path d="M64 75Q68 87 57 87H45C36 87 39 76 49 75Q58 73 64 75" />
+    <g className={kneading ? 'cat-mitten cat-knead cat-near' : 'cat-mitten cat-near'} fill={cream}>
+      <path d="M64 79Q65 87 57 87H46C35 87 41 74 51 74Q62 74 64 79Z" />
       <path d="M46 87q-1-2 1-4m5 4v-3" strokeWidth="1.4" fill="none" />
     </g>
   </>
@@ -48,25 +48,29 @@ function Collar() {
   </g>
 }
 
-/** The forefeet support the chest while the hindquarters rise over the back foot. */
-function Crouch({ pose }: { pose: 'stretch' | 'stalk' | 'hunt' }) {
+/** A continuous curve from shoulder to rump, with the folded thigh inside the outline. */
+function Crouch({ pose }: { pose: 'stretch' | 'stalk' | 'hunt' | 'knead' }) {
   return <>
     <Tail pose={pose} />
     <g className="cat-hips">
-      <path d="M31 61C52 61 59 36 79 36C98 36 105 56 98 72L96 80Q94 85 89 85H76C66 85 69 76 76 75Q69 69 69 65Q59 79 34 80Z" />
-      <path fill={shade} stroke="none" d="M65 42L70 39Q74 46 71 51ZM75 38L82 37Q84 46 79 50ZM87 39L93 43Q94 49 89 53Z" />
-      <path fill="none" d="M76 75Q62 64 75 54" />
-      <path fill={cream} stroke="none" d="M77 76Q88 77 88 84H76Q66 82 77 76" />
-      <path strokeWidth="1.35" d="M76 84v-3m4 3v-2" />
+      <path d="M21 65C33 54 49 50 64 46C84 40 102 51 103 68C104 80 94 85 80 85H39Q15 85 21 65Z" />
+      <path fill={shade} stroke="none" d="M65 47L72 46Q74 56 70 60Q70 52 65 47M77 46L84 47Q86 54 82 58Q82 51 77 46M90 50L96 55Q97 61 94 63Q94 55 90 50" />
+      <path fill={cream} stroke="none" d="M22 66Q46 62 54 70Q60 80 77 84H39Q16 84 22 66" />
+      <path fill={cream} stroke="none" d="M70 84Q73 77 84 79L94 82Q87 85 70 84" />
+      <path d="M89 60C78 60 73 71 80 78Q85 77 89 79" fill="none" strokeWidth="1.7" />
     </g>
-    <g className="cat-forelegs">
-      <path fill={cream} d="M53 58Q39 74 18 72C4 71 2 84 11 84H34Q48 83 57 74" />
-      <path strokeWidth="1.35" d="M12 83q-1-2 1-4m4 4v-3" />
-      <path d="M66 58Q65 85 45 87H34C23 87 27 75 36 75Q47 75 49 64" />
-      <path fill={cream} stroke="none" d="M41 76Q47 79 46 86H34C25 86 29 75 41 76" />
-      <path strokeWidth="1.35" d="M34 86q-1-2 1-4m4 4v-3" />
-    </g>
-    {pose !== 'stretch' && <Collar />}
+    {pose === 'stretch' && <g className="cat-forelegs">
+      <g className="cat-mitten">
+        <path d="M36 62Q29 73 15 72C1 71 -1 85 10 85H29Q41 84 46 73" />
+        <path fill={cream} stroke="none" d="M17 73Q22 77 20 84H10C1 84 2 72 17 73" />
+        <path d="M8 84q-1-2 1-4m4 4q0-2 1-3" strokeWidth="1.4" fill="none" />
+      </g>
+      <g className="cat-mitten">
+        <path d="M65 66Q59 88 39 88H28C17 88 19 75 31 75Q43 76 49 69" />
+        <path fill={cream} stroke="none" d="M35 76Q40 81 38 87H28C19 87 20 75 35 76" />
+        <path d="M26 87q-1-2 1-4m4 4q0-2 1-3" strokeWidth="1.4" fill="none" />
+      </g>
+    </g>}
   </>
 }
 
@@ -96,13 +100,19 @@ function Walking({ pose }: { pose: 'gift' | 'carry' }) {
 }
 
 function Body({ pose }: { pose: CatPose }) {
-  if (pose === 'stretch' || pose === 'stalk' || pose === 'hunt') return <Crouch pose={pose} />
+  if (pose === 'stretch' || pose === 'stalk' || pose === 'hunt' || pose === 'knead') return <Crouch pose={pose} />
   if (pose === 'gift' || pose === 'carry') return <Walking pose={pose} />
-  const curled = pose === 'loaf' || pose === 'nap'
-  const prone = pose === 'nap' || pose === 'knead'
+  if (pose === 'loaf' || pose === 'nap') return <>
+    <g className="cat-torso">
+      <path d="M18 64C19 44 46 42 69 43C92 44 105 58 103 72Q101 85 81 85H40Q17 86 18 64Z" />
+      <path fill={shade} stroke="none" d="M69 44L76 45Q80 51 76 59Q75 50 69 44M81 46L88 50Q91 57 87 62Q87 53 81 46M94 55L99 61Q101 66 98 69Z" />
+      <path fill={cream} stroke="none" d="M20 65Q41 57 63 65Q59 83 40 84Q20 83 20 65" />
+    </g>
+    <Tail pose={pose} />
+  </>
   const running = pose === 'dash'
   return <>
-    {!curled && <Tail pose={pose} />}
+    <Tail pose={pose} />
     {running && [33, 77].map(x => <g key={x} transform={`translate(${x} 62)`}>
       <path className="cat-stride" fill={shade} d="M-7 0L-6 16Q-13 23 -2 23H3Q9 23 7 12L7 0Z" />
     </g>)}
@@ -116,36 +126,36 @@ function Body({ pose }: { pose: CatPose }) {
           <path fill={cream} stroke="none" d="M-6 16Q2 13 6 16Q8 23 1 23H-3Q-10 23 -6 16" />
         </g>
       </g>) : <>
-        {!prone && <path fill={cream} d="M25 57Q18 67 24 77Q20 85 31 85H36Q42 85 42 80Q48 82 57 79Q69 75 64 57" />}
-        {!prone && !curled && pose !== 'wash' && <>
+        <path fill={cream} d="M25 57Q18 67 24 77Q20 85 31 85H36Q42 85 42 80Q48 82 57 79Q69 75 64 57" />
+        {pose !== 'wash' && <>
           <path d="M64 65Q67 71 63 78Q63 86 56 86H50Q43 85 46 78L46 73" />
           <path fill={cream} stroke="none" d="M47 79Q54 75 62 79Q62 85 56 85H50Q45 85 47 79Z" />
           <path strokeWidth="1.35" fill="none" d="M51 85v-3m4 3v-2" />
         </>}
-        {!prone && <path strokeWidth="1.35" d="M29 84v-3m4 3v-2" />}
+        <path strokeWidth="1.35" d="M29 84v-3m4 3v-2" />
         <path fill={cream} stroke="none" d="M77 80Q83 76 94 79Q94 84 87 84H78Z" />
         <path strokeWidth="1.35" d="M81 84v-2m4 2v-2" />
       </>}
     </g>
-    {curled && <Tail pose={pose} />}
-    {pose !== 'nap' && <Collar />}
+    <Collar />
   </>
 }
 
 function Head({ pose, portrait }: { pose: CatPose; portrait: boolean }) {
   const sleepy = pose === 'nap' || pose === 'loaf' || pose === 'stretch'
+  const stalking = !portrait && (pose === 'stalk' || pose === 'hunt')
   const closed = sleepy || pose === 'wash' || pose === 'purr' || pose === 'knead' || pose === 'gift'
   const wide = pose === 'stalk' || pose === 'hunt' || pose === 'box' || pose === 'watch'
   return <g className="cat-head">
     <g className="cat-nod">
-      {!portrait && pose === 'stretch' && <Collar />}
       <path d="M48 13Q56 13 64 20L68 33" />
       <g className="cat-ear">
-        <path d="M44 18Q63 2 67 6Q72 13 70 31" />
-        <path fill={blush} stroke="none" d="M55 17Q60 11 65 11Q67 16 66 25Q62 19 55 17" />
+        <path d={stalking ? 'M44 18Q70 2 73 9Q74 17 70 31' : 'M44 18Q63 2 67 6Q72 13 70 31'} />
+        <path fill={blush} stroke="none" d={stalking ? 'M55 17Q62 12 69 12L67 25Q61 18 55 17' : 'M55 17Q60 11 65 11Q67 16 66 25Q62 19 55 17'} />
       </g>
-      <path d="M70 31C82 52 64 62 40 62S-1 51 10 31Q8 15 14 5Q17 1 31 13Q40 11 50 13" />
-      <path fill={blush} stroke="none" d="M14 25Q13 16 16 10Q20 11 25 17Q18 20 14 25" />
+      <path d={stalking ? 'M70 31C82 52 64 62 40 62S-1 51 10 31Q5 17 7 9Q9 3 31 13Q40 11 50 13'
+        : 'M70 31C82 52 64 62 40 62S-1 51 10 31Q8 15 14 5Q17 1 31 13Q40 11 50 13'} />
+      <path fill={blush} stroke="none" d={stalking ? 'M13 25L11 12Q17 12 25 17Q18 19 13 25' : 'M14 25Q13 16 16 10Q20 11 25 17Q18 20 14 25'} />
       <path fill={shade} stroke="none" d="M35 13Q40 12 44 13Q42 24 40 24Q37 23 35 13M26 17L31 14Q36 26 33 25ZM48 14L53 16Q47 27 46 25ZM9 35L17 38L8 40M71 35L64 38L72 40" />
       <path fill={cream} stroke="none" d="M8 43Q14 39 26 43Q32 45 36 41Q40 37 44 41Q49 45 54 43Q65 39 73 43Q71 61 40 61Q12 61 8 43" />
       <g fill={blush} opacity=".7" stroke="none">
@@ -184,10 +194,12 @@ function Head({ pose, portrait }: { pose: CatPose; portrait: boolean }) {
 
 function Foreground({ pose }: { pose: CatPose }) {
   switch (pose) {
+    case 'stalk':
+    case 'hunt':
     case 'nap':
     case 'knead':
       return <>
-        <g className="cat-paws"><Paws kneading={pose === 'knead'} /></g>
+        <g className="cat-forelegs"><Paws kneading={pose === 'knead'} /></g>
         {pose === 'nap' && <g fill="none" strokeWidth="3" stroke="var(--accent-foreground)">
           <path className="cat-snooze" d="M76 29h8l-8 9h8" />
           <path className="cat-snooze" d="M90 13h12L90 26h12" />
