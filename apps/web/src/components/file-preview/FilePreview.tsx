@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { DialogContent } from '@/components/dialog-content'
 import { Dialog, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
+import { cn } from '@/lib/utils'
 import { workspaceRead } from './workspaceRead'
 import { loadRenderer, usesPdf } from './pdfRenderer'
 import { sourceSummary, type Evidence, type EvidenceAccess } from './reportEvidence'
@@ -164,7 +165,7 @@ function Edition({ path, url, close, previewUrl, docked, versions, selected, cho
   const body = <>
       <div className="flex min-w-0 flex-wrap items-center gap-1">
         {side ? <h3 className="me-auto flex min-w-0 items-center gap-2 text-sm font-medium" title={path}>{title}</h3>
-          : <DialogHeader className="me-auto min-w-0">
+          : <DialogHeader className={cn('me-auto min-w-0', content && 'image' in content && 'max-md:flex-1')}>
             <DialogTitle className="flex min-w-0 items-center gap-2" title={path}>{title}</DialogTitle>
             <DialogDescription className="sr-only">{path}</DialogDescription>
           </DialogHeader>}
