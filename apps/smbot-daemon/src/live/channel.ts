@@ -53,6 +53,7 @@ export function connectDesktop(
   discover?: (id: string, cwd: string, signal: AbortSignal) => Promise<void>,
   ready: () => boolean = () => true,
   native?: (q: Query, signal: AbortSignal) => Promise<NativeReply>,
+  terminalPid?: number,
 ) {
   let socket: Socket,
     lifetime: AbortController,
@@ -68,7 +69,7 @@ export function connectDesktop(
     publish({ id, removed })
   }
   function presence() {
-    publish({ ready: ready(), writer: !!native })
+    publish({ ready: ready(), writer: !!native, terminalPid })
   }
   const heartbeat = setInterval(presence, 2000).unref()
   function open() {
@@ -111,6 +112,7 @@ export function connectDesktop(
   }
   open()
   return {
+    online: () => !closed && socket.readyState === "open",
     changed, presence, written: (id: string) => publish({ id, written: true }),
     close() {
       closed = true

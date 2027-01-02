@@ -84,6 +84,30 @@ jobs:
           name: windows-daemon
           path: apps/smbot-daemon/release
 
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: zai-org/ZCode
+          ref: 82a618d43999f50b22115cfba5d602ec2c6b9e8b
+          persist-credentials: false
+          path: upstream-zcode
+          sparse-checkout: |
+            apps/zcode-cli/packages
+            apps/zcode-cli/scripts
+            config
+            packages
+            patches
+            scripts
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Package the pinned Mac ZCode terminal
+        run: |
+          npm ci --no-audit --no-fund
+          (cd upstream-zcode && npx --yes pnpm@10.33.2 install --ignore-scripts --frozen-lockfile --filter '@zcode/cli...' --config.manage-package-manager-versions=false --config.engine-strict=false --config.node-linker=isolated)
+          node apps/smbot-daemon/scripts/zcode-cli.mjs upstream-zcode
+          test -s apps/smbot-daemon/zcode-cli/runtime.gz
+          npx vitest run apps/smbot-daemon/tests/zcode-terminal.test.ts
+
       - name: Build and publish the private image
         id: image
         env:

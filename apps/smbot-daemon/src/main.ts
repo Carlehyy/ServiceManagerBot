@@ -11,6 +11,7 @@ import { killProcessTree } from "./streams.js"
 import { managedScript, supervise, supervised } from "./posix-supervisor.js"
 import { daemonHome } from "./paths.js"
 import { harnessOptions, reconcileHarness } from "./live/install.js"
+import { reconcileTerminal } from "./live/zcode-install.js"
 import { prepareLive } from "./live/prepare.js"
 import { bridgeDesktop } from "./codex-bridge.js"
 import { runCli, runTaskHost } from "./cli.js"
@@ -23,6 +24,19 @@ async function main(): Promise<void> {
     try { return await runTaskHost() } finally { process.off("message",replyProbe) }
   }
   if (supervised()) { process.on("message", replyProbe); process.channel?.unref() }
+  if (process.platform === "darwin" && process.argv[2] === "zcode-sync") {
+    const action = process.argv[3]
+    if (action !== "install" && action !== "remove" && action !== "auto") throw Error("zcode-sync install | remove")
+    try {
+      const result = reconcileTerminal(action)
+      console.log(result)
+      if (action !== "auto" && (result === "unsupported" || result === "conflict")) process.exitCode = 1
+    } catch {
+      console.error("ZCode 终端组件操作失败，保留原有接入方式")
+      process.exitCode = 1
+    }
+    return
+  }
   if (process.platform === "darwin" && process.argv[2] === "desktop-sync") {
     const action = process.argv[3]
     if (action === "prepare") return prepareLive()

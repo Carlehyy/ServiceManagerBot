@@ -514,7 +514,14 @@ export function zcodeSnapshot(home: string, id: string, cwd: string, head?: Sess
           guides.set(r.promoted_message_id, message)
         }
       }
-      type Row = { id: string; question: string; answer?: string; next: SessionHead; additions: typeof admitted }
+      type Row = {
+        id: string
+        inputId?: string
+        question: string
+        answer?: string
+        next: SessionHead
+        additions: typeof admitted
+      }
       const turns: Row[] = []
       const messages = db
         .prepare(
@@ -564,7 +571,16 @@ export function zcodeSnapshot(home: string, id: string, cwd: string, head?: Sess
             last.next = next
             last.answer = undefined
             guides.delete(parent)
-          } else turns.push({ id: parent, question, next, additions: [] })
+          } else {
+            const source = m.metadata?.inputIntent?.sourceCommandId
+            turns.push({
+              id: parent,
+              inputId: typeof source === "string" && /^[\w-]{1,200}$/.test(source) ? source : undefined,
+              question,
+              next,
+              additions: [],
+            })
+          }
         } else if (m.role === "assistant" && last && m.parentID === parent) {
           previewId = !m.finish && !m.error && !m.synthetic ? row.id : undefined
           last.answer = m.finish === "stop" && !m.error && !m.synthetic ? body(row.id, false) : undefined
@@ -575,7 +591,14 @@ export function zcodeSnapshot(home: string, id: string, cwd: string, head?: Sess
       if (head && at < 0) throw changed()
       const prior = turns[at],
         turn = turns[at + 1]
-      const view: import("./live/harness-view.js").NativeView & { busy: boolean; pending: boolean } = { busy, pending }
+      const view: import("./live/harness-view.js").NativeView & {
+        busy: boolean
+        pending: boolean
+        pid?: number
+        inputId?: string
+      } = { busy, pending }
+      if (typeof owners[0]?.process_id === "number") view.pid = owners[0].process_id
+      if (turn?.inputId) view.inputId = turn.inputId
       if (head?.client && prior?.additions.length) view.settled = prior.additions
       if (!turn) return view
       const rows = db

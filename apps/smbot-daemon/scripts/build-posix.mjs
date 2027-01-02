@@ -2,7 +2,7 @@ import { zcodeWindow } from "./zcode-window.mjs"
 import { packMacAdapters } from "./mac-adapters.mjs"
 import { build } from "esbuild"
 import { createHash } from "node:crypto"
-import { readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import { gzipSync } from "node:zlib"
 
 // Ship the upstream standalone ESM and its license. On Mac it runs against
@@ -26,6 +26,9 @@ async function helper(name, format) {
   })
   return JSON.stringify(result.outputFiles[0].text)
 }
+const cliFile = "apps/smbot-daemon/zcode-cli/runtime.gz"
+const terminal = existsSync(cliFile) ? readFileSync(cliFile) : undefined
+if (!terminal) console.warn("Building without the optional ZCode terminal. See docs/architecture/daemon-connectors.md")
 await build({
   entryPoints: ["apps/smbot-daemon/src/main.ts"],
   bundle: true,
@@ -34,6 +37,7 @@ await build({
   format: "cjs",
   external: ["bufferutil", "utf-8-validate"],
   define: {
+    SMBOT_TERMINAL_DIGEST: JSON.stringify(terminal ? createHash("sha256").update(terminal).digest("hex") : ""),
     SMBOT_ZCODE_WINDOW: await helper("zcode", "cjs"),
     SMBOT_DSH_PLUGIN: await helper("deepseek", "esm"),
     SMBOT_PACKAGED_CODEX_ACP: JSON.stringify(data),
@@ -45,6 +49,7 @@ await build({
 const dir = "apps/smbot-daemon/release/"
 const version = /DAEMON_VERSION\s*=\s*"([^"]+)"/.exec(readFileSync("apps/smbot-daemon/src/version.ts", "utf8"))?.[1]
 if (!version) throw Error("Missing Daemon version")
+if (terminal) appendFileSync(dir+"smbot-daemon.cjs", "\n// SMBOT_ZCODE_CLI "+terminal.toString("base64")+"\n")
 const bytes = readFileSync(dir + "smbot-daemon.cjs")
 writeFileSync(dir + "release-posix.json", JSON.stringify({
   version, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"),

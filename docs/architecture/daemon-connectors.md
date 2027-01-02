@@ -147,7 +147,11 @@ Mac Daemon 通过 `desktopLive` 按预设协商能力。服务端校验机主、
 | 客户端 | 原生记录与状态 | 写入范围 |
 |---|---|---|
 | DeepSeek Harness 0.3.0-rc.4 | 同一插件读取已加载的主会话和用户收件箱。关闭后按顺序读取多帧压缩的 v4 日志。跳过内部上下文和推理。 | 插话和排队分别使用当前 Agent 的 `steer` 和 `followup`。取消与移除经 `sessionController` 处理。取消时保留未消费的消息，暂停期间只允许按原标识和正文移除。 |
-| ZCode 4.2.3，CLI 0.18.4 | 只读事务联合核对目录、后端 ID、进程占用、有序用户摘要和完成回执。用 `session_input` 的晋升标识合并同轮补充。 | 网页任务仅在原 ACP 连接声明支持时使用 `_session/steering`。独立终端未开放该写入端，网页在交接后发送下一轮。禁止直接写原生数据库或另起并发写入进程。 |
+| ZCode 4.2.3，CLI 0.18.4 | 只读事务联合核对目录、后端 ID、进程占用、有序用户摘要和完成回执。用 `session_input` 的晋升标识合并同轮补充。 | 原 ACP 支持时使用 `_session/steering`。Mac Daemon 0.47.0 可向已接入的唯一前台进程发起普通文本提交、同轮补充和中断。原版终端继续只读同步和排队交接。 |
+
+终端主动连到私有 `settings.sock`，不开放网络端口。Daemon 同时核对配对代次、本人绑定、工作目录、唯一在线连接和原生进程号。生成时将第一条输入的 `sourceCommandId` 与运行时 `inputId` 比对，再由原进程带 `expectedTurnId` 调用 `steerTurn`。只在同步已开启且近期核对成功时把交互式终端的普通输入作为 `guide`。未提交的草稿和附件不参与网页提交。终端按原生消息标识保留已消费的补充。投递不明时不另起进程重试。平台不写原生库。
+
+发布构建使用 [ZCode 固定源码](https://github.com/zai-org/ZCode/tree/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli)。按 `.github/workflows/deploy-cloud.yml` 的 Mac 终端打包步骤准备独立检出和锁定依赖，执行 `node apps/smbot-daemon/scripts/zcode-cli.mjs upstream-zcode` 后再执行 `npm run build`。构建时校验源码版本及各接入点，随 POSIX 包分发两种 Mac 架构的依赖、许可证和修改说明。未生成 `runtime.gz` 的本地开发构建仅保留原兼容路径。安装时校验组件摘要，暂存并检查 CLI 版本和实际界面库。Daemon 所用的 Node 无法加载界面库时，改用 ZCode 应用自带的 Node 模式，通过检查后再切换入口，已运行的终端保留原目录。
 
 旧版观察组件保留占用保护。已打开原会话且无法取得可写连接时，网页保留队列，释放后重新核对历史。
 

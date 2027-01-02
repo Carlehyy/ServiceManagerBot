@@ -4,6 +4,7 @@
  * 参数解析保持为纯函数（`parseArgs`），命令实现集中在这里，`main.ts` 只负责设置退出码。
  * 所有面向用户的提示都是中文；失败时给出可执行的下一步，而不是栈。
  */
+import { watchTerminal, linkTerminal } from "./live/zcode-install.js"
 import { harnessOptions, reconcileHarness, watchHarness } from "./live/install.js"
 import { spawn } from "node:child_process"
 import { ACP_PRESET_IDS } from "../../smbot/src/agent/acp/presets.js"
@@ -520,6 +521,7 @@ async function runDaemon(context: Resolved): Promise<number> {
   stopClient = () => client.stop("stopped")
   const signals: NodeJS.Signals[] = context.platform === "win32" ? [] : ["SIGINT", "SIGTERM", "SIGHUP"]
   for (const signal of signals) process.once(signal, stopClient)
+  let stopTerminal: (() => void) | undefined
   let stopHarness: (() => void) | undefined
   return runDaemonCore({
     control,
@@ -527,8 +529,12 @@ async function runDaemon(context: Resolved): Promise<number> {
     takeover: context.env[DAEMON_TAKEOVER_ENV] === "1",
     onListening: () => {
       context.log.info("daemon", `启动 Daemon ${DAEMON_VERSION} nodeId=${config.nodeId} server=${config.server}`)
+      if (!installedMac(context.home)) return
       try {
-        if (installedMac(context.home)) stopHarness = watchHarness(context.home, context.env, context.log)
+        stopTerminal = watchTerminal(context.home, context.env, context.log)
+      } catch { context.log.warn("daemon", "ZCode 独立终端接入不可用") }
+      try {
+        stopHarness = watchHarness(context.home, context.env, context.log)
       } catch { context.log.warn("daemon", "DeepSeek 桌面接入不可用") }
     },
     failure: () => client.failure,
@@ -537,6 +543,7 @@ async function runDaemon(context: Resolved): Promise<number> {
     err: context.err,
   }).finally(() => {
     monitor.close()
+    stopTerminal?.()
     stopHarness?.()
     for (const signal of signals) process.off(signal, stopClient!)
   })
@@ -733,6 +740,10 @@ async function runUninstall(yes: boolean, context: Resolved, options: CliOptions
   if (installedMac(context.home)) {
     setMacLogin(context.home, false, context.env)
     desktopIntegration(context.home, false)
+    if (existsSync(path.join(context.home, "live", "zcode"))) {
+      try { linkTerminal(path.join(context.home, "live"), os.homedir(), "remove") }
+      catch { context.err("保留已有 ZCode 命令") }
+    }
   }
   if (config !== null) {
     await requestControl(controlPipeName(context.env, context.platform), config.controlToken, "stop")

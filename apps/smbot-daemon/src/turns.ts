@@ -150,14 +150,14 @@ export class TurnRunner {
     const backend = desktopAlias(native, cwd)
     if (this.db.prepare("SELECT backend FROM zcode_backends WHERE scope=?").get(scope)?.backend !== backend)
       throw changed()
-    return zcodeSnapshot(zcodeSource(process.env), backend, cwd, head)
+    return { ...zcodeSnapshot(zcodeSource(process.env), backend, cwd, head), backend }
   }
   private writerConnected() {
     return (this.options.codexConnected ?? codexDesktopConnected)()
   }
-  async connected(preset: string) {
+  async connected(preset: string, scope?: string) {
     if (!isAcpPresetId(preset) || this.mode(preset) === "off") return false
-    if (preset === "zcode" && this.zcodeLocal()) return true
+    if (preset === "zcode" && (this.zcodeLocal() || this.live?.hasTerminal(scope))) return true
     return connectors[preset].desktop === "writer"
       ? this.writerConnected()
       : !!this.live?.connected(preset)
@@ -198,7 +198,7 @@ export class TurnRunner {
     this.inspecting.add(scope)
     let client: DesktopClient | undefined
     try {
-      if (!await this.connected(preset)) return !native && this.mode(preset) === "auto" ? "background" : "offline"
+      if (!await this.connected(preset, scope)) return !native && this.mode(preset) === "auto" ? "background" : "offline"
       if (typeof native !== "string") return q.mirror ? "changed" : "ready"
       const frozen = preset === "codex" ? this.control.frozenCodexHead(scope, native) : undefined
       const head = job ? undefined : q.mirror ? this.control.resume(scope,native,q.mirror) : frozen ?? this.control.read(scope)
@@ -206,12 +206,35 @@ export class TurnRunner {
       let delta
       let verified: SessionHead | undefined
       if (preset !== "codex") {
-        if (preset === "zcode" && (this.zcodeLocal() || ((live || align) && this.live?.connected(preset)))) {
+        if (
+          preset === "zcode" &&
+          (this.zcodeLocal() || ((live || align) && (this.live?.connected(preset) || this.live?.hasTerminal(scope))))
+        ) {
           if (!head && !job?.nativeTask) throw changed()
           const prior = job?.nativeTask?.head ?? head
           const view = this.zcodeView(scope, native, cwd, prior)
-          if (job && (!view.live || digestText(view.live.inputs[0]?.text ?? "") !== job.nativeTask?.digest))
+          if (
+            job &&
+            (!view.live ||
+              (job.state.desktop && view.inputId !== job.state.id) ||
+              digestText(view.live.inputs[0]?.text ?? "") !== job.nativeTask?.digest)
+          )
             return "platform"
+          // The native usage record can arrive only at completion. Pin the
+          // *first* user input's admission ID and check it inside the owner.
+          const terminal =
+            live && (!job || job.state.desktop) && !view.delta && (!view.live || view.inputId)
+              ? this.live?.terminal(scope, view.backend, cwd, view.pid)
+              : undefined
+          const writable = terminal && admission(await terminal({ action: "read", turn: view.inputId }))
+          const valid = () =>
+            !this.closed &&
+            epoch === this.connectionEpoch &&
+            generation === this.options.pairingGeneration?.() &&
+            [...this.jobs.values()].find((j) => j.state.scope === scope) === job &&
+            !job?.stopping &&
+            !job?.cancelled
+          if (!valid()) return "checking"
           if (head?.client && live && view.settled) detail.settled = { replyId: head.client, inputs: view.settled }
           if (view.live) {
             const send =
@@ -231,7 +254,16 @@ export class TurnRunner {
                     if (op.action !== "steer" || !op.text) return { accepted: false }
                     return { accepted: await job.connection.guide(job.session!, op.text) }
                   }
-                : undefined
+                : terminal && writable && view.inputId
+                  ? async (op: NativeOperation) => {
+                      if (!valid() || op.turn !== view.live?.id || (op.action !== "steer" && op.action !== "interrupt"))
+                        return { accepted: false }
+                      const now = this.zcodeView(scope, native, cwd, prior)
+                      if (now.pid !== view.pid || now.live?.id !== op.turn || now.inputId !== view.inputId)
+                        return { accepted: false }
+                      return terminal({ ...op, turn: view.inputId })
+                    }
+                  : undefined
             if (live)
               detail.live = this.nativeLive.observe(
                 q,
@@ -246,6 +278,16 @@ export class TurnRunner {
           this.nativeLive.drop(scope)
           if (!q.mirror && view.delta) throw changed()
           delta = view.delta
+          if (!delta && writable && !view.pending) {
+            const now = this.zcodeView(scope, native, cwd, prior)
+            if (now.live || now.pending || now.delta || now.pid !== view.pid) return "checking"
+            return "ready"
+          }
+          if (!delta && align && !view.pending && head && this.live?.terminal(scope, view.backend, cwd, view.pid)) {
+            // Only an alignment bit before consent. Do not arm local steering.
+            detail.aligned = true
+            return "ready"
+          }
           if (!delta && (view.busy || view.pending)) return busy(view.pending ? "queued" : "writer")
           if (!delta && align && !this.live?.inUse(scope)) verified = head
         } else if (
@@ -1274,7 +1316,8 @@ export class TurnRunner {
         owner &&
         autonomous &&
         personal() &&
-        (this.zcodeLocal() || (mode === "sync" && this.live?.connected(frame.preset))) &&
+        (this.zcodeLocal() ||
+          (mode === "sync" && (this.live?.connected(frame.preset) || (native && this.live?.hasTerminal(scope))))) &&
         (native ? frame.required && (frame.desktopLive || mode === "auto") : !frame.required && frame.desktopAutoSync)
       const nativeCandidate =
         !this.options.worker &&
@@ -1387,10 +1430,69 @@ export class TurnRunner {
         }
       }
       if (zcodeCandidate && native) {
-        if (!previous?.chain || this.live?.inUse(scope)) throw new AcpError("desktop_in_use")
-        const current = this.zcodeView(scope, String(native), frame.cwd, previous)
-        if (current.live || current.busy || current.pending) throw new AcpError("desktop_in_use")
+        if (!previous?.chain) throw new AcpError("desktop_in_use")
+        const read = () => this.zcodeView(scope, String(native), frame.cwd, previous)
+        const current = read()
+        if (current.live || current.pending) throw new AcpError("desktop_in_use")
         if (current.delta) throw changed()
+        if (current.busy || this.live?.inUse(scope)) {
+          const send = frame.desktopLive && this.live?.terminal(scope, current.backend, frame.cwd, current.pid)
+          if (
+            !send ||
+            frame.planOnly ||
+            frame.text.trimStart().startsWith("/") ||
+            !admission(await send({ action: "read" }))
+          )
+            throw new AcpError("desktop_in_use")
+          await prepareDelivery()
+          signal.throwIfAborted()
+          if (this.closed || !personal() || !this.isOwner(frame)) throw changed()
+          const confirmed = read()
+          if (confirmed.pid !== current.pid || confirmed.live || confirmed.delta || confirmed.pending)
+            throw new AcpError("desktop_in_use")
+          state.bound = true
+          state.desktop = true
+          submit()
+          const accepted = admission(
+            await send({ action: "start", request: id, text: frame.text, model: frame.model, thought: frame.thought }),
+          )
+          if (accepted === false) {
+            next = previous
+            throw new AcpError("desktop_in_use")
+          }
+          job.nativeTask = { head: previous, digest: digestText(frame.text) }
+          this.save(state)
+          let last = Date.now(),
+            progressKey = ""
+          while (true) {
+            await delay(250, undefined, { signal })
+            if (this.closed || !personal()) throw changed()
+            const view = read()
+            if (!view.delta && !view.live) {
+              if (Date.now() - last > 15000) throw new AcpError("desktop_unconfirmed")
+              continue
+            }
+            if (view.inputId !== id || (view.delta?.question ?? view.live?.inputs[0]?.text) !== frame.text)
+              throw new AcpError("desktop_unconfirmed")
+            if (view.delta) {
+              next = { ...view.delta.next, client: id }
+              if (view.delta.outcome)
+                throw new AcpError(
+                  view.delta.outcome === "interrupted" ? "codex_live_interrupted" : "codex_live_failed",
+                )
+              state.text = view.delta.answer
+              state.status = "complete"
+              return
+            }
+            if (current.pid !== view.pid) throw new AcpError("desktop_unconfirmed")
+            const key = JSON.stringify(view.live)
+            if (key !== progressKey) {
+              job.activity?.()
+              progressKey = key
+            }
+            last = Date.now()
+          }
+        }
       }
       if (linked && connector.desktop === "observer" && !(zcodeCandidate && this.zcodeLocal())) {
         if (!this.live?.available || !this.options.desktopOnline?.()) throw new AcpError("desktop_offline")

@@ -98,7 +98,7 @@
 
 Daemon 0.42.1 支持显示更长的 Codex 追问。若原会话因追问回执暂停发送，保持 Mac 上的 Codex 在线，重新打开数字员工会话。核对通过后可以继续发送，无需开启「同步桌面消息」。之前明确标为「未发送」的消息需要手动重试。
 
-Mac Daemon 0.46.0 为本人 DeepSeek Harness 和 ZCode 数字员工自动同步符合条件的原生会话。Harness 支持双向发言、补充、排队和中断。ZCode 由网页发起的任务支持同轮补充，独立终端发起的任务在网页显示消息和状态，网页新消息排队到原进程释放后发送。详见[Mac 桌面会话同步](docs/guides/configuration.md#mac-桌面会话同步)。
+Mac Daemon 自动同步本人 DeepSeek Harness 和 ZCode 数字员工符合条件的原生会话。0.47.0 起，接入的 ZCode 独立终端也能双向发言、补充和中断。网页可选排队到下一轮。未接入的终端保留消息同步和释放后交接。详见[Mac 桌面会话同步](docs/guides/configuration.md#mac-桌面会话同步)。
 
 Daemon 0.40.0 在电脑详情的「运行数据」显示实时并发上限、资源压力和执行健康。独立后台任务卡死时自动隔离和回收，连续故障按助手单独冷却。任务已提交但结果不明时只核对原会话。详见[执行健康与故障隔离](docs/architecture/daemon-connectors.md#执行健康与故障隔离0400)。
 

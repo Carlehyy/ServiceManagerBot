@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { lstatSync, unlinkSync } from "node:fs"
+import { existsSync, lstatSync, unlinkSync } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
@@ -34,6 +34,7 @@ type Options = {
 }
 const same = (a: Selection, b: Selection) => a.model === b.model && a.thought === b.thought
 type Peer = {
+  terminalPid?: number
   writer?: boolean
   preset?: string
   seen?: number
@@ -57,7 +58,7 @@ export class DesktopSettings {
   private now: () => number
   constructor(
     private db: DatabaseSync,
-    dir: string,
+    private dir: string,
     private options: Options,
     private running: (scope: string) => boolean,
   ) {
@@ -106,7 +107,7 @@ export class DesktopSettings {
   private readonly observers = new Set<() => void>()
   private notify() { for (const check of this.observers) check() }
   private peer(preset: string) {
-    const peers = [...this.peers].filter(p => p.preset === preset && !p.socket.destroyed)
+    const peers = [...this.peers].filter((p) => p.preset === preset && !p.terminalPid && !p.socket.destroyed)
     const peer = peers[0]
     if (peers.length === 1 && peer?.seen !== undefined && performance.now() - peer.seen < 6500) return peer
   }
@@ -136,6 +137,13 @@ export class DesktopSettings {
       if (!requestId && preset !== "zcode" && preset !== "deepseek") return
       if (!requestId && typeof frame.ready === "boolean") {
         if (peer.preset && peer.preset !== preset) return socket.destroy()
+        if (
+          frame.terminalPid !== undefined &&
+          (preset !== "zcode" || !Number.isSafeInteger(frame.terminalPid) || frame.terminalPid < 1 || !frame.writer)
+        )
+          return socket.destroy()
+        if (peer.preset && peer.terminalPid !== frame.terminalPid) return socket.destroy()
+        peer.terminalPid = frame.terminalPid
         peer.preset = preset
         peer.writer = frame.writer === true
         peer.seen = frame.ready ? performance.now() : undefined
@@ -217,6 +225,57 @@ export class DesktopSettings {
       if (!valid(create)) return
       const result = await this.send(peer, id, cwd, { native })
       if (valid(create)) return result
+    }
+  }
+  hasTerminal(scope?: string) {
+    if (existsSync(join(this.dir, "zcode-disabled"))) return false
+    return [...this.peers].some(
+      (p) =>
+        p.terminalPid &&
+        (scope === undefined || p.sessions.has(scope)) &&
+        p.preset === "zcode" &&
+        p.seen !== undefined &&
+        performance.now() - p.seen < 6500 &&
+        !p.socket.destroyed,
+    )
+  }
+  // An open window is an observer. A CLI can write only its own registered
+  // session, and only while its PID is the sole native runtime in SQLite.
+  terminal(scope: string, id: string, cwd: string, pid?: number) {
+    const generation = this.options.pairingGeneration?.()
+    const owner = () => {
+      if (
+        !generation ||
+        !pid ||
+        this.closed ||
+        existsSync(join(this.dir, "zcode-disabled")) ||
+        generation !== this.options.pairingGeneration?.() ||
+        !this.options.desktopOnline?.() ||
+        this.options.allowed?.("zcode", scope) === false
+      )
+        return
+      const peers = [...this.peers].filter((p) => p.sessions.has(scope))
+      const p = peers[0]
+      if (
+        peers.length !== 1 ||
+        !p ||
+        p.sessions.get(scope) !== "zcode" ||
+        p.preset !== "zcode" ||
+        p.terminalPid !== pid ||
+        !p.writer ||
+        p.socket.destroyed ||
+        p.seen === undefined ||
+        performance.now() - p.seen >= 6500
+      )
+        return
+      if (this.db.prepare("SELECT backend FROM zcode_backends WHERE scope=?").get(scope)?.backend === id) return p
+    }
+    const peer = owner()
+    if (!peer) return
+    return async (native: NativeOperation) => {
+      if (owner() !== peer) return
+      const reply = await this.send(peer, id, cwd, { native })
+      if (owner() === peer) return reply
     }
   }
   private send(peer: Peer, id: string, cwd: string, args: Partial<Query>) {

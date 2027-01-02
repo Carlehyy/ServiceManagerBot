@@ -166,6 +166,10 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
 
     let dirty = false
     function nextDelay() {
+      // The session stream may resume before the roster refreshes. Never
+      // leave a reconnected user's composer disabled for the full 30 seconds.
+      const current = agentsRef.current.find(agent => agent.id === selectionRef.current.agentId)
+      if (employeeAgentBlock(current) === 'host_offline') return 2500
       if (agentsRef.current.some(agent => agent.daemonUpdate)) return 2500
       if (island && !islandConnected()) return 2000
       return runningElsewhere ? OTHER_ACTIVE_REFRESH_MS : BACKGROUND_REFRESH_MS
@@ -245,7 +249,7 @@ export function useEmployeeStream({ workspace, drafts, draftsRef, updateDrafts }
       requestController?.abort()
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [applyConversationRefresh, ensurePositions, runningElsewhere, workspace.selection.conversationId, setAgents, setFocusOnOpen, setRefreshError, updateSelection, workspaceError, workspaceLoading])
+  }, [applyConversationRefresh, ensurePositions, runningElsewhere, workspace.selection.agentId, workspace.selection.conversationId, selectedAgent?.online, setAgents, setFocusOnOpen, setRefreshError, updateSelection, workspaceError, workspaceLoading])
 
   useEffect(() => {
     if (workspaceLoading || workspaceError) return
