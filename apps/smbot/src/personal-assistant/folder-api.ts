@@ -80,9 +80,10 @@ export function checkSelection(store: FolderStore, target: z.infer<typeof folder
 
 type Access = {
   username: string
+  space: Workspace
   current: () => Workspace | undefined
   busy: () => boolean
-  open: () => FolderStore
+  open: () => FolderStore | undefined
   office: OfficePreview
   artifacts: Artifacts
   attachments: AttachmentStore
@@ -93,8 +94,7 @@ function page(entries: FolderEntry[], offset = 0, entry?: FolderEntry): FolderRe
 }
 
 function fromOriginal(c: Extract<FolderCall, {op: "saveAs"}>, a: Access) {
-  const doc = a.current()
-  if (!doc) throw new TurnError("账号归属已变化。")
+  const doc = a.space
   const file = c.source === "media" ? doc.media?.find(m => m.id === c.id)
     : c.source === "file" ? doc.files.find(f => f.name === c.id)
     : a.artifacts.list(doc).find(f => f.id === c.id)
@@ -103,7 +103,7 @@ function fromOriginal(c: Extract<FolderCall, {op: "saveAs"}>, a: Access) {
   return "text" in file ? Buffer.from(file.text) : a.attachments.get(file)
 }
 
-async function mutation(c: Extract<FolderCall, {requestId: string}>, store: FolderStore, a: Access): Promise<FolderChange> {
+function mutation(c: Extract<FolderCall, {requestId: string}>, store: FolderStore, a: Access): FolderChange | Promise<FolderChange> {
   const { path } = c
   switch (c.op) {
     case "create":
@@ -112,7 +112,7 @@ async function mutation(c: Extract<FolderCall, {requestId: string}>, store: Fold
       return c.op === "create" ? { op: c.op, path, data: Buffer.from(c.text) }
         : { op: c.op, path, version: c.version, data: Buffer.from(c.text) }
     case "upload": {
-      if (!textFile(path)) return { op: "create", path, data: await decodeMedia(filename(path), c.data) }
+      if (!textFile(path)) return decodeMedia(filename(path), c.data).then((data): FolderChange => ({ op: "create", path, data }))
       const data = Buffer.from(c.data, "base64")
       if (data.toString("base64") !== c.data) throw new TurnError("文件编码有误。")
       return { op: "create", path, data }
@@ -133,21 +133,23 @@ export async function folderApi(req: FastifyRequest, reply: FastifyReply, a: Acc
   let store: FolderStore | undefined
   const deny = (status: number, error: string) => reply.code(status).send({ error })
   try {
-    if (!a.current()) return deny(403, "请先打开本人的超级助理")
     if (req.method === "GET") {
       const parsed = fileQuery.safeParse(req.query)
       if (!parsed.success || !!parsed.data.preview === !!parsed.data.download) return deny(400, "请选择预览或下载")
       const { path, version, download } = parsed.data
       store = a.open()
+      if (!store) return deny(403, "个人目录未启用")
       const original = store.read(path, version)
       let data = original
       const name = filename(path)
-      if (!textFile(name)) await decodeMedia(name, data.toString("base64"))
       const format = previewFormat(name)
-      if (!download && format.convert) data = await a.office.convert(data, format.convert, format.convert === "xlsx")
-      if (!a.current()) return deny(403, "请重新登录")
-      if (!store.read(path, version).equals(original))
-        return deny(409, "文件内容已变化，请重新打开")
+      if (!textFile(name)) {
+        await decodeMedia(name, data.toString("base64"))
+        if (!download && format.convert) data = await a.office.convert(data, format.convert, format.convert === "xlsx")
+        if (!a.current()) return deny(403, "请重新登录")
+        if (!store.read(path, version).equals(original))
+          return deny(409, "文件内容已变化，请重新打开")
+      }
       reply.header("x-content-type-options", "nosniff")
       if (download) return reply.header("content-disposition", "attachment; filename*=UTF-8''" + encodeURIComponent(name))
         .type("application/octet-stream").send(data)
@@ -159,16 +161,23 @@ export async function folderApi(req: FastifyRequest, reply: FastifyReply, a: Acc
     if (c.username !== a.username) return deny(403, "账号已变化，请重新登录")
     if ("requestId" in c && c.readOnly) return deny(403, "临时只读已开启")
     store = a.open()
+    if (!store) return deny(403, "个人目录未启用")
     switch (c.op) {
-      case "list": return page(c.search ? store.search(c.path, c.search) : store.list(c.path), c.offset, store.stat(c.path))
-      case "versions": return page(store.versions(c.path), c.offset, store.stat(c.path))
+      case "list":
+      case "versions": {
+        const view = c.op === "list" ? store.listView(c.path, c.search || undefined) : store.versionsView(c.path)
+        return page(view.entries, c.offset, view.entry)
+      }
       case "bin": return page(store.trash(), c.offset)
       case "read":
         if (!textFile(c.path)) return deny(400, "请选择文档预览或下载原件")
         return { text: store.read(c.path, c.version).toString("utf8") }
       default: {
-        const change = await mutation(c, store, a)
-        if (!a.current()) return deny(403, "账号已变化，请重新登录")
+        let change = mutation(c, store, a)
+        if (change instanceof Promise) {
+          change = await change
+          if (!a.current()) return deny(403, "账号已变化，请重新登录")
+        }
         if (a.busy()) return deny(409, "有任务正在执行，请稍后重试")
         const source = c.op === "saveAs" ? JSON.stringify([c.op, c.source, c.id]) :
           c.op === "revert" ? JSON.stringify([c.op, c.previous]) : c.op

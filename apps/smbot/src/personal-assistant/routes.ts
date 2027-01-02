@@ -260,14 +260,14 @@ export function registerAssistant(
         return deny(403, "请使用成员账号登录")
       reply.header("cache-control", "no-store")
       const id = user.id
-      const valid = () => {
+      const sessionValid = () => {
         const current = auth.userBySession(token)
-        return current?.id === id && access.allows(id) && current.role === "user" && !current.mustChangePassword
+        return current?.id === id && current.role === "user" && !current.mustChangePassword
       }
+      const valid = () => sessionValid() && access.allows(id)
       const owner = auth.pluginIdentity?.(id)?.owner
       const workspace = access.workspace
-      const needsFolders = endpoint === "/folders" || req.method === "POST" && !endpoint
-      const root = needsFolders && (!workspace || (owner && workspace.allows(id, owner))) ? configuredRoot : undefined
+      const volumeAllowed = () => !workspace || (!!owner && workspace.allows(id, owner))
       const artifacts = new Artifacts(directoryPath, id)
       const inputs = new ReportInputs(directoryPath, id)
       const storage = new AttachmentStore(directoryPath, id)
@@ -279,26 +279,34 @@ export function registerAssistant(
         conversions.set(key, pending)
         return pending
       }
-      const currentSpace = () => {
-        if (!owner || !valid() || auth.pluginIdentity(id)?.owner !== owner || (workspace && !workspace.allows(id, owner))) return
+      const ownedSpace = () => {
         const d = read(id)
-        return d?.version === 2 && d.owner === owner ? d : undefined
+        return owner && d?.version === 2 && d.owner === owner ? d : undefined
+      }
+      const currentSpace = () => {
+        if (!owner || !valid() || auth.pluginIdentity(id)?.owner !== owner || !volumeAllowed()) return
+        return ownedSpace()
       }
       const openFolder = () => {
-        if (!root || !owner || (workspace && !workspace.allows(id, owner))) throw new TurnError("个人目录不可用。")
-        const store = new FolderStore(root, id, owner)
+        if (!configuredRoot || !owner || !volumeAllowed()) return
+        const store = new FolderStore(configuredRoot, id, owner)
         try {
           workspace?.bindIndex()
           return store
         } catch (error) { store.close(); throw error }
       }
       if (endpoint === "/folders") {
-        if (!root || !owner) return deny(403, "个人目录未启用")
+        if (!configuredRoot || !owner) return deny(403, "个人目录未启用")
+        // Eligibility and owner were checked above. Check the volume only at open.
+        // Recheck the preHandler session now, then refresh everything after async work.
+        const space = sessionValid() && ownedSpace()
+        if (!space) return deny(403, "请先打开本人的超级助理")
         return folderApi(req, reply, {
-          username: user.username, current: currentSpace, busy: () => busy.has(id),
+          username: user.username, space, current: currentSpace, busy: () => busy.has(id),
           open: openFolder, office, artifacts, attachments: storage,
         })
       }
+      const root = req.method === "POST" && !endpoint && volumeAllowed() ? configuredRoot : undefined
       if ((endpoint === "/attachments") !== ((req.body as { action?: unknown } | undefined)?.action === "attach"))
         return deny(400, "请选择对应的附件操作")
       if (req.method === "GET") {
@@ -430,7 +438,9 @@ export function registerAssistant(
       let store: FolderStore | undefined
       const personal = () => {
         if (!root || !owner || !currentSpace()) throw new TurnError("个人目录不可用，请重新打开助手。")
-        return store ??= openFolder()
+        store ??= openFolder()
+        if (!store) throw new TurnError("个人目录不可用。")
+        return store
       }
       const receipts = (request: string, plan?: Plan) => folderRecovery(personal, request, plan)
       let qrCode: string | undefined

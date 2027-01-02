@@ -197,17 +197,24 @@ export class FolderIndex {
 
   guarded<T>(fn: () => T): T {
     const unlock = winFiles()?.acquire(digest(this.indexId))
-    try { return this.verifyAndRun(fn) } finally { unlock?.() }
+    try {
+      return directory(this.originals, () => directory(this.staging, () =>
+        directory(this.bin, () => this.verifyAndRun(fn))))
+    } finally { unlock?.() }
   }
 
   private verifyAndRun<T>(fn: () => T): T {
     const versions = join(this.root, "versions")
     return directory(versions, () => {
       const index = lstatSync(join(this.root, "index.sqlite"), { bigint: true })
+      // The four directories are already checked and held by the surrounding
+      // synchronous guards. Recheck their identities without reopening every ancestor.
+      const roots = [this.originals, this.staging, this.bin, versions]
+        .map(dir => identity(lstatSync(dir, { bigint: true }))).join(":")
       const row = this.account()
       if (!index.isFile() || index.nlink !== 1n || identity(index) !== this.indexId ||
           !row || row.owner !== this.owner || row.slot !== this.slot || row.roots !== this.roots ||
-          folderFingerprint(this.root, this.slot) !== this.roots) denied()
+          roots !== this.roots) denied()
       const key = join(versions, "master.key")
       const st = lstatSync(key, { throwIfNoEntry: false })
       if (st && (!st.isFile() || st.nlink !== 1)) denied()
@@ -235,8 +242,9 @@ export class FolderIndex {
     this.db.prepare("INSERT INTO requests(member, request, binding) VALUES(?,?,?)").run(this.member, request, binding)
   }
   done(request: string, result: FolderResult | {error: string}) {
-    this.db.prepare("UPDATE requests SET result=? WHERE member=? AND request=? AND result IS NULL")
+    const updated = this.db.prepare("UPDATE requests SET result=? WHERE member=? AND request=? AND result IS NULL")
       .run(JSON.stringify(result), this.member, request)
+    if (updated.changes !== 1) denied()
   }
 
   remember(item: Item, bytes?: Buffer) {

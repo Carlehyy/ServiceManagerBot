@@ -53,6 +53,7 @@
 | [开放社区自建热点话题](design/community-hot-topics.md) | 首版已开发 | AI HOT 源码分析、公网与全员内网信源、平台模型、精选与热榜、切换和验收 |
 | [日程管理模块产品设计](design/project-management.md) | 一期开发中 | 新手路径、对象联动、权限、项目生命周期、附件、助手执行、操作记录与指标 |
 | [日程管理模块开发计划](design/project-management-plan.md) | 一期开发中 | 四期交付、开发依赖、数据迁移、回退与验收条件 |
+| [个人目录备份与还原](guides/assistant-workspace-backup.md) | 现行 | 停服备份、独立校验、还原到新位置并核对成员归属 |
 | [超级助理本地预览](guides/personal-assistant-preview.md) | 开发预览 | 合成成员、离线求和、运行限制与平台集成验证 |
 | [personal-assistant.md](design/personal-assistant.md) | 技术验证中 | Pi 超级助理的产品范围、工作空间和权限、双平台沙箱选型与离线验证结果 |
 | [超级助理扩展接口](guides/assistant-extensions.md) | 开发预览 | 接入 Skill 和 MCP，验证授权、确认、重连与回退 |

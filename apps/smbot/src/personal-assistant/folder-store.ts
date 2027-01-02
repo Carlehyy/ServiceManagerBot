@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, fsyncSync, fstatSync, lstatSync, openSync, mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, parse, resolve } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import type { FolderChange, FolderEntry, FolderResult } from "./folder-contract.js"
@@ -7,6 +7,7 @@ import {
   allowExtension, changed, checkBytes, denied, digest, directory, fold, locate, MiB,
   readItem, relocate, safePath, scan, textFile, unused, type Item,
 } from "./folder-store-fs.js"
+import { contentHash, FolderMutation, objectId, recover } from "./folder-recovery.js"
 import { FolderIndex } from "./folder-store-index.js"
 import { winFiles } from "./folder-store-win.js"
 import { TurnError } from "./registry.js"
@@ -58,17 +59,20 @@ export class FolderStore {
 
   private guarded<T>(fn: () => T): T {
     try {
-      return directory(this.index.originals, () => directory(this.index.staging, () =>
-        directory(this.index.bin, () => this.index.guarded(fn))))
+      return this.index.guarded(() => {
+        if (!this.probe) recover(this.index)
+        return fn()
+      })
     } catch (error) { throw problem(error) }
   }
   private tree() { return scan(this.index.slot, this.index.originals) }
   private item(path: string) { return locate(this.tree(), path) ?? changed() }
 
-  list(path: string) { return this.entries(path) }
-  search(path: string, query: string) { return this.entries(path, fold(query)) }
+  list(path: string) { return this.listView(path).entries }
+  search(path: string, query: string) { return this.listView(path, query).entries }
 
-  private entries(path: string, query?: string) {
+  listView(path: string, search?: string) {
+    const query = search === undefined ? undefined : fold(search)
     return this.guarded(() => {
       const dir = this.item(path)
       if (!dir.entry.directory) return denied()
@@ -86,7 +90,8 @@ export class FolderStore {
       this.index.db.exec("BEGIN")
       try { visit(dir); this.index.db.exec("COMMIT") }
       catch (error) { this.index.db.exec("ROLLBACK"); throw error }
-      return found.sort((a, b) => Number(b.directory) - Number(a.directory) || a.path.localeCompare(b.path))
+      const entries = found.sort((a, b) => Number(b.directory) - Number(a.directory) || a.path.localeCompare(b.path))
+      return { entries, entry: dir.entry }
     })
   }
   stat(path: string, verifyContent = true) {
@@ -110,11 +115,13 @@ export class FolderStore {
       return previous
     })
   }
-  versions(path: string) {
+  versions(path: string) { return this.versionsView(path, false).entries }
+  versionsView(path: string, verifyContent = true) {
     return this.guarded(() => {
       const item = this.item(path)
       if (item.entry.directory) return denied()
-      return this.index.history(item)
+      if (verifyContent) this.index.remember(item, readItem(item))
+      return { entries: this.index.history(item), entry: item.entry }
     })
   }
   trash(): FolderEntry[] {
@@ -141,16 +148,8 @@ export class FolderStore {
         "destination" in change && change.destination, "data" in change && digest(change.data)]))
       const previous = this.index.receipt(requestId, binding)
       if (previous) return previous
-      this.index.begin(requestId, binding)
-      try {
-        const result = this.perform(change)
-        this.index.done(requestId, result)
-        return result
-      } catch (e) {
-        const error = problem(e)
-        this.index.done(requestId, { error: error.message })
-        throw error
-      }
+      const mutation = new FolderMutation(this.index, requestId, binding)
+      return mutation.run(() => this.perform(change, mutation))
     })
   }
 
@@ -163,79 +162,83 @@ export class FolderStore {
     return file
   }
 
-  private perform(change: FolderChange): FolderResult {
+  private perform(change: FolderChange, mutation: FolderMutation): FolderResult {
     const { path, op } = change
     if (!safePath(path)) throw new TurnError("请检查个人目录中的名称和路径。")
     const tree = this.tree()
-    if (op === "restore") return this.restore(tree, path, change.version)
+    if (op === "restore") return this.restore(tree, path, change.version, mutation)
     if (op === "mkdir") {
       const dir = this.destination(tree, path)
       capacity(tree, 1, 0)
-      directory(dirname(dir), () => mkdirSync(dir, { mode: 0o700 }))
-      return { entry: this.item(path).entry }
+      this.stageCapacity(1, 0)
+      return this.publishDirectory(mutation, path, dir)
     }
-    if (op === "create") return this.publish(tree, path, change.data)
+    if (op === "create") return this.publish(mutation, tree, path, change.data)
     const source = locate(tree, path)
     if (op === "edit") {
       if (!textFile(path) || source?.entry.directory) return denied()
       if (!this.index.known(path, change.version)) throw new FolderVersionRefused("edit")
       if (!source || source.entry.version !== change.version) {
         if (!source) this.destination(tree, path)
-        return this.conflict(tree, path, change.data)
+        return this.conflict(mutation, tree, path, change.data)
       }
-      return this.publish(tree, path, change.data, source)
+      return this.publish(mutation, tree, path, change.data, source)
     }
     if (!source || stamp(source) !== change.version) {
       if (op === "trash" && source) throw new FolderVersionRefused(op)
       return changed()
     }
-    if (op === "trash") return this.hide(source)
+    if (op === "trash") return this.hide(source, mutation)
     if (op !== "copy" && op !== "move") return denied()
     const dest = change.destination
     if (fold(dest).startsWith(fold(path) + "/")) return denied()
     const full = this.destination(tree, dest)
     if (!source.entry.directory) allowExtension(path, dest)
     if (op === "copy") {
-      if (!source.entry.directory) return this.publish(tree, dest, readItem(source))
+      if (!source.entry.directory) return this.publish(mutation, tree, dest, readItem(source))
       capacity(tree, 1 + source.entry.size, source.bytes)
       this.stageCapacity(1 + source.entry.size, source.bytes)
-      const tmp = join(this.index.staging, randomUUID())
-      try {
-        this.copyTree(source, tmp, dest)
-        relocate(tmp, full, () => { if (stamp(this.item(path)) !== change.version) changed() })
-      } finally { rmSync(tmp, { recursive: true, force: true }) }
-    } else {
-      return { entry: this.transfer(source, full, dest) }
+      return this.publishDirectory(mutation, dest, full, source)
     }
-    return { entry: this.item(dest).entry }
+    return { entry: this.transfer(mutation, source, full, dest) }
+  }
+
+  private publishDirectory(mutation: FolderMutation, path: string, full: string, source?: Item): FolderResult {
+    const stage = randomUUID()
+    const tmp = join(this.index.staging, stage)
+    const hash = source ? contentHash(source) : digest("[]")
+    mutation.allocate(stage, true)
+    mkdirSync(tmp, { mode: 0o700 })
+    mutation.prepare({ kind: "publish", stage, path, directory: true,
+      id: objectId(lstatSync(tmp, { bigint: true })), hash })
+    if (source) this.copyChildren(source, tmp, path)
+    const staged = scan(this.index.slot, tmp, path)
+    if (contentHash(staged) !== hash) return changed()
+    relocate(tmp, full, () => {
+      if (source && stamp(this.item(source.entry.path)) !== source.entry.version) changed()
+    }, staged)
+    return { entry: this.item(path).entry }
   }
 
   private validateTree(source: Item, dest: string) {
     if (!safePath(dest)) return denied()
     for (const child of source.children) this.validateTree(child, dest + "/" + parse(child.full).base)
   }
-  private transfer(source: Item, full: string, dest: string, binVersion?: string) {
+  private transfer(mutation: FolderMutation, source: Item, full: string, dest: string, slot?: string) {
     this.validateTree(source, dest)
     const data = source.entry.directory ? undefined : readItem(source)
     if (data) {
       this.index.remember(source, data)
       this.index.reserve(source.entry.size)
     }
+    const item = { path: source.entry.path, dest, id: objectId(source.stat), hash: data ? digest(data) : contentHash(source) }
+    mutation.prepare(slot ? { kind: "restore", ...item, slot } : { kind: "move", ...item })
     this.move(source, full)
     const next = this.item(dest)
-    if (next.stat.dev !== source.stat.dev || next.stat.ino !== source.stat.ino) return changed()
+    if (objectId(next.stat) !== item.id) return changed()
     if (data) {
       if (!readItem(next).equals(data)) return changed()
-      try { this.index.capture(next, data, this.index.series(source)) }
-      catch (error) {
-        this.move(next, source.full)
-        if (binVersion) {
-          const previous = scan(this.index.slot, source.full, source.entry.path)
-          this.index.db.prepare("UPDATE bin SET stamp=? WHERE member=? AND version=?")
-            .run(stamp(previous), this.index.member, binVersion)
-        }
-        throw error
-      }
+      this.index.capture(next, data, this.index.series(source))
     }
     return next.entry
   }
@@ -244,15 +247,17 @@ export class FolderStore {
     if (stage.bytes + bytes > 64 * MiB || stage.entry.size + entries > 256)
       throw new TurnError("个人暂存区已满，请联系维护者核对未完成的操作。")
   }
-  private copyTree(source: Item, to: string, dest: string) {
-    if (!safePath(dest)) return denied()
-    if (source.entry.directory) {
-      mkdirSync(to, { mode: 0o700 })
-      for (const child of source.children) {
-        const name = parse(child.full).base
-        this.copyTree(child, join(to, name), dest + "/" + name)
-      }
-    } else writeFileSync(to, readItem(source), { flag: "wx", mode: 0o600, flush: true })
+  private copyChildren(source: Item, to: string, dest: string) {
+    for (const child of source.children) {
+      const name = parse(child.full).base
+      const path = dest + "/" + name
+      if (!safePath(path)) return denied()
+      const file = join(to, name)
+      if (child.entry.directory) {
+        mkdirSync(file, { mode: 0o700 })
+        this.copyChildren(child, file, path)
+      } else writeFileSync(file, readItem(child), { flag: "wx", mode: 0o600, flush: true })
+    }
   }
 
   private move(item: Item, dest: string) {
@@ -263,11 +268,11 @@ export class FolderStore {
         if (stamp(scan(this.index.slot, child.full, child.entry.path)) !== child.entry.version) changed()
     }, item)
   }
-  private conflict(tree: Item, path: string, data: Buffer): FolderResult {
-    return { ...this.publish(tree, alternate(path, "冲突副本"), data), conflict: true }
+  private conflict(mutation: FolderMutation, tree: Item, path: string, data: Buffer): FolderResult {
+    return { ...this.publish(mutation, tree, alternate(path, "冲突副本"), data), conflict: true }
   }
 
-  private publish(tree: Item, path: string, data: Buffer, original?: Item): FolderResult {
+  private publish(mutation: FolderMutation, tree: Item, path: string, data: Buffer, original?: Item): FolderResult {
     checkBytes(path, data)
     const target = original?.full ?? this.destination(tree, path)
     capacity(tree, original ? 0 : 1, data.length - (original?.entry.size ?? 0))
@@ -275,53 +280,42 @@ export class FolderStore {
     if (original && prior) this.index.capture(original, prior)
     this.index.reserve(data.length)
     this.stageCapacity(original ? 2 : 1, data.length + (prior?.length ?? 0))
-    const file = join(this.index.staging, randomUUID())
-    const backup = join(this.index.staging, randomUUID())
+    const stage = randomUUID()
+    const file = join(this.index.staging, stage)
+    const old = original && prior ? {
+      stage: randomUUID(), id: objectId(original.stat), hash: digest(prior), version: original.entry.version,
+    } : undefined
     return directory(dirname(target), () => {
-      let claimed = false, installed = false
-      try {
-        const write = () => writeFileSync(file, data, { flag: "wx", flush: true, mode: 0o600 })
-        if (this.probe) this.probe.stage(file, target, write)
-        else write()
-        const staged = lstatSync(file, { bigint: true })
-        if (original) {
-          // Never overwrite a path. Claim the checked original, then publish
-          // without replacement. A racing editor keeps its own version.
-          try { this.move(original, backup); claimed = true }
-          catch { return this.conflict(this.tree(), path, data) }
-        }
+      let id = ""
+      const write = () => {
+        mutation.allocate(stage, false)
+        const fd = openSync(file, "wx", 0o600)
         try {
-          if (prior && !readItem(scan(this.index.slot, backup, path)).equals(prior)) changed()
-          relocate(file, target, () => {})
-          installed = true
-        } catch (error) {
-          if (!original) throw error
-          if (unused(target)) relocate(backup, target, () => {})
-          claimed = false
-          return this.conflict(this.tree(), path, data)
-        }
-        const item = this.item(path)
-        // NTFS can inherit the previous name's creation time on a rename.
-        if (item.stat.dev !== staged.dev || item.stat.ino !== staged.ino || !readItem(item).equals(data)) return changed()
-        try {
-          this.index.capture(item, data, original ? this.index.series(original) : undefined)
-        } catch (error) {
-          // Only roll back our exact publication, never an external edit.
-          this.move(item, file)
-          installed = false
-          throw error
-        }
-        if (claimed) rmSync(backup)
-        claimed = false
-        return { entry: item.entry }
-      } finally {
-        if (claimed && !installed && unused(target)) relocate(backup, target, () => {})
-        if (!this.probe) rmSync(file, { force: true })
+          id = objectId(fstatSync(fd, { bigint: true }))
+          mutation.prepare({ kind: "publish", path, stage, id, hash: digest(data), directory: false, old })
+          writeFileSync(fd, data)
+          fsyncSync(fd)
+        } finally { closeSync(fd) }
       }
+      if (this.probe) this.probe.stage(file, target, write)
+      else write()
+      const staged = scan(this.index.slot, file, path)
+      if (objectId(staged.stat) !== id || !readItem(staged).equals(data)) return changed()
+      if (original && old && prior) {
+        const backup = join(this.index.staging, old.stage)
+        this.move(original, backup)
+        if (!readItem(scan(this.index.slot, backup, path)).equals(prior)) return changed()
+      }
+      relocate(file, target, () => {}, staged)
+      const item = this.item(path)
+      // NTFS can inherit the previous name's creation time on a rename.
+      if (objectId(item.stat) !== id || !readItem(item).equals(data)) return changed()
+      this.index.capture(item, data, original ? this.index.series(original) : undefined)
+      return { entry: item.entry }
     })
   }
 
-  private hide(item: Item): FolderResult {
+  private hide(item: Item, mutation: FolderMutation): FolderResult {
     const { db, member } = this.index
     const usage = db.prepare("SELECT sum(bytes) AS bytes,sum(1+directory*size) AS n FROM bin WHERE member=?").get(member)!
     const count = 1 + (item.entry.directory ? item.entry.size : 0)
@@ -330,20 +324,16 @@ export class FolderStore {
     const slot = randomUUID()
     const dest = join(this.index.bin, slot)
     const entry = { ...item.entry, version: digest(slot), modified: Date.now() }
+    mutation.prepare({ kind: "trash", slot, path: entry.path, id: objectId(item.stat), hash: contentHash(item) })
     db.prepare("INSERT INTO bin VALUES(?,?,?,?,NULL,?,?,?,?)")
       .run(member, entry.version, entry.path, slot, +entry.directory, entry.size, item.bytes, entry.modified)
-    try {
-      this.move(item, dest)
-    } catch (error) {
-      db.prepare("DELETE FROM bin WHERE member=? AND version=?").run(member, entry.version)
-      throw error
-    }
+    this.move(item, dest)
     const stored = scan(this.index.slot, dest, entry.path)
     db.prepare("UPDATE bin SET stamp=? WHERE member=? AND version=?").run(stamp(stored), member, entry.version)
     return { entry }
   }
 
-  private restore(tree: Item, path: string, version: string): FolderResult {
+  private restore(tree: Item, path: string, version: string, mutation: FolderMutation): FolderResult {
     const { db, member } = this.index
     const row = db.prepare("SELECT * FROM bin WHERE member=? AND version=? AND path=?").get(member, version, path)
     if (!row || !/^[a-f0-9-]{36}$/.test(String(row.slot))) return denied()
@@ -355,7 +345,7 @@ export class FolderStore {
     const conflict = !directory(dir.full, () => unused(join(this.index.originals, path)))
     const target = conflict ? alternate(path, "恢复副本") : path
     const full = this.destination(tree, target)
-    const entry = this.transfer(stored, full, target, version)
+    const entry = this.transfer(mutation, stored, full, target, String(row.slot))
     db.prepare("DELETE FROM bin WHERE member=? AND version=?").run(member, version)
     return { entry, ...conflict && { conflict } }
   }

@@ -51,8 +51,10 @@ export function directory<T>(dir: string, fn: () => T, create = false): T {
       const st = existing(current)
       if (!st?.isDirectory() || st.isSymbolicLink()) return denied()
       if (lock && lock.inode !== st.ino) denied()
-      if (fold(realpathSync.native(current)) !== fold(current)) denied()
     }
+    // Each segment is checked above (and pinned on Windows). Resolve the
+    // complete chain once, while all handles are still held.
+    if (fold(realpathSync.native(current)) !== fold(current)) denied()
     return fn()
   } finally {
     for (const handle of handles.reverse()) handle.release()
