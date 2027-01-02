@@ -64,6 +64,10 @@ export class EmployeeTurns {
     private readonly reconstruct?: (c: EmployeeConversation, agent: ManagedAgent, row: PendingTurn) => TurnStart | undefined,
     private readonly dispatchQueue?: (conversationId?: string, probedAt?: number) => void,
   ) {
+    hub.onCodexAligned = (node, scope) => {
+      const c = this.store.boundConversation(scope)
+      if (c?.status === "idle" && !this.store.held(c.id)) this.enableCodexSync(c, node, scope)
+    }
     hub.onSessionReady = (node,scope,cursor,requested) => {
       const c = this.store.boundConversation(scope)
       const sync = c && this.store.collaboration(c.id)
@@ -231,11 +235,24 @@ export class EmployeeTurns {
     }
   }
 
+  private enableCodexSync(c: EmployeeConversation, node: string, scope: string) {
+    const target = this.settingsTarget(c, node)
+    if (target?.preset !== "codex" || !target.personal || target.scope !== scope || !target.policy ||
+        !this.hub.nodeStatus(node).hello?.codexAutoSync) return
+    // A stored off choice also has a revision. Never override it, including
+    // when the user turned sync off while a probe was still in flight.
+    if (this.store.configureSync(c.id, scope, true, null)) this.hub.forgetOwnership(node, scope)
+  }
+
   sessionOwnership(c: EmployeeConversation) {
     const target = this.settingsTarget(c, undefined, true)
     if (!target?.personal || !this.hub.nodeStatus(target.nodeId).hello?.sessionOwnership) return
     const sync = this.store.collaboration(c.id)
+    const automatic = target.preset === "codex" && target.policy && this.hub.nodeStatus(target.nodeId).hello?.codexAutoSync
+    const align = !sync && automatic && this.store.binding(c.id) === target.scope
     return this.hub.sessionOwnership(target.nodeId, {
+      ...(automatic ? { agentName: target.agentName } : {}),
+      ...(align ? { align: true } : {}),
       ...(sync?.enabled && sync.scope === target.scope ? {mirror:{revision:sync.revision, ack:sync.ack}} : {}),
       scope: target.scope, preset: target.preset, conversationId: c.id, cwd: target.cwd, ...target.personal,
     })
@@ -413,6 +430,8 @@ export class EmployeeTurns {
       start.personal = { ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id }
     }
     if (current && current.agent.profile.preset === "codex" && current.c.ownerId === current.agent.ownerId) {
+      if (!start.required && start.employee && start.ownerSession && ticket.wasBound === 0 &&
+          this.hub.nodeStatus(row.nodeId).hello?.codexAutoSync) start.codexAutoSync = true
       if (this.settingsTarget(current.c)) {
         start.syncedSettings = true
         if (start.required && start.employee && this.collaboration(current.c)?.realtime) start.codexLive = true
@@ -621,6 +640,8 @@ export class EmployeeTurns {
         complete ? "complete" : status === "interrupted" ? "interrupted" : "failed",
         files, undefined, complete && (!ticket.stopAt || !!active.insertNow),
       )
+      if (complete && state.bound && state.codexAutoSync && ticket.wasBound === 0)
+        this.enableCodexSync(c, nodeId, scope)
       this.finish(ticket)
       this.hub.sendTurn(nodeId, { t: "turn.ack", id, scope, seq, generation })
       if (complete && state.outputs?.length && current.agent.ownerId === current.c.ownerId) this.syncFiles?.(current.c,id)
@@ -804,6 +825,7 @@ export class EmployeeTurns {
   close() {
     clearInterval(this.timer)
     this.closed = true
+    this.hub.onCodexAligned = undefined
     this.hub.onCodexInputs = undefined
     this.hub.onDesktopPair = undefined
     this.hub.onSessionReady = undefined

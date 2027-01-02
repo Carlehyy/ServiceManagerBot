@@ -16,6 +16,13 @@ export function desktopMode(id: string, env = process.env, platform = process.pl
   return value === "1" ? "sync" : "off"
 }
 
+// Only owner-scoped Codex employee threads can opt into automatic discovery.
+// General desktop access and the other adapters retain their local opt-in.
+export function employeeDesktopMode(id: string, env = process.env, platform = process.platform): DesktopMode | "auto" {
+  if (id === "codex" && platform === "darwin" && env.SMBOT_CODEX_DESKTOP === undefined) return "auto"
+  return desktopMode(id, env, platform)
+}
+
 export function privateDirectory(parent: string, name: string) {
   const dir = join(parent, name)
   try { mkdirSync(dir, { mode: 0o700 }) }

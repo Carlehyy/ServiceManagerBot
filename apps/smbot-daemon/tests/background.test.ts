@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, it } from "vitest"
-import { acquireHome, desktopMode, ensureWorkspace, recoverAgentInputs, sessionRoot, snapshot, temporaryHome } from "../src/background.js"
+import { acquireHome, desktopMode, employeeDesktopMode, ensureWorkspace, recoverAgentInputs, sessionRoot, snapshot, temporaryHome } from "../src/background.js"
 import { silentLogger } from "../src/log.js"
 import { macLoadLimit, macStreamLimit } from "../src/mac-load.js"
 import { prepareLaunch } from "../src/session-guards.js"
@@ -307,4 +307,13 @@ it("Codex 探测只携带当前服务商标识，遵循配置覆盖且过滤不�
     try { expect(prepared.launch.modelProvider).toBe(expected) }
     finally { prepared.release() }
   }
+})
+
+it("仅 Mac 本人 Codex 自动发现已有服务，明确关闭或无效设置不进入自动路径", () => {
+  expect(employeeDesktopMode("codex", {}, "darwin")).toBe("auto")
+  expect(employeeDesktopMode("codex", {}, "linux")).toBe("off")
+  expect(employeeDesktopMode("codex", {}, "win32")).toBe("off")
+  for (const value of ["0", "false", "", "auto", "invalid"])
+    expect(employeeDesktopMode("codex", { SMBOT_CODEX_DESKTOP: value }, "darwin")).toBe("off")
+  for (const preset of ["deepseek", "zcode"]) expect(employeeDesktopMode(preset, {}, "darwin")).toBe("off")
 })

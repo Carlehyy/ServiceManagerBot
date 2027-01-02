@@ -20,7 +20,7 @@ import { DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS } from "../../smbot/src/agen
 import { EMPLOYEE_IDLE_MS, TURN_RECOVERY_MS, TURN_LEASE_MS, nativeTurnScope, turnSelection, type SessionCheck, type SessionState, type TurnCommand, type TurnStart, type TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import type { Logger } from "./log.js"
 import { employeeMode, isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
-import { desktopMode, recoverAgentInputs, sessionRoot, type DesktopMode } from "./background.js"
+import { employeeDesktopMode, recoverAgentInputs, sessionRoot, type DesktopMode } from "./background.js"
 import { platformInputs, recoverDesktopResult, codexDesktopConnected, desktopTurn, desktopHistory, readIdleDesktop, threadInfo, queue, openSharedDesktop, withEmployeeWriter, inspectWriter, verifyCodexReplay, type DesktopClient } from "./codex-desktop.js"
 import { verifyQuestionHistory } from "./codex-questions.js"
 import { DesktopSettings } from "./desktop-settings.js"
@@ -43,7 +43,7 @@ interface RunnerOptions {
   desktop?: (thread: string) => Promise<DesktopClient>
   inspectWriter?: typeof inspectWriter
   codexConnected?: () => Promise<boolean>
-  mode?: (preset: string) => DesktopMode
+  mode?: (preset: string) => DesktopMode | "auto"
   home: string
   nodeId: string
   pairingGeneration?: () => number
@@ -109,9 +109,12 @@ export class TurnRunner {
   private readonly control: SessionControl
   private readonly syncing = new Set<string>()
   private readonly live?: DesktopSettings
-  private readonly mode: (preset: string) => DesktopMode
+  private readonly mode: (preset: string) => DesktopMode | "auto"
   private background(scope: string) {
     return !!this.db.prepare("SELECT 1 FROM background_scopes WHERE scope=?").get(scope)
+  }
+  private knownCodexOwner(scope: string) {
+    return !!this.db.prepare("SELECT 1 FROM codex_personal_scopes WHERE scope=? UNION SELECT 1 FROM codex_owner_scopes WHERE scope=?").get(scope, scope)
   }
   get desktopAvailable() { return this.live?.available }
   private writerConnected() { return (this.options.codexConnected ?? codexDesktopConnected)() }
@@ -123,12 +126,13 @@ export class TurnRunner {
   }
   readonly codexLive: CodexLive
   private readonly inspecting = new Set<string>()
-  async inspectSession(q: SessionCheck, detail: Pick<SessionState,"reason"|"pair"|"live"|"settled"> = {}): Promise<SessionState["state"] | undefined> {
+  async inspectSession(q: SessionCheck, detail: Pick<SessionState,"reason"|"pair"|"live"|"settled"|"aligned"> = {}): Promise<SessionState["state"] | undefined> {
     const { scope, ownerId, agentId, hostId, conversationId, preset, cwd } = q
     const generation = this.options.pairingGeneration?.()
     if (this.closed || !generation || nativeTurnScope(conversationId, ownerId, ownerId, agentId, hostId,
         generation, preset, cwd) !== scope) return
     if (this.background(scope)) return "background"
+    const align = !!(q.align && q.detail && !q.mirror && preset === "codex")
     const live = !!(q.live && q.mirror && preset === "codex")
     const job = [...this.jobs.values()].find(job => job.state.scope === scope)
     if (!live) this.codexLive.drop(scope)
@@ -136,11 +140,20 @@ export class TurnRunner {
     const epoch = this.connectionEpoch
     const native = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
     if (this.mode(preset) === "off") return native ? "offline" : "background"
+    if (native && preset === "codex" && (align || this.mode(preset) === "auto" || q.agentName)) {
+      const pinned = this.db.prepare("SELECT 1 FROM codex_owner_scopes WHERE scope=?").get(scope)
+      if (!this.knownCodexOwner(scope) || (pinned && (!q.agentName || !hasCodexGrant(this.options, {
+        preset, scope, cwd, codexOwner: { conversationId, agentName: q.agentName },
+      })))) {
+        this.codexLive.drop(scope)
+        return "offline"
+      }
+    }
     if (this.inspecting.has(scope) || this.inspecting.size >= 4) return "checking"
     this.inspecting.add(scope)
     let client: DesktopClient | undefined
     try {
-      if (!await this.connected(preset)) return "offline"
+      if (!await this.connected(preset)) return !native && this.mode(preset) === "auto" ? "background" : "offline"
       if (typeof native !== "string") return q.mirror ? "changed" : "ready"
       const frozen = preset === "codex" ? this.control.frozenCodexHead(scope, native) : undefined
       const head = job ? undefined : q.mirror ? this.control.resume(scope,native,q.mirror) : frozen ?? this.control.read(scope)
@@ -156,7 +169,7 @@ export class TurnRunner {
         if (!delta && this.live?.inUse(scope)) return busy("visible")
       } else {
         const writer = await (this.options.inspectWriter ?? inspectWriter)(native)
-        if (writer === "free" && !q.mirror && !frozen) return "ready"
+        if (writer === "free" && !q.mirror && !frozen && !align) return "ready"
         if (writer === "other") return busy("writer")
         client = this.options.desktop ? await this.options.desktop(native)
           : writer === "free" ? await readIdleDesktop(native) : await sharedCodexClient(writer.socket)
@@ -237,6 +250,14 @@ export class TurnRunner {
           const signal = AbortSignal.timeout(3000)
           const history = await desktopHistory(client, native, head, signal, undefined, !!q.mirror)
           delta = history.delta
+          if (align && !frozen && head.chain && client.shared) {
+            // Summaries alone omit native steers. Check every input locally
+            // before emitting the single bit that allows the first mirror.
+            await verifyQuestionHistory(client, native, history.summaries, signal, undefined, history.compactions, undefined, true)
+              .catch(() => { throw changed() })
+            if (epoch !== this.connectionEpoch || this.control.read(scope)?.chain !== head.chain) return "checking"
+            verified = head
+          }
           if (frozen && !delta) {
             await verifyQuestionHistory(client, native, history.summaries, signal).catch(() => { throw changed() })
             verified = head
@@ -250,8 +271,9 @@ export class TurnRunner {
         detail.reason = "syncing"
         return "changed"
       }
-      if (verified) this.control.restoreCodexHead(scope, native, verified)
+      if (verified && frozen) this.control.restoreCodexHead(scope, native, verified)
       this.control.read(scope)
+      if (align && verified && !frozen) detail.aligned = true
       return "ready"
     } catch (error) {
       if (error instanceof AcpError && error.code === "desktop_unconfirmed") return "uncertain"
@@ -320,7 +342,7 @@ export class TurnRunner {
   }
 
   constructor(private readonly options: RunnerOptions) {
-    this.mode = options.mode ?? desktopMode
+    this.mode = options.mode ?? employeeDesktopMode
     const key = createHash("sha256").update(options.nodeId).digest("hex")
     const file = join(options.home, "turns-" + key + ".sqlite")
     // Pairing, version checks and legacy clients must not initialize SQLite.
@@ -351,7 +373,7 @@ export class TurnRunner {
     this.control = new SessionControl(this.db)
     this.codexLive = new CodexLive(this.db,options)
     this.settings = new CodexSettings(this.db, {
-      ...options, background: scope => this.background(scope),
+      ...options, background: scope => this.background(scope) || (this.mode("codex") === "auto" && !this.knownCodexOwner(scope)),
       beforeUpdate: async (scope, client, thread) => {
         const head = this.control.read(scope)
         if (!head) throw changed()
@@ -1093,11 +1115,17 @@ export class TurnRunner {
       // cannot turn a new, shared or isolated session into a desktop thread.
       const resumeEmployee = frame.preset === "codex" && typeof native === "string" && !background &&
         owner && autonomous && frame.required && personal() &&
-        (mode !== "off" || (process.platform === "darwin" && process.env.SMBOT_CODEX_DESKTOP === undefined)) &&
+        mode !== "off" &&
         !!(pinned || this.db.prepare("SELECT 1 FROM codex_personal_scopes WHERE scope=?").get(scope))
-      linked = resumeEmployee || guarded && mode !== "off" && !background &&
-        (personal() || hasCodexGrant(this.options, frame))
-      if (guarded && !background && !linked && owner && mode !== "off") throw new AcpError("desktop_offline")
+      const autoCandidate = !this.options.worker && frame.codexAutoSync && frame.preset === "codex" && !native && !frame.required &&
+        !transientStatus && owner && autonomous && personal()
+      // No service for a new conversation means the existing isolated path.
+      // Never rebind an old background session or promote a shared caller.
+      const explicit = mode !== "off" && mode !== "auto"
+      linked = resumeEmployee || guarded && !background && (explicit
+        ? personal() || hasCodexGrant(this.options, frame)
+        : mode === "auto" && !!autoCandidate && await this.writerConnected())
+      if (guarded && !background && !linked && owner && explicit) throw new AcpError("desktop_offline")
       if (guarded && native && !linked && !background) {
         state.error = "desktop_disabled"
         state.status = "failed"
@@ -1133,7 +1161,7 @@ export class TurnRunner {
         if (await tryWriter(String(native))) return
         // Only an explicit new submission may load the verified owner binding.
         // Keep a synchronized thread on the same service when its lock expired.
-        if (frame.codexLive && mode !== "off") {
+        if (frame.codexLive) {
           const open = this.options.desktop ?? readIdleDesktop
           await runDesktop(String(native), !pinned, async (threadId) => {
             const client = await open(threadId)
@@ -1330,6 +1358,7 @@ export class TurnRunner {
           : after ? { digest: digestText(history + frame.text), client: null, event: after }
           : nextHead(history + frame.text, previous?.chain ?? connection.replayedHistory)
       }
+      if (linked && autoCandidate && state.bound && next?.chain) state.codexAutoSync = true
       state.text = result.text + (result.stopReason === "max_tokens" ? "\n\n（已达到回复长度上限，可发送“继续”）" : "")
       state.status = "complete"
       if (state.bound && !native && frame.preset === "deepseek" && linked && personal() && this.live)

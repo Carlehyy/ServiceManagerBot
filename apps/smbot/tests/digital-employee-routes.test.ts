@@ -3621,3 +3621,57 @@ describe("数字员工交付前核验", () => {
     ])
   })
 })
+
+it("Codex 新绑定自动同步，旧绑定等待本机核验，关闭后迟到回执不能重开", async () => {
+  const ownerId = OWNER.id, id = "auto-codex", hostId = "mac"
+  const agent = makeAgent(ownerId, { id, nodeGeneration: 1, host: { id: hostId, name: hostId, ownerId, kind: "daemon", os: "macos" },
+    profile: { id, name: id, ownerId, hostId, cwd: "/project", preset: "codex" } })
+  const { turnScope } = await import("../src/admin/employee-turns.js")
+  type Hub = import("../src/agent/acp/daemon-hub.js").DaemonHub
+  type Command = import("../src/agent/acp/turn-protocol.js").TurnCommand
+  const sent: Command[] = []
+  const hello = { turns: true, ownerTurns: true, employeeTurns: true, employeeChecks: true, activityTurns: true,
+    commandMonitoring: true, turnControl: true, turnRecovery: true, sessionOwnership: true, codexLive: true,
+    codexAutoSync: true, sessionSync: true, personalSettings: true, codexSettings: true, sessionGuards: true,
+    isolatedSelection: true, sessionControls: true }
+  const hub = {
+    onCodexAligned: undefined as Hub["onCodexAligned"], onTurn: undefined as Hub["onTurn"],
+    sessionOwnership: vi.fn((_:string, _query:unknown) => "ready"), sessionDetail: () => ({}), forgetOwnership: vi.fn(),
+    nodeStatus: () => ({ online: true, hello }),
+    sendTurn: (_:string, cmd:Command) => { sent.push(cmd); return true },
+  }
+  const daemon = { hub, generation: () => 1, nodes: { byHost: () => ({ nodeId: hostId, generation: 1, ownerId }) } }
+  const s = await start({ agent, acpDaemon: daemon as never })
+  try {
+    const cid = await s.createConversation(id)
+    await s.post(CONVERSATIONS + "/" + cid + "/messages", { clientMessageId: "first-sync", text: "hello" })
+    const first = sent[0]!
+    expect(first).toMatchObject({ t: "turn.start", codexAutoSync: true, required: false })
+    hub.onTurn!(hostId, { t: "turn.state", id: first.id, scope: first.scope, seq: 2, status: "complete",
+      text: "ok", bound: true, generation: 1, codexAutoSync: true })
+    await s.waitForRun(cid)
+    expect(s.store.collaboration(cid)?.enabled).toBe(true)
+    const old = s.store.create(ownerId, id, "original")
+    const scope = turnScope(old, agent), url = CONVERSATIONS + "/" + old.id
+    s.store.bind(old.id, scope)
+    const read = async () => (await s.get(url + "/settings")).json().collaboration
+    expect((await read()).enabled).toBe(false)
+    expect(hub.sessionOwnership.mock.lastCall?.[1]).toMatchObject({ align: true })
+    expect(hub.sessionOwnership.mock.lastCall?.[1]).not.toHaveProperty("mirror")
+    hub.onCodexAligned!("another-host", scope)
+    expect(s.store.collaboration(old.id)).toBeUndefined()
+    hello.codexAutoSync = false
+    hub.onCodexAligned!(hostId, scope)
+    expect((await read()).enabled).toBe(false)
+    expect(hub.sessionOwnership.mock.lastCall?.[1]).not.toHaveProperty("align")
+    hello.codexAutoSync = true
+    hub.onCodexAligned!(hostId, scope)
+    const sync = await read()
+    expect(sync).toMatchObject({ enabled: true, realtime: true })
+    expect((await s.post(url + "/collaboration", { enabled: false, revision: sync.revision })).statusCode).toBe(200)
+    hub.onCodexAligned!(hostId, scope)
+    expect((await read()).enabled).toBe(false)
+    expect(hub.sessionOwnership.mock.lastCall?.[1]).not.toHaveProperty("align")
+    expect((await s.post(url + "/collaboration", { enabled: true, revision: (await read()).revision })).statusCode).toBe(200)
+  } finally { await s.close() }
+})

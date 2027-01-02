@@ -17,7 +17,8 @@ describe("POSIX 目标机", () => {
       const file = join(root, "codex-acp")
       symlinkSync(process.execPath, file)
       expect(inspectPosix(env).installed).toEqual(["codex"])
-      expect(inspectPosix(env).runtimes.codex).toEqual({ source: "adapter", desktop: "off" })
+      expect(inspectPosix(env).runtimes.codex).toEqual({ source: "adapter", desktop: process.platform === "darwin" ? "sync" : "off" })
+      expect(inspectPosix({ ...env, SMBOT_CODEX_DESKTOP: "0" }).runtimes.codex?.desktop).toBe("off")
       expect(posixLaunch("codex", env)).toEqual({ file, args: [], env: {} })
       expect(() => posixLaunch("codex", { ...env, SMBOT_ACP_CODEX: "./codex" })).toThrow()
     } finally { rmSync(root, { recursive: true, force: true }) }

@@ -5,7 +5,7 @@ import { PollClient } from "./poll-client.js"
 import { HttpUpdate } from "./http-update.js"
 import { managedScript, supervised, replaceWorker } from "./posix-supervisor.js"
 import { observeModelChanges } from "./model-changes.js"
-import { desktopMode } from "./background.js"
+import { employeeDesktopMode } from "./background.js"
 import { TurnRunner } from "./turns.js"
 import { turnCommand, sessionCheck, type SessionState } from "../../smbot/src/agent/acp/turn-protocol.js"
 /**
@@ -375,7 +375,7 @@ export class DaemonClient {
           ...(this.turns ? { isolatedZcodeProbe: true } : {}),
           ...(this.turns ? { sessionOwnership: true, sessionSync: true } : {}),
           ...(this.turns?.desktopAvailable ? { desktopSettings: true } : {}),
-          ...(this.turns && desktopMode("codex") !== "off" ? { codexSettings: true, personalSettings: true, codexLive:true } : {}),
+          ...(this.turns && employeeDesktopMode("codex") !== "off" ? { codexSettings: true, personalSettings: true, codexLive:true, codexAutoSync:true } : {}),
           ...(this.posixUpdate ? { posixUpdate: true } : {}),
           t: "hello", modelChanges: true,
           ...(this.turns ? {
@@ -554,8 +554,9 @@ export class DaemonClient {
       if (check.success && this.controlEnabled && this.turns && socket) {
         const { id, scope } = check.data
         if ((check.data.detail || check.data.mirror) && !this.sessionSync || check.data.mirror && !check.data.detail) return
+        if (check.data.align && (!this.liveEnabled || !check.data.detail || check.data.mirror || check.data.preset !== "codex")) return
         if (check.data.live && (!this.liveEnabled || !check.data.mirror || check.data.preset!=="codex")) return
-        const detail: Pick<SessionState, "pair" | "reason" | "live" | "settled"> = {}
+        const detail: Pick<SessionState, "pair" | "reason" | "live" | "settled" | "aligned"> = {}
         void this.turns.inspectSession(check.data, detail).then(state => {
           if (state && this.online && this.socket === socket && socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES)
             this.send({ t: "session.state", id, scope, state, ...(check.data.detail ? detail : {}) })
@@ -673,7 +674,7 @@ export class DaemonClient {
     this.sessionSync = this.controlEnabled && frame.sessionSync === true
     this.liveEnabled = this.sessionSync && frame.codexLive === true
     this.desktopEnabled = frame.turns === true && frame.desktopSettings === true
-    this.settingsEnabled = desktopMode("codex") !== "off" &&
+    this.settingsEnabled = employeeDesktopMode("codex") !== "off" &&
       frame.turns === true && frame.codexSettings === true
     this.generation = generation
     this.clockOffset = Date.now() - serverTime

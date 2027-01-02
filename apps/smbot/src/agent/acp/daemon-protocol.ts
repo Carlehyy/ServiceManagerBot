@@ -347,6 +347,7 @@ export interface DaemonHelloFrame {
   sessionOwnership?: true
   sessionSync?: true
   codexLive?: true
+  codexAutoSync?: true
   desktopSettings?: true
   codexSettings?: true
   turns?: true

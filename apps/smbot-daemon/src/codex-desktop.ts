@@ -11,7 +11,7 @@ import type { CodexInputs, TurnStart } from "../../smbot/src/agent/acp/turn-prot
 import { bundledCli as cli } from "./codex-bridge.js"
 import { sharedCodexClient } from "./codex-shared.js"
 import { codexInput, codexItem, verifyQuestionHistory, type CodexSummary } from "./codex-questions.js"
-import { desktopMode } from "./background.js"
+import { employeeDesktopMode } from "./background.js"
 
 const exec = promisify(execFile)
 const busy = () => new AcpError("codex_session_busy")
@@ -79,12 +79,12 @@ export async function inspectWriter(threadId: string): Promise<"free" | "other" 
 // Only the existing, verified service may receive a turn. Never start a reader,
 // navigate the GUI or launch the application to resolve a writer conflict.
 export async function readIdleDesktop(threadId: string) {
-  if (desktopMode("codex") === "off" || !await codexDesktopConnected()) throw busy()
+  if (employeeDesktopMode("codex") === "off" || !await codexDesktopConnected()) throw busy()
   return sharedCodexClient(join(desktopHome(threadId),"app-server-control","app-server-control.sock"))
 }
 
 export async function openSharedDesktop(threadId: string): Promise<DesktopClient> {
-  if (desktopMode("codex") === "off") throw busy()
+  if (employeeDesktopMode("codex") === "off") throw busy()
   const owner = await inspectWriter(threadId)
   if (typeof owner !== "object") throw busy()
   return sharedCodexClient(owner.socket)

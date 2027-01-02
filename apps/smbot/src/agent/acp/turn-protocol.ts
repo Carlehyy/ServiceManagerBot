@@ -70,6 +70,7 @@ export const desktopPair = z
 export type DesktopPair = z.infer<typeof desktopPair>
 export const sessionCheck = z.strictObject({
   t: z.literal("session.check"), ...key, ...personalIdentity.shape,
+  align: z.literal(true).optional(), agentName: z.string().min(1).max(512).optional(),
   detail: z.literal(true).optional(), live: z.literal(true).optional(),
   mirror: z.strictObject({ revision: z.uuid(), ack: z.uuid().optional() }).optional(),
   preset: z.enum(["codex", "deepseek", "zcode"]), conversationId: z.uuid(), cwd: z.string().min(1).max(4096),
@@ -79,11 +80,13 @@ export const sessionState = z.strictObject({
   t: z.literal("session.state"), ...key,
   state: z.enum(["background", "ready", "desktop", "offline", "changed", "uncertain", "platform", "checking"]),
   reason: z.enum(["running", "approval", "input", "queued", "visible", "writer", "directory", "syncing", "history"]).optional(),
+  aligned: z.literal(true).optional(),
   pair: desktopPair.optional(),
   live: liveTurn.optional(),
   settled: z.strictObject({ replyId: z.uuid(), inputs }).optional(),
 
 }).refine(s => {
+  if (s.aligned && (s.state !== "ready" || s.pair || s.settled || s.live || s.reason)) return false
   if (s.live && (!(s.state === "desktop" || s.state === "platform") || !["running","input","approval"].includes(s.reason ?? "") ||
     s.live.steer && s.reason !== "running" || (s.state === "platform") !== !!s.live.replyId)) return false
   if (s.settled && !s.pair && s.state !== "ready" && s.state !== "desktop") return false
@@ -143,6 +146,7 @@ export const turnCommand = z.discriminatedUnion("t", [
     // Preserve platform control across turns even before the owner selects a non-default effort.
     syncedSettings: z.literal(true).optional(),
     codexLive: z.literal(true).optional(),
+    codexAutoSync: z.literal(true).optional(),
     platformControls: z.literal(true).optional(),
     thought: z.string().regex(/^[a-zA-Z0-9_.:-]{1,100}$/).optional(),
     model: z.string().max(200).optional(),
@@ -185,6 +189,7 @@ export const turnState = z.object({
   outputs: outputs.optional(),
   usage: z.object({ used: seq, size: z.int().positive() }).optional(),
   bound: z.boolean().optional(),
+  codexAutoSync: z.literal(true).optional(),
   selection: turnSelection.optional(),
   desktop: z.literal(true).optional(),
   denials: seq.optional(),

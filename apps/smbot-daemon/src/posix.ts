@@ -3,7 +3,7 @@ import { readFileSync, accessSync, mkdirSync, renameSync, rmSync, writeFileSync,
 import os from "node:os"
 import path from "node:path"
 import { gunzipSync } from "node:zlib"
-import { desktopMode } from "./background.js"
+import { employeeDesktopMode } from "./background.js"
 import type { AgentRuntime } from "../../smbot/src/agent/acp/daemon-protocol.js"
 import { bundledCli } from "./codex-bridge.js"
 import { macDesktop, type MacDesktop } from "./mac-adapters.js"
@@ -134,7 +134,12 @@ export function inspectPosix(env = process.env, desktop = process.platform === "
   const runtimes: Record<string, AgentRuntime> = {}
   const installed = ACP_PRESET_IDS.filter(id => {
     const entry = resolveAgent(id, env, desktop)
-    if (entry && id !== "codeagent") runtimes[id] = { source: entry.source, desktop: desktopMode(id, env) }
+    if (entry && id !== "codeagent") {
+      const mode = employeeDesktopMode(id, env)
+      // Reuse the existing sync capability so older consoles can also show
+      // the connection probe without advertising general desktop delivery.
+      runtimes[id] = { source: entry.source, desktop: mode === "auto" ? "sync" : mode }
+    }
     return !!entry
   })
   return {

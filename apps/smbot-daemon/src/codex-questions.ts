@@ -99,6 +99,7 @@ export async function verifyQuestionHistory(
   client: DesktopClient, threadId: string, summaries: CodexSummary[], signal: AbortSignal,
   replay?: { digest?: string, chain: string }, compactions?: ReadonlySet<string>,
   knownInputs?: (turn: string, digest: string) => boolean,
+  alignmentOnly = false,
 ) {
   let cursor: string | undefined, index = 0, chain = "", digest = "", receipts = 0, bytes = 0
   const seen = new Set<string>()
@@ -142,6 +143,9 @@ export async function verifyQuestionHistory(
     }
     if (!page.nextCursor) {
       const lastHasReceipt = finishTurn()
+      // In an alignment probe even a single unrecognized in-turn input must
+      // fail the check. An ordinary history with no form replies is valid.
+      if (alignmentOnly && !replay && !knownInputs && index === summaries.length) return
       if (index !== summaries.length || !receipts ||
           (replay ? digest !== replay.digest || chain !== replay.chain : !lastHasReceipt)) throw changed()
       return

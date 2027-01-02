@@ -72,7 +72,7 @@ if(method==="session/prompt"){
 }
 })`
 
-function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"], mode: () => "off" | "sync" | "collaborate" = () => desktop ? "collaborate" : "off", free = false, connected = () => true) {
+function setup(desktop?: ConstructorParameters<typeof TurnRunner>[0]["desktop"], mode: () => "off" | "sync" | "collaborate" | "auto" = () => desktop ? "collaborate" : "off", free = false, connected = () => true) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "codex-owner-")))
   const policy = {
     nodeId: "peer",
@@ -725,3 +725,62 @@ it("checks identity and native queue without launching ACP or resuming the threa
     expect(t.calls().filter(c => c.method === "session/load")).toHaveLength(0)
   } finally { await t.done() }
 })
+
+it.each(["aligned", "extra turn", "hidden steer", "no items", "offline", "disabled", "queued", "wrong owner", "revoked"] as const)(
+  "checks automatic Codex sync locally, with no history disclosure: %s", async scenario => {
+    const first = { id: "original", type: "userMessage", content: [{ type: "text", text: "hi" }] }
+    const foreign = { ...first, id: "external", content: [{ type: "text", text: "private" }] }
+    const calls: string[] = []
+    const t = setup(async id => ({
+      shared: true, close() {},
+      async call(method) {
+        calls.push(method)
+        if (method === "thread/read") return { thread: { id, cwd: t.home, model: "m", reasoningEffort: null, status: { type: "notLoaded" } } }
+        if (method === "thread/queue/list") return { data: scenario === "queued" ? [{}] : [], nextCursor: null }
+        if (method === "thread/turns/list") return { data: [
+          ...(scenario === "extra turn" ? [{ id: "more", status: "completed", items: [foreign] }] : []),
+          { id: "base", status: "completed", items: [first] },
+        ] }
+        if (method === "thread/items/list" && scenario !== "no items") return { data: [
+          { turnId: "base", item: first },
+          ...(scenario === "hidden steer" ? [{ turnId: "base", item: foreign }] : []),
+        ] }
+        throw Error("unexpected method")
+      },
+    }), () => scenario === "disabled" ? "off" : scenario === "revoked" ? "sync" : "auto", true, () => scenario !== "offline")
+    try {
+      rmSync(t.file)
+      const mine = t.start()
+      const personal = { ownerId: 41, agentId: "pm", hostId: "mac" }
+      const ownerSession = { ...personal, conversationId: mine.codexOwner!.conversationId }
+      const start = { ...mine, personal, platformControls: true as const, ownerSession,
+        employee: { ...ownerSession, agentOwnerId: 41 }, codexAutoSync: true as const }
+      if (scenario === "revoked") {
+        writeFileSync(t.file, JSON.stringify({nodeId:"peer", ownerId:41, hostId:"mac", generation:2, agentId:"pm", agentName:"PM", cwd:t.home}), {mode:0o600})
+        await t.run({ ...mine, personal, platformControls: true })
+        rmSync(t.file)
+        const detail: {aligned?: true} = {}
+        expect(await t.runner.inspectSession({ ...ownerSession, agentName: "PM", t: "session.check", id: randomUUID(),
+          scope: mine.scope, preset: "codex", cwd: t.home, detail: true, align: true }, detail)).toBe("offline")
+        expect(detail.aligned).toBeUndefined()
+        expect(calls).toEqual([])
+        return
+      }
+      const state = await t.run(start)
+      const isolated = scenario === "offline" || scenario === "disabled"
+      expect(state.status).toBe("complete")
+      expect(!!state.codexAutoSync).toBe(!isolated)
+      t.restart()
+      const detail: { aligned?: true } = {}
+      const result = await t.runner.inspectSession({ ...ownerSession, ownerId: scenario === "wrong owner" ? 42 : 41,
+        t: "session.check", id: randomUUID(), scope: mine.scope, preset: "codex", cwd: t.home, detail: true, align: true }, detail)
+      expect(detail).not.toHaveProperty("pair")
+      expect(JSON.stringify(detail)).not.toContain("private")
+      expect(!!detail.aligned).toBe(scenario === "aligned")
+      if (scenario === "aligned") expect(result).toBe("ready")
+      if (isolated) expect(result).toBe("background")
+      if (isolated || scenario === "wrong owner") expect(calls).toEqual([])
+      expect(calls.every(m => ["thread/read", "thread/queue/list", "thread/turns/list", "thread/items/list"].includes(m))).toBe(true)
+    } finally { await t.done() }
+  },
+)

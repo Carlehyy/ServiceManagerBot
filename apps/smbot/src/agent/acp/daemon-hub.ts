@@ -140,7 +140,7 @@ interface Session {
   device?: DeviceSession
   generation: number
   controls?: Map<string, { id?: string; requested: number; received?: number; state?: SessionState["state"]
-    watch?: boolean; live?: SessionState["live"]; mirror?: SessionCheck["mirror"]; reason?: SessionState["reason"]; since?: number }>
+    align?: true; watch?: boolean; live?: SessionState["live"]; mirror?: SessionCheck["mirror"]; reason?: SessionState["reason"]; since?: number }>
   modelChanges?: Record<string, number>
   connectedAt: number
   lastSeenAt: number
@@ -198,7 +198,8 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
       ...(frame.taskPriority === true ? { taskPriority: true } : {}),
       ...(frame.turns === true && frame.sessionOwnership === true ? { sessionOwnership: true, ...(frame.sessionSync === true ? {sessionSync: true} : {}) } : {}),
       ...(frame.codexLive === true && frame.sessionSync === true && frame.sessionOwnership === true &&
-        frame.turns === true && frame.codexSettings === true && frame.personalSettings === true ? {codexLive:true} : {}),
+        frame.turns === true && frame.codexSettings === true && frame.personalSettings === true ? {codexLive:true,
+          ...(frame.codexAutoSync === true && os.name === "macos" ? { codexAutoSync: true } : {})} : {}),
       ...(frame.turns === true && frame.codexSettings === true && frame.personalSettings === true ? { personalSettings: true } : {}),
       ...(frame.turns === true && frame.codexSettings === true ? { codexSettings: true } : {}),
       ...(frame.sessionGuards === true && frame.isolatedZcodeProbe === true ? { isolatedZcodeProbe: true } : {}),
@@ -416,6 +417,7 @@ export class DaemonHub {
     })
   }
 
+  onCodexAligned?: (nodeId: string, scope: string) => void
   onSessionReady?: (nodeId: string, scope: string, cursor: NonNullable<SessionCheck["mirror"]>, requested: number) => void
   onCodexInputs?: (nodeId:string,scope:string,cursor:NonNullable<SessionCheck["mirror"]>,settled:NonNullable<SessionState["settled"]>)=>boolean
   onDesktopPair?: (nodeId: string, scope: string, cursor: NonNullable<SessionCheck["mirror"]>, pair: NonNullable<SessionState["pair"]>) => void
@@ -454,16 +456,17 @@ export class DaemonHub {
     const now = this.now()
     for (const [scope, item] of controls) if (now - item.requested > 12000) controls.delete(scope)
     if (!session.hello.sessionSync && query.mirror) return
+    if (query.align && (!session.hello.codexAutoSync || query.mirror || query.preset !== "codex")) return
     const watch = !!(query.mirror && query.preset==="codex" && session.hello.codexLive)
     let old = controls.get(query.scope)
-    if (old && (old.mirror?.revision !== query.mirror?.revision || old.mirror?.ack !== query.mirror?.ack)) {
+    if (old && (old.align !== query.align || old.mirror?.revision !== query.mirror?.revision || old.mirror?.ack !== query.mirror?.ack)) {
       controls.delete(query.scope)
       old = undefined
     }
     if ((!old || now - old.requested >= (old.id ? 5000 : watch ? old.state === "ready" ? 750 : 350 : 1500)) && (old || controls.size < 64) &&
         session.ws.bufferedAmount < DAEMON_MAX_FRAME_BYTES) {
       const id = randomUUID()
-      controls.set(query.scope, { ...old, id, requested: now, mirror: query.mirror, watch })
+      controls.set(query.scope, { ...old, id, requested: now, align: query.align, mirror: query.mirror, watch })
       sendFrame(session, { ...query, live: watch ? true : undefined, ...(session.hello.sessionSync ? {detail:true} : {}), id, t: "session.check" })
     }
     return old?.received !== undefined && now - old.received < 6000 ? old.state : "checking"
@@ -1160,6 +1163,7 @@ export class DaemonHub {
       const now = this.now()
       if (item && item.id === result.data.id && now - item.requested < 5000) {
         const { scope, state, reason, pair, live, settled } = result.data
+        if (result.data.aligned && !item.align) return
         if ((reason || pair) && !session.hello.sessionSync || pair && !item.mirror) return
         if ((live || settled || pair?.additions || pair?.outcome) && (!item.watch || !item.mirror)) return
         item.id = undefined
@@ -1179,6 +1183,10 @@ export class DaemonHub {
           catch { /* No commit, no acknowledgement. Retry from the same cursor. */ }
         }
         item.received = now
+        if (result.data.aligned && item.align) {
+          try { this.onCodexAligned?.(session.nodeId, scope) }
+          catch { /* The next read will check the history again. */ }
+        }
         if (item.mirror && state === "ready") {
           try { this.onSessionReady?.(session.nodeId,scope,item.mirror,item.requested) }
           catch { /* The durable queue will initiate another probe. */ }

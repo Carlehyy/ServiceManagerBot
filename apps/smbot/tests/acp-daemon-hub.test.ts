@@ -1591,3 +1591,35 @@ it("Codex 实时正文只能由匹配的机主同步游标读取，审批状态�
     await h.close()
   }
 })
+
+it("仅采纳本次自动核验的对齐标记，不允许在核验阶段夹带正文", async () => {
+  const h = await startHub()
+  try {
+    const { daemon, nodeId, token } = await pairDaemon(h)
+    const c = raw(h.url, `Bearer ${token}`)
+    await c.opened
+    send(c.ws, { ...fakeHello(), os: {name:"macos",arch:"arm64",release:"test"}, turns: true, sessionOwnership: true, sessionSync: true, codexLive: true,
+      codexAutoSync: true, codexSettings: true, personalSettings: true })
+    await waitFrame(c, f => f.t === "welcome")
+    await daemon.waitClosed()
+    const q = { conversationId: randomUUID(), ownerId: 101, agentId: "a", hostId: "host",
+      preset: "codex" as const, cwd: "/workspace", scope: "a".repeat(64) }
+    const events: string[] = []
+    h.hub.onCodexAligned = (_, scope) => events.push(scope)
+    h.hub.onDesktopPair = () => events.push("unexpected")
+    h.hub.sessionOwnership(nodeId, q)
+    const old = await waitFrame(c, f => f.t === "session.check")
+    h.hub.sessionOwnership(nodeId, { ...q, align: true })
+    const req = await waitFrame(c, f => f.t === "session.check" && f.id !== old.id)
+    expect(req).toMatchObject({ align: true, detail: true })
+    expect(req).not.toHaveProperty("mirror")
+    const reply = { t: "session.state", scope: q.scope, state: "ready", aligned: true, id: req.id }
+    send(c.ws, { ...reply, id: old.id })
+    send(c.ws, { ...reply, state: "changed", reason: "syncing", pair: { id: randomUUID(), question: "secret", answer: "reply" } })
+    send(c.ws, reply)
+    send(c.ws, reply)
+    await waitUntil(() => events.length > 0)
+    expect(events).toEqual([q.scope])
+    c.close()
+  } finally { await h.close() }
+})
