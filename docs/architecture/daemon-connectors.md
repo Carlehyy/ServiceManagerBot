@@ -153,7 +153,7 @@ Mac Daemon 通过 `desktopLive` 按预设协商能力。服务端校验机主、
 
 发布构建使用 [ZCode 固定源码](https://github.com/zai-org/ZCode/tree/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli)。按 `.github/workflows/deploy-cloud.yml` 的 Mac 终端打包步骤准备独立检出和锁定依赖，执行 `node apps/smbot-daemon/scripts/zcode-cli.mjs upstream-zcode` 后再执行 `npm run build`。构建时校验源码版本及各接入点，随 POSIX 包分发两种 Mac 架构的依赖、许可证和修改说明。未生成 `runtime.gz` 的本地开发构建仅保留原兼容路径。安装时校验组件摘要，暂存并检查 CLI 版本和实际界面库。Daemon 所用的 Node 无法加载界面库时，改用 ZCode 应用自带的 Node 模式，通过检查后再切换入口，已运行的终端保留原目录。
 
-旧版观察组件保留占用保护。已打开原会话且无法取得可写连接时，网页保留队列，释放后重新核对历史。
+旧版观察组件保留占用保护。已打开原会话且无法取得可写连接时，网页保留队列，释放后重新核对历史。Daemon 0.47.1 起，ZCode 切换执行模式的回复若暂时只提供默认档位，且缺少刚核实过的当前档位，最多等 1.5 秒接收同一会话的完整配置更新。模型、档位和执行模式均须匹配后才提交，超时或仅有局部更新时停止交接。
 
 ### Codex 自动同步（0.45.0）
 

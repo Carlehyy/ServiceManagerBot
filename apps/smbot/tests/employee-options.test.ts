@@ -8,7 +8,7 @@ type Option = ReturnType<typeof select>
 type Preset = "codex" | "zcode" | "deepseek"
 const presets: Preset[] = ["codex", "zcode", "deepseek"]
 
-async function session(preset: Preset, plan = false, mutate?: (options: Option[], id: string) => Option[]) {
+async function session(preset: Preset, plan = false, mutate?: (options: Option[], id: string) => Option[], level = "high") {
   const signal = AbortSignal.timeout(5000)
   const mode = employeeMode(preset)!
   const sid = "thread"
@@ -17,7 +17,7 @@ async function session(preset: Preset, plan = false, mutate?: (options: Option[]
   let deliver!: (msg: object) => void
   const options = [
     select("model", "model", "a", ["a", "b"]),
-    select(preset === "codex" ? "reasoning_effort" : preset === "zcode" ? "thought" : "effort", "thought_level", "high", ["high", "low"]),
+    select(preset === "codex" ? "reasoning_effort" : preset === "zcode" ? "thought" : "effort", "thought_level", level, level === "enabled" ? ["disabled","enabled"] : ["high", "low"]),
     select("mode", "mode", preset === "zcode" && plan ? "plan" : "default", ["default", "plan", mode]),
   ]
   if (preset !== "zcode") options.push(select("collaboration_mode", preset === "codex" ? "collaboration_mode" : "",
@@ -41,7 +41,7 @@ async function session(preset: Preset, plan = false, mutate?: (options: Option[]
   await conn.initialize(signal)
   if (plan) await conn.loadSession(sid, signal)
   else await conn.newSession(signal)
-  await conn.applyThought(sid, "high", signal)
+  await conn.applyThought(sid, level, signal)
   return {
     conn, writes, options, deliver, finish: () => deliver({id:promptId,result:{stopReason:"end_turn"}}), sent: () => prompts,
     prepare: (planOnly = false) => conn.prepareEmployeeTurn(sid, signal, undefined, planOnly),
@@ -165,4 +165,42 @@ it.each([true,false])("ZCode 切换计划状态 %s 时重置档位，只补写�
       expect(s.sent()).toBe(0)
     } finally { s.conn.close() }
   }
+})
+
+it("ZCode 交接时等同会话完整配置纠正模式切换的临时档位，不改写档位或提前发消息", async () => {
+  const s = await session("zcode", true, opts => {
+    opts[1] = select("thought", "thought_level", "max", ["low","high","max"])
+    return opts
+  }, "enabled")
+  try {
+    const ready = s.prepare()
+    s.update(s.options, "other")
+    setTimeout(() => s.update(s.options), 30)
+    await expect(ready).resolves.toBeUndefined()
+    expect(s.writes).toEqual(["mode=yolo"])
+    expect(s.conn.sessionSelection).toEqual({ model:"a", thought:"enabled" })
+    const answer = s.send()
+    s.finish()
+    await answer
+    expect(s.sent()).toBe(1)
+  } finally { s.conn.close() }
+})
+
+it.each(["partial","revoked","wrong","missing"])("ZCode 交接回读 %s 时保留拒绝，不降级执行", async change => {
+  const s = await session("zcode", true, opts => {
+    opts[1] = select("thought", "thought_level", "max", ["low","high","max"])
+    return opts
+  }, "enabled")
+  try {
+    const ready = s.prepare()
+    setTimeout(() => {
+      const opts = structuredClone(s.options)
+      if (change === "revoked") opts[2]!.currentValue = "build"
+      if (change === "wrong") opts[0]!.currentValue = "b"
+      s.update(change === "partial" ? [opts[1]] : opts, change === "missing" ? "other" : "thread")
+    }, 15)
+    await expect(ready).rejects.toMatchObject({ code: expect.any(String) })
+    expect(s.writes).toEqual(["mode=yolo"])
+    expect(s.sent()).toBe(0)
+  } finally { s.conn.close() }
 })

@@ -880,6 +880,7 @@ export class AcpConnection {
   private collaborationOption?: ReturnType<typeof collaboration>
   private employeePlan = false
   private confirmedMode?: string
+  private zcodeModeRefresh?: (confirmed: boolean) => void
   private commandSession?: string
   private loadingSession?: string
   private replayUser?: ReturnType<typeof createHash>
@@ -1243,6 +1244,7 @@ export class AcpConnection {
         throw new AcpError("employee_plan_unavailable")
       }
     }
+    let refresh: Promise<boolean> | undefined
     const confirm = async (configId: "mode" | "thought", selection: string) => {
       this.confirmedMode = undefined
       let error = configId === "mode" ? "employee_mode_unavailable" : "thought_unavailable"
@@ -1257,8 +1259,18 @@ export class AcpConnection {
             error = "employee_plan_unavailable"
             return null
           }
+          const prior = this.thought
           this.readSelection(result)
           this.confirmedMode = value
+          // ZCode can acknowledge a mode change with its static fallback
+          // catalog, then publish the actual model options in session/update.
+          // Subscribe inside the response handler so a coalesced frame counts.
+          if (configId === "mode" && this.preset === "zcode" && this.expectedThought &&
+              prior?.current === this.expectedThought && this.thought?.id === "thought" &&
+              this.thought.current === "max" && this.thought.values.join(",") === "low,high,max" &&
+              !this.thought.values.includes(this.expectedThought)) {
+            refresh = new Promise<boolean>(resolve => { this.zcodeModeRefresh = resolve })
+          }
           return true
         })
       } catch {
@@ -1266,7 +1278,26 @@ export class AcpConnection {
         throw new AcpError(error)
       }
     }
-    await confirm("mode", value)
+    let timer: NodeJS.Timeout | undefined
+    const cancel = () => this.zcodeModeRefresh?.(false)
+    try {
+      await confirm("mode", value)
+      if (refresh) {
+        this.checkModel(true)
+        signal.throwIfAborted()
+        timer = setTimeout(cancel, 1500)
+        signal.addEventListener("abort", cancel, { once: true })
+        const verified = await refresh
+        signal.throwIfAborted()
+        if (!verified || this.down || this.commandSession !== sessionId) throw new AcpError("thought_unavailable")
+        this.checkEmployeeSelection()
+        return
+      }
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", cancel)
+      this.zcodeModeRefresh = undefined
+    }
     // ZCode can reset the effort to the model default when switching Plan.
     // Repair only an advertised level on the same model, before any prompt.
     if (this.preset === "zcode" && this.confirmedMode === value && this.expectedThought &&
@@ -1955,6 +1986,8 @@ export class AcpConnection {
     if (this.commandSession && params.sessionId === this.commandSession) {
       if (update.sessionUpdate === "config_option_update" || update.sessionUpdate === "current_mode_update") {
         const error = this.updateEmployeeSelection(update)
+        if (this.zcodeModeRefresh && (error || update.sessionUpdate === "config_option_update"))
+          this.zcodeModeRefresh(!error && !preferenceDelta(update) && !!this.confirmedMode && this.thought?.id === "thought")
         if (error && this.active?.autonomous) return this.fail(error)
       }
       if (update.sessionUpdate === "current_mode_update" && update.currentModeId !== "workspace-write" &&
