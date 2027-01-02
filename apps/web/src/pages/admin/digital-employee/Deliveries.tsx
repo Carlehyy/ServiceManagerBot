@@ -114,19 +114,22 @@ export function canPreview(name: string) {
   return /\.(?:pdf|docx?|xlsx?|pptx?|od[tsp]|png|jpe?g|gif|webp|txt|log|md|markdown|csv|tsv|json|xml|ya?ml|toml|ini|css|jsx?|tsx?|py|java|go|rs|sh|sql|html|c|cpp|h|cs)$/i.test(name)
 }
 
-function DeliveryItem({ file, desk }: { file: Delivery; desk: Desk }) {
+function DeliveryItem({ file, desk, mobile, desktop }: { file: Delivery; desk: Desk; mobile?: boolean; desktop?: boolean }) {
   const name = file.path.split('/').at(-1)!
   const external = externalLocation(file.path)
   const url = deliveryUrl(file,desk)
   const stale = replaced(file, desk.files)
   const available = file.cloud || (!stale && desk.online && !desk.switching)
   const large = (file.size ?? 0) > 32 * 1024 * 1024
-  const preview = canPreview(name)
+  const image = isImage(name)
+  const preview = canPreview(name) && !(image && large)
+  // 未保存的跨目录文件和桌面同步记录，只在本人点开后读取。
+  const thumbnail = image && available && !large && (file.cloud || (!external && !desktop))
   const saved = file.cloud && versions(file,desk)
   return <ArtifactCard path={file.path} size={file.size}
     preview={preview && available ? () => desk.show(file.id) : undefined}
     download={available ? url + '&download=1' : undefined}
-    thumbnail={available && (!external || file.cloud) && isImage(name) && !large ? url + '&preview=1' : undefined}
+    thumbnail={thumbnail ? url + '&preview=1' : undefined} inlineImage={mobile && image}
     actions={desk.online && !desk.switching && <Button type="button" variant="ghost" size="icon-sm" title="在工作空间中查看" aria-label={'在工作空间中查看 ' + name}
       onClick={() => { desk.show(); desk.locate(file.path) }}><FolderSearch /></Button>}>
     {file.cloud ? <Badge variant="success-light">已存云端</Badge>
@@ -141,13 +144,16 @@ function DeliveryItem({ file, desk }: { file: Delivery; desk: Desk }) {
   </ArtifactCard>
 }
 
-export function MessageDeliveries({ agent, cid, mid, text }: { agent: string; cid: string; mid: string; text: string }) {
+export function MessageDeliveries({ agent, cid, mid, text, mobile, desktop }: {
+  agent: string; cid: string; mid: string; text: string; mobile?: boolean; desktop?: boolean
+}) {
   const desk = useContext(DeliveryContext)
   if (!desk || desk.cid !== cid || desk.agent !== agent)
-    return deliveredFiles(text).map(path => <MessageFile key={path} agent={agent} conversation={cid} path={path} />)
+    return desktop ? null : deliveredFiles(text).map(path => <MessageFile key={path} agent={agent} conversation={cid} path={path} />)
   if (desk.error) return deliveredFiles(text).length ? <div role="alert" className="flex items-center gap-2">
     <span className="text-sm">{desk.error}</span>
     <Button type="button" variant="outline" size="sm" onClick={desk.retry}>重试</Button>
   </div> : null
-  return desk.files?.filter(file => file.messageId === mid).map(file => <DeliveryItem key={file.id} file={file} desk={desk} />)
+  return desk.files?.filter(file => file.messageId === mid && (!desktop || (mobile && isImage(file.path))))
+    .map(file => <DeliveryItem key={file.id} file={file} desk={desk} mobile={mobile} desktop={desktop} />)
 }

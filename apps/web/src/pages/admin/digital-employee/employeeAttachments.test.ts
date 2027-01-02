@@ -50,6 +50,17 @@ it('有卡片才缩短确认的绝对路径，保留目录外路径和正文示�
   expect(displayDeliveryText('/work/每周工作计划.docx','/work', [])).toBe('/work/每周工作计划.docx')
 })
 
+it('手机图片只收起对应的独立下载行，不删文档、代码示例、未识别及正文内的链接', async () => {
+  const { displayDeliveryText } = await import('./employeeAttachments')
+  const paths = ['图 (1).PNG', '说明.pdf']
+  const image = '[下载文件](./图%20%281%29.PNG)'
+  const rest = ['[下载文件](说明.pdf)', '[下载文件](别处/图%20%281%29.PNG)', '请看' + image,
+    '[下载文件](bad%xx.png)', '~~~', image, '~~~'].join('\n')
+  expect(displayDeliveryText(image + '\n' + rest, undefined, paths, [paths[0]!])).toBe(rest)
+  expect(displayDeliveryText(image, undefined, paths)).toBe(image)
+  expect(displayDeliveryText('[下载文件](C:/工作/图%20%281%29.PNG)', 'C:\\工作', paths, [paths[0]!])).toBe('')
+})
+
 it('跨目录原件的下载和定位使用同一绝对目录，保留盘符根', () => {
   expect(externalLocation('/资料/每周 计划.docx')).toEqual({directory:'/资料',name:'每周 计划.docx'})
   expect(externalLocation('D:/计划.xlsx')).toEqual({directory:'D:\\',name:'计划.xlsx'})

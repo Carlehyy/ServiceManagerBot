@@ -3086,6 +3086,35 @@ it.each(["zcode", "deepseek"] as const)("%s 在写入消息前拦截不支持独
   } finally { await f.close() }
 })
 
+it.each([0, 1])("从仅有文字的历史回复恢复跨目录图片，读取列表不访问电脑（旧索引 %i）", async indexed => {
+  const ownerId = OWNER.id, id = "picture-agent", hostId = "picture-host"
+  const agent = makeAgent(ownerId, { id, host: { id:hostId, name:id, ownerId, kind:"daemon", os:"macos" },
+    profile: { id, name:id, ownerId, hostId, cwd:"/work", preset:"codex" } })
+  const workspace = vi.fn()
+  const server = await start({ agent, acpDaemon: { workspace } as never })
+  const other = await start({ user: OTHER, store: server.store, agent })
+  try {
+    const cid = await server.createConversation()
+    const turn = server.store.startTurn(cid, "生成图片", "image-1")
+    if (turn.kind !== "started") throw Error()
+    const mid = turn.replyMessage.id
+    const text = [
+      "[下载文件](/tmp/成片%20%281%29.PNG)", "[下载文件](/tmp/说明.pdf)",
+      "[下载文件](https://example.org/x.png)", "[下载文件](/tmp/../private.png)",
+      "~~~", "[下载文件](/tmp/代码.png)", "~~~",
+    ].join("\n")
+    server.store.finishRun(cid, mid, text, "complete")
+    server.store.db.prepare("UPDATE digital_employee_messages SET files_indexed=?,client_message_id=? WHERE id=?")
+      .run(indexed, "desktop:photo:reply", mid)
+    const route = CONVERSATIONS + "/" + cid + "/deliveries"
+    expect((await other.get(route)).statusCode).toBe(404)
+    const first = (await server.get(route)).json()
+    expect(first.files).toEqual([expect.objectContaining({ path: "/tmp/成片 (1).PNG", messageId: mid, cloud:false })])
+    expect((await server.get(route)).json()).toEqual(first)
+    expect(workspace).not.toHaveBeenCalled()
+  } finally { await other.app.close(); await other.runtime.close(); await server.close() }
+})
+
 it("交付文件按会话隔离，旧绝对路径可保存，离线预览和下载使用原始快照，删除会话清除副本", async () => {
   const id = "reports", ownerId = OWNER.id, hostId = "reports-host"
   const agent = makeAgent(ownerId, { id, host: { id:hostId,name:"test",ownerId,kind:"daemon",os:"linux" },

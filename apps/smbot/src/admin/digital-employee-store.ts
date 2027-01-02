@@ -367,10 +367,23 @@ export class DigitalEmployeeStore {
   }
 
   indexPreviousFiles(cid: string, cwd: string) {
-    const old = this.db.prepare(`SELECT id,content FROM digital_employee_messages WHERE conversation_id=? AND role='assistant'
-      AND status='complete' AND files_indexed=0 ORDER BY created_at DESC LIMIT 32`).all(cid)
+    const old = this.db.prepare(`SELECT id,content,files_indexed FROM digital_employee_messages
+      WHERE conversation_id=? AND role='assistant' AND status='complete'
+      AND (files_indexed=0 OR (files_indexed=1 AND instr(content,'[下载文件](')>0))
+      ORDER BY created_at DESC LIMIT 32`).all(cid)
     if (old.length) this.transaction(() => {
-      for (const row of old) indexOutputs(this.db,cid,String(row.id),deliveryRefs(String(row.content),cwd).map(path => ({path})))
+      for (const row of old) {
+        const text = String(row.content)
+        const paths = new Set(row.files_indexed === 0 ? deliveryRefs(text,cwd) : [])
+        // Recover image references only. External links remain owner-initiated, with no background read.
+        if (text.includes("[下载文件](")) {
+          for (const path of deliveryRefs(text,cwd,true)) {
+            if (paths.size >= 20) break
+            if (/\.(?:png|jpe?g|webp|gif)$/i.test(path)) paths.add(path)
+          }
+        }
+        indexOutputs(this.db,cid,String(row.id),Array.from(paths, path => ({path})))
+      }
     })
     return old.length === 32
   }

@@ -231,8 +231,10 @@ function ChatMessageRow({ mobile, question, agent, locate, quote, branch, regene
   const time = <time dateTime={new Date(message.createdAt * 1000).toISOString()}>{messageTime(message.createdAt)}</time>
   const showMenu = !!mobile && !!(branch || regenerate || (mine && quote))
   const desk = useContext(DeliveryContext)
-  const display = showFooter && !mine && desk && desk.cid === message.conversationId && desk.agent === ownerAgent && desk.files
-    ? displayDeliveryText(shown,desk.cwd,desk.files.filter(file => file.messageId === message.id).map(file => file.path)) : shown
+  const paths = showFooter && !mine && desk?.cid === message.conversationId && desk.agent === ownerAgent
+    ? desk.files?.filter(file => file.messageId === message.id).map(file => file.path) : undefined
+  const display = paths?.length ? displayDeliveryText(shown, desk?.cwd, paths,
+    mobile && message.status === 'complete' ? paths.filter(isImage) : undefined) : shown
   return <>
     <Message align={mine ? 'end' : 'start'}>
       {!mobile && !mine && agent && <EmployeeAvatar agent={agent} size="sm" mood={message.status === 'running' ? waiting ? 'waiting' : 'working'
@@ -251,9 +253,9 @@ function ChatMessageRow({ mobile, question, agent, locate, quote, branch, regene
           {message.status === 'complete' && !mobile?.turnTime && elapsed !== undefined && <span className="employee-elapsed inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
             <Clock className="size-3" />用时 {elapsed}
           </span>}
-          {!mobile?.conflict && <AssistantBody phone={!!mobile} question={question} message={{ ...message, text: display }} waiting={waiting} />}
-          {showFooter && !message.desktop && ownerAgent && message.status === 'complete' && <MessageDeliveries
-            agent={ownerAgent} cid={message.conversationId} mid={message.id} text={message.text} />}
+          {!mobile?.conflict && (message.status !== 'complete' || !!display.trim()) && <AssistantBody phone={!!mobile} question={question} message={{ ...message, text: display }} waiting={waiting} />}
+          {(!message.desktop || mobile) && ownerAgent && message.status === 'complete' && <MessageDeliveries
+            mobile={!!mobile} desktop={message.desktop} agent={ownerAgent} cid={message.conversationId} mid={message.id} text={message.text} />}
         </>}
         <MessageFooter aria-hidden={!showFooter} className={cn('gap-1', mobile && 'flex-wrap', mobile && mine && 'w-full', !showFooter && (mobile ? 'hidden' : 'invisible'))}>
           {prompt.action}

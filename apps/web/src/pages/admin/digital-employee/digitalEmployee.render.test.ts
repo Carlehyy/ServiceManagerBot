@@ -572,6 +572,26 @@ describe('对话区', () => {
     asks: [], notice: null, askHistory: [], draft: '', onBack: noop, onHistory: noop, onModel: async () => {},
   }
 
+  it('手机回看本人图片时展示可放大的原比例图片，保留下载，正文不重复显示下载文件', async () => {
+    const { DeliveryContext } = await import('./Deliveries')
+    const file = { id: 'pic', path: '图片/示例 (1).PNG', messageId: reply.id, size: 2048, createdAt: 1, cloud: true, syncing: false, failed: false }
+    const desk = { cid: 'c1', agent: 'writer', online: false, files: [file], save: noop, retry: noop, locate: noop, show: noop }
+    const text = '已画好。\n[下载文件](图片/示例%20%281%29.PNG)'
+    const show = (mobileLayout: boolean, desktop: boolean, shared = false) => renderWithContent(createElement(DeliveryContext.Provider, { value: desk },
+      createElement(ConversationView, { ...phone, mobileLayout, agent: { ...agents[0], shared }, messages: [user, { ...reply, text, desktop: desktop || undefined }] })))
+    for (const desktop of [false, true]) {
+      const html = await show(true, desktop)
+      expect(html).toContain('已画好。')
+      expect(html).not.toContain('下载文件')
+      expect(html).toContain('aria-label="放大 示例 (1).PNG"')
+      expect(html).toMatch(/<img[^>]*loading="lazy"[^>]*delivery=pic&amp;preview=1/)
+      expect(html).toContain('delivery=pic&amp;download=1')
+      expect(html).not.toContain('path=')
+    }
+    expect(await show(true, false, true)).not.toContain('delivery=pic')
+    expect(await show(false, false)).not.toContain('放大 示例 (1).PNG')
+  })
+
   it('手机会话保留工作入口，正文不再挤在头像和刻度之间，附件以外的提问原文仍可复制', async () => {
     const text = '请核对并逐条列出遗漏事项。'.repeat(35)
     const html = await renderWithContent(createElement(ConversationView, {
@@ -1388,6 +1408,25 @@ it('多来源先选服务商，单来源直达模型，刷新期间仍可选择�
   expect(single).not.toContain('模型服务商')
   expect(single).toContain('>same<')
   expect(single.match(/<div[^>]*title="beta::same"[^>]*>/)?.[0]).not.toContain('aria-disabled="true"')
+})
+
+it('未保存的外部和桌面同步图片等点击再取，旧版本和其他会话都不自动取图', async () => {
+  const { DeliveryContext, MessageDeliveries } = await import('./Deliveries')
+  const file = { id: 'pic', path: '图.png', messageId: 'reply', size: null, createdAt: 1, cloud: false, syncing: false, failed: false }
+  const card = (path: string, desktop: boolean, stale = false) => {
+    const files = [...(stale ? [{ ...file, id: 'new', messageId: 'another', path }] : []), { ...file, path }]
+    const value = { cid: 'c', agent: 'a', online: true, files, save: vi.fn(), retry: vi.fn(), locate: vi.fn(), show: vi.fn() }
+    return render(createElement(DeliveryContext.Provider, { value }, createElement(MessageDeliveries,
+      { agent: 'a', cid: 'c', mid: 'reply', text: '完成', mobile: true, desktop })))
+  }
+  expect(card('图.png', false)).toMatch(/<img[^>]*path=.*preview=1/)
+  for (const html of [card('/其他/图.png', false), card('图.png', true)]) {
+    expect(html).not.toContain('<img')
+    expect(html).toContain('查看图片')
+    expect(html).toContain('下载 图.png')
+  }
+  expect(card('图.png', false, true)).not.toMatch(/<img|查看图片|下载 图.png|预览 图.png/)
+  expect(card('说明.pdf', true)).toBe('')
 })
 
 it('离线聊天仅对已保存的文件提供云端下载，未同步文件不能误用本机链接', async () => {

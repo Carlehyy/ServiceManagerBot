@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Attachment, type FileKind } from '@/components/uistacks/attachment'
 import { Spinner } from '@/components/spinner'
 import type { Selection } from './documentSelection'
-import { ArtifactCard } from '../file-preview/ArtifactCard'
+import { ArtifactCard, MessageImage } from '../file-preview/ArtifactCard'
 import type { Media } from '../../../../smbot/src/personal-assistant/attachments'
 
 export const accepted = '.txt,.csv,.tsv,.json,.md,.jpg,.jpeg,.png,.webp,.pdf,.docx,.xlsx,.pptx'
@@ -75,10 +75,7 @@ export function MessageAttachment({ item, preview, pages }: { pages?: number[]; 
   const url = mediaUrl(item.id)
   return <div className="flex max-w-full min-w-0 flex-col items-end gap-1">
     {imageFile(item.name) && !failed &&
-      <Button type="button" variant="ghost" size="sm" onClick={() => preview()} aria-label={'放大 ' + item.name} data-image-preview="">
-          <img alt={item.name} loading="lazy" src={url + '&thumb=1'} onError={() => setFailed(true)}
-            className="max-h-44 max-w-full rounded-lg object-contain" />
-      </Button>}
+      <MessageImage name={item.name} src={url + '&thumb=1'} preview={() => preview()} onError={() => setFailed(true)} />}
     <ArtifactCard path={item.name} size={item.size} preview={() => preview()} download={url + '&download=1'}>
       {!!pages?.length && <div aria-label="本轮提交页码" className="flex max-h-24 flex-wrap gap-1 overflow-auto">
         {pages.map(page => <Button key={page} type="button" variant="outline" size="sm" onClick={() => preview(page)}>第 {page} 页</Button>)}

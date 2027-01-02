@@ -82,10 +82,13 @@ export function insertEmployeeQuickInput(draft: string, content: string, caret?:
 }
 
 // Presentation only. Copy, quotes, exports and stored messages keep the original text.
-export function displayDeliveryText(text: string, cwd: string | undefined, paths: string[]) {
-  if (!cwd || !paths.length || !text.includes(cwd)) return text
-  const separator = cwd.startsWith('/') ? '/' : '\\'
-  const base = cwd.replace(/[\\/]$/, '') + separator
+export function displayDeliveryText(text: string, cwd: string | undefined, paths: string[], images?: string[]) {
+  if (!paths.length || (!images?.length && (!cwd || !text.includes(cwd)))) return text
+  const separator = cwd?.startsWith('/') ? '/' : '\\'
+  const base = cwd ? cwd.replace(/[\\/]$/, '') + separator : ''
+  // 只省略已有同一条回复的图片卡片承接的独立下载行。正文链接、示例与未识别路径原样保留。
+  const pictures = new Set(images?.flatMap(path => base && !externalLocation(path)
+    ? [path, base.replaceAll('\\', '/') + path] : [path]))
   let fence = ''
   return text.split('\n').map(line => {
     const marker = line.trimStart().match(/^(`{3,}|~{3,})/)?.[1]
@@ -94,7 +97,15 @@ export function displayDeliveryText(text: string, cwd: string | undefined, paths
       else if (marker.startsWith(fence) && line.trim() === marker) fence = ''
       return line
     }
-    if (fence || !line.includes(base)) return line
+    if (fence) return line
+    const link = pictures.size && /^ {0,3}!?\[下载文件\]\(([^)\n]+)\)\s*$/.exec(line)
+    if (link) {
+      try {
+        const target = decodeURIComponent(link[1]!.trim()).replaceAll('\\', '/').replace(/^\.\//, '')
+        if (pictures.has(target)) return undefined
+      } catch { return line }
+    }
+    if (!base || !line.includes(base)) return line
     for (const path of paths) {
       const full = base + path.split('/').join(separator)
       line = line.replaceAll(full, (value, index: number, source: string) => {
@@ -104,5 +115,5 @@ export function displayDeliveryText(text: string, cwd: string | undefined, paths
       })
     }
     return line
-  }).join('\n')
+  }).filter(line => line !== undefined).join('\n')
 }

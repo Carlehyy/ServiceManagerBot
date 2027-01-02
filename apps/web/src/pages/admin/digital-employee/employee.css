@@ -213,6 +213,18 @@
 }
 .employee-byline[data-presence="available"]::before { background: var(--success); }
 .employee-desk [data-mobile-chat] [data-slot="message-scroller-content"] { padding-inline: 1rem; }
+.employee-desk [data-mobile-chat] button[data-image-preview] {
+  height: auto;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.employee-desk [data-mobile-chat] button[data-image-preview] img {
+  width: 100%;
+  aspect-ratio: auto 4 / 3;
+  max-height: min(45dvh, 24rem);
+}
 .employee-desk [data-mobile-chat] [data-slot="message-scroller-viewport"] { mask-image: none; }
 .employee-desk [data-mobile-chat] [data-slot="message"][data-align="end"] [data-slot="message-content"] { gap: .5rem; }
 .employee-desk [data-mobile-chat] [data-question] + [data-history-id]:not([data-question]) { margin-block-start: -.375rem; }

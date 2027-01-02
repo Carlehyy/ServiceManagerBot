@@ -208,13 +208,13 @@ function Edition({ path, url, close, previewUrl, docked, versions, selected, cho
               : <p role="alert">版本已变化，请重新打开预览。</p>}
           </Suspense>
         </div>
-        : <div key={page} className="min-w-0 overflow-auto rounded-lg bg-muted/30 p-3">
+        : <div key={page} className="min-w-0 overflow-auto rounded-lg bg-muted/30 p-3 max-md:has-[>svg]:flex max-md:has-[>svg]:flex-col">
         {error ? <div role="alert" className="flex flex-wrap items-center gap-2">{error}<Button size="sm" variant="outline" onClick={() => setRetry(retry + 1)}>重试</Button></div>
           : !content ? <div role="status" className="flex h-full flex-col gap-2">
               <span className="text-sm text-muted-foreground">{stage}</span>
               <Skeleton className="flex-1" />
             </div>
-          : 'image' in content ? <svg role="img" aria-label={name} className="mx-auto" style={{ width: zoom * 100 + '%' }} viewBox={`0 0 ${content.width} ${content.height}`}>
+          : 'image' in content ? <svg role="img" aria-label={name} className="mx-auto max-md:my-auto max-md:shrink-0" style={{ width: zoom * 100 + '%' }} viewBox={`0 0 ${content.width} ${content.height}`}>
               <image href={content.image} width={content.width} height={content.height} />
             </svg>
           : 'pdf' in content ? <PdfPage pdf={content.pdf} page={page} zoom={zoom} fail={setError} />

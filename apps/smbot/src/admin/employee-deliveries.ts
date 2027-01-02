@@ -28,7 +28,8 @@ export function indexOutputs(db: DatabaseSync, cid: string, mid: string, files: 
       else if (externalDelivery(f.path)) insert.run(randomUUID(),cid,mid,f.path,null,null)
     }
   }
-  db.prepare("UPDATE digital_employee_messages SET files_indexed=1 WHERE conversation_id=? AND id=?").run(cid,mid)
+  // Version 1 omitted links to images outside the workspace when indexing old replies.
+  db.prepare("UPDATE digital_employee_messages SET files_indexed=2 WHERE conversation_id=? AND id=?").run(cid,mid)
 }
 
 export function savedDelivery(db: DatabaseSync, cid: string, id: string) {

@@ -117,7 +117,7 @@ const LINE_RULES: LineRule[] = [
     id: 'content-image',
     pattern: /<img\b/,
     hint: '头像用 Avatar，只有聊天附件正文展示原图，保留原图比例和浏览器懒加载',
-    allowlist: new Set(['./pages/admin/projects/team-chat/Attachment.tsx', './components/assistant-chat/AssistantFiles.tsx']),
+    allowlist: new Set(['./pages/admin/projects/team-chat/Attachment.tsx', './components/file-preview/ArtifactCard.tsx']),
   },
   {
     id: 'loader-icon',
