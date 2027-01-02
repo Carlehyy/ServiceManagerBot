@@ -7,7 +7,7 @@ import { managedScript, supervised, replaceWorker } from "./posix-supervisor.js"
 import { observeModelChanges } from "./model-changes.js"
 import { employeeDesktopMode } from "./background.js"
 import { TurnRunner } from "./turns.js"
-import { turnCommand, sessionCheck, type SessionState } from "../../smbot/src/agent/acp/turn-protocol.js"
+import { codexSteer, turnCommand, sessionCheck, type SessionState } from "../../smbot/src/agent/acp/turn-protocol.js"
 /**
  * Daemon 的连接生命周期：连上去、握手、分发帧、心跳、断线与重连。
  *
@@ -122,6 +122,7 @@ export class DaemonClient {
   private controlEnabled = false
   private sessionSync = false
   private liveEnabled = false
+  private desktopLive: string[] = []
   private desktopEnabled = false
   private checkModels?: ReturnType<typeof observeModelChanges>
   private settingsEnabled = false
@@ -204,8 +205,13 @@ export class DaemonClient {
       connected: async preset => this.turns?.connected(preset) ?? false,
       desktopSettings: async params => this.desktopEnabled && this.online && this.turns
         ? this.turns.syncDesktop(params) : { state: "unavailable" },
-      codexSteer: async params => this.liveEnabled && this.settingsEnabled && this.online && this.turns
-        ? this.turns.codexLive.steer(params) : {state:"unavailable"},
+      codexSteer: async params => {
+        const input = codexSteer.safeParse(params).data
+        const unavailable = { state: "unavailable" } as const
+        if (!input || !this.online || !this.turns) return unavailable
+        if (input.preset) return this.desktopLive.includes(input.preset) ? this.turns.nativeLive.steer(input) : unavailable
+        return this.liveEnabled && this.settingsEnabled ? this.turns.codexLive.steer(input) : unavailable
+      },
       codexSettings: async params => this.settingsEnabled && this.online && this.turns
         ? this.turns.syncSettings(params) : { state: "unavailable" },
       pairingIdentity: options.authorization, posix: (options.platform ?? process.platform) !== "win32", runner: options.runner, log: options.log })
@@ -374,7 +380,7 @@ export class DaemonClient {
         this.send({
           ...(this.turns ? { isolatedZcodeProbe: true } : {}),
           ...(this.turns ? { sessionOwnership: true, sessionSync: true } : {}),
-          ...(this.turns?.desktopAvailable ? { desktopSettings: true } : {}),
+          ...(this.turns?.desktopAvailable ? { desktopSettings: true, desktopLive: this.turns.desktopPresets() } : {}),
           ...(this.turns && employeeDesktopMode("codex") !== "off" ? { codexSettings: true, personalSettings: true, codexLive:true, codexAutoSync:true } : {}),
           ...(this.posixUpdate ? { posixUpdate: true } : {}),
           t: "hello", modelChanges: true,
@@ -554,8 +560,9 @@ export class DaemonClient {
       if (check.success && this.controlEnabled && this.turns && socket) {
         const { id, scope } = check.data
         if ((check.data.detail || check.data.mirror) && !this.sessionSync || check.data.mirror && !check.data.detail) return
-        if (check.data.align && (!this.liveEnabled || !check.data.detail || check.data.mirror || check.data.preset !== "codex")) return
-        if (check.data.live && (!this.liveEnabled || !check.data.mirror || check.data.preset!=="codex")) return
+        const supported = check.data.preset === "codex" ? this.liveEnabled : this.desktopLive.includes(check.data.preset)
+        if (check.data.align && (!supported || !check.data.detail || check.data.mirror)) return
+        if (check.data.live && (!supported || !check.data.mirror)) return
         const detail: Pick<SessionState, "pair" | "reason" | "live" | "settled" | "aligned"> = {}
         void this.turns.inspectSession(check.data, detail).then(state => {
           if (state && this.online && this.socket === socket && socket.bufferedAmount < DAEMON_MAX_FRAME_BYTES)
@@ -674,6 +681,8 @@ export class DaemonClient {
     this.sessionSync = this.controlEnabled && frame.sessionSync === true
     this.liveEnabled = this.sessionSync && frame.codexLive === true
     this.desktopEnabled = frame.turns === true && frame.desktopSettings === true
+    this.desktopLive = this.sessionSync && this.desktopEnabled && Array.isArray(frame.desktopLive)
+      ? this.turns?.desktopPresets().filter(p=>Array.isArray(frame.desktopLive) && frame.desktopLive.includes(p)) ?? [] : []
     this.settingsEnabled = employeeDesktopMode("codex") !== "off" &&
       frame.turns === true && frame.codexSettings === true
     this.generation = generation

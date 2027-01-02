@@ -52,7 +52,7 @@ describe("POSIX 目标机", () => {
       const adapter = join(root, "dsh-acp")
       symlinkSync(process.execPath, adapter)
       const desktop = { applications: [root], shim: () => "shim.cjs" }
-      expect(inspectPosix({ PATH: root }, desktop).runtimes.deepseek).toEqual({ source: "mixed", desktop: "off" })
+      expect(inspectPosix({ PATH: root }, desktop).runtimes.deepseek).toEqual({ source: "mixed", desktop: process.platform === "darwin" ? "sync" : "off" })
       expect(posixLaunch("deepseek", { PATH: root }, desktop)).toMatchObject({
         file: electron, args: ["--require", "shim.cjs", expect.any(String), "--dsh-path", join(contents, "Resources/app.asar/dsh")],
       })

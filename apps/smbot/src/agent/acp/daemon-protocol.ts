@@ -346,6 +346,7 @@ export interface DaemonHelloFrame {
   sessionControls?: true
   sessionOwnership?: true
   sessionSync?: true
+  desktopLive?: ("deepseek" | "zcode")[]
   codexLive?: true
   codexAutoSync?: true
   desktopSettings?: true
@@ -423,6 +424,7 @@ export interface DaemonWelcomeFrame {
   modelChanges?: true
   sessionOwnership?: true
   sessionSync?: true
+  desktopLive?: ("deepseek" | "zcode")[]
   codexLive?: true
   desktopSettings?: true
   codexSettings?: true

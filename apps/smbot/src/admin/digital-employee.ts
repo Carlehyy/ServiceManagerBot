@@ -1004,7 +1004,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
       return reply.code(409).send({ error: "助手电脑已更换，请新建会话" })
     const active = activeRuns.get(id)
     if (native) {
-      if (scope.agent.ownerId !== scope.who.userId || !runtime.turns || scope.agent.profile?.preset !== "codex")
+      if (scope.agent.ownerId !== scope.who.userId || !runtime.turns || (scope.agent.profile?.preset !== "codex" && !runtime.turns.collaboration(scope.conversation)?.realtime))
         return reply.code(404).send({ error: NO_CONVERSATION })
       const result = await runtime.turns.steer(
         scope.conversation,
@@ -1265,7 +1265,7 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
         !/^[a-f0-9]{64}$/.test(turn) ||
         !scope.usable ||
         scope.agent.ownerId !== scope.who.userId ||
-        scope.agent.profile?.preset !== "codex" ||
+        !["codex","deepseek","zcode"].includes(scope.agent.profile?.preset ?? "") ||
         !runtime.turns ||
         scope.conversation.archived ||
         hostOffline(scope.agent)

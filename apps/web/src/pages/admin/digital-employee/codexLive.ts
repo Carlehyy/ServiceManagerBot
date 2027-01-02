@@ -7,6 +7,7 @@ export interface CodexLiveTurn {
   pending?: { key: string; text: string }[]
   preview?: string
   steer: boolean
+  paused?: true
 }
 
 // Overlay only the native turn being observed. Once the durable reply is
@@ -17,6 +18,7 @@ export function withCodexTurn(
   live: CodexLiveTurn,
   since: number,
 ) {
+  if (live.paused) return messages
   const tail = messages.at(-1)
   if (live.replyId ? tail?.id !== live.replyId || tail.status !== 'running' : tail?.status === 'running')
     return messages

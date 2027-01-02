@@ -1,10 +1,11 @@
+import { harnessView } from "./live/harness-view.js"
 import { closeSync, fstatSync, lstatSync, openSync, readSync, readdirSync, realpathSync } from "node:fs"
 import { join, relative } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
 import * as zlib from "node:zlib"
 import { z } from "zod"
 import { ACP_MAX_REPLY_CHARS } from "../../smbot/src/agent/acp/stdio.js"
-import { following, changed, digestText, type SessionHead, type DesktopDelta } from "./session-control.js"
+import { following, changed, digestText, nextHead, type SessionHead, type DesktopDelta } from "./session-control.js"
 
 // Native logs are local evidence, not a source of instructions. Only inspect
 // a verified owner binding or the isolated worker's anchored session.
@@ -72,7 +73,7 @@ function zcode<T>(
     if (
       db
         .prepare(
-          "SELECT 1 FROM sqlite_master WHERE type IN ('view','trigger') AND name IN ('session','part','message','turn_usage','session_runtime_presence')",
+          "SELECT 1 FROM sqlite_master WHERE type IN ('view','trigger') AND name IN ('session','part','message','turn_usage','session_runtime_presence','session_input')",
         )
         .get()
     )
@@ -163,7 +164,24 @@ function harnessLines(root: string, id: string, cwd: string) {
   if (matches.length !== 1) return
   const data = bounded(root, join(dir, matches[0]!.name, id, "session.v4.jsonl.zstd"))
   if (typeof zlib.zstdDecompressSync !== "function") return
-  const lines = zlib.zstdDecompressSync(data, { maxOutputLength: limit }).toString().trimEnd().split("\n")
+  // Harness appends independently compressed frames. Node 22 returns only
+  // the first frame per call. Bound both aggregate output and parser work.
+  const chunks: Buffer[] = []
+  let offset = 0,
+    remaining = limit
+  while (offset < data.length) {
+    if (!remaining || chunks.length >= 65536) return
+    const result = zlib.zstdDecompressSync(data.subarray(offset), {
+      maxOutputLength: remaining,
+      info: true,
+    }) as unknown as { buffer: Buffer; engine: { bytesWritten: number } }
+    const consumed = result.engine.bytesWritten
+    if (!Number.isSafeInteger(consumed) || consumed <= 0 || consumed > data.length - offset) return
+    remaining -= result.buffer.length
+    chunks.push(result.buffer)
+    offset += consumed
+  }
+  const lines = Buffer.concat(chunks).toString().trimEnd().split("\n")
   if (lines.length > 65536) return
   const h = JSON.parse(lines.shift()!)
   if (h.type !== "session" || h.version !== 4 || h.id !== id || digestText(h.cwd) !== cwd || h.delegationDepth !== 0)
@@ -186,7 +204,10 @@ function readHarness(root: string, id: string, a: Anchor) {
     if (e.type === "turn/start") {
       if (turn !== undefined || !Number.isSafeInteger(d.turn) || !(e.time >= a.at)) return
       turn = d.turn
-    } else if (e.type === "user/message" && d.source?.kind !== "runtime-context") {
+    } else if (
+      e.type === "user/message" &&
+      !["runtime-context", "skill-catalog", "time-context"].includes(d.source?.kind)
+    ) {
       if (
         matched ||
         turn === undefined ||
@@ -413,49 +434,189 @@ export function zcodeDelta(home: string, id: string, cwd: string, head: SessionH
 }
 
 // Harness has a native sequence cursor instead of ACP history replay.
-export function harnessDelta(home: string, id: string, cwd: string, head: SessionHead): DesktopDelta | undefined {
-  const lines = harnessLines(home, id, digestText(cwd))
-  if (!lines || !head.event) throw changed()
-  let found = false,
-    turn: number | undefined,
-    question = "",
-    answer = "",
-    event = ""
-  for (const [i, line] of lines.entries()) {
-    const e = JSON.parse(line),
-      d = e.data
-    if (e.seq !== i) throw changed()
-    if (e.type === "turn/start" || e.type === "user/message") event = digestText(JSON.stringify([id, e.seq, e.type, d]))
-    if (e.type === "turn/start") {
-      if (turn !== undefined || !Number.isSafeInteger(d.turn)) throw changed()
-      turn = d.turn
-      question = answer = ""
-    } else if (e.type === "user/message" && d.source?.kind !== "runtime-context") {
-      if (
-        turn === undefined ||
-        question ||
-        d.source?.kind !== "user" ||
-        d.content?.length !== 1 ||
-        d.content[0].type !== "text" ||
-        !usable(d.content[0].text)
-      )
-        throw changed()
-      question = d.content[0].text
-    } else if (e.type === "step/start") answer = ""
-    else if (e.type === "assistant/message") {
-      if (!question || d.turn !== turn || d.message?.role !== "assistant") throw changed()
-      const blocks = d.message.content.filter((b: { type: string }) => b.type !== "reasoning")
-      answer = blocks.length === 1 && blocks[0].type === "text" && Number.isSafeInteger(d.step) ? blocks[0].text : ""
-    } else if (e.type === "turn/end") {
-      if (turn === undefined || turn !== d.turn || !question || d.reason?.kind !== "completed") throw changed()
-      const digest = digestText(question)
-      if (found) {
-        if (!usable(answer)) throw changed()
-        return { question, answer, next: { digest, client: null, event } }
+export function harnessSnapshot(home: string, id: string, cwd: string, head: SessionHead) {
+  try {
+    const lines = harnessLines(home, id, digestText(cwd))
+    if (lines && head.event) {
+      const events = lines.map((line) => JSON.parse(line))
+      const view = harnessView(id, events, head)
+      if (!view.live && !view.delta) {
+        // Closing a paused session preserves its inbox in the journal. Never
+        // auto-enable or hand it off until the original client resolves it.
+        const inbox = new Map<string, unknown[]>()
+        for (const { type, data } of events) {
+          if (type !== "agent/inbox/spliced") continue
+          const { target, start, removedCount = 0, inserted } = data
+          const items = inbox.get(target) ?? []
+          if (
+            !["next-turn", "next-step"].includes(target) ||
+            !Number.isSafeInteger(start) ||
+            !Number.isSafeInteger(removedCount) ||
+            start < 0 ||
+            removedCount < 0 ||
+            start + removedCount > items.length ||
+            !Array.isArray(inserted) ||
+            inserted.length > 1024 ||
+            items.length + inserted.length > 2048
+          )
+            throw changed()
+          items.splice(start, removedCount, ...inserted)
+          inbox.set(target, items)
+        }
+        if ([...inbox.values()].some((items) => items.length)) throw changed()
       }
-      if (event === head.event && digest === head.digest) found = true
-      turn = undefined
+      return view
     }
+  } catch {
+    /* An incomplete snapshot never advances the cursor. */
   }
-  if (!found || turn !== undefined) throw changed()
+  throw changed()
+}
+
+export function harnessDelta(home: string, id: string, cwd: string, head: SessionHead): DesktopDelta | undefined {
+  const view = harnessSnapshot(home, id, cwd, head)
+  if (view.live) throw changed()
+  return view.delta
+}
+// Native ZCode admits a guide in session_input before promoting it to a
+// distinct user row. The turn_usage receipt stays with the first question.
+export function zcodeSnapshot(home: string, id: string, cwd: string, head?: SessionHead) {
+  const read = zcode(
+    home,
+    id,
+    digestText(cwd),
+    (db) => {
+      if (head && (!head.chain || head.event)) throw changed()
+      const owners = db.prepare("SELECT process_id FROM session_runtime_presence WHERE session_id=? LIMIT 2").all(id)
+      if (owners.length > 1) throw changed()
+      const busy = owners.length > 0
+      const receipts = db
+        .prepare(
+          `SELECT id,delivery,status,promoted_message_id,
+      CASE WHEN length(payload)<=524288 THEN json_extract(payload,'$.text') END text
+      FROM session_input WHERE session_id=? AND status IN ('admitted','promoted') ORDER BY admitted_sequence LIMIT 4097`,
+        )
+        .iterate(id)
+      const guides = new Map<string, { key: string; text: string }>()
+      const admitted: { key: string; text: string }[] = []
+      let pending = false,
+        bytes = 0,
+        receiptsRead = 0
+      for (const r of receipts) {
+        if (++receiptsRead > 4096 || typeof r.id !== "string" || !usable(r.text) || (bytes += r.text.length) > limit)
+          throw changed()
+        const message = { key: digestText(JSON.stringify([id, r.id])), text: r.text }
+        if (r.status === "admitted") {
+          pending = true
+          if (r.delivery === "guide") admitted.push(message)
+        } else if (r.delivery === "guide") {
+          if (typeof r.promoted_message_id !== "string" || guides.has(r.promoted_message_id)) throw changed()
+          guides.set(r.promoted_message_id, message)
+        }
+      }
+      type Row = { id: string; question: string; answer?: string; next: SessionHead; additions: typeof admitted }
+      const turns: Row[] = []
+      const messages = db
+        .prepare(
+          `SELECT id,sequence,CASE WHEN length(data)<=131072 THEN data END data
+      FROM message WHERE session_id=? ORDER BY sequence LIMIT 4097`,
+        )
+        .iterate(id)
+      const parts = db.prepare(`SELECT CASE WHEN length(data)<=524288 THEN data END data FROM part
+      WHERE session_id=? AND message_id=? AND (? OR json_extract(data,'$.type')='text') LIMIT 2`)
+      const body = (key: string, user: boolean) => {
+        const rows = parts.all(id, key, +user)
+        if (rows.length !== 1 || typeof rows[0]?.data !== "string" || (bytes += rows[0].data.length) > limit)
+          throw changed()
+        const part = JSON.parse(rows[0].data)
+        if (part.type !== "text" || part.synthetic || part.ignored || !usable(part.text)) throw changed()
+        return part.text as string
+      }
+      let parent = "",
+        chain = "",
+        sequence = -1,
+        count = 0,
+        previewId: string | undefined
+      for (const row of messages) {
+        if (
+          ++count > 4096 ||
+          typeof row.id !== "string" ||
+          typeof row.data !== "string" ||
+          !Number.isSafeInteger(row.sequence) ||
+          Number(row.sequence) <= sequence ||
+          (bytes += row.data.length) > limit
+        )
+          throw changed()
+        sequence = Number(row.sequence)
+        const m = JSON.parse(row.data)
+        if (m.role === "user" && m.synthetic === true) continue
+        const last = turns.at(-1)
+        if (m.role === "user" && !m.synthetic) {
+          parent = row.id
+          previewId = undefined
+          const question = body(parent, true)
+          const next = nextHead(question, chain)
+          chain = next.chain!
+          const guide = guides.get(parent)
+          if (guide) {
+            if (!last || question !== guide.text || last.additions.length >= 127) throw changed()
+            last.additions.push(guide)
+            last.next = next
+            last.answer = undefined
+            guides.delete(parent)
+          } else turns.push({ id: parent, question, next, additions: [] })
+        } else if (m.role === "assistant" && last && m.parentID === parent) {
+          previewId = !m.finish && !m.error && !m.synthetic ? row.id : undefined
+          last.answer = m.finish === "stop" && !m.error && !m.synthetic ? body(row.id, false) : undefined
+        } else throw changed()
+      }
+      if (guides.size) throw changed()
+      const at = head ? turns.findIndex((t) => t.next.chain === head.chain && t.next.digest === head.digest) : -1
+      if (head && at < 0) throw changed()
+      const prior = turns[at],
+        turn = turns[at + 1]
+      const view: import("./live/harness-view.js").NativeView & { busy: boolean; pending: boolean } = { busy, pending }
+      if (head?.client && prior?.additions.length) view.settled = prior.additions
+      if (!turn) return view
+      const rows = db
+        .prepare(
+          "SELECT turn_id,status,error_type,cancelled_by_user,completed_at FROM turn_usage WHERE session_id=? AND user_message_id=? LIMIT 2",
+        )
+        .all(id, turn.id)
+      const r = rows[0]
+      if (rows.length > 1 || (r && typeof r.turn_id !== "string")) throw changed()
+      const { question, answer, next, additions } = turn
+      if (!r?.completed_at) {
+        if (!busy || turn !== turns.at(-1) || r?.error_type || r?.cancelled_by_user) throw changed()
+        view.live = {
+          id: digestText(JSON.stringify([id, turn.id])),
+          inputs: [{ key: digestText(JSON.stringify([id, turn.id])), text: question }, ...additions, ...admitted],
+        }
+        if (previewId) {
+          // Partial text can be absent or split during a tool step. Never fall
+          // back to reasoning blocks or arbitrary part payloads.
+          try {
+            view.live.preview = body(previewId, false)
+          } catch {
+            /* wait for a visible text part */
+          }
+        }
+      } else if (r.status === "completed" && !r.error_type && !r.cancelled_by_user && answer)
+        view.delta = { question, answer, next, ...(additions.length ? { additions } : {}) }
+      else if (r.cancelled_by_user || r.status === "failed")
+        view.delta = {
+          question,
+          answer: r.cancelled_by_user ? "已中断" : "本次回复未完成",
+          outcome: r.cancelled_by_user ? "interrupted" : "failed",
+          next,
+          ...(additions.length ? { additions } : {}),
+        }
+      else throw changed()
+      return view
+    },
+    !head,
+    true,
+  )
+  if (!read) throw changed()
+  return read
 }

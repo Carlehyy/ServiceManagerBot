@@ -963,3 +963,104 @@ it.each(["result","cancel","other","submitted","pre-stop"])("恢复边界 %s 只
     await rm(home,{recursive:true,force:true,maxRetries:3})
   }
 })
+
+it.runIf(process.platform === "darwin")(
+  "Harness only reports alignment before consent, then verifies the same live binding",
+  async () => {
+    const { nativeTurnScope } = await import("../../smbot/src/agent/acp/turn-protocol.js")
+    const { digestText } = await import("../src/session-control.js")
+    const { connectDesktop } = await import("../src/live/channel.js")
+    const { DatabaseSync } = await import("node:sqlite")
+    const home = mkdtempSync(join(tmpdir(), "live-"))
+    const launch = vi.fn(async () => {
+      throw Error("unexpected ACP launch")
+    })
+    const runner = new TurnRunner({
+      home,
+      nodeId: "test",
+      pairingGeneration: () => 1,
+      log: silentLogger,
+      capacity: () => 2,
+      mode: () => "auto",
+      desktopOnline: () => true,
+      launch,
+      send: () => {},
+    })
+    const conversationId = randomUUID(),
+      native = randomUUID()
+    const scope = nativeTurnScope(conversationId, 1, 1, "a", "mac", 1, "deepseek", home)
+    const q = {
+      t: "session.check",
+      id: randomUUID(),
+      scope,
+      preset: "deepseek",
+      ownerId: 1,
+      agentId: "a",
+      hostId: "mac",
+      conversationId,
+      cwd: home,
+      detail: true,
+      align: true,
+    } as const
+    const db = new DatabaseSync(join(home, "turns-" + digestText("test") + ".sqlite"))
+    const hash = digestText("aligned")
+    db.prepare("INSERT INTO bindings VALUES(?,?)").run(scope, native)
+    db.prepare("INSERT INTO desktop_heads VALUES(?,?,NULL)").run(scope, hash)
+    db.prepare("INSERT INTO desktop_proofs VALUES(?,?,?,NULL,?)").run(scope, native, hash, hash)
+    db.close()
+    let changed = false
+    const peer = connectDesktop(
+      join(home, "live", "settings.sock"),
+      "deepseek",
+      () => [native],
+      async () => {
+        throw Error()
+      },
+      undefined,
+      undefined,
+      async (request) => {
+        if (
+          request.native?.action !== "read" ||
+          request.id !== native ||
+          request.cwd !== home ||
+          request.native.head?.event !== hash
+        )
+          throw Error()
+        return {
+          view: changed
+            ? {
+                delta: {
+                  question: "private",
+                  answer: "answer",
+                  next: { digest: digestText("private"), client: null, event: hash },
+                },
+              }
+            : {},
+        }
+      },
+    )
+    try {
+      await vi.waitFor(async () => expect(await runner.connected("deepseek")).toBe(true))
+      const aligned = {}
+      expect(await runner.inspectSession(q, aligned)).toBe("ready")
+      expect(aligned).toEqual({ aligned: true })
+      changed = true
+      const check = {}
+      expect(await runner.inspectSession(q, check)).not.toBe("ready")
+      expect(JSON.stringify(check)).not.toMatch(/private|answer|aligned/)
+      const wrong = {}
+      expect(await runner.inspectSession({ ...q, ownerId: 2 }, wrong)).toBeUndefined()
+      expect(wrong).toEqual({})
+      const detail = {}
+      expect(
+        await runner.inspectSession({ ...q, align: undefined, live: true, mirror: { revision: randomUUID() } }, detail),
+      ).toBe("changed")
+      expect(detail).toMatchObject({ reason: "syncing", pair: { question: "private", answer: "answer" } })
+      expect(launch).not.toHaveBeenCalled()
+    } finally {
+      peer.close()
+      runner.close()
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  },
+)

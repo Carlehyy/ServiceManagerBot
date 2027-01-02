@@ -249,7 +249,7 @@ describe("ACP stdio：elicitation 表单往返", () => {
    * 只走内存的假 agent：夹具表单是固定的，负数边界这类报文只能在内存里构造。
    * initialize / session/new 自动应答；prompt 与 elicitation 的应答由用例决定。
    */
-  function memoryAgent(preset?: string, configOptions?: unknown[]): { conn: AcpConnection; written: Entry[]; deliver: (message: Entry) => void } {
+  function memoryAgent(preset?: string, configOptions?: unknown[], steering?: unknown): { conn: AcpConnection; written: Entry[]; deliver: (message: Entry) => void } {
     const written: Entry[] = []
     let sendFrame: (message: Entry) => void = () => {}
     const conn = new AcpConnection((sink: AcpTransportSink) => {
@@ -261,7 +261,7 @@ describe("ACP stdio：elicitation 表单往返", () => {
             const message = JSON.parse(line) as Entry
             written.push(message)
             if (message.method === "initialize") {
-              queueMicrotask(() => sendFrame({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1 } }))
+              queueMicrotask(() => sendFrame({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1, _meta: { steering } } }))
             }
             if (message.method === "session/new") {
               queueMicrotask(() => sendFrame({ jsonrpc: "2.0", id: message.id, result: { sessionId: "s-mem", configOptions } }))
@@ -278,6 +278,39 @@ describe("ACP stdio：elicitation 表单往返", () => {
     opened.push(conn)
     return { conn, written, deliver: (message) => sendFrame(message) }
   }
+
+  it("ZCode 插话只交给声明支持当前轮写入的原连接，独立回执不结束主任务", async () => {
+    const { conn, written, deliver } = memoryAgent("zcode", undefined, { supported: true, timings: ["now"] })
+    await conn.initialize(NEVER)
+    const sessionId = await conn.newSession(NEVER)
+    expect(await conn.guide(sessionId, "early")).toBe(false)
+    const done = conn.prompt(sessionId, "first", NEVER)
+    const main = written.at(-1)!.id
+    expect(await conn.guide("other", "wrong")).toBe(false)
+    const steer = conn.guide(sessionId, "extra")
+    expect(await conn.guide(sessionId, "overlap")).toBe(false)
+    expect(written.at(-1)).toMatchObject({
+      method: "_session/steering",
+      params: {
+        sessionId,
+        prompt: [{ type: "text", text: "extra" }],
+        _meta: { steering: { priority: "now", idleBehavior: "promptRequired" } },
+      },
+    })
+    deliver({ id: written.at(-1)!.id, result: { outcome: "queued" } })
+    expect(await steer).toBe(true)
+    deliver({
+      method: "session/update",
+      params: {
+        sessionId,
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "result" } },
+      },
+    })
+    deliver({ id: main, result: { stopReason: "end_turn" } })
+    await expect(done).resolves.toEqual({ text: "result", stopReason: "end_turn" })
+    expect(await conn.guide(sessionId, "late")).toBe(false)
+    expect(written.filter((m) => m.method === "_session/steering")).toHaveLength(1)
+  })
 
   it("Codex 异步问题逐张显示，按编号撤回，拒绝过期答复与空答", async () => {
     const { conn, written, deliver } = memoryAgent("codex")

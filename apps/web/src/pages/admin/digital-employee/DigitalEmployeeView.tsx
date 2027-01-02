@@ -466,6 +466,7 @@ const sessionNotices = new Map([
 
 export type Collaboration = {
   realtime?: boolean
+  platformQueue?: boolean
   live?: CodexLiveTurn
   available: boolean
   enabled: boolean
@@ -636,7 +637,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   const positioningVisibility = anchorMessageId ? '[content-visibility:visible]' : undefined
   if (initialScrollPositionRef.current === undefined && !loading && !error) initialScrollPositionRef.current = anchorMessageId ? 'start' : 'end'
   // 连接状态由头像表示，顶栏只标注需要关注的会话状态。
-  const status = !agentBlock && live ? collaboration?.reason === 'input' ? 'waiting_input' : 'running'
+  const status = !agentBlock && live && !live.paused ? collaboration?.reason === 'input' ? 'waiting_input' : 'running'
     : !agentBlock && conversation && conversation.status !== 'idle' ? conversation.status : null
   const stacked = Boolean(agent && (onModel || status))
 
@@ -842,7 +843,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
     <DropdownMenu>
       <DropdownMenuTrigger asChild><Button type="button" size="icon-sm" variant="outline" disabled={!canQueue} aria-label="发送方式" title="发送方式"><ChevronDown /></Button></DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={() => steer ? onQueue?.('queue', steer) : onQueue?.('tail')}>排队到下一轮</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => steer && !collaboration?.platformQueue ? onQueue?.('queue', steer) : onQueue?.('tail')}>排队到下一轮</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   </> : active && hasInput && <>
@@ -859,7 +860,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
     unsupported={agent?.description === 'OpenBot'} compacting={compacting} compactDisabled={compactDisabled}
     onCompact={compact && agent?.shared === false && agent.description !== 'OpenBot' ? onCompact : undefined} />
   const syncOptions = canConfigure && <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
-    <span>{collaboration.realtime ? '双向实时同步已开启' : mirror ? '本会话已开启桌面问答同步' : '开启后，上次对齐以来的桌面问答将保存到本会话。'}</span>
+    <span>{collaboration.realtime && collaboration.platformQueue ? (live && !live.steer ? '终端正在运行，排队消息将在交接后发送' : '终端消息同步已开启') : collaboration.realtime ? '双向实时同步已开启' : mirror ? '本会话已开启桌面问答同步' : '开启后，上次对齐以来的桌面问答将保存到本会话。'}</span>
     <Button type="button" variant="ghost" size={phone ? 'sm' : 'xs'} disabled={sending} onClick={() => {
       if (phone) setSessionOpen(false)
       onSync?.(!mirror)
@@ -1097,7 +1098,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
         <CardContent className="flex max-h-40 flex-col gap-2 overflow-y-auto">
           <div className="flex items-center gap-2">
             <Clock aria-hidden className="size-4 text-muted-foreground" />
-            <span>{nativeQueue.length ? 'Codex 排队中' : active && !stopping ? '本轮结束后自动发送' : collaboration?.automatic ? '同步后自动发送' : '等待发送'} · {queue.length}</span>
+            <span>{live?.paused ? '已暂停，可移除或在原客户端继续' : nativeQueue.length ? '原会话排队中' : active && !stopping ? '本轮结束后自动发送' : collaboration?.automatic ? '同步后自动发送' : '等待发送'} · {queue.length}</span>
             {!active && !nativeQueue.length && !collaboration?.automatic && queue[0]?.clientMessageId && <Button type="button" size="sm" disabled={!!notice || !!required || sending || composerLocked} onClick={onResumeQueue}>继续发送</Button>}
           </div>
           {queue.map((item, index) => <div key={item.clientMessageId} className="flex items-center gap-2">

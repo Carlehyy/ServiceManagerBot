@@ -13,6 +13,10 @@ import type { ActiveRun } from "./digital-employee.js"
 import type { DigitalEmployeeStore, EmployeeConversation, PendingTurn } from "./digital-employee-store.js"
 import type { AdminDeps } from "./routes.js"
 
+function realtime(hello: DaemonHelloFrame | null | undefined, preset: "deepseek" | "zcode" | "codex", auto = false) {
+  return preset === "codex" ? (auto ? hello?.codexAutoSync : hello?.codexLive) : hello?.desktopLive?.includes(preset)
+}
+
 const EMPLOYEE_VERSION = "0.31.0"
 function supportsEmployee(hello: DaemonHelloFrame | null | undefined) {
   return hello?.employeeTurns && hello.employeeChecks
@@ -66,7 +70,7 @@ export class EmployeeTurns {
   ) {
     hub.onCodexAligned = (node, scope) => {
       const c = this.store.boundConversation(scope)
-      if (c?.status === "idle" && !this.store.held(c.id)) this.enableCodexSync(c, node, scope)
+      if (c?.status === "idle" && !this.store.held(c.id)) this.enableDesktopSync(c, node, scope)
     }
     hub.onSessionReady = (node,scope,cursor,requested) => {
       const c = this.store.boundConversation(scope)
@@ -80,9 +84,8 @@ export class EmployeeTurns {
       return !!(
         c &&
         target?.personal &&
-        target.preset === "codex" &&
         target.scope === scope &&
-        this.hub.nodeStatus(node).hello?.codexLive &&
+        realtime(this.hub.nodeStatus(node).hello, target.preset) &&
         this.store.importCodexInputs(c.id, scope, cursor, settled)
       )
     }
@@ -171,7 +174,8 @@ export class EmployeeTurns {
     const available = !!(target?.personal && hello?.sessionSync && hello.turnControl && hello.turnRecovery)
     if (!available && !stored?.enabled) return
     return { enabled: !!stored?.enabled, available, revision: stored?.revision ?? null,
-      realtime: !!(stored?.enabled && target?.preset==="codex" && hello?.codexLive && stored.scope===target.scope && available),
+      ...(target?.preset==="zcode" ? {platformQueue:true} : {}),
+      realtime: !!(stored?.enabled && target && realtime(hello,target.preset) && stored.scope===target.scope && available),
       eventId: this.store.latestEventId(c.id),
       automatic: !!stored?.enabled && this.store.handoffs(c.id).some(row => row.expires > Date.now()),
       ...(target && available ? this.hub.sessionDetail(target.nodeId, target.scope,stored?.enabled && stored.scope===target.scope ? stored : undefined) : {}) }
@@ -191,6 +195,7 @@ export class EmployeeTurns {
     for (let attempt = 0; ; attempt++) {
       const target = this.settingsTarget(c)
       const detail = this.collaboration(c)
+      if (target?.preset==="zcode" && (action==="queue" || action==="remove")) return "unavailable"
       if (
         !target?.personal ||
         !target.generation ||
@@ -198,7 +203,7 @@ export class EmployeeTurns {
         !detail?.realtime ||
         !detail.revision ||
         detail.revision !== revision ||
-        !detail.live?.steer ||
+        !(detail.live?.steer || action==="remove" && detail.live?.paused && target.preset==="deepseek") ||
         detail.live.turn !== turn ||
         (action === "remove" && !detail.live.pending?.some((v) => v.key === item && v.text === text))
       )
@@ -212,6 +217,7 @@ export class EmployeeTurns {
             generation: target.generation,
             revision: detail.revision,
             agentName: target.agentName,
+            ...(target.preset !== "codex" ? {preset:target.preset} : {}),
             turn,
             request,
             text,
@@ -235,10 +241,10 @@ export class EmployeeTurns {
     }
   }
 
-  private enableCodexSync(c: EmployeeConversation, node: string, scope: string) {
+  private enableDesktopSync(c: EmployeeConversation, node: string, scope: string) {
     const target = this.settingsTarget(c, node)
-    if (target?.preset !== "codex" || !target.personal || target.scope !== scope || !target.policy ||
-        !this.hub.nodeStatus(node).hello?.codexAutoSync) return
+    if (!target?.personal || target.scope !== scope || !target.policy ||
+        !realtime(this.hub.nodeStatus(node).hello, target.preset, true)) return
     // A stored off choice also has a revision. Never override it, including
     // when the user turned sync off while a probe was still in flight.
     if (this.store.configureSync(c.id, scope, true, null)) this.hub.forgetOwnership(node, scope)
@@ -248,7 +254,7 @@ export class EmployeeTurns {
     const target = this.settingsTarget(c, undefined, true)
     if (!target?.personal || !this.hub.nodeStatus(target.nodeId).hello?.sessionOwnership) return
     const sync = this.store.collaboration(c.id)
-    const automatic = target.preset === "codex" && target.policy && this.hub.nodeStatus(target.nodeId).hello?.codexAutoSync
+    const automatic = target.policy && realtime(this.hub.nodeStatus(target.nodeId).hello, target.preset, true)
     const align = !sync && automatic && this.store.binding(c.id) === target.scope
     return this.hub.sessionOwnership(target.nodeId, {
       ...(automatic ? { agentName: target.agentName } : {}),
@@ -367,7 +373,7 @@ export class EmployeeTurns {
       () => {
         if (!this.pending.has(row.id)) return
         try {
-          this.cancel(ticket, ticket.desktop ? "已停止接收回复。若任务仍在运行，请在 Codex 桌面端停止。" : "本轮已停止")
+          this.cancel(ticket, ticket.desktop ? "已停止接收回复。若任务仍在运行，请在原客户端停止。" : "本轮已停止")
         } catch {
           log("数字员工", "停止状态保存失败，稍后重试")
         }
@@ -426,6 +432,10 @@ export class EmployeeTurns {
     }
     if (current && current.c.ownerId === current.agent.ownerId &&
         (start.preset === "zcode" || start.preset === "deepseek") && this.hub.nodeStatus(row.nodeId).hello?.desktopSettings) {
+      if (start.employee && start.ownerSession && realtime(this.hub.nodeStatus(row.nodeId).hello,start.preset)) {
+        if (!start.required && ticket.wasBound === 0 && !this.store.collaboration(current.c.id)) start.desktopAutoSync = true
+        if (start.required && this.collaboration(current.c)?.realtime) start.desktopLive = true
+      }
       start.conversationId = current.c.id
       start.personal = { ownerId: current.c.ownerId, agentId: current.agent.id, hostId: current.agent.host.id }
     }
@@ -612,6 +622,8 @@ export class EmployeeTurns {
       }
     }
     if (state.bound && !this.store.binding(conversationId)) this.store.bind(conversationId, scope)
+    if (state.bound && state.desktopAutoSync && ticket.wasBound === 0 && current.agent.profile.preset !== "codex" &&
+        (status === "running" || status === "complete")) this.enableDesktopSync(current.c, nodeId, scope)
     if (status !== "running") {
       if (state.droppedAnswer) this.store.droppedAnswer(conversationId, id)
       const complete = status === "complete" && !!text.trim()
@@ -641,7 +653,7 @@ export class EmployeeTurns {
         files, undefined, complete && (!ticket.stopAt || !!active.insertNow),
       )
       if (complete && state.bound && state.codexAutoSync && ticket.wasBound === 0)
-        this.enableCodexSync(c, nodeId, scope)
+        this.enableDesktopSync(c, nodeId, scope)
       this.finish(ticket)
       this.hub.sendTurn(nodeId, { t: "turn.ack", id, scope, seq, generation })
       if (complete && state.outputs?.length && current.agent.ownerId === current.c.ownerId) this.syncFiles?.(current.c,id)

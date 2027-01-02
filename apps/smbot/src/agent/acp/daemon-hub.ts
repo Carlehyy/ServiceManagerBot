@@ -206,7 +206,10 @@ function parseHello(frame: Frame): { hello: DaemonHelloFrame } | { close: number
       ...(frame.computersV1 === true && frame.controlV2 === true ? { computersV1: true } : {}),
       ...(frame.posixUpdate === true ? { posixUpdate: true } : {}),
       ...(frame.isolatedSelection === true ? { isolatedSelection: true } : {}),
-      ...(frame.turns === true && frame.isolatedSelection === true && frame.desktopSettings === true ? { desktopSettings: true } : {}),
+      ...(frame.turns === true && frame.isolatedSelection === true && frame.desktopSettings === true ? { desktopSettings: true,
+        ...(os.name === "macos" && frame.sessionSync === true && frame.sessionOwnership === true && Array.isArray(frame.desktopLive)
+          ? { desktopLive: (["deepseek","zcode"] as const).filter(p => Array.isArray(frame.desktopLive) && frame.desktopLive.includes(p)) } : {}),
+      } : {}),
       ...(frame.turns === true && frame.ownerTurns === true ? { ownerTurns: true } : {}),
       ...(frame.turns === true && frame.ownerTurns === true && frame.employeeTurns === true ? { employeeTurns: true } : {}),
       ...(frame.turns === true && frame.ownerTurns === true && frame.employeeTurns === true && frame.employeeChecks === true
@@ -456,8 +459,9 @@ export class DaemonHub {
     const now = this.now()
     for (const [scope, item] of controls) if (now - item.requested > 12000) controls.delete(scope)
     if (!session.hello.sessionSync && query.mirror) return
-    if (query.align && (!session.hello.codexAutoSync || query.mirror || query.preset !== "codex")) return
-    const watch = !!(query.mirror && query.preset==="codex" && session.hello.codexLive)
+    const native = query.preset !== "codex" && session.hello.desktopLive?.includes(query.preset)
+    if (query.align && (query.mirror || !(query.preset === "codex" ? session.hello.codexAutoSync : native))) return
+    const watch = !!(query.mirror && (query.preset === "codex" ? session.hello.codexLive : native))
     let old = controls.get(query.scope)
     if (old && (old.align !== query.align || old.mirror?.revision !== query.mirror?.revision || old.mirror?.ack !== query.mirror?.ack)) {
       controls.delete(query.scope)
@@ -998,7 +1002,7 @@ export class DaemonHub {
     if (!sendFrame(session, {
       t: "welcome",
       ...(parsed.hello.sessionOwnership ? { sessionOwnership: true, sessionSync: parsed.hello.sessionSync, codexLive:parsed.hello.codexLive } : {}),
-      ...(parsed.hello.desktopSettings ? { desktopSettings: true } : {}),
+      ...(parsed.hello.desktopSettings ? { desktopSettings: true, desktopLive: parsed.hello.desktopLive } : {}),
       ...(parsed.hello.codexSettings ? { codexSettings: true } : {}),
       ...(parsed.hello.turns ? { turns: true } : {}),
       ...(session.hello.controlV2 ? { controlV2: true } : {}),

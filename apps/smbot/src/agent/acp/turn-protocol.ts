@@ -43,10 +43,14 @@ export const liveTurn = z
     pending: inputs.optional(),
     preview: visibleText.optional(),
     steer: z.boolean(),
+    paused: z.literal(true).optional(),
   })
-  .refine((v) => !!v.replyId || !!v.inputs.length)
+  .refine((v) => v.paused
+    ? !v.steer && !v.replyId && !v.inputs.length && !!v.pending?.length && !v.preview
+    : !!v.replyId || !!v.inputs.length)
 export type LiveTurn = z.infer<typeof liveTurn>
 export const codexSteer = z.strictObject({
+  preset: z.enum(["deepseek","zcode"]).optional(),
   scope: opaque,
   turn: opaque,
   revision: z.uuid(),
@@ -87,6 +91,7 @@ export const sessionState = z.strictObject({
 
 }).refine(s => {
   if (s.aligned && (s.state !== "ready" || s.pair || s.settled || s.live || s.reason)) return false
+  if (s.live?.paused) return s.state==="desktop" && s.reason==="queued" && !s.pair
   if (s.live && (!(s.state === "desktop" || s.state === "platform") || !["running","input","approval"].includes(s.reason ?? "") ||
     s.live.steer && s.reason !== "running" || (s.state === "platform") !== !!s.live.replyId)) return false
   if (s.settled && !s.pair && s.state !== "ready" && s.state !== "desktop") return false
@@ -146,6 +151,8 @@ export const turnCommand = z.discriminatedUnion("t", [
     // Preserve platform control across turns even before the owner selects a non-default effort.
     syncedSettings: z.literal(true).optional(),
     codexLive: z.literal(true).optional(),
+    desktopLive: z.literal(true).optional(),
+    desktopAutoSync: z.literal(true).optional(),
     codexAutoSync: z.literal(true).optional(),
     platformControls: z.literal(true).optional(),
     thought: z.string().regex(/^[a-zA-Z0-9_.:-]{1,100}$/).optional(),
@@ -192,6 +199,7 @@ export const turnState = z.object({
   codexAutoSync: z.literal(true).optional(),
   selection: turnSelection.optional(),
   desktop: z.literal(true).optional(),
+  desktopAutoSync: z.literal(true).optional(),
   denials: seq.optional(),
   formNotes: z.array(z.object({
     kind: z.enum(["expired", "limits", "secret", "capacity"]), id: requestId,

@@ -1,13 +1,28 @@
+import type { SessionHead } from "../session-control.js"
+import type { NativeView } from "./harness-view.js"
 import { createConnection, type Socket } from "node:net"
 
 export type Selection = { model: string; thought: string }
 export type Snapshot = Selection & { revision: number }
+export type NativeOperation = {
+  action: "create" | "read" | "start" | "steer" | "queue" | "remove" | "interrupt"
+  head?: SessionHead
+  turn?: string
+  text?: string
+  request?: string
+  item?: string
+  model?: string
+  thought?: string
+}
+export type NativeReply = { view: NativeView } | { accepted: boolean }
+
 export interface Query {
   requestId: string
   id: string
   cwd: string
   expected?: Snapshot
   target?: Selection
+  native?: NativeOperation
   deadline: number
 }
 
@@ -17,9 +32,9 @@ export function receive(socket: Socket, handle: (value: any) => void) {
   socket.setEncoding("utf8").on("data", (chunk: string) => {
     const frames = (rest + chunk).split("\n")
     rest = frames.pop()!
-    if (rest.length > 16384) return socket.destroy()
+    if (rest.length > 512 * 1024) return socket.destroy()
     for (const frame of frames) {
-      if (frame.length > 16384) return socket.destroy()
+      if (frame.length > 512 * 1024) return socket.destroy()
       try {
         handle(JSON.parse(frame))
       } catch {
@@ -37,6 +52,7 @@ export function connectDesktop(
   dispatch: (q: Query, signal: AbortSignal) => Promise<Snapshot>,
   discover?: (id: string, cwd: string, signal: AbortSignal) => Promise<void>,
   ready: () => boolean = () => true,
+  native?: (q: Query, signal: AbortSignal) => Promise<NativeReply>,
 ) {
   let socket: Socket,
     lifetime: AbortController,
@@ -52,7 +68,7 @@ export function connectDesktop(
     publish({ id, removed })
   }
   function presence() {
-    publish({ ready: ready() })
+    publish({ ready: ready(), writer: !!native })
   }
   const heartbeat = setInterval(presence, 2000).unref()
   function open() {
@@ -80,10 +96,13 @@ export function connectDesktop(
       const { id, requestId, deadline } = q
       if (!Number.isSafeInteger(deadline) || deadline < Date.now() || deadline > Date.now() + 3000 || !id || !requestId)
         return
-      const reply = (value?: Snapshot) => {
+      const reply = (value?: Snapshot | NativeReply) => {
         if (!client.destroyed) client.write(JSON.stringify({ requestId, id, value }) + "\n")
       }
-      void dispatch(q, lifetime.signal).then(reply, () => reply())
+      if (q.native) {
+        if (native) void native(q, lifetime.signal).then(reply, () => reply())
+        else reply()
+      } else void dispatch(q, lifetime.signal).then(reply, () => reply())
     })
     client.on("close", () => {
       lifetime.abort()

@@ -7,7 +7,7 @@ import { z } from "zod"
 import { ACP_MODEL_ID } from "../../smbot/src/agent/acp/launch.js"
 import { nativeTurnScope, personalIdentity } from "../../smbot/src/agent/acp/turn-protocol.js"
 import type { CodexSettingsResult } from "../../smbot/src/agent/acp/daemon-protocol.js"
-import { receive, type Query, type Snapshot, type Selection } from "./live/channel.js"
+import { receive, type NativeOperation, type Query, type Snapshot, type Selection } from "./live/channel.js"
 
 const model = z.string().regex(ACP_MODEL_ID)
 const thought = z.string().regex(/^[a-zA-Z0-9_.:-]{1,100}$/)
@@ -33,8 +33,15 @@ type Options = {
   serverNow?: () => number
 }
 const same = (a: Selection, b: Selection) => a.model === b.model && a.thought === b.thought
-type Peer = { preset?: string; seen?: number; discovery?: boolean; socket: Socket; sessions: Map<string, string> }
-type Pending = { peer: Peer; id: string; resolve: (value?: Snapshot) => void }
+type Peer = {
+  writer?: boolean
+  preset?: string
+  seen?: number
+  discovery?: boolean
+  socket: Socket
+  sessions: Map<string, string>
+}
+type Pending = { peer: Peer; id: string; resolve: (value?: unknown) => void }
 
 // The local socket accepts only discovery hints and replies to our own queries.
 // Neither the desktop nor the website gets to choose a binding on the other side.
@@ -130,6 +137,7 @@ export class DesktopSettings {
       if (!requestId && typeof frame.ready === "boolean") {
         if (peer.preset && peer.preset !== preset) return socket.destroy()
         peer.preset = preset
+        peer.writer = frame.writer === true
         peer.seen = frame.ready ? performance.now() : undefined
         this.notify()
         return
@@ -141,7 +149,7 @@ export class DesktopSettings {
       if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) return
       if (requestId) {
         const p = this.pending.get(requestId)
-        if (p?.peer === peer && p.id === id) p.resolve(snapshot.safeParse(frame.value).data)
+        if (p?.peer === peer && p.id === id) p.resolve(frame.value)
         return
       }
       const row =
@@ -179,11 +187,43 @@ export class DesktopSettings {
       this.observed.delete(scope)
     }
   }
-  private query(peer: Peer, id: string, cwd: string, expected?: Snapshot, target?: Selection) {
+  private async query(peer: Peer, id: string, cwd: string, expected?: Snapshot, target?: Selection) {
+    return snapshot.safeParse(await this.send(peer, id, cwd, { expected, target })).data
+  }
+  writer(preset: string) {
+    return this.peer(preset)?.writer === true
+  }
+
+  // Pin the peer, the local binding and the daemon connection for the entire request.
+  native(preset: string, scope: string, id: string, cwd: string) {
+    const peer = this.peer(preset)
+    if (!peer?.writer) return
+    const valid = (create = false) => {
+      if (
+        this.closed ||
+        !this.options.desktopOnline?.() ||
+        this.options.allowed?.(preset, scope) === false ||
+        this.peer(preset) !== peer ||
+        !peer.writer
+      )
+        return false
+      const row = this.db
+        .prepare("SELECT native,backend FROM bindings LEFT JOIN zcode_backends USING(scope) WHERE scope=?")
+        .get(scope)
+      return create ? !row : preset === "deepseek" ? !row?.backend && row?.native === id : row?.backend === id
+    }
+    return async (native: NativeOperation) => {
+      const create = native.action === "create"
+      if (!valid(create)) return
+      const result = await this.send(peer, id, cwd, { native })
+      if (valid(create)) return result
+    }
+  }
+  private send(peer: Peer, id: string, cwd: string, args: Partial<Query>) {
     const requestId = randomUUID()
-    const q: Query = { requestId, id, cwd, expected, target, deadline: Date.now() + 2000 }
-    return new Promise<Snapshot | undefined>((finish) => {
-      const resolve = (value?: Snapshot) => {
+    const q: Query = { requestId, id, cwd, ...args, deadline: Date.now() + 2000 }
+    return new Promise<unknown>((finish) => {
+      const resolve = (value?: unknown) => {
         clearTimeout(timer)
         this.pending.delete(requestId)
         finish(value)

@@ -309,11 +309,14 @@ it("Codex 探测只携带当前服务商标识，遵循配置覆盖且过滤不�
   }
 })
 
-it("仅 Mac 本人 Codex 自动发现已有服务，明确关闭或无效设置不进入自动路径", () => {
+it("仅 Mac 上本人的数字员工自动发现已有服务，明确关闭或无效设置不进入自动路径", () => {
   expect(employeeDesktopMode("codex", {}, "darwin")).toBe("auto")
   expect(employeeDesktopMode("codex", {}, "linux")).toBe("off")
   expect(employeeDesktopMode("codex", {}, "win32")).toBe("off")
   for (const value of ["0", "false", "", "auto", "invalid"])
     expect(employeeDesktopMode("codex", { SMBOT_CODEX_DESKTOP: value }, "darwin")).toBe("off")
-  for (const preset of ["deepseek", "zcode"]) expect(employeeDesktopMode(preset, {}, "darwin")).toBe("off")
+  expect(employeeDesktopMode("zcode", {}, "darwin")).toBe("auto")
+  expect(employeeDesktopMode("zcode", { SMBOT_ZCODE_DESKTOP: "0" }, "darwin")).toBe("off")
+  expect(employeeDesktopMode("deepseek", {}, "darwin")).toBe("auto")
+  expect(employeeDesktopMode("deepseek", { SMBOT_DEEPSEEK_DESKTOP: "0" }, "darwin")).toBe("off")
 })

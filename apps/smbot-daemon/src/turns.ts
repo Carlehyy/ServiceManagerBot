@@ -1,9 +1,12 @@
 import { sharedCodexClient } from "./codex-shared.js"
+import { NativeLive, sample, admission, type Sample } from "./native-live.js"
+import type { NativeOperation } from "./live/channel.js"
+import { homedir } from "node:os"
 import { CodexLive } from "./codex-live.js"
 import { agentKey } from "./turn-health.js"
 import { TurnHosts, staleHost, type HostInput } from "./turn-host.js"
 import { TurnJournal, recoveryUntil, type Evidence } from "./turn-journal.js"
-import { captureNative, readNative } from "./native-recovery.js"
+import { captureNative, readNative, harnessSnapshot, zcodeSnapshot } from "./native-recovery.js"
 import { turnCommand, turnRequestDigest, turnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import { TurnLease } from "./turn-lease.js"
 import { CommandReceipts } from "./command-receipts.js"
@@ -20,7 +23,14 @@ import { DAEMON_MAX_FRAME_BYTES, DAEMON_MAX_STREAMS } from "../../smbot/src/agen
 import { EMPLOYEE_IDLE_MS, TURN_RECOVERY_MS, TURN_LEASE_MS, nativeTurnScope, turnSelection, type SessionCheck, type SessionState, type TurnCommand, type TurnStart, type TurnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import type { Logger } from "./log.js"
 import { employeeMode, isAcpPresetId, SESSION_POLICY } from "../../smbot/src/agent/acp/presets.js"
-import { employeeDesktopMode, recoverAgentInputs, sessionRoot, type DesktopMode } from "./background.js"
+import {
+  privateDirectory,
+  zcodeSource,
+  employeeDesktopMode,
+  recoverAgentInputs,
+  sessionRoot,
+  type DesktopMode,
+} from "./background.js"
 import { platformInputs, recoverDesktopResult, codexDesktopConnected, desktopTurn, desktopHistory, readIdleDesktop, threadInfo, queue, openSharedDesktop, withEmployeeWriter, inspectWriter, verifyCodexReplay, type DesktopClient } from "./codex-desktop.js"
 import { verifyQuestionHistory } from "./codex-questions.js"
 import { DesktopSettings } from "./desktop-settings.js"
@@ -28,7 +38,7 @@ import { CodexSettings } from "./codex-settings.js"
 import { hasCodexGrant, checkCodexOwner, loadCodexSession, personalBinding } from "./codex-session.js"
 import { SessionControl, changed, nextHead, digestText, type SessionHead } from "./session-control.js"
 import { connectors } from "./connectors.js"
-import { recoveryAlias, type NativeHarnessMode } from "./session-guards.js"
+import { desktopAlias, recoveryAlias, type NativeHarnessMode } from "./session-guards.js"
 import { StreamManager, type StreamLauncher } from "./streams.js"
 import { ZcodePluginCache } from "./zcode-plugin-cache.js"
 
@@ -57,6 +67,7 @@ interface RunnerOptions {
 
 interface Job {
   liveHead?: SessionHead
+  nativeTask?: { head?: SessionHead; digest: string; preview?: string }
   pid?: number
   state: TurnState
   controller: AbortController
@@ -116,14 +127,45 @@ export class TurnRunner {
   private knownCodexOwner(scope: string) {
     return !!this.db.prepare("SELECT 1 FROM codex_personal_scopes WHERE scope=? UNION SELECT 1 FROM codex_owner_scopes WHERE scope=?").get(scope, scope)
   }
-  get desktopAvailable() { return this.live?.available }
-  private writerConnected() { return (this.options.codexConnected ?? codexDesktopConnected)() }
+  get desktopAvailable() {
+    return this.live?.available
+  }
+  private zcodeLocal() {
+    const home = zcodeSource(process.env)
+    return (
+      this.mode("zcode") === "auto" &&
+      !!this.live?.available &&
+      !!this.options.desktopOnline?.() &&
+      !process.env.SMBOT_ACP_ZCODE &&
+      !process.env.ZCODE_BIN &&
+      !process.env.ZCODE_STORAGE_DIR &&
+      (!process.env.ZCODE_ACP_REMOTE || process.env.ZCODE_ACP_REMOTE === "0") &&
+      existsSync(join(home, "v2", "provider_config.json")) &&
+      ["/Applications", join(homedir(), "Applications")].some((p) =>
+        existsSync(join(p, "ZCode.app/Contents/Resources/glm/zcode.cjs")),
+      )
+    )
+  }
+  private zcodeView(scope: string, native: string, cwd: string, head?: SessionHead) {
+    const backend = desktopAlias(native, cwd)
+    if (this.db.prepare("SELECT backend FROM zcode_backends WHERE scope=?").get(scope)?.backend !== backend)
+      throw changed()
+    return zcodeSnapshot(zcodeSource(process.env), backend, cwd, head)
+  }
+  private writerConnected() {
+    return (this.options.codexConnected ?? codexDesktopConnected)()
+  }
   async connected(preset: string) {
     if (!isAcpPresetId(preset) || this.mode(preset) === "off") return false
+    if (preset === "zcode" && this.zcodeLocal()) return true
     return connectors[preset].desktop === "writer"
       ? this.writerConnected()
       : !!this.live?.connected(preset)
   }
+  desktopPresets(): ("deepseek" | "zcode")[] {
+    return (["deepseek", "zcode"] as const).filter((id) => this.mode(id) !== "off")
+  }
+  readonly nativeLive: NativeLive
   readonly codexLive: CodexLive
   private readonly inspecting = new Set<string>()
   async inspectSession(q: SessionCheck, detail: Pick<SessionState,"reason"|"pair"|"live"|"settled"|"aligned"> = {}): Promise<SessionState["state"] | undefined> {
@@ -132,11 +174,14 @@ export class TurnRunner {
     if (this.closed || !generation || nativeTurnScope(conversationId, ownerId, ownerId, agentId, hostId,
         generation, preset, cwd) !== scope) return
     if (this.background(scope)) return "background"
-    const align = !!(q.align && q.detail && !q.mirror && preset === "codex")
-    const live = !!(q.live && q.mirror && preset === "codex")
+    const align = !!(q.align && q.detail && !q.mirror)
+    const live = !!(q.live && q.mirror)
+    if (!live) {
+      this.nativeLive.drop(scope)
+      this.codexLive.drop(scope)
+    }
     const job = [...this.jobs.values()].find(job => job.state.scope === scope)
-    if (!live) this.codexLive.drop(scope)
-    if (job && (!live || !job.liveHead || job.stopping || job.cancelled)) return "platform"
+    if (job && (!live || !(job.liveHead || job.nativeTask) || job.stopping || job.cancelled)) return "platform"
     const epoch = this.connectionEpoch
     const native = this.db.prepare("SELECT native FROM bindings WHERE scope=?").get(scope)?.native
     if (this.mode(preset) === "off") return native ? "offline" : "background"
@@ -161,12 +206,96 @@ export class TurnRunner {
       let delta
       let verified: SessionHead | undefined
       if (preset !== "codex") {
-        if (q.mirror && head) {
+        if (preset === "zcode" && (this.zcodeLocal() || ((live || align) && this.live?.connected(preset)))) {
+          if (!head && !job?.nativeTask) throw changed()
+          const prior = job?.nativeTask?.head ?? head
+          const view = this.zcodeView(scope, native, cwd, prior)
+          if (job && (!view.live || digestText(view.live.inputs[0]?.text ?? "") !== job.nativeTask?.digest))
+            return "platform"
+          if (head?.client && live && view.settled) detail.settled = { replyId: head.client, inputs: view.settled }
+          if (view.live) {
+            const send =
+              job?.connection?.canGuide && job.session
+                ? async (op: NativeOperation) => {
+                    if (
+                      this.jobs.get(job.state.id) !== job ||
+                      job.stopping ||
+                      job.cancelled ||
+                      this.closed ||
+                      epoch !== this.connectionEpoch ||
+                      !job.connection?.canGuide ||
+                      this.zcodeView(scope, native, cwd, prior).live?.id !== op.turn
+                    )
+                      return { accepted: false }
+                    if (op.action === "interrupt") return { accepted: job.connection.requestTurnStop() }
+                    if (op.action !== "steer" || !op.text) return { accepted: false }
+                    return { accepted: await job.connection.guide(job.session!, op.text) }
+                  }
+                : undefined
+            if (live)
+              detail.live = this.nativeLive.observe(
+                q,
+                send,
+                prior,
+                { ...view.live, preview: job?.nativeTask?.preview ?? view.live.preview },
+                job?.state.id,
+              )
+            detail.reason = "running"
+            return job ? "platform" : "desktop"
+          }
+          this.nativeLive.drop(scope)
+          if (!q.mirror && view.delta) throw changed()
+          delta = view.delta
+          if (!delta && (view.busy || view.pending)) return busy(view.pending ? "queued" : "writer")
+          if (!delta && align && !this.live?.inUse(scope)) verified = head
+        } else if (
+          preset === "deepseek" &&
+          (live || align || this.mode(preset) === "auto") &&
+          this.live?.writer(preset)
+        ) {
+          if (!head && !job?.nativeTask) throw changed()
+          const prior = job?.nativeTask?.head ?? head
+          const attached = this.live.inUse(scope) || job?.nativeTask
+          const send = attached ? this.live.native(preset, scope, native, cwd) : undefined
+          const view = send
+            ? await sample(send, prior)
+            : harnessSnapshot(process.env.DSH_HOME || join(homedir(), ".dsh"), native, cwd, prior!)
+          if (
+            this.closed ||
+            epoch !== this.connectionEpoch ||
+            generation !== this.options.pairingGeneration?.() ||
+            [...this.jobs.values()].find((j) => j.state.scope === scope) !== job
+          )
+            return "checking"
+          if (
+            job &&
+            (!view.live ||
+              view.request !== job.state.id ||
+              digestText(view.live.inputs[0]?.text ?? "") !== job.nativeTask?.digest)
+          )
+            return "platform"
+          if (live && head?.client && view.settled) detail.settled = { replyId: head.client, inputs: view.settled }
+          if (view.live) {
+            if (live) detail.live = this.nativeLive.observe(q, send, prior, view.live, job?.state.id)
+            detail.reason = view.live.paused ? "queued" : (view.live.reason ?? "running")
+            return job ? "platform" : "desktop"
+          }
+          this.nativeLive.drop(scope)
+          if (!q.mirror && view.delta) throw changed()
+          delta = view.delta
+          if (head && !delta) verified = head
+        } else if (q.mirror && head) {
           const read = connectors[preset].readObserver
           if (!read) throw changed()
           delta = read(this.db, scope, native, cwd, head)
         }
-        if (!delta && this.live?.inUse(scope)) return busy("visible")
+        if (
+          !delta &&
+          !verified &&
+          this.live?.inUse(scope) &&
+          !(live && preset === "deepseek" && this.live.writer(preset))
+        )
+          return busy("visible")
       } else {
         const writer = await (this.options.inspectWriter ?? inspectWriter)(native)
         if (writer === "free" && !q.mirror && !frozen && !align) return "ready"
@@ -264,7 +393,12 @@ export class TurnRunner {
           }
         }
       }
-      if (this.closed || generation !== this.options.pairingGeneration?.() || [...this.jobs.values()].some(job => job.state.scope === scope))
+      if (
+        this.closed ||
+        epoch !== this.connectionEpoch ||
+        generation !== this.options.pairingGeneration?.() ||
+        [...this.jobs.values()].some((job) => job.state.scope === scope)
+      )
         return "checking"
       if (delta && head && q.mirror) {
         detail.pair = this.control.offer(scope,native,head,delta)
@@ -371,6 +505,7 @@ export class TurnRunner {
     this.journal = new TurnJournal(this.db)
     this.receipts = new CommandReceipts(this.db, !options.worker)
     this.control = new SessionControl(this.db)
+    this.nativeLive = new NativeLive(this.db, () => this.options.pairingGeneration?.())
     this.codexLive = new CodexLive(this.db,options)
     this.settings = new CodexSettings(this.db, {
       ...options, background: scope => this.background(scope) || (this.mode("codex") === "auto" && !this.knownCodexOwner(scope)),
@@ -383,11 +518,19 @@ export class TurnRunner {
     })
     if (process.platform === "darwin" && options.desktopOnline && (this.mode("zcode") !== "off" || this.mode("deepseek") !== "off")) {
       try {
-        this.live = new DesktopSettings(this.db, join(options.home, "live"),
-          { ...options, allowed: (preset, scope) => this.mode(preset) !== "off" && !this.background(scope),
-            beforeUpdate: scope => { this.control.read(scope) },
-            desktopWritten: scope => this.control.invalidate(scope) },
-          scope => [...this.jobs.values()].some(job => job.state.scope === scope))
+        this.live = new DesktopSettings(
+          this.db,
+          privateDirectory(options.home, "live"),
+          {
+            ...options,
+            allowed: (preset, scope) => this.mode(preset) !== "off" && !this.background(scope),
+            beforeUpdate: (scope) => {
+              this.control.read(scope)
+            },
+            desktopWritten: (scope) => this.control.invalidate(scope),
+          },
+          (scope) => [...this.jobs.values()].some((job) => job.state.scope === scope),
+        )
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") options.log.warn("turns", "桌面设置同步未启动")
       }
@@ -533,6 +676,7 @@ export class TurnRunner {
   }
 
   disconnected() {
+    this.nativeLive.clear()
     this.codexLive.clear()
     this.connectionEpoch++
     try { this.hosts.offline() }
@@ -863,7 +1007,13 @@ export class TurnRunner {
     // Reserve room for each live task to grow to a full frame. Avoid scanning stored reply bodies.
     const bytes = this.db.prepare("SELECT sum(bytes) AS bytes,count(*) AS n FROM tasks WHERE snapshot IS NOT NULL").get()!
     if (
-      (this.syncing.has(scope) && !(frame.codexLive && frame.employee && frame.preset === "codex" && this.isOwner(frame))) ||
+      (this.syncing.has(scope) &&
+        !(
+          ((frame.codexLive && frame.preset === "codex") ||
+            (frame.desktopLive && ["deepseek", "zcode"].includes(frame.preset))) &&
+          frame.employee &&
+          this.isOwner(frame)
+        )) ||
       remaining <= 0 ||
       this.storageBlocked || !!this.db.prepare("SELECT 1 FROM tasks JOIN turn_hosts USING(id) WHERE tasks.scope=? AND isolated=1").get(scope) ||
       !!this.db.prepare("SELECT 1 FROM turn_execution WHERE scope=? AND phase!='ended' AND id<>?").get(scope,id) ||
@@ -1077,7 +1227,7 @@ export class TurnRunner {
     try {
       // Reserve the scope first so another settings refresh cannot overtake
       // a live handoff. Wait only for the existing refresh, before any write.
-      if (frame.codexLive) {
+      if (frame.codexLive || frame.desktopLive) {
         const until = Math.min(frame.deadline, Date.now() + 10000)
         while (this.syncing.has(scope)) {
           if (Date.now() >= until) throw new AcpError(ACP_ERROR.HOST_BUSY)
@@ -1117,14 +1267,40 @@ export class TurnRunner {
         owner && autonomous && frame.required && personal() &&
         mode !== "off" &&
         !!(pinned || this.db.prepare("SELECT 1 FROM codex_personal_scopes WHERE scope=?").get(scope))
+      const zcodeCandidate =
+        !this.options.worker &&
+        frame.preset === "zcode" &&
+        !background &&
+        owner &&
+        autonomous &&
+        personal() &&
+        (this.zcodeLocal() || (mode === "sync" && this.live?.connected(frame.preset))) &&
+        (native ? frame.required && (frame.desktopLive || mode === "auto") : !frame.required && frame.desktopAutoSync)
+      const nativeCandidate =
+        !this.options.worker &&
+        frame.preset === "deepseek" &&
+        (!!native || (!frame.planOnly && frame.text !== "/compact")) &&
+        !background &&
+        mode !== "off" &&
+        owner &&
+        autonomous &&
+        personal() &&
+        !!this.live?.writer(frame.preset) &&
+        (native ? frame.required && (frame.desktopLive || mode === "auto") : !frame.required && frame.desktopAutoSync)
       const autoCandidate = !this.options.worker && frame.codexAutoSync && frame.preset === "codex" && !native && !frame.required &&
         !transientStatus && owner && autonomous && personal()
       // No service for a new conversation means the existing isolated path.
       // Never rebind an old background session or promote a shared caller.
       const explicit = mode !== "off" && mode !== "auto"
-      linked = resumeEmployee || guarded && !background && (explicit
-        ? personal() || hasCodexGrant(this.options, frame)
-        : mode === "auto" && !!autoCandidate && await this.writerConnected())
+      linked =
+        !!zcodeCandidate ||
+        !!nativeCandidate ||
+        resumeEmployee ||
+        (guarded &&
+          !background &&
+          (explicit
+            ? personal() || hasCodexGrant(this.options, frame)
+            : mode === "auto" && !!autoCandidate && (await this.writerConnected())))
       if (guarded && !background && !linked && owner && explicit) throw new AcpError("desktop_offline")
       if (guarded && native && !linked && !background) {
         state.error = "desktop_disabled"
@@ -1144,7 +1320,79 @@ export class TurnRunner {
         bound = String(native)
         previous = this.control.read(scope)
       }
-      if (linked && connector.desktop === "observer") {
+      if (nativeCandidate && this.live && (!native || this.live.inUse(scope))) {
+        if (frame.planOnly || frame.text === "/compact") throw new AcpError("compact_unavailable")
+        const thread = native ? String(native) : randomUUID()
+        const send = this.live.native(frame.preset, scope, thread, frame.cwd)
+        if (!send || (native && !previous?.event)) throw changed()
+        const selection = { model: frame.model, thought: frame.thought }
+        if (!native) {
+          if (!admission(await send({ action: "create", ...selection }))) throw new AcpError("desktop_offline")
+          signal.throwIfAborted()
+          if (!personal() || this.closed) throw changed()
+          this.db.prepare("INSERT INTO bindings VALUES(?,?)").run(scope, thread)
+          bound = thread
+        }
+        state.bound = true
+        const initial = await sample(send, previous)
+        if (initial.delta || initial.live) throw changed()
+        const text = (native ? "" : frame.history) + frame.text
+        await prepareDelivery()
+        signal.throwIfAborted()
+        if (!personal() || this.closed) throw changed()
+        submit()
+        state.desktop = true
+        const accepted = admission(await send({ action: "start", head: previous, request: id, text, ...selection }))
+        if (accepted === false) {
+          next = previous ?? null
+          throw new AcpError("desktop_in_use")
+        }
+        job.nativeTask = { head: previous, digest: digestText(text) }
+        if (accepted && !native) state.desktopAutoSync = true
+        this.save(state)
+        // Poll snapshots anchored at the pre-submit cursor. A timeout or lost
+        // acknowledgement must never cause a second prompt.
+        let last = Date.now(),
+          progressKey = ""
+        while (true) {
+          await delay(250, undefined, { signal })
+          if (this.closed || !personal()) throw changed()
+          let view: Sample | undefined
+          try {
+            const read = this.live.native(frame.preset, scope, thread, frame.cwd)
+            if (read) view = await sample(read, previous)
+          } catch {
+            /* the plugin may be reconnecting */
+          }
+          if (!view || (!view.delta && !view.live)) {
+            if (Date.now() - last > 15000) throw new AcpError("desktop_unconfirmed")
+            continue
+          }
+          if (view.request !== id || (view.delta?.question ?? view.live?.inputs[0]?.text) !== text) throw changed()
+          if (view.delta) {
+            next = { ...view.delta.next, client: id }
+            if (view.delta.outcome)
+              throw new AcpError(view.delta.outcome === "interrupted" ? "codex_live_interrupted" : "codex_live_failed")
+            state.text = view.delta.answer
+            state.status = "complete"
+            if (!native) state.desktopAutoSync = true
+            return
+          }
+          last = Date.now()
+          const key = JSON.stringify(view.live)
+          if (key !== progressKey) {
+            job.activity?.()
+            progressKey = key
+          }
+        }
+      }
+      if (zcodeCandidate && native) {
+        if (!previous?.chain || this.live?.inUse(scope)) throw new AcpError("desktop_in_use")
+        const current = this.zcodeView(scope, String(native), frame.cwd, previous)
+        if (current.live || current.busy || current.pending) throw new AcpError("desktop_in_use")
+        if (current.delta) throw changed()
+      }
+      if (linked && connector.desktop === "observer" && !(zcodeCandidate && this.zcodeLocal())) {
         if (!this.live?.available || !this.options.desktopOnline?.()) throw new AcpError("desktop_offline")
         if (this.live.inUse(scope)) throw new AcpError("desktop_in_use")
         observer = this.live.observe(frame.preset, scope, busy => {
@@ -1303,20 +1551,42 @@ export class TurnRunner {
         ? this.db.prepare("SELECT backend FROM zcode_backends WHERE scope=?").get(scope)?.backend : job.session
       const proof = typeof source === "string" && frame.recoverable && owner && root && !linked && !frame.planOnly && !transientStatus && frame.text !== "/compact"
         ? captureNative(root,frame.preset,source,frame.cwd,history + frame.text,nativeMode?.offset?.(),!native) : undefined
+      if (zcodeCandidate && !frame.planOnly && frame.text !== "/compact") {
+        const check = this.zcodeView(scope, bound, frame.cwd, previous)
+        if (check.live || check.pending || check.delta) throw changed()
+        job.nativeTask = { head: previous, digest: digestText(history + frame.text) }
+        if (!native && connection.supportsLoad) state.desktopAutoSync = true
+      }
       submit(proof)
+      if (job.nativeTask) this.save(state)
       const result = await connection.prompt(job.session, history + frame.text, signal, {
         autonomous, finalOnly: autonomous,
         onActivity: job.activity,
         ownerPermissions: owner && !autonomous,
-        onSteps: autonomous ? (collect ? steps => { deliverySteps = steps } : undefined) : frame.reportSteps ? steps => {
-          state.steps = steps
-          progress()
-        } : undefined,
-        onText: autonomous ? undefined : (text) => {
-          if (frame.preset === "zcode" && /\[(?:Turn failed:|回合失败：)/.test(text)) return
-          state.text = text
-          progress()
-        },
+        onSteps: autonomous
+          ? collect
+            ? (steps) => {
+                deliverySteps = steps
+              }
+            : undefined
+          : frame.reportSteps
+            ? (steps) => {
+                state.steps = steps
+                progress()
+              }
+            : undefined,
+        onText: job.nativeTask
+          ? (text) => {
+              if (job.nativeTask && text.trim() && !/\[(?:Turn failed:|回合失败：)/.test(text))
+                job.nativeTask.preview = text.slice(0, 65536)
+            }
+          : autonomous
+            ? undefined
+            : (text) => {
+                if (frame.preset === "zcode" && /\[(?:Turn failed:|回合失败：)/.test(text)) return
+                state.text = text
+                progress()
+              },
         onPermissionDenied: () => {
           state.denials = (state.denials ?? 0) + 1
           progress()
@@ -1341,6 +1611,24 @@ export class TurnRunner {
       state.usage = connection.usage
       if (result.stopReason === "cancelled") {
         job.acknowledged = true
+        if (zcodeCandidate && job.nativeTask) {
+          // The ACP cancellation response can overtake the native SQLite
+          // receipt. Keep the same writer alive until the exact turn settles.
+          for (let i = 0; i < 30 && !signal.aborted && !this.closed; i++) {
+            let current
+            try {
+              current = this.zcodeView(scope, bound, frame.cwd, previous)
+            } catch {
+              /* WAL commit in progress */
+            }
+            if (current?.delta?.outcome === "interrupted" && current.delta.question === history + frame.text) {
+              next = { ...current.delta.next, client: id }
+              throw new AcpError("codex_live_interrupted")
+            }
+            if (current?.delta) break
+            await delay(100, undefined, { signal })
+          }
+        }
         throw new AcpError(ACP_ERROR.ABORTED)
       }
       if (!["end_turn", "max_tokens"].includes(result.stopReason) || !result.text.trim()) throw new AcpError("incomplete")
@@ -1357,6 +1645,17 @@ export class TurnRunner {
         next = result.unchangedInput && !history && !after ? previous ?? null
           : after ? { digest: digestText(history + frame.text), client: null, event: after }
           : nextHead(history + frame.text, previous?.chain ?? connection.replayedHistory)
+      }
+      if (zcodeCandidate && job.nativeTask) {
+        const current = this.zcodeView(scope, bound, frame.cwd, previous)
+        if (
+          !current.delta ||
+          current.delta.question !== history + frame.text ||
+          current.delta.answer.trim() !== result.text.trim() ||
+          current.delta.outcome
+        )
+          throw new AcpError("desktop_unconfirmed")
+        next = { ...current.delta.next, client: id }
       }
       if (linked && autoCandidate && state.bound && next?.chain) state.codexAutoSync = true
       state.text = result.text + (result.stopReason === "max_tokens" ? "\n\n（已达到回复长度上限，可发送“继续”）" : "")
@@ -1431,7 +1730,10 @@ export class TurnRunner {
       this.jobs.delete(id)
       state.ask = undefined
       if (this.closed || job.cancelled) return
-      const nativeEnd = frame.codexLive && state.desktop && (state.error === "codex_live_interrupted" || state.error === "codex_live_failed")
+      const nativeEnd =
+        (((frame.codexLive && state.desktop) || !!job.nativeTask) &&
+          (state.error === "codex_live_interrupted" || state.error === "codex_live_failed")) ||
+        (state.desktop && state.error === "desktop_in_use" && next !== undefined)
       if (linked && !transientStatus && submitted && (state.status === "complete" || nativeEnd)) {
         try {
           if (signal.aborted || next === undefined) throw new AcpError("desktop_unconfirmed")
@@ -1554,6 +1856,7 @@ export class TurnRunner {
     for (const lease of this.idle.values()) lease.connection.close()
     this.streams.closeAll("stop")
     this.live?.close()
+    this.nativeLive.clear()
     this.codexLive.clear()
     this.settings.close()
     this.db.close()

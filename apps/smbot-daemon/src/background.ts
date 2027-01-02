@@ -16,10 +16,9 @@ export function desktopMode(id: string, env = process.env, platform = process.pl
   return value === "1" ? "sync" : "off"
 }
 
-// Only owner-scoped Codex employee threads can opt into automatic discovery.
-// General desktop access and the other adapters retain their local opt-in.
+// Automatic discovery is exclusive to verified personal employee bindings.
 export function employeeDesktopMode(id: string, env = process.env, platform = process.platform): DesktopMode | "auto" {
-  if (id === "codex" && platform === "darwin" && env.SMBOT_CODEX_DESKTOP === undefined) return "auto"
+  if (["codex","deepseek","zcode"].includes(id) && platform === "darwin" && env["SMBOT_"+id.toUpperCase()+"_DESKTOP"] === undefined) return "auto"
   return desktopMode(id, env, platform)
 }
 

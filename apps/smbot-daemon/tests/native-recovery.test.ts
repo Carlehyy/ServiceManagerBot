@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite"
 import * as zlib from "node:zlib"
 import { afterEach, expect, it } from "vitest"
 import { digestText, nextHead } from "../src/session-control.js"
-import { harnessDelta, zcodeDelta, captureNative, readNative } from "../src/native-recovery.js"
+import { harnessDelta, zcodeSnapshot, zcodeDelta, captureNative, readNative } from "../src/native-recovery.js"
 import { turnCommand, turnState } from "../../smbot/src/agent/acp/turn-protocol.js"
 import { randomUUID } from "node:crypto"
 
@@ -241,9 +241,57 @@ it.skipIf(!zlib.zstdCompressSync)("Harness desktop delta requires original curso
     return harnessDelta(root, id, root, head)
   }
   expect(read(entries.slice(0, 5))).toBeUndefined()
+  expect(()=>read([...entries.slice(0,5),{type:"agent/inbox/spliced",seq:5,data:{
+    target:"next-step",start:0,inserted:[{id:"local-only"}]}}])).toThrow()
   expect(read(entries)).toMatchObject({ question: "visible", answer: "reply" })
+  writeFileSync(join(dir,"session.v4.jsonl.zstd"), Buffer.concat([header,...entries].map(e=>zlib.zstdCompressSync(JSON.stringify(e)+"\n"))))
+  expect(harnessDelta(root,id,root,head)).toMatchObject({question:"visible",answer:"reply"})
   expect(() => read(entries.slice(0, -1))).toThrow()
   expect(() => read(entries.filter((e) => e.seq !== 7))).toThrow()
   expect(() => read(entries.map((e) => (e.seq === 2 ? { ...e, data: {} } : e)))).toThrow()
   expect(() => read(entries.map((e) => (e.seq === 8 ? { ...e, type: "tool/result" } : e)))).toThrow()
+})
+it("ZCode mirrors an active native turn, groups promoted guides and blocks new writes while another runtime is present", () => {
+  const root = workspace(),
+    dir = join(root, "cli", "db")
+  mkdirSync(dir, { recursive: true })
+  const db = new DatabaseSync(join(dir, "db.sqlite"))
+  try {
+    db.exec(`CREATE TABLE session(id,directory,parent_id,time_deleted,time_archived);
+   CREATE TABLE turn_usage(session_id,turn_id,status,cancelled_by_user,error_type,user_message_id,completed_at);
+   CREATE TABLE message(session_id,id,sequence,data);
+   CREATE TABLE part(session_id,message_id,sequence,data);
+   CREATE TABLE session_runtime_presence(session_id,process_id);
+   CREATE TABLE session_input(id,session_id,delivery,status,promoted_message_id,payload,admitted_sequence);
+   INSERT INTO message VALUES('s','a',1,'{"role":"user"}'),('s','b',2,'{"role":"user"}');
+   INSERT INTO part VALUES('s','a',1,'{"type":"text","text":"first"}'),('s','b',1,'{"type":"text","text":"new"}');
+   INSERT INTO turn_usage VALUES('s','t1','completed',0,NULL,'a',1),('s','t2','running',0,NULL,'b',NULL);
+   INSERT INTO session_runtime_presence VALUES('s',123);
+   INSERT INTO session_input VALUES('i','s','guide','admitted',NULL,'{"text":"add"}',1);`)
+    db.prepare("INSERT INTO session VALUES('s',?,NULL,NULL,NULL)").run(root)
+    const head = nextHead("first", "")
+    const read = () => zcodeSnapshot(root, "s", root, head)
+    expect(read().busy).toBe(true)
+    db.exec(`INSERT INTO message VALUES('s','preview',3,'{"role":"assistant","parentID":"b"}');
+     INSERT INTO part VALUES('s','preview',1,'{"type":"reasoning","text":"hidden"}'),
+       ('s','preview',2,'{"type":"text","text":"public"}');`)
+    expect(read().live?.preview).toBe("public")
+    expect(JSON.stringify(read().live)).not.toContain("hidden")
+    db.exec("DELETE FROM message WHERE id='preview'; DELETE FROM part WHERE message_id='preview'")
+    expect(read().live?.inputs.map((v) => v.text)).toEqual(["new", "add"])
+    db.exec(`UPDATE session_input SET status='promoted', promoted_message_id='c';
+     INSERT INTO message VALUES('s','c',3,'{"role":"user"}'),('s','d',4,'{"role":"assistant","parentID":"c","finish":"stop"}');
+     INSERT INTO part VALUES('s','c',1,'{"type":"text","text":"add"}'),('s','d',1,'{"type":"text","text":"final"}');
+     UPDATE turn_usage SET status='completed',completed_at=2 WHERE turn_id='t2';`)
+    const view = read()
+    expect(view.delta).toMatchObject({ question: "new", additions: [{ text: "add" }], answer: "final" })
+    expect(zcodeSnapshot(root, "s", root, view.delta!.next).delta).toBeUndefined()
+    expect(() => zcodeSnapshot(root, "s", "/other", head)).toThrow()
+    db.exec("UPDATE turn_usage SET status='cancelled',cancelled_by_user=1 WHERE turn_id='t2'")
+    expect(read().delta).toMatchObject({ question: "new", outcome: "interrupted", answer: "已中断" })
+    db.exec("UPDATE part SET data='{}' WHERE message_id='c'")
+    expect(read).toThrow()
+  } finally {
+    db.close()
+  }
 })

@@ -944,6 +944,39 @@ export class AcpConnection {
   private pending = new Map<number, Pending>()
   /** 在途 prompt：只收集该 session 的文本块，并承载本轮 elicitation 回调。 */
   private active: ActivePrompt | null = null
+  private steeringSupported = false
+  private steering?: { id: number; finish: (accepted?: boolean) => void }
+  get canGuide() {
+    return this.steeringSupported && !!this.active && !this.final && !this.ask && !this.steering
+  }
+  // The ZCode ACP extension is the only permitted concurrent request. Its
+  // response never consumes the main prompt's output or detaches that prompt.
+  guide(sessionId: string, text: string): Promise<boolean | undefined> {
+    if (!this.canGuide || sessionId !== this.active?.sessionId || !text.trim() || text.length > 13000)
+      return Promise.resolve(false)
+    return new Promise((resolve) => {
+      const id = this.nextId++
+      const timer = setTimeout(() => resolve(undefined), 5500).unref()
+      this.steering = {
+        id,
+        finish: (accepted) => {
+          clearTimeout(timer)
+          this.steering = undefined
+          resolve(accepted)
+        },
+      }
+      this.send({
+        jsonrpc: "2.0",
+        id,
+        method: "_session/steering",
+        params: {
+          sessionId,
+          prompt: [{ type: "text", text }],
+          _meta: { steering: { priority: "now", idleBehavior: "promptRequired" } },
+        },
+      })
+    })
+  }
   /** 本条连接是否显式启用了表单 elicitation；默认关闭，避免共享连接被动接收表单。 */
   private formElicitation = false
   /** 仅当前显示的表单可提交。排队项随 prompt 一起释放。 */
@@ -1042,6 +1075,13 @@ export class AcpConnection {
       signal,
       result => {
         const caps = isRecord(result) && isRecord(result.agentCapabilities) ? result.agentCapabilities : undefined
+        const steering = isRecord(result) && isRecord(result._meta) ? result._meta.steering : undefined
+        this.steeringSupported =
+          this.preset === "zcode" &&
+          isRecord(steering) &&
+          steering.supported === true &&
+          Array.isArray(steering.timings) &&
+          steering.timings.includes("now")
         this.nativeHarness = this.preset === "deepseek" && isRecord(result) && isRecord(result.agentInfo) &&
           result.agentInfo.name === "deepseek-harness-acp" && caps?.loadSession !== true &&
           isRecord(caps?.sessionCapabilities) && isRecord(caps.sessionCapabilities.resume)
@@ -1409,6 +1449,7 @@ export class AcpConnection {
       entry.reject(new AcpError(code, entry.method === METHOD_PROMPT))
     }
     this.pending.clear()
+    this.steering?.finish()
     this.active = null
     this.line = ""
     if (code !== ACP_ERROR.ABORTED && code !== ACP_ERROR.TIMEOUT && code !== ACP_ERROR.CLOSED) {
@@ -1787,6 +1828,13 @@ export class AcpConnection {
 
   private onResponse(id: unknown, message: Record<string, unknown>): void {
     // 只接受我们发出过的请求 id；对不上的响应说明连接已失步。
+    if (this.steering && this.steering.id === id) {
+      const outcome = isRecord(message.result) && !("error" in message) ? message.result.outcome : undefined
+      this.steering.finish(
+        outcome === "injected" || outcome === "queued" ? true : outcome === "promptRequired" ? false : undefined,
+      )
+      return
+    }
     const entry = typeof id === "number" ? this.pending.get(id) : undefined
     if (!entry) {
       this.fail(ACP_ERROR.PROTOCOL_ERROR)
