@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -7,6 +8,55 @@ import { expect, it, vi } from "vitest"
 import { nativeTurnScope } from "../../smbot/src/agent/acp/turn-protocol.js"
 import { DesktopSettings } from "../src/desktop-settings.js"
 import { connectDesktop } from "../src/live/channel.js"
+
+it.skipIf(process.platform === "win32")("leaves an unrelated replacement untouched during repair and shutdown", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "handoff-"))
+  const path = join(dir, "settings.sock")
+  const db = new DatabaseSync(":memory:")
+  const online = vi.fn(() => true)
+  const start = () => new DesktopSettings(db, dir, { desktopOnline: online }, () => false)
+  const current = start()
+  try {
+    unlinkSync(path)
+    writeFileSync(path, "unrelated")
+    await vi.waitFor(() => expect(online).toHaveBeenCalled())
+    current.close()
+    expect(start).toThrow()
+    expect(readFileSync(path, "utf8")).toBe("unrelated")
+  } finally {
+    current.close()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(process.platform === "win32").each(["legacy", "current"])(
+  "keeps the successor reachable when a %s daemon releases the socket after takeover",
+  async (version) => {
+    const dir = mkdtempSync(join(tmpdir(), "handoff-"))
+    const path = join(dir, "settings.sock")
+    const db = new DatabaseSync(":memory:")
+    const start = () => new DesktopSettings(db, dir, { desktopOnline: () => true }, () => false)
+    const old = version === "legacy" ? createServer().listen(path) : start()
+    const current = start()
+    const inode = lstatSync(path).ino
+    let peer: ReturnType<typeof connectDesktop> | undefined
+    try {
+      old.close()
+      if (version === "current") expect(lstatSync(path).ino).toBe(inode)
+      peer = connectDesktop(path, "zcode", () => [], async () => { throw Error() })
+      await vi.waitFor(() => expect(current.connected("zcode")).toBe(true), { timeout: 3000 })
+      expect(lstatSync(path).ino).toBe(inode)
+      current.close()
+      expect(existsSync(path)).toBe(false)
+    } finally {
+      peer?.close()
+      current.close()
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+)
 
 it.skipIf(process.platform === "win32").each(["deepseek", "zcode"] as const)(
   "limits %s updates to a verified active session",

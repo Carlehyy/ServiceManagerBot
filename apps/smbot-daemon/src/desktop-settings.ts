@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { existsSync, lstatSync, unlinkSync } from "node:fs"
+import { existsSync, linkSync, lstatSync, unlinkSync } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
@@ -54,6 +54,7 @@ export class DesktopSettings {
   private observed = new Map<string, number>()
   private busy = new Set<string>()
   private retry: NodeJS.Timeout
+  private unpublish?: () => void
   private closed = false
   private now: () => number
   constructor(
@@ -68,18 +69,46 @@ export class DesktopSettings {
     if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o077 || Buffer.byteLength(path) >= 104)
       throw Error()
     const old = lstatSync(path, { throwIfNoEntry: false })
-    if (old) {
-      if (!old.isSocket() || old.uid !== stat.uid) throw Error()
-      unlinkSync(path) // TurnRunner holds the Daemon's single-instance lock.
-    }
+    if (old && (!old.isSocket() || old.uid !== stat.uid)) throw Error()
     db.exec(
       "CREATE TABLE IF NOT EXISTS desktop_settings(scope TEXT PRIMARY KEY REFERENCES bindings(scope),model TEXT,thought TEXT,at INTEGER)",
     )
     this.server.maxConnections = 64
     this.server.on("error", () => this.close())
-    this.server.listen(path).unref()
+    // Node unlinks its listen path on close, even if a successor already owns
+    // that name. Give each process its own path within the same byte budget.
+    const endpoint = join(dir, "s" + randomUUID().slice(0, 12))
+    this.server.listen(endpoint).unref()
+    const owned = lstatSync(endpoint, { throwIfNoEntry: false })
+    if (!this.server.listening || !owned?.isSocket() || owned.uid !== stat.uid) {
+      this.server.close()
+      throw Error()
+    }
+    try {
+      if (old) unlinkSync(path) // Only the holder of the single-instance lock publishes.
+      linkSync(endpoint, path)
+    } catch (error) {
+      this.server.close()
+      throw error
+    }
+    const ours = (name: string) => {
+      const entry = lstatSync(name, { throwIfNoEntry: false })
+      return entry?.isSocket() && entry.dev === owned.dev && entry.ino === owned.ino
+    }
+    this.unpublish = () => {
+      if (ours(path)) unlinkSync(path)
+    }
+    let nextCheck = 0
     this.retry = setInterval(() => {
       if (!options.desktopOnline?.()) return
+      // A pre-0.47.2 daemon can still unlink the shared path after its grace period.
+      // linkSync never replaces a successor, symlink or unrelated file.
+      if (performance.now() >= nextCheck) {
+        nextCheck = performance.now() + 1000
+        try {
+          if (!lstatSync(path, { throwIfNoEntry: false }) && ours(endpoint)) linkSync(endpoint, path)
+        } catch { /* Retry on the next online check. */ }
+      }
       for (const [scope, next] of this.hints) {
         if (next > Date.now() || this.busy.has(scope) || this.running(scope)) continue
         this.hints.set(scope, Date.now() + 3000)
@@ -94,6 +123,7 @@ export class DesktopSettings {
     if (this.closed) return
     this.closed = true
     clearInterval(this.retry)
+    try { this.unpublish?.() } catch { /* A later owner may have removed it already. */ }
     this.server.close()
     for (const p of this.peers) p.socket.destroy()
     for (const p of this.pending.values()) p.resolve()

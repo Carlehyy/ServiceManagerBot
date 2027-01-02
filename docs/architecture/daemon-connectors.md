@@ -151,6 +151,8 @@ Mac Daemon 通过 `desktopLive` 按预设协商能力。服务端校验机主、
 
 终端主动连到私有 `settings.sock`，不开放网络端口。Daemon 同时核对配对代次、本人绑定、工作目录、唯一在线连接和原生进程号。生成时将第一条输入的 `sourceCommandId` 与运行时 `inputId` 比对，再由原进程带 `expectedTurnId` 调用 `steerTurn`。只在同步已开启且近期核对成功时把交互式终端的普通输入作为 `guide`。未提交的草稿和附件不参与网页提交。终端按原生消息标识保留已消费的补充。投递不明时不另起进程重试。平台不写原生库。
 
+Mac Daemon 0.47.2 起，每个进程在同一私有目录内单独监听，用硬链接提供固定的 `settings.sock`。进程退出时只移除指向自己监听端点的入口。旧版本延迟退出并删除入口后，在线进程会自动补回缺失的链接，不替换其他进程的入口或普通文件。
+
 发布构建使用 [ZCode 固定源码](https://github.com/zai-org/ZCode/tree/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli)。按 `.github/workflows/deploy-cloud.yml` 的 Mac 终端打包步骤准备独立检出和锁定依赖，执行 `node apps/smbot-daemon/scripts/zcode-cli.mjs upstream-zcode` 后再执行 `npm run build`。构建时校验源码版本及各接入点，随 POSIX 包分发两种 Mac 架构的依赖、许可证和修改说明。未生成 `runtime.gz` 的本地开发构建仅保留原兼容路径。安装时校验组件摘要，暂存并检查 CLI 版本和实际界面库。Daemon 所用的 Node 无法加载界面库时，改用 ZCode 应用自带的 Node 模式，通过检查后再切换入口，已运行的终端保留原目录。
 
 旧版观察组件保留占用保护。已打开原会话且无法取得可写连接时，网页保留队列，释放后重新核对历史。Daemon 0.47.1 起，ZCode 切换执行模式的回复若暂时只提供默认档位，且缺少刚核实过的当前档位，最多等 1.5 秒接收同一会话的完整配置更新。模型、档位和执行模式均须匹配后才提交，超时或仅有局部更新时停止交接。
