@@ -1054,7 +1054,10 @@ export function registerDigitalEmployeeRoutes(app: FastifyInstance, deps: AdminD
           policy:target.policy,username:req.authUser!.username,
         })
         if (result === "full") return reply.code(429).send({error:"排队消息已达 20 条"})
-        if (!head) runtime.turns?.refreshOwnership(scope.conversation)
+        // A ZCode terminal keeps its live inputs and steering while the next
+        // message waits. Handoff still requires a fresh post-enqueue ready probe.
+        const watchingTerminal = target.preset === "zcode" && control === "desktop" && detail.realtime && detail.live
+        if (!head && !watchingTerminal) runtime.turns?.refreshOwnership(scope.conversation)
         return {queue:store.queue(id),conversation:scope.conversation}
       }
       if (control !== "ready" || store.handoffs(id).length) return reply.code(409).send({error:"请等待桌面端释放会话并完成同步"})

@@ -3415,13 +3415,16 @@ it.each(["codex","zcode","deepseek"] as const)("%s 只允许机主有条件地�
     profile:{id,name:id,ownerId,hostId,cwd:"/project",preset} })
   const {turnScope} = await import("../src/admin/employee-turns.js")
   const sent:unknown[]=[]
+  let terminalRunning = false
   const hub = {
     onSessionReady:undefined as import("../src/agent/acp/daemon-hub.js").DaemonHub["onSessionReady"],
     onDesktopPair:undefined as import("../src/agent/acp/daemon-hub.js").DaemonHub["onDesktopPair"],
     rpc:vi.fn(async()=>({state:"accepted"})),
     sessionOwnership:vi.fn(()=>"desktop"),sessionDetail:()=>({reason:"running",
-      ...(preset==="codex" ? {live:{turn:"a".repeat(64),steer:true,inputs:[{text:"hello",key:"b".repeat(64)}]}} : {})}),forgetOwnership:vi.fn(),
+      ...(preset==="codex" || terminalRunning ? {live:{turn:"a".repeat(64),steer:true,inputs:[{text:"hello",key:"b".repeat(64)}]}} : {})}),
+    forgetOwnership:vi.fn(() => { terminalRunning = false }),
     nodeStatus:()=>({online:true,hello:{turns:true,ownerTurns:true,employeeTurns:true,employeeChecks:true,
+      desktopLive: terminalRunning ? ["zcode"] : [],
       activityTurns:true,commandMonitoring:true,turnControl:true,turnRecovery:true,sessionOwnership:true,
       codexLive:preset==="codex",sessionSync:true,personalSettings:true,codexSettings:true,desktopSettings:true,sessionGuards:true,
       isolatedSelection:true,sessionControls:true}}),
@@ -3454,9 +3457,16 @@ it.each(["codex","zcode","deepseek"] as const)("%s 只允许机主有条件地�
     expect(s.store.messages(c.id)).toHaveLength(0)
     const ask={text:"wait",clientMessageId:"queued-sync"}
     expect((await s.post(url+"/messages",{...ask,mode:"now"})).statusCode).toBe(409)
+    terminalRunning = preset === "zcode"
     for (const r of await Promise.all([s.post(url+"/messages",ask),s.post(url+"/messages",ask)]))
       expect(r.json().queue).toHaveLength(1)
     expect(s.store.handoffs()).toHaveLength(1)
+    if (preset === "zcode") {
+      const current = (await s.get(url+"/settings")).json().collaboration
+      expect(current.live).toMatchObject({ turn: supplement.turn, steer: true, inputs: [{ text: "hello" }] })
+      expect((await s.post(url+"/messages",{...supplement, clientMessageId:"after-queue"})).statusCode).toBe(200)
+      expect(s.store.queue(c.id)).toEqual([ask])
+    }
     // A cached ready indication, even from the correct node, predates this
     // request. A response from a stale consent revision cannot release it.
     hub.onSessionReady!(hostId,scope,cursor,Date.now()-5000)
@@ -3468,7 +3478,7 @@ it.each(["codex","zcode","deepseek"] as const)("%s 只允许机主有条件地�
     expect((await s.post(configure,{...cursor,enabled:false})).statusCode).toBe(200)
     expect(s.store.handoffs()).toHaveLength(0)
     expect((await s.post(url+"/messages",supplement)).statusCode).not.toBe(200)
-    expect(hub.rpc).toHaveBeenCalledTimes(preset==="codex" ? 1 : 0)
+    expect(hub.rpc).toHaveBeenCalledTimes(preset==="deepseek" ? 0 : 1)
     expect(s.store.queue(c.id)).toEqual([ask])
     expect(sent).toEqual([])
   } finally {await s.close()}
