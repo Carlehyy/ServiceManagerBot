@@ -460,8 +460,6 @@ const sessionNotices = new Map([
   ['offline', ['桌面助手未连接', '请在目标电脑打开客户端，连接后可继续发送。']],
   ['changed', ['无法确认会话记录一致', '已暂停发送。请核对桌面记录，或从已确认的回复创建分支。']],
   ['uncertain', ['上次提交结果待确认', '请先核对桌面记录，避免重复执行。可从已确认的回复创建分支。']],
-  ['checking', ['正在检查会话', '确认会话可用后即可发送，草稿会保留。']],
-  ['platform', ['平台正在处理此会话', '等待本轮结果同步后即可继续。']],
 ])
 
 export type Collaboration = {
@@ -485,8 +483,17 @@ const desktopReasons = new Map([
   ['visible', '桌面端已打开此会话'],
   ['writer', '其他进程持有会话写入权'],
   ['directory', '原会话的工作目录已变化'],
-  ['syncing', '正在同步桌面问答'],
 ])
+
+// 仅在有待发内容且持续受阻时挂载。恢复、清空或切换会话都会取消计时。
+function DelayedSendHint() {
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), 10_000)
+    return () => window.clearTimeout(timer)
+  }, [])
+  return visible && <span role="status" className="text-sm text-muted-foreground">暂时无法发送，请稍后再试。</span>
+}
 
 interface ConversationViewProps {
   collaboration?: Collaboration
@@ -606,15 +613,19 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   const lastMessage = liveMessages.at(-1)
   const held = lastMessage?.status === 'interrupted' && lastMessage.text === EMPLOYEE_STOP_UNKNOWN
   const composerLocked = !!stopping || held || creating || uploading || Boolean(readOnly) || !agent || agentBlock !== null || loading || Boolean(error)
-  const notice = control && !agentBlock && !required && !(control === 'platform' && active)
-    ? sessionNotices.get(control) : undefined
   const mirror = collaboration?.enabled
   const syncing = control === 'changed' && collaboration?.reason === 'syncing'
+  // 例行核对期间仍应拦住直接发送，不能用是否显示提示来判断发送权限。
   const desktopQueue = !active && mirror && collaboration?.available && (control === 'desktop' || syncing || control === 'checking')
+  const sessionPending = control === 'checking' || syncing || (control === 'platform' && !active)
+  const sessionBlocked = !!control && !agentBlock && !required && (sessionPending || sessionNotices.has(control))
+  const runningShown = collaboration?.reason === 'running' && (active || (desktopQueue && live && !live.paused))
+  const notice = sessionBlocked && !sessionPending && !(control === 'desktop' && runningShown)
+    ? sessionNotices.get(control) : undefined
   const canConfigure = collaboration && onSync && (mirror || (collaboration.available && !active && !agentBlock &&
     (control === 'ready' || control === 'changed' || control === 'desktop')))
   // 仅合并当前确认为桌面历史冲突的重复提示。已提交、结果待确认或历史失败必须展示原文。
-  const conflict = phone && !!notice && control === 'changed' && !syncing
+  const conflict = phone && !!notice && control === 'changed'
   const failedTurn = conflict && lastMessage?.role === 'assistant' && lastMessage.status === 'failed' &&
     historyWarnings.some(prefix => lastMessage.text.startsWith(prefix + '，本次未发送。')) ? lastMessage : undefined
   const refused = conflict && historyWarnings.some(prefix => sendError?.startsWith(prefix + '，请核对桌面记录') ||
@@ -630,8 +641,11 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
     ? active && lastMessage?.id === live.replyId && lastMessage.status === 'running'
     : !active && control === 'desktop') ? live.turn : undefined
   const connecting = collaboration?.realtime && !live && !waiting && (active || control === 'checking' || control === 'desktop' && collaboration.reason === 'running')
-  const canSend = !notice && !required && !composerLocked && !sending && !active && hasInput
-  const canQueue = (!!desktopQueue || (!notice && active)) && !required && !composerLocked && !sending && hasInput
+  const canSend = !sessionBlocked && !required && !composerLocked && !sending && !active && hasInput
+  const canQueue = (!!desktopQueue || (!sessionBlocked && active)) && !required && !composerLocked && !sending && hasInput
+  const showResumeQueue = !active && !nativeQueue.length && !collaboration?.automatic && !!queue[0]?.clientMessageId
+  const waitingToSend = sessionPending && !active && !required && !composerLocked && !sending && !sendError && !pollingError &&
+    ((hasInput && !desktopQueue) || showResumeQueue)
   const readPositionId = conversation ? positions?.[conversation.id] ?? '' : ''
   const anchorMessageId = windowed.browsing || windowed.hit ? undefined : selectVisibleReadCandidate(messages, unreadMessageId ? [unreadMessageId] : [], readPositionId, consumedAnchorId)
   const positioningVisibility = anchorMessageId ? '[content-visibility:visible]' : undefined
@@ -708,7 +722,13 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   const retry = retryPrompt && onRetryReply ? () => onRetryReply(retryPrompt) : undefined
   const showStarters = !required && !uploading && !parts.paths.length && !readOnly && Boolean(agent && agentBlock === null) && messages.length === 0 && asks.length === 0 && !active && !loading && !error
   const offlineHint = agentBlock === 'host_offline' ? '助手所在电脑未连接，恢复后可继续对话' : null
-  const composerHint = required ? '请先升级 Daemon 后再发送' : offlineHint ?? (connecting ? '正在连接当前任务，稍后可补充或手动排队' : steer ? 'Enter 补充到当前任务，Shift + Enter 换行' : canQueue ? 'Enter 排到本轮结束后发送，Shift + Enter 换行' : active ? '回复完成后才能发送下一条' : 'Enter 发送，Shift + Enter 换行')
+  const composerHint = required ? '请先升级 Daemon 后再发送' : offlineHint ?? (
+    sessionPending && !desktopQueue && !active ? '可以继续写草稿'
+      : connecting ? '可以先写草稿，稍后再补充或排队'
+      : steer ? 'Enter 补充到当前任务，Shift + Enter 换行'
+      : canQueue ? 'Enter 排到本轮结束后发送，Shift + Enter 换行'
+      : active ? '回复完成后才能发送下一条'
+      : 'Enter 发送，Shift + Enter 换行')
   const placeholder = !agent
     ? '先选择一位助手'
     : conflict ? '可以继续写草稿'
@@ -766,7 +786,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   }
   const canPick = agent && !agent.shared && agent.description !== 'OpenBot' && onModel
   const session = !!conversation && ['codex', 'zcode', 'deepseek'].includes(agent?.description ?? '')
-  const modelDisabled = !!notice || composerLocked || sending || active || creating || !!conversation?.archived
+  const modelDisabled = sessionBlocked || composerLocked || sending || active || creating || !!conversation?.archived
   const createDisabled = !agent || agentBlock !== null || creating || uploading
   const actions = conversation && (onCopyConversation || onSearch || onBranches || onRename || onDelete)
   const compactMenu = island || phone
@@ -828,7 +848,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   const previousPrompt = latestQuestion?.text
   const compacting = active && previousPrompt === '/compact'
   const compact = useContext(EmployeeCatalogContext)?.state?.compact
-  const compactDisabled = !!notice || composerLocked || sending || !conversation || !liveMessages.length || active || !!queue.length
+  const compactDisabled = sessionBlocked || composerLocked || sending || !conversation || !liveMessages.length || active || !!queue.length
   const onCompact = () => { if (!compactDisabled) onSuggestion('/compact') }
   const attachments = agent && !agent.shared && agent.description !== 'OpenBot' && onAttach &&
     <AttachFiles phone={phone} receive={receive} conversation={conversation?.id} onCompact={onCompact} compactDisabled={compactDisabled}
@@ -878,7 +898,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
     </Button> : active || steer ? <Button className="rounded-full" type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling || !!stopping} onClick={() => onCancel(live?.steer ? live.turn : undefined)}>
       {cancelling ? <Spinner /> : <Square aria-hidden />}
     </Button> : <Button className="rounded-full" type="submit" size="icon" aria-label="发送" title="发送"
-      variant={canSend ? 'default' : 'secondary'} aria-disabled={!canSend} disabled={!!notice || !!required || composerLocked || sending}>
+      variant={canSend ? 'default' : 'secondary'} aria-disabled={!canSend} disabled={sessionBlocked || !!required || composerLocked || sending}>
       {sending ? <Spinner /> : <ArrowUp aria-hidden />}
     </Button>
   return <section data-welcome={welcome} data-mobile-chat={phone ? mobileChatOpen : undefined}
@@ -988,7 +1008,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
               <MessageScrollerContent spacerClassName={phone ? 'hidden' : undefined} className="w-full gap-4 px-3 py-4 sm:px-5 sm:py-5">
                 {pollingError && <MessageScrollerItem messageId={`polling-error-${conversation?.id ?? agent?.id ?? ''}`} className={positioningVisibility}><RetryAlert title="实时更新中断" error={pollingError} onRetry={onRetryPolling} /></MessageScrollerItem>}
                 {!welcome && messages.length === 0 && asks.length === 0 && <MessageScrollerItem messageId="conversation-empty" className={cn('flex flex-1 items-stretch', positioningVisibility)}>
-                  <ConversationIntro agent={agent} block={agentBlock} showStarters={showStarters} disabled={!!notice || !!required || composerLocked || sending || active} onSuggestion={onSuggestion} />
+                  <ConversationIntro agent={agent} block={agentBlock} showStarters={showStarters} disabled={sessionBlocked || !!required || composerLocked || sending || active} onSuggestion={onSuggestion} />
                 </MessageScrollerItem>}
                 {messages.map((message, index) => {
                   const last = !windowed.hasNewer && index === messages.length - 1
@@ -1005,7 +1025,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
                         quote={!message.id.startsWith('live-') && !readOnly && !composerLocked && message.text && message.status === 'complete' ? () => quote(message) : undefined}
                         branch={!message.id.startsWith('live-') && onBranch && agentBlock === null && message.status === 'complete' && !sending && !creating && !uploading ? () => onBranch(message.id) : undefined}
                         regenerate={last && message.status === 'complete' && previousPrompt && previousPrompt !== '/compact' && onRetryReply && !readOnly ? () => onRetryReply(previousPrompt) : undefined}
-                        ownerAgent={agent && !agent.shared && agent.description !== 'OpenBot' && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} latest={last} runtimeError={last ? runtimeError : null} onRetry={last ? retry : undefined} retryDisabled={!!notice || !!required || composerLocked || active || sending} />
+                        ownerAgent={agent && !agent.shared && agent.description !== 'OpenBot' && agent.enabled !== false ? agent.id : undefined} message={message} waiting={waiting} answered={message.role === 'assistant' ? askHistory.filter(ask => ask.messageId === message.id) : []} latest={last} runtimeError={last ? runtimeError : null} onRetry={last ? retry : undefined} retryDisabled={sessionBlocked || !!required || composerLocked || active || sending} />
                     </MessageScrollerItem>
                   </Fragment>
                 })}
@@ -1063,7 +1083,9 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
         <AlertTitle>{stopping}</AlertTitle>
         <AlertDescription>确认前不会自动发送下一条消息。</AlertDescription>
       </Alert>}
-      {live && active && !steer && reason && <span role="status" className="text-xs text-muted-foreground">{reason}</span>}
+      {waitingToSend && <DelayedSendHint key={conversation?.id} />}
+      {live && active && !steer && !notice && reason && !runningShown &&
+        <span role="status" className="text-xs text-muted-foreground">{reason}</span>}
       {active && !waiting && !agentBlock && !loading && !error && commandNotice === 'employee_silent_command' &&
         <Alert variant="info" role="status">
           <Clock aria-hidden />
@@ -1101,7 +1123,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
           <div className="flex items-center gap-2">
             <Clock aria-hidden className="size-4 text-muted-foreground" />
             <span>{live?.paused ? '已暂停，可移除或在原客户端继续' : nativeQueue.length ? '原会话排队中' : active && !stopping ? '本轮结束后自动发送' : collaboration?.automatic ? '同步后自动发送' : '等待发送'} · {queue.length}</span>
-            {!active && !nativeQueue.length && !collaboration?.automatic && queue[0]?.clientMessageId && <Button type="button" size="sm" disabled={!!notice || !!required || sending || composerLocked} onClick={onResumeQueue}>继续发送</Button>}
+            {showResumeQueue && <Button type="button" size="sm" disabled={sessionBlocked || !!required || sending || composerLocked} onClick={onResumeQueue}>继续发送</Button>}
           </div>
           {queue.map((item, index) => <div key={item.clientMessageId} className="flex items-center gap-2">
             <span className="text-xs text-muted-foreground">{index + 1}</span>
@@ -1168,7 +1190,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
         </InputGroupAddon>
       </InputGroup>
       {welcome && <div className="flex flex-wrap justify-center gap-2" aria-label="可以这样开始">
-        <StarterButtons disabled={!!notice || !!required || composerLocked || sending} onSuggestion={onSuggestion} />
+        <StarterButtons disabled={sessionBlocked || !!required || composerLocked || sending} onSuggestion={onSuggestion} />
       </div>}
     </form>}
   </section>

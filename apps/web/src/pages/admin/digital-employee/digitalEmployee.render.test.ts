@@ -648,6 +648,41 @@ describe('对话区', () => {
     expect(html).toContain('回到最新消息')
   })
 
+  it.each([true, false])('例行检查不弹提醒，仍拦住直接发送并保留可用的排队入口，手机模式 %s', mobileLayout => {
+    const view = { ...phone, mobileLayout, draft: '保留草稿', onQueue: noop }
+    const render = (control: string, reason?: string) => renderToStaticMarkup(createElement(ConversationView, {
+      ...view, control, collaboration: reason ? { enabled: true, available: true, automatic: false, revision: 'rev', eventId: 1, reason } : undefined,
+    }))
+    for (const control of ['checking', 'platform']) {
+      const html = render(control)
+      expect(html).not.toContain('data-slot="alert"')
+      expect(html).toContain('保留草稿')
+      expect(html.match(/<button[^>]*aria-label="发送"[^>]*>/)?.[0]).toContain('disabled=""')
+      expect(html.match(/<textarea[^>]*id="employee-message"[^>]*>/)?.[0]).not.toContain('disabled=""')
+    }
+    for (const html of [render('changed', 'syncing'), render('checking', 'running')]) {
+      expect(html).not.toContain('data-slot="alert"')
+      expect(html).toContain('排队发送')
+    }
+    expect(render('ready').match(/<button[^>]*aria-label="发送"[^>]*>/)?.[0]).not.toContain('disabled=""')
+    expect(render('offline')).toContain('桌面助手未连接')
+    expect(render('uncertain')).toContain('上次提交结果待确认')
+    expect(render('desktop', 'approval')).toContain('请在桌面端确认审批')
+  })
+
+  it('回复中不重复播报电脑的运行进度，仍显示需要用户处理的请求', () => {
+    const render = (reason: string, control = 'platform') => renderToStaticMarkup(createElement(ConversationView, {
+      ...phone, control, conversation: { ...conversations[0], status: 'running' },
+      messages: [user, { ...reply, status: 'running' }], collaboration: {
+        enabled: true, available: true, revision: 'rev', realtime: true, eventId: 1, automatic: false, reason,
+        live: { turn: 'turn', replyId: reply.id, inputs: [], steer: false, preview: '' },
+      },
+    }))
+    expect(render('running')).not.toContain('桌面端正在生成回复')
+    expect(render('running', 'desktop')).not.toContain('桌面端正在生成回复')
+    expect(render('input')).toContain('桌面端正在等待输入')
+  })
+
   it('发送即时反馈、拒发与执行中断分开呈现', () => {
     const view = { ...base, conversation: conversations[0], messages: [user, reply], asks: [], notice: null, askHistory: [], draft: '消息' }
     expect(renderToStaticMarkup(createElement(ConversationView, { ...view, sending: true }))).toContain('正在发送…')
