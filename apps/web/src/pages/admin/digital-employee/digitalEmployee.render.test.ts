@@ -583,7 +583,7 @@ describe('对话区', () => {
     expect(html).toContain('切换模型')
     expect(html).toContain('data-variant="ghost" data-align="start"')
     expect(header).toMatch(/<h2[^>]*>本周总结<\/h2>.*写作助手/)
-    expect(html).toContain('data-variant="secondary" data-align="end"')
+    expect(html).toContain('data-slot="bubble" data-variant="default" data-align="end"')
     expect(html).toContain('aria-label="提问操作"')
     expect(html).toContain('aria-label="回复操作"')
     expect(html).not.toContain('employee-outline')

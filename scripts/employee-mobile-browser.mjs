@@ -26,6 +26,7 @@ export async function verifyMobileReading({ outbox, page, chat, button, click, d
     assert.equal(prompt.x, area.x)
     assert.equal(prompt.width, area.width)
     assert(await button('快捷内容', chat).isVisible())
+    await verifyToolRow(chat)
     assert.equal(await viewport.evaluate(el => el.scrollWidth), width)
   }
 
@@ -46,10 +47,15 @@ export async function verifyMobileReading({ outbox, page, chat, button, click, d
   await button('快捷内容', chat).waitFor({ state: 'hidden' })
   const toggle = button('展开原文', chat)
   await toggle.waitFor()
+  assert.equal(await toggle.innerText(), '')
+  assert(await toggle.locator('svg').isVisible())
   const prompt = chat.locator('[data-question]').first()
   const collapsed = await prompt.boundingBox()
   await toggle.click()
-  await button('收起原文', chat).waitFor()
+  const collapse = button('收起原文', chat)
+  await collapse.waitFor()
+  assert.equal(await collapse.innerText(), '')
+  assert.equal(await collapse.getAttribute('aria-expanded'), 'true')
   const expanded = await prompt.boundingBox()
   assert(expanded.height > collapsed.height + 250)
   assert(Math.abs(expanded.y - collapsed.y) <= 1)
@@ -96,6 +102,23 @@ export async function verifyMobileReading({ outbox, page, chat, button, click, d
   assert.equal(await draft.inputValue(), '继续核对这份记录')
   assert.equal(await button('展开原文', chat).count(), 0)
   await page.setViewportSize({ width: 390, height: 844 })
+  // Switch the actual palette without changing light/dark mode or losing the draft.
+  const bubble = viewport.locator('[data-question] [data-slot="bubble-content"]').first()
+  const palette = async name => {
+    await click('会话操作', chat)
+    await page.getByRole('menuitem', { name: '切换主题' }).click()
+    await page.getByRole('menuitemradio', { name, exact: true }).click()
+    await page.getByRole('menu').waitFor({ state: 'hidden' })
+    const color = await bubble.evaluate(el => getComputedStyle(el).backgroundColor)
+    await page.waitForFunction(expected => {
+      const group = document.getElementById('employee-message')?.closest('[data-slot="input-group"]')
+      return group && getComputedStyle(group).backgroundColor === expected
+    }, color)
+    return color
+  }
+  const blue = await palette('海洋蓝')
+  assert.notEqual(await palette('活力橙'), blue)
+  assert.equal(await draft.inputValue(), '继续核对这份记录')
   await verifyHistoryLayout({ page, viewport, question, chat, button, click, draft })
   await verifyOlderPage({ page, viewport, question, outbox })
   // The accessible label can be correct even when the actual model name is clipped.
@@ -114,6 +137,19 @@ export async function verifyMobileReading({ outbox, page, chat, button, click, d
   }
   await verifyMobileNotices({ page, chat, button, click, viewport })
   console.log('Mobile reading widths, prompt folding, return to latest, drafts, uploads on resize, desktop layout and paging PASS')
+}
+
+// Compare the rendered controls, including the SVGs nested in menu and popover triggers.
+async function verifyToolRow(chat) {
+  const controls = await chat.locator('[data-slot="input-group-addon"] button:visible').evaluateAll(buttons =>
+    buttons.map(button => {
+      const box = button.getBoundingClientRect()
+      const icon = button.querySelector('svg').getBoundingClientRect()
+      return { height: box.height, center: box.y + box.height / 2, width: icon.width, size: icon.height }
+    }))
+  assert.equal(controls.length, 5)
+  assert(controls[0].height >= 32)
+  for (const item of controls) assert.deepEqual(item, controls[0], '手机输入栏的按钮、图标和中心线应对齐')
 }
 
 async function verifyHistoryLayout({ page, viewport, question, chat, button, click, draft }) {

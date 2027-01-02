@@ -242,7 +242,7 @@ function ChatMessageRow({ mobile, question, agent, locate, quote, branch, regene
           {parts.paths.map(path => ownerAgent
             ? <MessageFile key={path} agent={ownerAgent} conversation={message.conversationId} path={path} />
             : <span key={path}>{path.split('/').at(-1)}</span>)}
-          {parts.text && <Bubble variant={mobile ? 'secondary' : 'default'} align="end" className={mobile ? 'w-full max-w-full' : MESSAGE_WIDTH}><BubbleContent className={cn('whitespace-pre-wrap', mobile && 'w-full')}>
+          {parts.text && <Bubble variant="default" align="end" className={mobile ? 'w-full max-w-full' : MESSAGE_WIDTH}><BubbleContent className={cn('whitespace-pre-wrap', mobile && 'w-full')}>
             <QuotedMessage value={quoted} locate={locate} />
             {body}
           </BubbleContent></Bubble>}
@@ -836,27 +836,29 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   const quickInputs = attachments && quickInputsFor &&
     <EmployeeQuickInputs phone={phone} username={quickInputsFor} disabled={composerLocked} onInsert={insertQuickInput} />
   const picker = model && <div className="min-w-0"><ModelPicker phone={phone} key={conversation?.id ?? agent?.id} {...model} /></div>
+  const toolSize = phone ? 'default' : 'sm'
+  const toolIconSize = phone ? 'icon' : 'icon-sm'
   const queueActions = (steer || connecting) && hasInput ? <>
-    <Button type="button" size="sm" disabled={!canQueue || !steer} title="补充到当前任务" onClick={() => onQueue?.('steer', steer)}>
+    <Button type="button" size={toolSize} disabled={!canQueue || !steer} title="补充到当前任务" onClick={() => onQueue?.('steer', steer)}>
       {sending ? <Spinner /> : <Send aria-hidden />}补充
     </Button>
     <DropdownMenu>
-      <DropdownMenuTrigger asChild><Button type="button" size="icon-sm" variant="outline" disabled={!canQueue} aria-label="发送方式" title="发送方式"><ChevronDown /></Button></DropdownMenuTrigger>
+      <DropdownMenuTrigger asChild><Button type="button" size={toolIconSize} variant="outline" disabled={!canQueue} aria-label="发送方式" title="发送方式"><ChevronDown /></Button></DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={() => steer && !collaboration?.platformQueue ? onQueue?.('queue', steer) : onQueue?.('tail')}>排队到下一轮</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   </> : active && hasInput && <>
-    <Button type="button" variant="outline" size="icon-sm" disabled={!canQueue} aria-label="排队发送" title="排队发送" onClick={() => onQueue?.('tail')}><Send /></Button>
+    <Button type="button" variant="outline" size={toolIconSize} disabled={!canQueue} aria-label="排队发送" title="排队发送" onClick={() => onQueue?.('tail')}><Send /></Button>
     <DropdownMenu>
-      <DropdownMenuTrigger asChild><Button type="button" size="icon-sm" variant="outline" disabled={!canQueue} aria-label="发送方式" title="发送方式"><ChevronDown /></Button></DropdownMenuTrigger>
+      <DropdownMenuTrigger asChild><Button type="button" size={toolIconSize} variant="outline" disabled={!canQueue} aria-label="发送方式" title="发送方式"><ChevronDown /></Button></DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem onSelect={() => onQueue?.('first')}>插到队首</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => onQueue?.('now')}>立即插入（停止当前回复）</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   </>
-  const usage = <ContextRing key={conversation?.id ?? agent?.id} usage={conversation?.usage} empty={!liveMessages.length && !loading && !error}
+  const usage = <ContextRing phone={phone} key={conversation?.id ?? agent?.id} usage={conversation?.usage} empty={!liveMessages.length && !loading && !error}
     unsupported={agent?.description === 'OpenBot'} compacting={compacting} compactDisabled={compactDisabled}
     onCompact={compact && agent?.shared === false && agent.description !== 'OpenBot' ? onCompact : undefined} />
   const syncOptions = canConfigure && <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
@@ -871,7 +873,7 @@ export function ConversationView({ collaboration, onSync, control, notice: comma
   const jumpButton = reading && <Button type="button" variant="outline" size="sm" aria-label="回到最新消息"
     className="employee-latest shrink-0 rounded-full" onMouseDown={event => event.preventDefault()}
     onClick={windowed.latest}><ArrowDown data-icon="inline-start" />最新</Button>
-  const sendButton = connecting && !active ? null : desktopQueue && !steer ? <Button type="button" size="sm" disabled={!canQueue} onClick={() => onQueue?.('tail')}>
+  const sendButton = connecting && !active ? null : desktopQueue && !steer ? <Button type="button" size={toolSize} disabled={!canQueue} onClick={() => onQueue?.('tail')}>
       <Send aria-hidden />排队发送
     </Button> : active || steer ? <Button className="rounded-full" type="button" variant="secondary" size="icon" aria-label="中断生成" title="中断生成" disabled={cancelling || !!stopping} onClick={() => onCancel(live?.steer ? live.turn : undefined)}>
       {cancelling ? <Spinner /> : <Square aria-hidden />}

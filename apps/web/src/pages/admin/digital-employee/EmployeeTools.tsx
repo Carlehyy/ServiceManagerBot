@@ -181,7 +181,7 @@ export function ModelPicker({ agent, model, disabled, onChange, thought, forDefa
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
       <Button type="button" id={forDefaults ? 'assistant-model' : undefined} variant={forDefaults ? 'outline' : island || phone ? 'ghost' : 'secondary'}
-        size="sm" disabled={disabled || saving} aria-label={(forDefaults ? '默认模型，当前 ' : '切换模型，当前 ') + current}
+        size={phone ? 'default' : 'sm'} disabled={disabled || saving} aria-label={(forDefaults ? '默认模型，当前 ' : '切换模型，当前 ') + current}
         className={forDefaults ? 'w-full min-w-0 justify-between' : 'max-w-full'} title={current}>
         <span className={forDefaults || island || phone ? 'truncate' : 'max-w-[min(11rem,32vw)] truncate @min-[640px]:max-w-56'}>
           {phone && selected ? choiceLabel(selected, choice?.provider, false) : current}
@@ -278,7 +278,7 @@ export function AttachFiles({ agent, conversation, disabled, onBusy, onAttach, r
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button type="button" variant={island || phone ? 'ghost' : 'outline'} size={phone ? 'icon' : 'icon-sm'} disabled={disabled}
-          aria-label={menuLabel} title={menuLabel}><Plus className={phone ? 'size-5' : undefined} /></Button>
+          aria-label={menuLabel} title={menuLabel}><Plus aria-hidden /></Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top">
         <DropdownMenuItem onSelect={() => input.current?.click()}><Paperclip />添加文件</DropdownMenuItem>

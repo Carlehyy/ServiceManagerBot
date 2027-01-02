@@ -218,9 +218,7 @@
 .employee-desk [data-mobile-chat] [data-question] + [data-history-id]:not([data-question]) { margin-block-start: -.375rem; }
 .employee-desk [data-mobile-chat] [data-slot="message-footer"] { padding-inline: 0; }
 .employee-desk [data-mobile-chat] [data-slot="message-footer"] .employee-elapsed { font-size: .8125rem; font-weight: 400; }
-.employee-desk [data-mobile-chat] [data-slot="bubble"][data-variant="secondary"][data-align="end"] > [data-slot="bubble-content"] {
-  color: var(--foreground);
-  background: color-mix(in srgb, var(--foreground) 8%, var(--card));
+.employee-desk [data-mobile-chat] [data-slot="bubble"][data-variant="default"][data-align="end"] > [data-slot="bubble-content"] {
   border: none;
   border-radius: var(--radius-2xl);
   padding: .75rem .9375rem;
@@ -268,7 +266,12 @@
 .service-shell .employee-desk [data-mobile-chat] form[aria-label="发送消息"] [data-slot="input-group"]:not(:focus-within) {
   box-shadow: none;
 }
+.employee-desk [data-mobile-chat] form[aria-label="发送消息"] [data-slot="input-group"]:has(#employee-message:not(:placeholder-shown)) {
+  background: var(--color-outgoing);
+}
 .service-shell .employee-desk [data-mobile-chat] #employee-message {
+  color: var(--color-outgoing-foreground);
+  caret-color: var(--primary);
   font-size: 1rem;
   line-height: 1.5rem;
   padding: .75rem .875rem .25rem;
@@ -276,8 +279,8 @@
 .employee-desk [data-mobile-chat] #employee-message::placeholder { font-size: .9375rem; text-overflow: ellipsis; }
 .employee-edit-tools { color: var(--foreground); flex-basis: 9rem; }
 /* 窄屏优先为型号留出空间。 */
-.employee-edit-tools button[data-size="sm"] {
-  min-width: 1.75rem;
+.employee-edit-tools button[data-size="default"] {
+  min-width: 2rem;
   padding-inline: .25rem;
   gap: .125rem;
 }

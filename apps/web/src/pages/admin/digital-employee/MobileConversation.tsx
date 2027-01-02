@@ -41,13 +41,13 @@ export function useMobilePrompt(mobile: MobileMessage | undefined, body: ReactNo
   if (!mobile) return { content: body }
   return {
     content: <div id={id} ref={ref} className="employee-prompt" data-folded={!open} data-preview={lines}>{body}</div>,
-    action: overflow && <Button type="button" size="sm" variant="ghost" aria-expanded={open} aria-controls={id}
+    action: overflow && <Button type="button" size="icon" variant="ghost" className="mr-auto"
+      aria-label={open ? '收起原文' : '展开原文'} aria-expanded={open} aria-controls={id}
       onClick={() => {
         mobile.readPrompt(ref.current!)
         setOpen(value => !value)
       }}>
-      {open ? '收起原文' : '展开原文'}
-      {open ? <ChevronUp data-icon="inline-end" /> : <ChevronDown data-icon="inline-end" />}
+      {open ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
     </Button>,
   }
 }
